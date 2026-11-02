@@ -3,7 +3,7 @@ import { EditConflictError, editFile, TrackedPathError } from "../fsedit.js";
 import { setPath } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import { saveState, type State } from "../state.js";
-import { emptyStep, launchCommand, type Launch, type Step } from "./launch.js";
+import { emptyStep, guardedCommand, type Launch, type Step } from "./launch.js";
 
 export const SESSION_EVENT = "SessionStart";
 export const HOOK_TIMEOUT_S = 2;
@@ -22,7 +22,7 @@ interface Group {
 
 export const sessionEntry = (agent: string, l: Launch, platform: NodeJS.Platform = process.platform): Group => ({
   matcher: "startup",
-  hooks: [{ type: "command", command: launchCommand(l, ["hook", agent], platform), async: true, timeout: HOOK_TIMEOUT_S }],
+  hooks: [{ type: "command", command: guardedCommand(l, ["hook", agent], platform), async: true, timeout: HOOK_TIMEOUT_S }],
 });
 
 const hash = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
@@ -31,7 +31,8 @@ const OURS = (agent: string) => new RegExp(`[\\\\/]cli\\.js"? hook ${agent}$`);
 
 export class HookShapeError extends Error {}
 
-// Replaces only agentcfg's SessionStart group: the one whose hash it recorded, or whose command runs `<cli.js> hook <agent>`.
+// Replaces only agentcfg's SessionStart group: the one whose hash it recorded, or whose command runs `<cli.js> hook <agent>`
+// (direct or through the import guard).
 export function editSessionHooks(text: string | null, agent: string, desired: Group, ownedHash?: string): string | undefined {
   const base = text !== null && text.trim() !== "" ? text : "{}\n";
   const doc = JSON.parse(base) as { hooks?: Record<string, unknown> };

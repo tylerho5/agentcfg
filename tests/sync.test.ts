@@ -291,6 +291,25 @@ describe("sync", () => {
   });
 });
 
+describe("git hooks", () => {
+  it("a checkout cloned after install gets the post-checkout hook on the next sync", async () => {
+    const code = join(root, "code");
+    const a = device("a", remote(), [code]);
+    a.use();
+    const late = join(code, "late");
+    mkdirSync(late, { recursive: true });
+    git(late, "init", "-q", "-b", "main");
+    const deps = a.deps({ launch: { node: process.execPath, cli: "/opt/agentcfg/dist/cli.js" } });
+    const first = await sync({ scope: "all", quiet: true }, deps);
+    const hook = join(late, ".git/hooks/post-checkout");
+    expect(readFileSync(hook, "utf8")).toContain("agentcfg post-checkout");
+    expect(first.needsYou.filter((n) => n.reason_code.startsWith("git_hook"))).toEqual([]);
+    const before = readFileSync(hook, "utf8");
+    await sync({ scope: "all", quiet: true }, deps);
+    expect(readFileSync(hook, "utf8")).toBe(before);
+  });
+});
+
 describe("status and log", () => {
   it("status reports pending work with exit 1, then healthy after sync", async () => {
     const bare = remote(`[targets]\neverywhere = { repos = "*" }\n`);

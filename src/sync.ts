@@ -8,6 +8,8 @@ import { checkoutAt, configDir, discoverCheckouts, expandHome, listLibrary, load
 import type { Runner } from "./exec.js";
 import { runCommand } from "./exec.js";
 import { discoverExternal } from "./external.js";
+import { ensureGitHooks } from "./hooks/git.js";
+import { installedLaunch, type Launch } from "./hooks/launch.js";
 import { runGit } from "./git.js";
 import { adopt, scanIntake } from "./intake.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
@@ -34,6 +36,7 @@ export interface SyncDeps {
   cwd?: string;
   env?: Env;
   managedSettingsFile?: string;
+  launch?: Launch;
 }
 
 export interface SyncOptions {
@@ -157,6 +160,7 @@ export interface Ctx {
   cwd: string;
   env: Env;
   managedSettingsFile?: string;
+  launch: Launch;
 }
 
 export function context(opts: SyncOptions, deps: SyncDeps): Ctx {
@@ -165,7 +169,7 @@ export function context(opts: SyncOptions, deps: SyncDeps): Ctx {
     getSecret: deps.getSecret ?? ((n) => getSecret(n)),
     setSecret: deps.setSecret ?? ((n, v) => setSecret(n, v)),
     now: deps.clock ?? (() => new Date()), cwd: deps.cwd ?? process.cwd(), env: deps.env ?? process.env,
-    managedSettingsFile: deps.managedSettingsFile,
+    managedSettingsFile: deps.managedSettingsFile, launch: deps.launch ?? installedLaunch(),
   };
 }
 
@@ -385,6 +389,12 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     }
   } else {
     for (const s of ["intake", "capture", "external", "commit"] as Stage[]) out.stages[s] = "not_run";
+  }
+
+  try {
+    renderNeeds.push(...await ensureGitHooks(checkouts.map((c) => c.path), ctx.launch));
+  } catch (e) {
+    renderNeeds.push({ reason_code: "git_hook_failed", action: `Could not check the ${NAME} post-checkout hooks (${safeMessage(e)}); run ${NAME} install-device again.` });
   }
 
   out.stages.render = "done";

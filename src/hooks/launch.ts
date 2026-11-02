@@ -34,6 +34,12 @@ export function quotePath(p: string, platform: NodeJS.Platform = process.platfor
 export const launchCommand = (l: Launch, args: string[], platform: NodeJS.Platform = process.platform) =>
   [quotePath(l.node, platform), quotePath(l.cli, platform), ...args].join(" ");
 
+// Exits 0 with no output when cli.js is gone; process.argv[1] stays the cli path so the CLI still sees itself as main.
+const GUARD = `-e "import(require('url').pathToFileURL(process.argv[1]).href).catch(()=>{})"`;
+
+export const guardedCommand = (l: Launch, args: string[], platform: NodeJS.Platform = process.platform) =>
+  [quotePath(l.node, platform), GUARD, quotePath(l.cli, platform), ...args].join(" ");
+
 export type Spawner = typeof spawn;
 
 export function spawnDetached(l: Launch, args: string[], spawner: Spawner = spawn): boolean {

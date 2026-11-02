@@ -1,11 +1,11 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Runner } from "../src/exec.js";
 import { installSessionHook } from "../src/hooks/claude.js";
-import { installGitHooks } from "../src/hooks/git.js";
+import { gitHook, installGitHooks } from "../src/hooks/git.js";
 import type { Launch } from "../src/hooks/launch.js";
 import { installPiExtension } from "../src/hooks/pi.js";
 import { installServices } from "../src/hooks/timer.js";
@@ -89,27 +89,57 @@ describe("git post-checkout", () => {
     expect(r.stderr).not.toContain("boom");
   });
 
-  it("chains into an existing core.hooksPath without replacing it", async () => {
+  it.each(["#!/bin/sh", "#!/usr/bin/env bash"])("chains into an existing core.hooksPath without replacing it (%s)", async (shebang) => {
     library();
     const repo = project();
     const hooks = join(home, "githooks");
     mkdirSync(hooks);
     const marker = join(home, "theirs-ran");
-    const theirs = `#!/bin/sh\necho "$3" > "${marker}"\n`;
+    const theirs = `${shebang}\necho "$3" > "${marker}"\nfalse\n`;
     writeFileSync(join(hooks, "post-checkout"), theirs);
-    chmodSync(join(hooks, "post-checkout"), 0o755);
+    chmodSync(join(hooks, "post-checkout"), 0o644);
     git(repo, "config", "core.hooksPath", hooks);
 
     const first = await installGitHooks([repo], launch());
+    expect(first.needsYou).toEqual([]);
     expect(first.changed).toHaveLength(1);
     expect(readFileSync(join(hooks, "post-checkout"), "utf8").startsWith(theirs)).toBe(true);
+    expect(statSync(join(hooks, "post-checkout")).mode & 0o111).toBe(0o111);
     expect(existsSync(join(repo, ".git/hooks/post-checkout"))).toBe(false);
     expect((await installGitHooks([repo], launch())).changed).toHaveLength(0);
 
     const wt = join(home, "code", "proj-wt");
-    git(repo, "worktree", "add", "-q", "-b", "feat", wt);
+    const r = spawnSync("git", ["worktree", "add", "-q", "-b", "feat", wt], { cwd: repo, env: process.env, encoding: "utf8" });
+    expect(r.status).not.toBe(0);
     expect(readFileSync(marker, "utf8").trim()).toBe("1");
     expect(lstatSync(join(wt, ".claude/skills/pr")).isSymbolicLink()).toBe(true);
+  });
+
+  it.each([
+    ["a relative core.hooksPath (husky)", ".husky/_", "#!/usr/bin/env sh\n. \"$(dirname \"$0\")/h\"\n"],
+    ["a hook that sources another script", "ABS", "#!/bin/sh\n. \"$(dirname \"$0\")/h\"\n"],
+  ])("refuses to chain into %s", async (_label, hooksPath, body) => {
+    library();
+    const repo = project();
+    const dir = hooksPath === "ABS" ? join(home, "githooks") : join(repo, hooksPath);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "post-checkout"), body);
+    git(repo, "config", "core.hooksPath", hooksPath === "ABS" ? dir : hooksPath);
+    const step = await installGitHooks([repo], launch());
+    expect(step.changed).toEqual([]);
+    expect(step.needsYou.map((n) => n.reason_code)).toEqual(["git_hook_unchainable"]);
+    expect(step.needsYou[0]!.action).toContain(".husky/post-checkout");
+    expect(readFileSync(join(dir, "post-checkout"), "utf8")).toBe(body);
+  });
+
+  it("a render that holds the lock finishes and releases it even with no time left to wait", async () => {
+    library();
+    const repo = project();
+    const wt = join(home, "code", "proj-wt");
+    git(repo, "worktree", "add", "-q", "-b", "feat", wt);
+    await gitHook(["0".repeat(40), "x", "1"], wt, process.env, 0);
+    expect(lstatSync(join(wt, ".claude/skills/pr")).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(home, ".config/agentcfg/sync.lock"))).toBe(false);
   });
 });
 
@@ -119,7 +149,8 @@ describe("agent session hooks", () => {
     ["codex", () => join(home, ".codex/hooks.json")],
   ])("Claude hook entry is async with timeout and owned keys only (%s)", async (agent, file) => {
     const theirs = { matcher: "startup", hooks: [{ type: "command", command: "echo hi" }] };
-    const original = `{\n  "model": "opus",\n  "hooks": {\n    "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "guard"}]}],\n    "SessionStart": [${JSON.stringify(theirs)}]\n  }\n}\n`;
+    const old = { matcher: "startup", hooks: [{ type: "command", command: `"/usr/bin/node" "/opt/old/cli.js" hook ${agent}`, timeout: 2 }] };
+    const original = `{\n  "model": "opus",\n  "hooks": {\n    "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "guard"}]}],\n    "SessionStart": [${JSON.stringify(theirs)}, ${JSON.stringify(old)}]\n  }\n}\n`;
     mkdirSync(join(file(), ".."), { recursive: true });
     writeFileSync(file(), original);
 
@@ -128,9 +159,12 @@ describe("agent session hooks", () => {
     const doc = JSON.parse(readFileSync(file(), "utf8"));
     expect(doc.model).toBe("opus");
     expect(doc.hooks.PreToolUse).toEqual([{ matcher: "Bash", hooks: [{ type: "command", command: "guard" }] }]);
+    expect(doc.hooks.SessionStart).toHaveLength(2);
     expect(doc.hooks.SessionStart[0]).toEqual(theirs);
     const ours = doc.hooks.SessionStart[1].hooks[0];
-    expect(ours).toMatchObject({ type: "command", async: true, command: `"${process.execPath}" "/opt/a/cli.js" hook ${agent}` });
+    expect(ours).toMatchObject({ type: "command", async: true });
+    expect(ours.command.startsWith(`"${process.execPath}" -e `)).toBe(true);
+    expect(ours.command.endsWith(`"/opt/a/cli.js" hook ${agent}`)).toBe(true);
     expect(ours.timeout).toBeLessThanOrEqual(2);
     expect(readFileSync(file(), "utf8").startsWith(`{\n  "model": "opus",\n  "hooks": {\n    "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "guard"}]}],`)).toBe(true);
 
@@ -139,6 +173,23 @@ describe("agent session hooks", () => {
     const moved = JSON.parse(readFileSync(file(), "utf8")).hooks.SessionStart;
     expect(moved).toHaveLength(2);
     expect(moved[1].hooks[0].command).toContain("/opt/b/cli.js");
+  });
+
+  it.each([
+    ["is gone", false],
+    ["is present", true],
+  ])("the session hook command exits 0 silently when cli.js %s", async (_label, present) => {
+    const dir = join(tempDir(), "Program Files");
+    mkdirSync(dir);
+    const cli = join(dir, "cli.js");
+    const out = join(dir, "argv.json");
+    if (present) writeFileSync(cli, `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(out)}, JSON.stringify(process.argv.slice(1)));\n`);
+    const file = join(home, ".claude/settings.json");
+    await installSessionHook("claude", file, launch(cli), loadState());
+    const command = JSON.parse(readFileSync(file, "utf8")).hooks.SessionStart[0].hooks[0].command as string;
+    const r = spawnSync("sh", ["-c", command], { encoding: "utf8" });
+    expect([r.status, r.stdout, r.stderr]).toEqual([0, "", ""]);
+    if (present) expect(JSON.parse(readFileSync(out, "utf8"))).toEqual([cli, "hook", "claude"]);
   });
 
   it("Pi extension module loads even if agentcfg is missing", async () => {
