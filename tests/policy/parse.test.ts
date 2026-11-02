@@ -114,8 +114,13 @@ scoped = { repos = "github.com/o/*" }
     expect(errors[0]?.message).toMatch(/absolute path/);
   });
 
-  it("allows {home} placeholders and URLs", () => {
-    const { errors } = parse('[mcp.a]\ncommand = "{home}/bin/node"\nurl = "https://x.example.com/mcp"');
+  it("flags UNC and multi-segment slash paths", () => {
+    expect(parse('[mcp.a]\ncommand = "\\\\host\\share\\node.exe"').errors).toHaveLength(1);
+    expect(parse('[mcp.a]\ncommand = "/usr/bin/node"').errors).toHaveLength(1);
+  });
+
+  it("allows {home} placeholders, URLs and windows cmd flags", () => {
+    const { errors } = parse('[mcp.a]\ncommand = "cmd"\nargs = ["/c", "npx"]\nurl = "https://x.example.com/mcp"\n[mcp.b]\ncommand = "{home}/bin/node"');
     expect(errors).toEqual([]);
   });
 
@@ -155,6 +160,33 @@ scoped = { repos = "github.com/o/*" }
   it("a user agent without extends is an error unless it is built in", () => {
     expect(parse("[agents.mine]\nconnectors = \"off\"").errors).toHaveLength(1);
     expect(parse("[agents.pi]\nconnectors = \"off\"").errors).toEqual([]);
+  });
+
+  it.each([
+    ["sensitive as string", '[mcp.a]\nsensitive = "true"', "mcp.a", /sensitive must be a boolean/],
+    ["args as string", '[mcp.a]\nargs = "node"', "mcp.a", /args must be an array of strings/],
+    ["provides as string", '[external.p]\nprovides = "skill:x"', "external.p", /provides must be an array of strings/],
+    ["connectors as number", "[agents.claude]\nconnectors = 1", "agents.claude", /connectors must be a string/],
+  ])("a wrong-typed field is reported: %s", (_n, text, location, message) => {
+    const { errors } = parse(text);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.location).toBe(location);
+    expect(errors[0]?.message).toMatch(message);
+  });
+
+  it("duplicate explicit rule ids are an error", () => {
+    const { policy, errors } = parse(`
+[[rule]]
+id = "a"
+give = ["skill:pr"]
+to = { repos = "*" }
+[[rule]]
+id = "a"
+deny = ["skill:pr"]
+to = { agents = ["pi"] }
+`);
+    expect(errors.map((e) => e.location)).toEqual(["rule 2 (a)"]);
+    expect(policy.rules).toHaveLength(1);
   });
 
   it("invalid TOML yields one error and an empty policy", () => {
