@@ -1,0 +1,208 @@
+import { mkdirSync, utimesSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { commitAndPush, pull, withLock } from "../src/repo.js";
+import { git, tempDir } from "./helpers/git.js";
+
+function setup() {
+  const root = tempDir();
+  const remote = join(root, "remote.git");
+  git(root, "init", "-q", "--bare", "-b", "main", remote);
+  const clone = (name: string) => {
+    const dir = join(root, name);
+    git(root, "clone", "-q", remote, dir);
+    git(dir, "config", "user.name", name);
+    git(dir, "config", "user.email", `${name}@example.com`);
+    git(dir, "checkout", "-q", "-B", "main");
+    return dir;
+  };
+  const a = clone("a");
+  writeFileSync(join(a, "agentcfg.toml"), "# seed\n");
+  git(a, "add", "-A");
+  git(a, "commit", "-q", "-m", "seed");
+  git(a, "push", "-q", "-u", "origin", "main");
+  const b = clone("b");
+  return { root, remote, a, b };
+}
+
+const write = (dir: string, file: string, text: string) => writeFileSync(join(dir, file), text);
+
+describe("pull", () => {
+  it("fast-forwards when the remote has new commits", async () => {
+    const { a, b } = setup();
+    write(a, "x.txt", "x");
+    await commitAndPush(a, "add x");
+    expect((await pull(b)).state).toBe("ok");
+    expect(existsSync(join(b, "x.txt"))).toBe(true);
+  });
+
+  it("reports ahead when only local commits exist", async () => {
+    const { a } = setup();
+    git(a, "commit", "-q", "--allow-empty", "-m", "local");
+    expect((await pull(a)).state).toBe("ahead");
+  });
+
+  it("reports diverged without merging", async () => {
+    const { a, b } = setup();
+    write(a, "x.txt", "x");
+    await commitAndPush(a, "add x");
+    write(b, "y.txt", "y");
+    git(b, "add", "-A");
+    git(b, "commit", "-q", "-m", "local y");
+    const head = git(b, "rev-parse", "HEAD");
+    expect((await pull(b)).state).toBe("diverged");
+    expect(git(b, "rev-parse", "HEAD")).toBe(head);
+  });
+
+  it("dirty clone skips pull, reports", async () => {
+    const { a, b } = setup();
+    write(a, "x.txt", "x");
+    await commitAndPush(a, "add x");
+    write(b, "agentcfg.toml", "# edited\n");
+    expect((await pull(b)).state).toBe("dirty");
+    expect(existsSync(join(b, "x.txt"))).toBe(false);
+  });
+
+  it("treats untracked files as dirty but not ignored ones", async () => {
+    const { a } = setup();
+    write(a, ".gitignore", "ignored.txt\n");
+    await commitAndPush(a, "ignore");
+    write(a, "ignored.txt", "i");
+    expect((await pull(a)).state).toBe("ok");
+    write(a, "new.txt", "n");
+    expect((await pull(a)).state).toBe("dirty");
+  });
+
+  it.each([
+    ["a nonexistent path", (root: string) => join(root, "missing.git")],
+    ["a refused connection", () => "http://127.0.0.1:9/x.git"],
+  ])("offline returns offline without throwing (%s)", async (_n, url) => {
+    const { root, a } = setup();
+    git(a, "remote", "set-url", "origin", url(root));
+    const r = await pull(a, { timeoutMs: 3000 });
+    expect(r.state).toBe("offline");
+    expect(r.detail).toBeTruthy();
+  });
+});
+
+describe("commitAndPush", () => {
+  it("commits and pushes to the remote", async () => {
+    const { a, remote } = setup();
+    write(a, "x.txt", "x");
+    const r = await commitAndPush(a, "add x");
+    expect(r.pushed).toBe(true);
+    expect(git(remote, "rev-parse", "main")).toBe(r.commit);
+  });
+
+  it("makes no empty commit when nothing changed", async () => {
+    const { a } = setup();
+    const head = git(a, "rev-parse", "HEAD");
+    expect(await commitAndPush(a, "noop")).toEqual({ commit: head, pushed: true });
+    expect(git(a, "rev-parse", "HEAD")).toBe(head);
+  });
+
+  it("limits staging to the given paths", async () => {
+    const { a } = setup();
+    write(a, "one.txt", "1");
+    write(a, "two.txt", "2");
+    await commitAndPush(a, "one", ["one.txt"]);
+    expect(git(a, "status", "--porcelain")).toBe("?? two.txt");
+  });
+
+  it("two clones pushing at once: second retries and succeeds", async () => {
+    const { a, b, remote } = setup();
+    write(a, "fa.txt", "a");
+    write(b, "fb.txt", "b");
+    const [ra, rb] = await Promise.all([commitAndPush(a, "from a"), commitAndPush(b, "from b")]);
+    expect(ra.pushed).toBe(true);
+    expect(rb.pushed).toBe(true);
+    const files = git(remote, "ls-tree", "-r", "--name-only", "main").split("\n");
+    expect(files).toEqual(expect.arrayContaining(["fa.txt", "fb.txt"]));
+  });
+
+  it("aborts the rebase and reports when the retry conflicts", async () => {
+    const { a, b, remote } = setup();
+    write(a, "agentcfg.toml", "a\n");
+    await commitAndPush(a, "a edit");
+    write(b, "agentcfg.toml", "b\n");
+    const r = await commitAndPush(b, "b edit");
+    expect(r.pushed).toBe(false);
+    expect(r.reason).toMatch(/conflict/i);
+    expect(existsSync(join(b, ".git", "rebase-merge"))).toBe(false);
+    expect(git(b, "rev-parse", "HEAD")).toBe(r.commit);
+    expect(git(remote, "show", "main:agentcfg.toml")).toBe("a");
+  });
+
+  it("returns pushed false when offline", async () => {
+    const { root, a } = setup();
+    git(a, "remote", "set-url", "origin", join(root, "missing.git"));
+    write(a, "x.txt", "x");
+    const r = await commitAndPush(a, "add x");
+    expect(r.pushed).toBe(false);
+    expect(r.reason).toBeTruthy();
+  });
+
+  it("fails clearly when no identity is configured", async () => {
+    const { a } = setup();
+    git(a, "config", "--unset", "user.name");
+    git(a, "config", "--unset", "user.email");
+    write(a, "x.txt", "x");
+    const saved = { ...process.env };
+    const home = tempDir();
+    Object.assign(process.env, { HOME: home, USERPROFILE: home, GIT_CONFIG_GLOBAL: join(home, "none"), GIT_CONFIG_NOSYSTEM: "1" });
+    try {
+      await expect(commitAndPush(a, "add x")).rejects.toThrow(/identity|user\.name/i);
+    } finally {
+      process.env = saved;
+    }
+  });
+});
+
+describe("withLock", () => {
+  const lockDir = () => join(tempDir(), "cfg");
+
+  it("runs fn and releases the lock", async () => {
+    const dir = lockDir();
+    expect(await withLock(async () => 42, { dir })).toBe(42);
+    expect(existsSync(join(dir, "sync.lock"))).toBe(false);
+  });
+
+  it("lock held → busy, caller exits quietly", async () => {
+    const dir = lockDir();
+    let inner: unknown;
+    let calls = 0;
+    await withLock(async () => {
+      inner = await withLock(async () => void calls++, { dir });
+    }, { dir });
+    expect(inner).toBe("busy");
+    expect(calls).toBe(0);
+  });
+
+  it("replaces a stale lock and runs", async () => {
+    const dir = lockDir();
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "sync.lock");
+    writeFileSync(file, JSON.stringify({ pid: 1, host: "x", at: Date.now() - 11 * 60_000, owner: "old" }));
+    expect(await withLock(async () => readFileSync(file, "utf8"), { dir })).toContain('"pid"');
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it("treats an unreadable lock as stale by mtime", async () => {
+    const dir = lockDir();
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "sync.lock");
+    writeFileSync(file, "garbage");
+    expect(await withLock(async () => "ran", { dir })).toBe("busy");
+    const old = new Date(Date.now() - 11 * 60_000);
+    utimesSync(file, old, old);
+    expect(await withLock(async () => "ran", { dir })).toBe("ran");
+  });
+
+  it("releases when fn throws, and does not remove a lock it no longer owns", async () => {
+    const dir = lockDir();
+    await expect(withLock(async () => { throw new Error("boom"); }, { dir })).rejects.toThrow("boom");
+    expect(existsSync(join(dir, "sync.lock"))).toBe(false);
+    await withLock(async () => writeFileSync(join(dir, "sync.lock"), JSON.stringify({ owner: "other", at: Date.now() })), { dir });
+    expect(existsSync(join(dir, "sync.lock"))).toBe(true);
+  });
+});
