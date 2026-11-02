@@ -13,3 +13,9 @@ export const claude = (env: Env): AgentDef => ({
   requiresProjectTrust: false,
   hook: { kind: "claude-session-start" },
 });
+
+// Read-only: Claude rewrites ~/.claude.json while it runs, so writes go through `claude mcp`.
+export function readClaudeMcp(text: string, project: string | null): Record<string, Record<string, unknown>> {
+  const doc = JSON.parse(text) as { mcpServers?: object; projects?: Record<string, { mcpServers?: object }> };
+  return ((project === null ? doc.mcpServers : doc.projects?.[project]?.mcpServers) ?? {}) as Record<string, Record<string, unknown>>;
+}

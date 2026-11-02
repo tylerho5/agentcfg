@@ -1,0 +1,282 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { parse } from "smol-toml";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readCodexRegion } from "../../src/agents/codex.js";
+import type { Device } from "../../src/device.js";
+import type { Runner } from "../../src/exec.js";
+import { NAME } from "../../src/name.js";
+import { parsePolicy } from "../../src/policy/parse.js";
+import { applyMcp, planMcp, type McpApplyOptions } from "../../src/render/mcp.js";
+import { loadState, stateFile } from "../../src/state.js";
+import { git, tempDir } from "../helpers/git.js";
+
+const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
+let saved: Record<string, string | undefined>;
+let home: string;
+let claudeCalls: { args: string[]; cwd?: string }[];
+let secrets: Record<string, string>;
+
+beforeEach(() => {
+  saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+  home = tempDir();
+  delete process.env.CLAUDE_CONFIG_DIR;
+  Object.assign(process.env, {
+    HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex"), PI_CODING_AGENT_DIR: join(home, ".pi/agent"),
+    GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, "gitconfig"),
+  });
+  claudeCalls = [];
+  secrets = { DISCORD_TOKEN: "tok-1234-secret" };
+});
+
+afterEach(() => {
+  for (const [k, v] of Object.entries(saved)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+const write = (path: string, text: string) => {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+};
+const read = (p: string) => readFileSync(p, "utf8");
+const json = (p: string) => JSON.parse(read(p));
+const claudeJson = () => join(home, ".claude.json");
+const codexUser = () => join(home, ".codex/config.toml");
+const piUser = () => join(home, ".pi/agent/mcp-adapter.json");
+
+function repo(name: string, remote: string): string {
+  const dir = join(home, "code", name);
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "commit", "-q", "--allow-empty", "-m", "init");
+  git(dir, "remote", "add", "origin", remote);
+  return dir;
+}
+
+const fakeClaude: Runner = async (cmd, args, opts = {}) => {
+  expect(cmd).toBe("claude");
+  claudeCalls.push({ args, cwd: opts.cwd });
+  const doc = existsSync(claudeJson()) ? json(claudeJson()) : {};
+  const [, verb, , scope] = args;
+  const table = scope === "user" ? (doc.mcpServers ??= {}) : (((doc.projects ??= {})[opts.cwd!] ??= {}).mcpServers ??= {});
+  if (verb === "add-json") {
+    if (args[4]! in table) return { status: 1, stdout: "", stderr: "already exists" };
+    table[args[4]!] = JSON.parse(args[5]!);
+  } else delete table[args[4]!];
+  writeFileSync(claudeJson(), JSON.stringify(doc, null, 2));
+  return { status: 0, stdout: "", stderr: "" };
+};
+
+const device = (): Device => ({ device: "t", repo: join(home, "lib"), searchRoots: [join(home, "code")], linkKind: "symlink" });
+
+const DEFS = `[mcp.discord]
+command = "{home}/.local/bin/node"
+args    = ["{home}/code/discord-mcp/index.js"]
+env     = ["DISCORD_TOKEN"]
+[mcp.atlas]
+url       = "https://atlas.acme.com/mcp"
+sensitive = true
+[mcp.ctx]
+command = "npx"
+args    = ["-y", "ctx"]
+[targets]
+everywhere  = { repos = "*" }
+acme = { repos = "github.com/acme/*" }
+side-project = { repos = "github.com/friend/side-project" }
+pi-only     = { agents = ["pi"] }
+`;
+const rule = (verb: string, items: string[], to: string) => `[[rule]]\n${verb} = [${items.map((i) => `"mcp:${i}"`).join(", ")}]\nto = "${to}"\n`;
+
+async function run(text: string, opts: McpApplyOptions = {}) {
+  const { policy, errors } = parsePolicy(text, []);
+  expect(errors).toEqual([]);
+  const state = loadState();
+  const plan = await planMcp(policy, device(), "all", state, { getSecret: async (n) => secrets[n] ?? null });
+  const result = await applyMcp(plan.actions, state, { run: fakeClaude, ...opts });
+  return { plan, result, needsYou: [...plan.needsYou, ...result.needsYou] };
+}
+
+describe("MCP rendering", () => {
+  it("renders Discord for Pi only in side-project", async () => {
+    const fbw = repo("side-project", "git@github.com:friend/side-project.git");
+    const other = repo("other", "git@github.com:o/other.git");
+    const { needsYou } = await run(DEFS + rule("give", ["discord"], "side-project") + rule("only", ["discord"], "pi-only"));
+    expect(json(join(fbw, ".pi/mcp-adapter.json"))).toEqual({
+      mcpServers: {
+        discord: { command: `${home}/.local/bin/node`, args: [`${home}/code/discord-mcp/index.js`], env: { DISCORD_TOKEN: "tok-1234-secret" } },
+      },
+    });
+    expect(read(join(fbw, ".git/info/exclude"))).toContain("/.pi/mcp-adapter.json");
+    expect(read(join(other, ".git/info/exclude"))).not.toContain(NAME);
+    expect(claudeCalls).toEqual([]);
+    for (const p of [join(fbw, ".codex/config.toml"), join(other, ".pi/mcp-adapter.json"), piUser(), codexUser()]) expect(existsSync(p)).toBe(false);
+    expect(needsYou).toEqual([]);
+  });
+
+  it("atlas per Acme repo for all three: one Claude and Codex write per repo, Pi per worktree", async () => {
+    const a = repo("a", "https://github.com/acme/a");
+    const b = repo("b", "git@github.com:acme/b.git");
+    const wt = join(home, "code/a-wt");
+    git(a, "worktree", "add", "-q", "-b", "side", wt);
+    const text = DEFS + rule("give", ["atlas"], "acme");
+    const first = await run(text);
+    const atlas = { url: "https://atlas.acme.com/mcp" };
+    expect(claudeCalls.map((c) => [c.args.slice(0, 5).join(" "), c.cwd]).sort()).toEqual([
+      ["mcp add-json -s local atlas", a], ["mcp add-json -s local atlas", b],
+    ]);
+    expect(JSON.parse(claudeCalls[0]!.args[5]!)).toEqual({ type: "http", ...atlas });
+    for (const d of [a, wt, b]) expect(json(join(d, ".pi/mcp-adapter.json")).mcpServers).toEqual({ atlas });
+    for (const d of [a, b]) expect(parse(read(join(d, ".codex/config.toml")))).toEqual({ mcp_servers: { atlas } });
+    expect(existsSync(join(wt, ".codex/config.toml"))).toBe(false);
+    expect(first.result.changed.length).toBe(7);
+
+    claudeCalls = [];
+    const again = await run(text);
+    expect(claudeCalls).toEqual([]);
+    expect(again.plan.actions.filter((x) => x.kind !== "exclude")).toEqual([]);
+    expect(again.result.changed).toEqual([]);
+  });
+
+  it("a server given everywhere is written once at user scope per agent", async () => {
+    repo("a", "https://github.com/acme/a");
+    write(codexUser(), 'model = "m"\n');
+    await run(DEFS + rule("give", ["ctx"], "everywhere"));
+    expect(claudeCalls.map((c) => c.args.slice(0, 5).join(" "))).toEqual(["mcp add-json -s user ctx"]);
+    expect(json(piUser()).mcpServers).toEqual({ ctx: { command: "npx", args: ["-y", "ctx"] } });
+    const text = read(codexUser());
+    expect(text.startsWith('model = "m"\n')).toBe(true);
+    expect(Object.keys(readCodexRegion(text))).toEqual(["mcp"]);
+    expect(parse(text)).toMatchObject({ model: "m", mcp_servers: { ctx: { command: "npx", args: ["-y", "ctx"] } } });
+    expect(existsSync(join(home, "code/a/.pi/mcp-adapter.json"))).toBe(false);
+  });
+
+  it("removing the rule removes only what agentcfg added", async () => {
+    write(piUser(), `{\n  "mcpServers": {\n    "mine": { "command": "x" }\n  }\n}\n`);
+    write(claudeJson(), JSON.stringify({ mcpServers: { mine: { type: "stdio", command: "x" } } }));
+    await run(DEFS + rule("give", ["ctx"], "everywhere"));
+    claudeCalls = [];
+    await run(DEFS);
+    expect(claudeCalls.map((c) => c.args.join(" "))).toEqual(["mcp remove -s user ctx"]);
+    expect(read(piUser())).toBe(`{\n  "mcpServers": {\n    "mine": { "command": "x" }\n  }\n}\n`);
+    expect(json(claudeJson()).mcpServers).toEqual({ mine: { type: "stdio", command: "x" } });
+    expect(existsSync(codexUser())).toBe(false);
+    expect(Object.keys(loadState().hashes)).toEqual([]);
+  });
+
+  it.each([
+    ["owned server edited by hand", "managed_field_changed", true],
+    ["unowned server with the same name", "definition_conflict", false],
+  ])("%s is reported and left alone", async (_label, code, ownedFirst) => {
+    const text = DEFS + rule("give", ["ctx"], "everywhere") + rule("only", ["ctx"], "pi-only");
+    if (ownedFirst) await run(text);
+    const edited = `{"mcpServers":{"ctx":{"command":"other"}}}`;
+    write(piUser(), edited);
+    const { needsYou } = await run(text.replace('"-y", "ctx"', '"-y", "ctx@2"'));
+    expect(needsYou.map((n) => n.reason_code)).toEqual([code]);
+    expect(read(piUser())).toBe(edited);
+  });
+
+  it.each([
+    ["untrusted", "", ["codex_untrusted"]],
+    ["trusted", "trusted", []],
+  ])("%s Codex project: file written, needsYou lists untrusted", async (_label, trust, codes) => {
+    const a = repo("a", "https://github.com/acme/a");
+    if (trust) write(codexUser(), `[projects."${a}"]\ntrust_level = "trusted"\n`);
+    const { needsYou } = await run(DEFS + rule("give", ["atlas"], "acme"));
+    expect(parse(read(join(a, ".codex/config.toml")))).toEqual({ mcp_servers: { atlas: { url: "https://atlas.acme.com/mcp" } } });
+    expect(needsYou.map((n) => n.reason_code)).toEqual(codes);
+    if (codes.length) expect(needsYou[0]!.action).toContain(a);
+  });
+
+  it("refuses a tracked project file", async () => {
+    const a = repo("a", "https://github.com/acme/a");
+    write(join(a, ".codex/config.toml"), "x = 1\n");
+    git(a, "add", "-A");
+    git(a, "commit", "-q", "-m", "x");
+    const { needsYou } = await run(DEFS + rule("give", ["atlas"], "acme") + `[[rule]]\nonly = ["mcp:atlas"]\nto = { agents = ["codex"] }\n`);
+    expect(needsYou.map((n) => n.reason_code)).toEqual(["tracked_config"]);
+    expect(read(join(a, ".codex/config.toml"))).toBe("x = 1\n");
+  });
+
+  it("formatting-only differences are unchanged (normalized compare, protects Pi approval hashes)", async () => {
+    const text = DEFS + rule("give", ["discord"], "everywhere");
+    await run(text);
+    const reformatted = `{"mcpServers": {"discord": {"env": {"DISCORD_TOKEN": "tok-1234-secret"},\n"args": ["${home}/code/discord-mcp/index.js"], "command": "${home}/.local/bin/node"}}}`;
+    write(piUser(), reformatted);
+    const codexText = read(codexUser()).replace(/^args = .*$/m, (l) => l.replace(/, /g, ",   "));
+    write(codexUser(), codexText);
+    const { plan, result } = await run(text);
+    expect(read(piUser())).toBe(reformatted);
+    expect(read(codexUser())).toBe(codexText);
+    expect(plan.actions.filter((x) => x.kind !== "exclude")).toEqual([]);
+    expect(result.changed).toEqual([]);
+    expect(plan.unchanged.length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ["once", 1, "applied"],
+    ["every time", 2, "conflict"],
+  ])("concurrent write %s: hash recheck, re-read, retry once, never clobber", async (_label, writes, outcome) => {
+    write(codexUser(), 'model = "a"\n');
+    let n = 0;
+    const beforeReplace = (path: string) => {
+      if (path === codexUser() && n < writes) writeFileSync(path, `model = "a"\nwriter = ${++n}\n`);
+    };
+    const { needsYou } = await run(DEFS + rule("give", ["ctx"], "everywhere"), { beforeReplace });
+    const text = read(codexUser());
+    if (outcome === "applied") {
+      expect(parse(text)).toMatchObject({ writer: 1, mcp_servers: { ctx: { command: "npx" } } });
+      expect(needsYou).toEqual([]);
+    } else {
+      expect(text).toBe(`model = "a"\nwriter = 2\n`);
+      expect(needsYou.map((x) => x.reason_code)).toEqual(["write_conflict"]);
+      expect(Object.keys(loadState().hashes).some((k) => k.includes("config.toml"))).toBe(false);
+    }
+  });
+
+  it("secret values go only to native local files, never agentcfg.toml or state", async () => {
+    const fbw = repo("side-project", "git@github.com:friend/side-project.git");
+    const text = DEFS + rule("give", ["discord"], "side-project");
+    const policyFile = join(home, "lib/agentcfg.toml");
+    write(policyFile, text);
+    await run(read(policyFile));
+    const value = secrets.DISCORD_TOKEN!;
+    expect(read(policyFile)).not.toContain(value);
+    expect(read(stateFile())).not.toContain(value);
+    expect(read(join(fbw, ".pi/mcp-adapter.json"))).toContain(value);
+    expect(read(join(fbw, ".codex/config.toml"))).toContain(value);
+    expect(claudeCalls[0]!.args.join(" ")).toContain(value);
+  });
+
+  it("a missing credential still configures the server and asks for the credential", async () => {
+    secrets = {};
+    const { needsYou } = await run(DEFS + rule("give", ["discord"], "everywhere") + rule("only", ["discord"], "pi-only"));
+    expect(json(piUser()).mcpServers.discord).toEqual({ command: `${home}/.local/bin/node`, args: [`${home}/code/discord-mcp/index.js`] });
+    expect(needsYou).toEqual([expect.objectContaining({ reason_code: "credential_missing" })]);
+    expect(needsYou[0]!.action).toContain("DISCORD_TOKEN");
+  });
+
+  it("an undefined server is reported as dependency_missing", async () => {
+    const { needsYou } = await run(DEFS + rule("give", ["exa"], "everywhere"));
+    expect([...new Set(needsYou.map((n) => n.reason_code))]).toEqual(["dependency_missing"]);
+    expect(claudeCalls).toEqual([]);
+  });
+
+  it('[external] connectors listed as off when connectors="off"', async () => {
+    const settings = join(home, ".claude/settings.json");
+    write(settings, `{\n  "theme": "dark"\n}\n`);
+    const text = `[agents.claude]\nconnectors = "off"\n` +
+      `[external."connector:notion"]\nowner = "claude.ai"\nagents = ["claude"]\nprovides = ["mcp:notion"]\ncontrol = "none"\n` +
+      `[external."plugin:org-skills"]\nowner = "Acme org"\nagents = ["claude"]\nprovides = ["skill:org-skills:gh-stack"]\ncontrol = "none"\n`;
+    const { plan } = await run(text);
+    expect(read(settings)).toBe(`{\n  "theme": "dark",\n  "disableClaudeAiConnectors": true\n}\n`);
+    expect(plan.unchanged.filter((u) => u.reason_code === "connectors_off").map((u) => u.items)).toEqual([["mcp:notion"]]);
+
+    write(settings, `{\n  "theme": "dark",\n  "disableClaudeAiConnectors": false\n}\n`);
+    const second = await run(text);
+    expect(second.needsYou.map((n) => n.reason_code)).toEqual(["managed_field_changed"]);
+    expect(json(settings).disableClaudeAiConnectors).toBe(false);
+  });
+});

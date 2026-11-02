@@ -36,10 +36,21 @@ async function readOrNull(path: string): Promise<string | null> {
   }
 }
 
+export class EditConflictError extends Error {
+  constructor(readonly path: string) {
+    super(`${path} kept changing while ${NAME} was writing it`);
+    this.name = "EditConflictError";
+  }
+}
+
 export type Transform = (current: string | null) => string | null | undefined;
 
+export interface EditOptions {
+  beforeReplace?: (path: string) => void | Promise<void>;
+}
+
 // undefined keeps the file, null deletes it. Re-reads before replacing and retries once if the file moved underneath.
-export async function editFile(given: string, transform: Transform): Promise<boolean> {
+export async function editFile(given: string, transform: Transform, opts: EditOptions = {}): Promise<boolean> {
   const path = await realTarget(given);
   if (await isTracked(path)) throw new TrackedPathError(given);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -47,6 +58,7 @@ export async function editFile(given: string, transform: Transform): Promise<boo
     const next = transform(current);
     if (next === undefined || next === current) return false;
     if (next === null) {
+      await opts.beforeReplace?.(path);
       if ((await readOrNull(path)) !== current) continue;
       await rm(path, { force: true });
       return true;
@@ -56,6 +68,7 @@ export async function editFile(given: string, transform: Transform): Promise<boo
     const mode = (await stat(path).catch(() => null))?.mode;
     await writeFile(tmp, next);
     if (mode !== undefined) await chmod(tmp, mode & 0o7777);
+    await opts.beforeReplace?.(path);
     if ((await readOrNull(path)) !== current) {
       await rm(tmp, { force: true });
       continue;
@@ -63,5 +76,5 @@ export async function editFile(given: string, transform: Transform): Promise<boo
     await rename(tmp, path);
     return true;
   }
-  throw new Error(`${path} kept changing while ${NAME} was writing it`);
+  throw new EditConflictError(given);
 }
