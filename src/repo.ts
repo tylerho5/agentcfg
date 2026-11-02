@@ -65,6 +65,33 @@ export async function pull(repo: string, opts: GitOptions = {}): Promise<PullRes
 
 const REJECTED = /rejected|non-fast-forward|fetch first|cannot lock ref|failed to update ref/i;
 
+export type PushFailure = "non_fast_forward" | "push_rejected" | "push_auth" | "offline";
+
+const NON_FF = /non-fast-forward|fetch first|rebase (conflict|failed)/i;
+const REFUSED_REF = /\[(remote )?rejected\]|declined/i;
+const AUTH_HINT = /permission denied|authentication failed|could not read username|invalid username or password|publickey|\b40[13]\b/i;
+const NETWORK = /could not resolve host|connection (refused|timed out)|timed out|unable to access|network is unreachable|could not read from remote repository/i;
+
+export function classifyPush(reason = ""): PushFailure {
+  if (NON_FF.test(reason)) return "non_fast_forward";
+  if (REFUSED_REF.test(reason)) return "push_rejected";
+  if (AUTH_HINT.test(reason)) return "push_auth";
+  if (NETWORK.test(reason)) return "offline";
+  return "push_rejected";
+}
+
+export function pushReasonLine(reason = ""): string {
+  const lines = reason.split("\n").map((l) => l.trim()).filter(Boolean);
+  const line = lines.find((l) => /\[(remote )?rejected\]/i.test(l)) ?? lines.find((l) => /^(fatal|error):/i.test(l)) ?? lines[0] ?? "unknown reason";
+  return line.replace(/^(!\s*|fatal:\s*|error:\s*)/i, "");
+}
+
+export function pushFailureAction(kind: Exclude<PushFailure, "offline">, short: string, reason: string | undefined, repo: string, retry: string): { reason_code: string; action: string } {
+  const why = pushReasonLine(reason);
+  if (kind === "push_auth") return { reason_code: "push_auth", action: `The remote refused the credentials for ${short} (${why}); fix git access to origin, then ${retry}.` };
+  return { reason_code: "push_rejected", action: `The remote did not accept ${short} (${why}); fetch the remote and reconcile ${repo}, then ${retry}.` };
+}
+
 async function head(repo: string): Promise<string> {
   return (await must(repo, ["rev-parse", "HEAD"])).stdout;
 }

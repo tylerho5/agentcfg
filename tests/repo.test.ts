@@ -1,7 +1,7 @@
 import { mkdirSync, utimesSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { commitAndPush, pull, withLock } from "../src/repo.js";
+import { classifyPush, commitAndPush, pull, pushReasonLine, withLock } from "../src/repo.js";
 import { git, tempDir } from "./helpers/git.js";
 
 function setup() {
@@ -226,5 +226,21 @@ describe("withLock", () => {
     expect(existsSync(join(dir, "sync.lock"))).toBe(false);
     await withLock(async () => writeFileSync(join(dir, "sync.lock"), JSON.stringify({ owner: "other", at: Date.now() })), { dir });
     expect(existsSync(join(dir, "sync.lock"))).toBe(true);
+  });
+});
+
+describe("classifyPush", () => {
+  it.each([
+    ["non-fast-forward", " ! [rejected]        main -> main (non-fast-forward)\nerror: failed to push some refs to 'o'", "non_fast_forward"],
+    ["rebase conflict on retry", "rebase conflict while retrying push: CONFLICT (content)", "non_fast_forward"],
+    ["hook declined", " ! [remote rejected] main -> main (pre-receive hook declined)\nerror: failed to push some refs to 'o'", "push_rejected"],
+    ["auth", "remote: Permission to o/r.git denied.\nfatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 403", "push_auth"],
+    ["ssh key", "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.", "push_auth"],
+    ["dns", "fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com", "offline"],
+    ["missing remote", "fatal: '/x/gone.git' does not appear to be a git repository\nfatal: Could not read from remote repository.", "offline"],
+    ["unrecognized", "error: failed to push some refs to 'o'", "push_rejected"],
+  ])("%s", (_name, reason, kind) => {
+    expect(classifyPush(reason)).toBe(kind);
+    expect(pushReasonLine(reason)).not.toContain("\n");
   });
 });
