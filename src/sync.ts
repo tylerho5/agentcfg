@@ -239,6 +239,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   const captureConflicts: { item: string; scope: string }[] = [];
   const renderNeeds: NeedsYou[] = [];
   const touched = new Set<string>();
+  let captured = false;
   const stage = async <T>(name: Stage, fn: () => Promise<T>): Promise<T | undefined> => {
     try {
       const v = await fn();
@@ -362,6 +363,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       out.changed.push(...cap.changes);
       out.effect.push(...cap.effects);
       out.counts.captured_changes = cap.changes.length;
+      captured = true;
     });
 
     await stage("external", async () => {
@@ -461,7 +463,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   }
 
   await unit("all", async () => {
-    const plan = await planMcp(policy, scoped, "all", state, { env: ctx.env, getSecret: ctx.getSecret });
+    const plan = await planMcp(policy, scoped, "all", state, { env: ctx.env, getSecret: ctx.getSecret, hold: !captured });
     renderNeeds.push(...plan.needsYou);
     notes.push(...plan.unchanged.filter((u) => u.reason_code !== "in_sync"));
     const actions = plan.actions.filter(keep.mcp);
@@ -471,7 +473,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       const agent = mcpOwner(registry, agents, a);
       await unit(agent, async () => {
         const mine = a.kind === "connectors" ? [] : excludes.filter((x) => x.worktrees.some((w) => a.kind !== "claude" && inside(w, a.file)));
-        const res = await applyMcp([a, ...mine], state, { run: ctx.run });
+        const res = await applyMcp([a, ...mine], state, { run: ctx.run, hold: !captured });
         renderNeeds.push(...res.needsYou);
         notes.push(...res.unchanged);
         out.changed.push(...res.changed);
