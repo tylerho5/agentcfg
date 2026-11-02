@@ -279,4 +279,40 @@ describe("MCP rendering", () => {
     expect(second.needsYou.map((n) => n.reason_code)).toEqual(["managed_field_changed"]);
     expect(json(settings).disableClaudeAiConnectors).toBe(false);
   });
+
+  it("a server added by hand inside the agentcfg Codex region survives and is reported", async () => {
+    const text = DEFS + rule("give", ["ctx"], "everywhere");
+    await run(text);
+    const edited = read(codexUser()).replace(/^# agentcfg managed region end/m, '[mcp_servers.foo]\ncommand = "f"\n# agentcfg managed region end');
+    write(codexUser(), edited);
+    const { needsYou } = await run(text.replace('"-y", "ctx"', '"-y", "ctx@2"'));
+    expect(needsYou.map((n) => n.reason_code)).toEqual(["hand_edited"]);
+    expect(read(codexUser())).toBe(edited);
+  });
+
+  it.each([
+    ["Pi", () => piUser(), `{"mcpServers": {"discord": {"env": {"DISCORD_TOKEN": "tok-1234-secret"`],
+    ["Codex", () => codexUser(), `[mcp_servers.discord]\nenv = { DISCORD_TOKEN = "tok-1234-secret"\n`],
+  ])("a malformed %s file is reported without echoing its contents", async (_label, file, broken) => {
+    write(file(), broken);
+    const { needsYou } = await run(DEFS + rule("give", ["discord"], "everywhere"));
+    const text = JSON.stringify(needsYou);
+    expect(text).toMatch(/not valid (JSON|TOML)/);
+    expect(text).not.toContain("tok-1234");
+  });
+
+  it("a Claude project entry keyed differently keeps owned servers instead of re-adding them", async () => {
+    const a = repo("a", "https://github.com/acme/a");
+    const text = DEFS + rule("give", ["atlas"], "acme") + `[[rule]]\nonly = ["mcp:atlas"]\nto = { agents = ["claude"] }\n`;
+    await run(text);
+    const doc = json(claudeJson());
+    doc.projects = { [a.toUpperCase()]: doc.projects[a] };
+    writeFileSync(claudeJson(), JSON.stringify(doc));
+    claudeCalls = [];
+    const again = await run(text);
+    expect(claudeCalls).toEqual([]);
+    expect(again.needsYou).toEqual([]);
+    await run(DEFS);
+    expect(claudeCalls.map((c) => [c.args.join(" "), c.cwd])).toEqual([["mcp remove -s local atlas", a]]);
+  });
 });

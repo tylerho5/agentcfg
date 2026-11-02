@@ -18,16 +18,26 @@ export const claude = (env: Env): AgentDef => ({
 });
 
 // Read-only: Claude rewrites ~/.claude.json while it runs, so writes go through `claude mcp`.
-export function readClaudeMcp(text: string, project: string | null): Servers {
+const projectKey = (p: string, platform: NodeJS.Platform) =>
+  platform === "win32" ? p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() : p;
+
+// null: the project has no entry under a key Claude would use for it.
+export function readClaudeMcp(text: string, project: string | null, platform: NodeJS.Platform = process.platform): Servers | null {
   const doc = JSON.parse(text) as { mcpServers?: object; projects?: Record<string, { mcpServers?: object }> };
-  return ((project === null ? doc.mcpServers : doc.projects?.[project]?.mcpServers) ?? {}) as Servers;
+  if (project === null) return (doc.mcpServers ?? {}) as Servers;
+  const want = projectKey(project, platform);
+  const key = Object.keys(doc.projects ?? {}).find((k) => projectKey(k, platform) === want);
+  return key === undefined ? null : ((doc.projects![key]!.mcpServers ?? {}) as Servers);
 }
 
-export async function claudeCurrent(config: string, project: string | null, owned: Hashes): Promise<Hashes> {
+// Unknown current state falls back to what agentcfg owns, so an unreadable file never turns owned servers into conflicts.
+export async function claudeCurrent(config: string, project: string | null, owned: Hashes, platform?: NodeJS.Platform): Promise<Hashes> {
   try {
-    return hashes(readClaudeMcp(await readFile(config, "utf8"), project));
+    const servers = readClaudeMcp(await readFile(config, "utf8"), project, platform);
+    if (servers === null) return Object.keys(owned).length ? owned : {};
+    return hashes(servers);
   } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "ENOENT" ? {} : owned;
+    return (e as NodeJS.ErrnoException).code === "ENOENT" && !Object.keys(owned).length ? {} : owned;
   }
 }
 

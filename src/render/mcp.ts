@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { claudeCurrent, runClaudeMcp } from "../agents/claude.js";
 import { CodexRegionError, codexMcpCodec, codexTrusted } from "../agents/codex.js";
 import type { Hashes, McpFileCodec, NativeServer, Servers } from "../agents/mcpserver.js";
-import { serverHash } from "../agents/mcpserver.js";
+import { safeMessage, serverHash } from "../agents/mcpserver.js";
 import { jsonMcpCodec } from "../agents/pi.js";
 import { activeAgents, envDir, loadRegistry, type Env } from "../agents/registry.js";
 import { checkoutAt, discoverCheckouts, expandHome, type Checkout, type Device } from "../device.js";
@@ -14,6 +14,7 @@ import { NAME } from "../name.js";
 import type { Change, NeedsYou, Unchanged } from "../output.js";
 import { effective } from "../policy/resolve.js";
 import type { McpDef, Policy } from "../policy/types.js";
+import { getSecret } from "../secrets.js";
 import { saveState, type State } from "../state.js";
 import { gitPath } from "../worktrees.js";
 import { applyConnectors, planConnectors, type ConnectorsAction } from "./connectors.js";
@@ -119,6 +120,7 @@ function setOwned(state: State, loc: string, own: Hashes) {
 const ownedLocations = (state: State) =>
   [...new Set(Object.keys(state.hashes).filter((k) => k.startsWith("mcp:")).map((k) => k.slice(4, k.lastIndexOf("#"))))];
 const locOf = (a: Located) => (a.kind === "claude" ? (a.cwd === null ? "claude:user" : `claude:local:${a.cwd}`) : `${a.kind}:${a.file}`);
+const stampKey = (a: Located) => `mcpstamp:${locOf(a)}`;
 const where = (a: Located) => (a.kind === "claude" ? `Claude ${a.claudeScope} scope${a.cwd ? ` in ${a.cwd}` : ""}` : a.file);
 
 async function readOrNull(path: string): Promise<string | null> {
@@ -145,7 +147,7 @@ function nativeDef(def: McpDef, kind: FileKind | "claude", secrets: Record<strin
 async function preview(a: Located, state: State): Promise<Reconcile> {
   const owned = ownedAt(state, locOf(a));
   if (a.kind === "claude") return reconcile(await claudeCurrent(a.config, a.cwd, owned), a.desired, owned);
-  const v = CODECS[a.kind].view(await readOrNull(a.file), owned);
+  const v = CODECS[a.kind].view(await readOrNull(a.file), owned, state.hashes[stampKey(a)]);
   return reconcile(v.current, a.desired, v.owned);
 }
 
@@ -165,7 +167,7 @@ export async function planMcp(
   const secretsFor = async (server: string, def: McpDef) => {
     const out: Record<string, string> = {};
     for (const n of def.env ?? []) {
-      if (!secretCache.has(n)) secretCache.set(n, await (opts.getSecret ?? (async () => null))(n));
+      if (!secretCache.has(n)) secretCache.set(n, await (opts.getSecret ?? getSecret)(n));
       const v = secretCache.get(n);
       if (v != null) out[n] = v;
       else need(`secret\0${server}\0${n}`, {
@@ -263,7 +265,7 @@ export async function planMcp(
     try {
       r = await preview(a, state);
     } catch (e) {
-      need(`read\0${locOf(a)}`, { reason_code: "mcp_failed", scope: a.scope, action: `Could not read ${a.kind === "claude" ? a.config : a.file} (${(e as Error).message}); fix it, then sync again.` });
+      need(`read\0${locOf(a)}`, { reason_code: "mcp_failed", scope: a.scope, action: `Could not read ${a.kind === "claude" ? a.config : a.file} (${safeMessage(e)}); fix it, then sync again.` });
       continue;
     }
     if (a.kind === "codex" && t.checkout && items.length) {
@@ -297,7 +299,7 @@ export async function planMcp(
       if (c.action) plan.actions.push(c.action);
       plan.unchanged.push(...c.unchanged);
     } catch (e) {
-      need("read\0connectors", { reason_code: "mcp_failed", action: `Could not read Claude settings.json (${(e as Error).message}); fix it, then sync again.` });
+      need("read\0connectors", { reason_code: "mcp_failed", action: `Could not read Claude settings.json (${safeMessage(e)}); fix it, then sync again.` });
     }
   }
 
@@ -307,7 +309,7 @@ export async function planMcp(
   return plan;
 }
 
-const errText = (e: unknown) => (e as NodeJS.ErrnoException).code ?? (e as Error).message;
+const errText = safeMessage;
 
 export async function applyMcp(actions: McpAction[], state: State, opts: McpApplyOptions = {}): Promise<McpResult> {
   const out: McpResult = { changed: [], needsYou: [], unchanged: [] };
@@ -372,7 +374,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
           out.needsYou.push({ reason_code: "claude_missing", scope: a.scope, action: `The claude command was not found; install Claude Code or put it on PATH, then sync again.` });
         }
         res.failed.forEach(keep);
-        for (const n of res.collide) delete own[n];
+        res.collide.forEach(keep);
         for (const n of res.failed) {
           out.needsYou.push({ reason_code: "mcp_failed", scope: a.scope, action: `claude mcp could not update ${n}; sync again, or fix it with claude mcp by hand.` });
         }
@@ -386,15 +388,27 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
       try {
         let r: Reconcile | undefined;
         let current: Hashes = {};
+        let blocked = false;
+        let written: string | null | undefined;
         await editFile(a.file, (cur) => {
-          const v = codec.view(cur, owned);
+          const v = codec.view(cur, owned, state.hashes[stampKey(a)]);
           current = v.current;
           r = reconcile(v.current, a.desired, v.owned);
-          if (r.hand.length && codec.blockOnHand) return undefined;
-          if (!r.set.length && !r.remove.length) return undefined;
-          return codec.write(cur, { desired: a.desired, set: r.set, remove: r.remove, own: r.own });
+          const writes = r.set.length > 0 || r.remove.length > 0;
+          blocked = (writes && !!v.edited) || (r.hand.length > 0 && !!codec.blockOnHand);
+          written = blocked || !writes ? undefined : codec.write(cur, { desired: a.desired, set: r.set, remove: r.remove, own: r.own });
+          return written;
         }, opts);
-        if (codec.blockOnHand && r!.hand.length) r = { ...r!, set: [], remove: [], own: owned };
+        if (blocked) {
+          if (!r!.hand.length) {
+            out.needsYou.push({ reason_code: "hand_edited", scope: a.scope, action: `${a.file} has hand edits inside the ${NAME} region (mcp). Move them out of the region or delete that part, then sync again.` });
+          }
+          r = { ...r!, set: [], remove: [], own: owned };
+        } else if (codec.stamp && written !== undefined) {
+          const st = codec.stamp(written);
+          if (st === undefined) delete state.hashes[stampKey(a)];
+          else state.hashes[stampKey(a)] = st;
+        }
         setOwned(state, loc, r!.own);
         if (Object.keys(r!.own).length === 0) delete state.keys[`exclude:${a.file}`];
         report(a, r!, current);

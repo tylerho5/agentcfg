@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { parse as parseToml } from "smol-toml";
 import { NAME } from "../name.js";
-import { hashes, type McpFileCodec, type Servers } from "./mcpserver.js";
+import { FormatError, hashes, parseTomlText, type McpFileCodec, type Servers } from "./mcpserver.js";
 import { envDir, type AgentDef, type Env } from "./registry.js";
 
 export const codex = (env: Env): AgentDef => {
@@ -86,9 +86,9 @@ export function replaceCodexPart(text: string, part: string, body: string): stri
   }
   if (next === text) return text;
   try {
-    parseToml(next);
+    parseTomlText(next);
   } catch (e) {
-    throw new Error(`codex config would not be valid TOML (${(e as Error).message.split("\n")[0]})`);
+    throw new FormatError(`codex config would be ${(e as Error).message}`);
   }
   return next;
 }
@@ -109,7 +109,7 @@ export const mcpServersBody = (servers: Servers): string =>
   ).join("\n\n");
 
 export const readCodexMcp = (text: string): Servers =>
-  ((parseToml(text) as { mcp_servers?: Servers }).mcp_servers ?? {});
+  ((parseTomlText(text) as { mcp_servers?: Servers }).mcp_servers ?? {});
 
 export function codexTrusted(configText: string, project: string): boolean {
   try {
@@ -124,12 +124,20 @@ const MCP_PART = "mcp";
 
 export const codexMcpCodec: McpFileCodec = {
   blockOnHand: true,
-  view(text, owned) {
+  view(text, owned, stamp) {
     const all = readCodexMcp(text ?? "");
     const part = readCodexRegion(text ?? "")[MCP_PART];
     const mine = part ? readCodexMcp(part) : {};
     const outside = Object.keys(all).filter((n) => !(n in mine));
-    return { current: hashes(all), owned: Object.fromEntries(Object.entries(owned).filter(([n]) => !outside.includes(n))) };
+    return {
+      current: hashes(all),
+      owned: Object.fromEntries(Object.entries(owned).filter(([n]) => !outside.includes(n))),
+      edited: part !== undefined && codexPartHash(part) !== stamp,
+    };
+  },
+  stamp(text) {
+    const part = text === null ? undefined : readCodexRegion(text)[MCP_PART];
+    return part === undefined ? undefined : codexPartHash(part);
   },
   write(text, w) {
     const mine = Object.fromEntries(Object.keys(w.own).filter((n) => w.desired[n]).map((n) => [n, w.desired[n]!]));
