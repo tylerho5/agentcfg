@@ -37,13 +37,14 @@ function pendingLink(a: Action, state: State): boolean {
 
 function pendingOverride(a: OverrideAction, state: State): boolean {
   if (a.kind === "exclude") return false;
-  const key = a.kind === "json" ? `override:${a.file}:${a.key}` : `override:${a.file}:skills-config`;
-  let owned: string[] = [];
-  try {
-    owned = JSON.parse(state.keys[key] ?? "[]") as string[];
-  } catch {
-    owned = [];
-  }
+  const keys = a.kind === "json" ? [`override:${a.file}:${a.key}`] : [`override:${a.file}:skills-config`, `override:${a.file}:skills-config-hand`];
+  const owned = keys.flatMap((key) => {
+    try {
+      return JSON.parse(state.keys[key] ?? "[]") as string[];
+    } catch {
+      return [];
+    }
+  });
   const mine = a.kind === "json" ? owned : owned.filter((p) => a.scope.some((w) => inside(w, p)));
   return JSON.stringify([...mine].sort()) !== JSON.stringify([...new Set(a.entries)].sort());
 }

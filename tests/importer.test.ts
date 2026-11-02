@@ -81,6 +81,7 @@ function fixture() {
   write(join(fbw(), ".pi/settings.json"), `{\n  "skills": ["!pr"]\n}\n`);
   write(join(home, ".codex/config.toml"), `model = "m"\n\n[[skills.config]]\npath = "${join(copy, "SKILL.md")}"\nenabled = false\n`);
 
+  const exa = { command: "npx", args: ["-y", "exa-mcp", `${home}/exa.json`], env: { EXA_API_KEY: "secret-value" } };
   const projects: Record<string, unknown> = {};
   for (const n of CM) {
     checkout(cm(n), `https://github.com/acme/${n}.git`);
@@ -88,7 +89,7 @@ function fixture() {
     write(join(cm(n), ".codex/config.toml"), `[mcp_servers.atlas]\nurl = "${ATLAS}"\n`);
     projects[cm(n)] = { mcpServers: { atlas: { type: "http", url: ATLAS } } };
   }
-  const exa = { command: "npx", args: ["-y", "exa-mcp", `${home}/exa.json`], env: { EXA_API_KEY: "secret-value" } };
+  (projects[cm("ledger")] as { mcpServers: Record<string, unknown> }).mcpServers.exa = exa;
   write(join(home, ".claude/.claude.json"), JSON.stringify({ mcpServers: { exa }, projects }, null, 2));
   write(join(home, ".pi/agent/mcp-adapter.json"), JSON.stringify({ mcpServers: { exa: { ...exa, args: ["-y", "other"] } } }));
 }
@@ -114,19 +115,21 @@ describe("importMachine", () => {
     expect(out.changed).toEqual([]);
     expect([readFileSync(join(fbw(), ".pi/settings.json"), "utf8"), readFileSync(join(home, ".codex/config.toml"), "utf8")]).toEqual(before);
     expect(Object.keys(r.state.keys).filter((k) => k.startsWith("override:")).sort()).toEqual([
-      `override:${join(home, ".codex/config.toml")}:skills-config`,
+      `override:${join(home, ".codex/config.toml")}:skills-config-hand`,
       `override:${join(fbw(), ".pi/settings.json")}:skills`,
     ]);
   });
 
   it("atlas entries become one definition + give → acme", async () => {
     fixture();
-    const stored: Record<string, string> = {};
     const r = await importMachine(device(), { state: loadState() });
     const { policy } = parsePolicy(r.policyText, SKILLS);
     expect(policy.mcp.atlas).toEqual({ url: ATLAS });
     expect(policy.targets.acme).toEqual({ repos: "github.com/acme/*" });
     expect(policy.rules.filter((x) => x.items.includes("mcp:atlas")).map((x) => [x.verb, x.to])).toEqual([["give", "acme"]]);
+    expect(policy.rules.filter((x) => x.verb !== "give")).toEqual([]);
+    expect(policy.rules.filter((x) => x.items.includes("mcp:exa")).map((x) => [x.items, x.to])).toEqual([[["mcp:exa", "skill:rpr"], { agents: ["claude"] }]]);
+    expect(policy.rules.filter((x) => x.items.includes("skill:discord-search")).map((x) => x.to)).toEqual([{ repos: "github.com/friend/side-project", agents: ["pi"] }]);
     for (const n of CM) {
       for (const loc of [`claude:local:${cm(n)}`, `json:${join(cm(n), ".pi/mcp-adapter.json")}`, `codex:${join(cm(n), ".codex/config.toml")}`]) {
         expect(Object.keys(ownedAt(r.state, loc))).toEqual(["atlas"]);
@@ -136,7 +139,9 @@ describe("importMachine", () => {
     expect(r.needsYou.map((n) => n.reason_code)).toContain("definition_conflict");
     expect(r.policyText).not.toContain(home);
     expect(r.policyText).not.toContain("secret-value");
-    expect(stored).toEqual({});
+    expect(r.secrets).toEqual([["EXA_API_KEY", "secret-value"]]);
+    expect(r.needsYou).toContainEqual(expect.objectContaining({ reason_code: "mcp_duplicate_removed", scope: "repo:github.com/acme/ledger" }));
+    expect(Object.keys(ownedAt(r.state, `claude:local:${cm("ledger")}`))).toEqual(["atlas"]);
   });
 
   it("writing-engineering-handoffs in ~/.claude/skills becomes an intake candidate", async () => {

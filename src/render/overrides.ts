@@ -17,6 +17,7 @@ import { inside, trackedPaths, writeExclude, type ExcludeAction } from "./links.
 export * from "./exports.js";
 
 const PART = SKILLS_PART;
+const HAND = `${SKILLS_PART}-hand`;
 
 export interface JsonOverride {
   kind: "json";
@@ -162,7 +163,7 @@ export async function planOverrides(
 
   if (codexFile) {
     const entries = [...new Set(codexEntries)].sort();
-    const ownedHere = readOwned(state, codexFile, PART).filter((p) => co.worktrees.some((w) => inside(w, p)));
+    const ownedHere = [...readOwned(state, codexFile, PART), ...readOwned(state, codexFile, HAND)].filter((p) => co.worktrees.some((w) => inside(w, p)));
     if (entries.length || ownedHere.length) plan.actions.push({ kind: "codex", file: codexFile, entries, scope: co.worktrees });
   }
 
@@ -181,26 +182,42 @@ async function readText(path: string): Promise<string | null> {
   }
 }
 
-// Records entries already present by hand as owned, so the first render writes no second copy.
-export async function adoptOverrides(actions: OverrideAction[], state: State): Promise<Change[]> {
-  const out: Change[] = [];
+export interface AdoptOverridesResult {
+  changed: Change[];
+  needsYou: NeedsYou[];
+}
+
+// Pi entries already present become owned; Codex entries outside the region stay hand-written and are only remembered.
+export async function adoptOverrides(actions: OverrideAction[], state: State): Promise<AdoptOverridesResult> {
+  const out: AdoptOverridesResult = { changed: [], needsYou: [] };
   for (const a of actions) {
     if (a.kind === "exclude") continue;
-    const text = await readText(a.file);
-    if (text === null) continue;
     let present: string[];
-    if (a.kind === "codex") present = disabledOutsideRegion(text);
-    else {
-      const v = (JSON.parse(text) as Record<string, unknown>)[a.key];
-      present = Array.isArray(v) ? v.filter((x): x is string => typeof x === "string")
-        : typeof v === "object" && v !== null ? Object.keys(v).filter((k) => (v as Record<string, unknown>)[k] === "off") : [];
+    try {
+      const text = await readText(a.file);
+      if (text === null) continue;
+      if (a.kind === "codex") present = disabledOutsideRegion(text);
+      else {
+        const doc: unknown = JSON.parse(text);
+        const v = typeof doc === "object" && doc !== null ? (doc as Record<string, unknown>)[a.key] : undefined;
+        present = Array.isArray(v) ? v.filter((x): x is string => typeof x === "string")
+          : typeof v === "object" && v !== null ? Object.keys(v).filter((k) => (v as Record<string, unknown>)[k] === "off") : [];
+      }
+    } catch (e) {
+      out.needsYou.push({ reason_code: "override_failed", action: `Could not read ${a.file} (${e instanceof SyntaxError ? "not valid JSON" : errCode(e)}); fix it, then import again.` });
+      continue;
     }
-    const key = a.kind === "codex" ? PART : a.key;
+    const key = a.kind === "codex" ? HAND : a.key;
     const owned = readOwned(state, a.file, key);
     const adopt = a.entries.filter((e) => present.includes(e) && !owned.includes(e));
     if (!adopt.length) continue;
     writeOwned(state, a.file, key, [...owned, ...adopt]);
-    for (const e of adopt) out.push({ operation: "own", item: `skill:${folderOf(e)}`, summary: `Take ownership of ${e} in ${a.file}` });
+    for (const e of adopt) {
+      out.changed.push({
+        operation: "own", item: `skill:${folderOf(e)}`,
+        summary: a.kind === "codex" ? `Keep the hand-written ${e} in ${a.file}; it already hides the repo copy` : `Take ownership of ${e} in ${a.file}`,
+      });
+    }
   }
   return out;
 }
@@ -310,13 +327,16 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
       }
       try {
         const before = readOwned(state, a.file, PART);
-        const next = [...before.filter((p) => !a.scope.some((w) => inside(w, p))), ...a.entries].sort();
+        const handBefore = readOwned(state, a.file, HAND);
+        const inScope = (p: string) => a.scope.some((w) => inside(w, p));
+        const wanted = [...before.filter((p) => !inScope(p)), ...a.entries].sort();
         const hashKey = `codex:${a.file}:${PART}`;
         let handEdited = false;
-        let written: string[] = next;
+        let outside = new Set<string>();
+        let written: string[] = wanted;
         await editFile(a.file, (cur) => {
-          const outside = new Set(disabledOutsideRegion(cur ?? ""));
-          written = next.filter((p) => !outside.has(p));
+          outside = new Set(disabledOutsideRegion(cur ?? ""));
+          written = wanted.filter((p) => !outside.has(p));
           const body = readCodexRegion(cur ?? "")[PART];
           if (body !== undefined && codexPartHash(body) !== state.hashes[hashKey]) {
             if (body === skillsConfigBody(written)) return undefined;
@@ -332,10 +352,20 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
           });
           continue;
         }
-        writeOwned(state, a.file, PART, next);
+        writeOwned(state, a.file, PART, written);
+        writeOwned(state, a.file, HAND, [...handBefore.filter((p) => !inScope(p)), ...a.entries.filter((p) => outside.has(p))]);
         if (written.length) state.hashes[hashKey] = codexPartHash(skillsConfigBody(written));
         else delete state.hashes[hashKey];
-        report(a.file, before, next);
+        report(a.file, before, written);
+        for (const p of a.entries.filter((x) => outside.has(x) && !handBefore.includes(x))) {
+          out.unchanged.push({ items: [`skill:${folderOf(p)}`], reason_code: "hand_override", reason: `${p} is already disabled by hand in ${a.file}` });
+        }
+        for (const p of handBefore.filter((x) => inScope(x) && !a.entries.includes(x) && outside.has(x))) {
+          out.needsYou.push({
+            reason_code: "hand_override_left",
+            action: `${a.file} still disables ${p} by hand, but the policy no longer hides that repo copy; remove it by hand from ${a.file}.`,
+          });
+        }
       } catch (e) {
         if (e instanceof CodexRegionError) {
           out.needsYou.push({ reason_code: "hand_edited", action: `${a.file}: ${e.message}. Fix the ${NAME} region by hand or delete it, then sync again.` });
