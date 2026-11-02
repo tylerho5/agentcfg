@@ -134,7 +134,7 @@ export function targetCommand(inv: Invocation, mode: "add" | "edit", name: strin
     if (mode === "edit" && !existing) return unknown("target", name, closest(name, Object.keys(ws.policy.targets)));
     const repos = splitList(reposIn);
     const agents = splitList(agentsIn);
-    if (!repos.length && !agents.length) return usage("Give --repos, --agents, or both.");
+    if (!reposIn.length && !agentsIn.length) return usage("Give --repos, --agents, or both.");
     const bad = checkAgents(ws, agents);
     if (bad) return bad;
     const ids: string[] = [];
@@ -143,9 +143,15 @@ export function targetCommand(inv: Invocation, mode: "add" | "edit", name: strin
       if (typeof id !== "string") return id;
       ids.push(id);
     }
-    const target: Target = {};
-    if (ids.length) target.repos = ids.length === 1 ? ids[0]! : [...new Set(ids)];
-    if (agents.length) target.agents = [...new Set(agents)];
+    const target: Target = mode === "edit" ? { ...existing } : {};
+    if (reposIn.length) {
+      delete target.repos;
+      if (ids.length) target.repos = ids.length === 1 ? ids[0]! : [...new Set(ids)];
+    }
+    if (agentsIn.length) {
+      delete target.agents;
+      if (agents.length) target.agents = [...new Set(agents)];
+    }
     const users = ws.policy.rules.filter((r) => r.to === name);
     return {
       op: `target_${mode}`, summary: `${mode === "add" ? "Added" : "Changed"} target ${name} to ${targetLabel(ws, target)}`,

@@ -266,7 +266,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     const own = await pendingOwnEdits(repo, state);
     if (own) {
       ownEdits = true;
-      if (await commitOwnEdits(ctx, device, out, state, own)) pulled = await stage("pull", () => pull(repo));
+      if (await commitOwnEdits(device, out, state, own)) pulled = await stage("pull", () => pull(repo));
     }
   }
   const pullState = pulled?.state;
@@ -561,7 +561,7 @@ export function uncommitted(repo: string, paths: string[], e?: unknown): NeedsYo
   };
 }
 
-async function commitOwnEdits(ctx: Ctx, device: Device, out: SyncResult, state: State, paths: string[]): Promise<boolean> {
+async function commitOwnEdits(device: Device, out: SyncResult, state: State, paths: string[]): Promise<boolean> {
   const repo = device.repo;
   if (parsePolicy(readFileSync(join(repo, POLICY_FILE), "utf8"), [...listLibrary(repo).keys()]).errors.length) {
     out.needsYou.push(uncommitted(repo, paths, new Error(`${POLICY_FILE} is invalid`)));
@@ -606,6 +606,15 @@ async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unc
   appendJournal([{ timestamp: utc(ctx.now()), event: "push_rejected", item: "library", agent: "all", scope: `device:${device.device}`, layer: "git", before: `local:${short}`, after: `local:${short}`, reason_code: pullState === "offline" ? "offline" : "push_rejected" }]);
   if (pullState === "offline") notes.push(note("push_pending", `Commit ${short} waits for the remote; the next sync pushes it`));
   else out.needsYou.push({ reason_code: "push_rejected", action: `The remote did not accept ${short} (${res.reason ?? "unknown reason"}); fetch and reconcile ${repo}, then sync again.` });
+}
+
+// Commits edits an earlier run wrote but could not commit, when they are the only dirty paths.
+export async function commitPendingEdits(device: Device): Promise<"none" | "committed" | NeedsYou> {
+  const state = loadState();
+  const own = await pendingOwnEdits(device.repo, state);
+  if (!own) return "none";
+  const out = emptyResult(true);
+  return (await commitOwnEdits(device, out, state, own)) ? "committed" : out.needsYou[0] ?? uncommitted(device.repo, own);
 }
 
 function changedLine(out: SyncResult): string {

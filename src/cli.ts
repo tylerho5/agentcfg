@@ -63,7 +63,7 @@ const COMMANDS: CommandSpec[] = [
     description: "Manage targets",
     subcommands: (["add", "edit"] as const).map((mode) => ({
       name: mode, args: "<name>", description: `${mode === "add" ? "Add" : "Edit"} a target`,
-      options: [["--repos <list>", "Comma-separated repos", "list"], ["--agents <list>", "Comma-separated agents", "list"]],
+      options: [["--repos <list>", "Comma-separated repos; an empty value clears them", "list"], ["--agents <list>", "Comma-separated agents; an empty value clears them", "list"]],
       handler: (inv, [name], o) => targetCommand(inv, mode, name!, o.repos as string[], o.agents as string[]),
     })),
   },
@@ -152,9 +152,15 @@ function isMain(): boolean {
 }
 
 if (isMain()) {
-  run(process.argv.slice(2)).then((r) => {
-    process.stdout.write(r.stdout);
-    process.stderr.write(r.stderr);
-    process.exitCode = r.code;
-  });
+  run(process.argv.slice(2)).then(
+    (r) => {
+      process.stdout.write(r.stdout);
+      process.stderr.write(r.stderr);
+      process.exitCode = r.code;
+    },
+    (e: unknown) => {
+      process.stderr.write(`${NAME}: ${(e instanceof Error ? e.message : String(e)).split("\n")[0]}\n`);
+      process.exitCode = 2;
+    },
+  );
 }

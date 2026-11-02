@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { run } from "../src/cli.js";
@@ -85,8 +85,8 @@ function setup() {
   const bare = join(dir, "remote.git");
   git(dir, "init", "-q", "--bare", "-b", "main", bare);
   const seed = join(dir, "seed");
-  git(dir, "clone", "-q", bare, seed);
-  git(seed, "checkout", "-q", "-B", "main");
+  git(dir, "init", "-q", "-b", "main", seed);
+  git(seed, "remote", "add", "origin", bare);
   writeFileSync(join(seed, "agentcfg.toml"), POLICY);
   for (const s of ["pr", "to-spec", "grill-with-docs"]) skill(seed, s);
   git(seed, "add", "-A");
@@ -183,6 +183,53 @@ describe("item commands", () => {
     const r = await cmd("revoke", "skill:to-spec", "--to", "billing", "--yes");
     expect(r.code).toBe(0);
     expect(remotePolicy()).not.toContain("skill:to-spec");
+  });
+
+  it("an only rule plans its removals outside the target", async () => {
+    const r = await cmd("only", "skill:pr", "--repo", "billing-worker", "--json");
+    expect(r.code).toBe(2);
+    const json = JSON.parse(r.stdout);
+    expect(json.status).toBe("planned");
+    expect(json.effect).toContainEqual(expect.objectContaining({ item: "skill:pr", agent: "claude", scope: "user", before: "enabled", after: "absent" }));
+    expect(policyText()).toBe(POLICY);
+  });
+
+  it("a command that cannot commit is committed by the next command once git identity is set", async () => {
+    git(fx.clone, "config", "--unset", "user.name");
+    git(fx.clone, "config", "--unset", "user.email");
+    const first = await cmd("give", "skill:grill-with-docs", "--to", "billing", "--json");
+    expect(first.code).toBe(1);
+    expect(JSON.parse(first.stdout).needs_you.map((n: { reason_code: string }) => n.reason_code)).toContain("uncommitted_sync_edits");
+    git(fx.clone, "config", "user.name", "t");
+    git(fx.clone, "config", "user.email", "t@example.com");
+    const next = await cmd("give", "skill:grill-with-docs", "--to", "side-project");
+    expect(next.code).toBe(0);
+    expect(remotePolicy()).toMatch(/give = \["skill:grill-with-docs"\]\nto = "billing"[\s\S]*to = "side-project"/);
+  });
+
+  it("an offline push keeps the local commit and notes it as pending", async () => {
+    git(fx.clone, "remote", "set-url", "origin", join(fx.home, "gone.git"));
+    const r = await cmd("give", "skill:grill-with-docs", "--to", "billing", "--json");
+    const json = JSON.parse(r.stdout);
+    expect(r.code).toBe(0);
+    expect(json.pushed).toBe(false);
+    expect(json.unchanged).toContainEqual(expect.objectContaining({ reason_code: "push_pending" }));
+    expect(json.unchanged.find((u: { reason_code: string }) => u.reason_code === "push_pending").reason).not.toContain("\n");
+  });
+
+  it("target edit changes only the given fields", async () => {
+    const r = await cmd("target", "edit", "billing", "--agents", "claude");
+    expect(r.code).toBe(0);
+    expect(remotePolicy()).toContain('billing      = { repos = "github.com/acme/billing-worker", agents = ["claude"] }');
+  });
+
+  it("reports changes the render sync made on its own", async () => {
+    const dir = join(fx.home, ".claude/skills");
+    skill(dir, "mcp-builder");
+    const old = new Date("2026-10-01T00:00:00Z");
+    for (const p of [join(dir, "mcp-builder/SKILL.md"), join(dir, "mcp-builder")]) utimesSync(p, old, old);
+    const r = await cmd("give", "skill:grill-with-docs", "--to", "billing", "--json");
+    expect(JSON.parse(r.stdout).changed.map((c: { operation: string }) => c.operation)).toContain("adopt");
   });
 
   it("--dry-run writes nothing", async () => {
