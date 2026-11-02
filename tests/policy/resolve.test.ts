@@ -37,6 +37,7 @@ describe("visible: spec tables", () => {
     ["acme-flow", FLOW, "skill:webapp-testing", [false, false, false]],
     ["acme-flow", FLOW, "mcp:atlas", [true, true, true]],
     ["side-project", FLY, "mcp:datadog", [false, true, false]],
+    ["side-project", FLY, "skill:executing-plans", [false, false, false]],
   ];
   it.each(cases)("%s %s", (_n, repo, item, expected) => {
     expect(agents.map((a) => visible(policy, item, a, repo))).toEqual(expected);
@@ -65,11 +66,20 @@ describe("deny", () => {
   });
 });
 
+describe("use_plugin (raw rule match, before per-agent plugin support)", () => {
+  it("lists skill:executing-plans for every agent in side-project only", () => {
+    for (const a of agents) expect(effective(policy, a, FLY).usePlugin).toEqual(["skill:executing-plans"]);
+    for (const r of [BILLING, FLOW, null]) expect(effective(policy, "claude", r).usePlugin).toEqual([]);
+  });
+});
+
 describe("rule order never matters", () => {
   const repos = [BILLING, FLOW, FLY, null];
   it.each([1, 2, 3, 4, 5])("seed %i", (seed) => {
     const p: Policy = { ...policy, rules: shuffled(policy.rules, seed) };
     for (const a of agents) for (const r of repos) expect(effective(p, a, r)).toEqual(effective(policy, a, r));
+    expect(explain(p, "skill:webapp-testing", "claude", FLOW)).toEqual(explain(policy, "skill:webapp-testing", "claude", FLOW));
+    expect(explain(p, "skill:webapp-testing", "claude", BILLING)).toEqual(explain(policy, "skill:webapp-testing", "claude", BILLING));
   });
 });
 
