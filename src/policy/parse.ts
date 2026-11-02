@@ -1,4 +1,5 @@
 import { parse as parseToml } from "smol-toml";
+import { POLICY_FILE } from "../name.js";
 import {
   BUILTIN_AGENT_IDS, PolicyError, VERBS, emptyPolicy, parseItemId,
   type AgentDef, type External, type McpDef, type Policy, type Rule, type SkillSettings, type Target, type Verb,
@@ -40,7 +41,7 @@ export function parsePolicy(text: string, libraryNames: string[]): { policy: Pol
   try {
     doc = parseToml(text) as Table;
   } catch (e) {
-    err("agentcfg.toml", `invalid TOML: ${(e as Error).message}`);
+    err(POLICY_FILE, `invalid TOML: ${(e as Error).message}`);
     return { policy, errors };
   }
 

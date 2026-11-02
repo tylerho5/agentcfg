@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
+import { NAME } from "../name.js";
 import { runGit } from "../git.js";
 import type { NeedsYou } from "../output.js";
 import type { Checkout } from "../device.js";
@@ -127,7 +128,7 @@ export async function exportPatch(r: ResolvedExport): Promise<string> {
   const rel = relative(root, realpathSync(r.dir)).split(sep).join("/");
   const head = await runGit(r.master, ["rev-parse", "HEAD"]).catch(() => null);
   const stamp = head?.status === 0 ? `${head.stdout}:${treeHash(r.master)}` : undefined;
-  const tmp = mkdtempSync(join(tmpdir(), "agentcfg-patch-"));
+  const tmp = mkdtempSync(join(tmpdir(), `${NAME}-patch-`));
   try {
     copyTree(r.dir, join(tmp, "a", rel));
     copyTree(r.master, join(tmp, "b", rel), stamp);
@@ -163,7 +164,7 @@ export async function planExports(policy: Policy, library: Map<string, string>, 
           if (dir) {
             plan.needsYou.push({
               reason_code: "export_retired", scope: repoName,
-              action: `Open a PR in ${repoName} to remove ${relative(co.path, dir)}; ${skill} is retired and agentcfg never edits a shared repo.`,
+              action: `Open a PR in ${repoName} to remove ${relative(co.path, dir)}; ${skill} is retired and ${NAME} never edits a shared repo.`,
             });
           }
           continue;
