@@ -1,0 +1,146 @@
+import { ruleId } from "./edit.js";
+import { normalizeRemote, repoMatches } from "../identity.js";
+import { BUILTIN_AGENT_IDS, parseItemId } from "./types.js";
+import type { External, Policy, Rule, Target, Verb } from "./types.js";
+
+export interface RuleRef {
+  id: string;
+  verb: Verb;
+  items: string[];
+  to: string | Target;
+}
+
+export interface ExternalRef {
+  id: string;
+  entry: Readonly<External>;
+}
+
+export interface Explanation {
+  visible: boolean;
+  decidedBy: RuleRef[];
+  blockedGrants: RuleRef[];
+  external?: ExternalRef;
+  retired?: boolean;
+  undefinedMcp?: boolean;
+}
+
+export interface Effective {
+  skills: string[];
+  mcp: string[];
+  usePlugin: string[];
+  undefinedMcp: string[];
+}
+
+export interface Cell {
+  on: boolean;
+  decidedBy: RuleRef[];
+}
+
+export interface Matrix {
+  columns: string[];
+  rows: { item: string; cells: Cell[] }[];
+}
+
+const MATRIX_BUILTIN_AGENTS = BUILTIN_AGENT_IDS.filter((a) => a !== "generic");
+
+function expand(p: Policy, items: string[]): string[] {
+  return items.flatMap((i) => {
+    const parsed = parseItemId(i);
+    if (parsed?.kind !== "bundle") return [i];
+    return (p.bundles[parsed.name] ?? []).map((s) => (parseItemId(s) ? s : `skill:${s}`));
+  });
+}
+
+function targetMatches(t: Target | undefined, agent: string, repo: string | null): boolean {
+  if (!t) return false;
+  if (t.agents && !t.agents.includes(agent)) return false;
+  const repos = t.repos === undefined ? ["*"] : typeof t.repos === "string" ? [t.repos] : t.repos;
+  return repos.some((pat) => repoMatches(pat, repo));
+}
+
+const ruleMatches = (p: Policy, r: Rule, agent: string, repo: string | null) =>
+  targetMatches(typeof r.to === "string" ? p.targets[r.to] : r.to, agent, repo);
+
+const refOf = (r: Rule): RuleRef => ({ id: r.id ?? ruleId(r), verb: r.verb, items: r.items, to: r.to });
+
+export function explain(p: Policy, item: string, agent: string, repo: string | null): Explanation {
+  const naming = (verb: Verb) => p.rules.filter((r) => r.verb === verb && expand(p, r.items).includes(item));
+  const parsed = parseItemId(item);
+
+  const grants = naming("give").filter((r) => ruleMatches(p, r, agent, repo));
+  const onlys = naming("only");
+  const failing = onlys.filter((r) => !ruleMatches(p, r, agent, repo));
+  const denies = naming("deny").filter((r) => ruleMatches(p, r, agent, repo));
+
+  const out: Explanation = { visible: false, decidedBy: [], blockedGrants: [] };
+  const ext = Object.entries(p.external).find(([, e]) => e.provides.includes(item));
+  if (ext) out.external = { id: ext[0], entry: ext[1] };
+  if (parsed?.kind === "mcp" && !(parsed.name in p.mcp)) out.undefinedMcp = true;
+
+  if (parsed?.kind === "skill" && p.skills[parsed.name]?.lifecycle === "retired") {
+    out.retired = true;
+    return out;
+  }
+
+  if (grants.length > 0 && failing.length === 0 && denies.length === 0) {
+    out.visible = true;
+    out.decidedBy = [...grants, ...onlys].map(refOf);
+  } else {
+    out.decidedBy = [...failing, ...denies].map(refOf);
+    if (out.decidedBy.length > 0) out.blockedGrants = grants.map(refOf);
+  }
+  return out;
+}
+
+export const visible = (p: Policy, item: string, agent: string, repo: string | null): boolean =>
+  explain(p, item, agent, repo).visible;
+
+function candidates(p: Policy): string[] {
+  const all = new Set<string>([
+    ...Object.keys(p.skills).map((s) => `skill:${s}`),
+    ...Object.keys(p.mcp).map((m) => `mcp:${m}`),
+    ...p.rules.flatMap((r) => expand(p, r.items)),
+  ]);
+  return [...all].filter((i) => parseItemId(i)?.kind !== "bundle").sort();
+}
+
+export function effective(p: Policy, agent: string, repo: string | null): Effective {
+  const out: Effective = { skills: [], mcp: [], usePlugin: [], undefinedMcp: [] };
+  for (const item of candidates(p)) {
+    const parsed = parseItemId(item)!;
+    if (parsed.kind === "skill" || parsed.kind === "mcp") {
+      const e = explain(p, item, agent, repo);
+      if (!e.visible) continue;
+      (parsed.kind === "skill" ? out.skills : out.mcp).push(parsed.name);
+      if (e.undefinedMcp) out.undefinedMcp.push(parsed.name);
+    }
+  }
+  const plugin = p.rules.filter((r) => r.verb === "use_plugin" && ruleMatches(p, r, agent, repo));
+  out.usePlugin = [...new Set(plugin.flatMap((r) => expand(p, r.items)))].sort();
+  return out;
+}
+
+function literalRepos(p: Policy): string[] {
+  const named = Object.values(p.targets).flatMap((t) => (t.repos === undefined ? [] : [t.repos].flat()));
+  const inline = p.rules.flatMap((r) => (typeof r.to === "string" || r.to.repos === undefined ? [] : [r.to.repos].flat()));
+  const literal = [...named, ...inline].filter((r) => !r.includes("*")).map(normalizeRemote);
+  return [...new Set(literal)].sort();
+}
+
+export function matrix(p: Policy, axis: { repo: string | null } | { agent: string }): Matrix {
+  const items = candidates(p).filter((i) => parseItemId(i)!.kind !== "bundle");
+  const cell = (item: string, agent: string, repo: string | null): Cell => {
+    const e = explain(p, item, agent, repo);
+    return { on: e.visible, decidedBy: e.decidedBy };
+  };
+  if ("repo" in axis) {
+    const columns = [...MATRIX_BUILTIN_AGENTS, ...Object.keys(p.agents).filter((a) => !(MATRIX_BUILTIN_AGENTS as readonly string[]).includes(a) && a !== "generic")];
+    return { columns, rows: items.map((item) => ({ item, cells: columns.map((a) => cell(item, a, axis.repo)) })) };
+  }
+  const repos = literalRepos(p);
+  const columns = [...repos, "user"];
+  return {
+    columns,
+    rows: items.map((item) => ({ item, cells: columns.map((c) => cell(item, axis.agent, c === "user" ? null : c)) })),
+  };
+}
