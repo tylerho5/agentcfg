@@ -1,0 +1,192 @@
+import { randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
+import { join } from "node:path";
+import { configDir } from "./device.js";
+import { failure, GitError, runGit, type GitOptions, type GitResult } from "./git.js";
+
+export type PullState = "ok" | "dirty" | "ahead" | "diverged" | "offline";
+export interface PullResult {
+  state: PullState;
+  detail?: string;
+}
+export interface PushResult {
+  commit: string;
+  pushed: boolean;
+  reason?: string;
+}
+
+const FETCH_TIMEOUT_MS = 15_000;
+const PUSH_TIMEOUT_MS = 30_000;
+
+async function must(repo: string, args: string[], opts?: GitOptions): Promise<GitResult> {
+  const r = await runGit(repo, args, opts);
+  if (r.status !== 0) throw failure(args, r);
+  return r;
+}
+
+async function upstreamRef(repo: string): Promise<string | null> {
+  const up = await runGit(repo, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+  if (up.status === 0) return up.stdout;
+  const branch = (await must(repo, ["rev-parse", "--abbrev-ref", "HEAD"])).stdout;
+  const guess = `origin/${branch}`;
+  return (await runGit(repo, ["rev-parse", "--verify", "-q", guess])).status === 0 ? guess : null;
+}
+
+async function counts(repo: string, ref: string): Promise<{ ahead: number; behind: number }> {
+  const out = (await must(repo, ["rev-list", "--left-right", "--count", `HEAD...${ref}`])).stdout;
+  const [ahead, behind] = out.split(/\s+/).map(Number);
+  return { ahead: ahead ?? 0, behind: behind ?? 0 };
+}
+
+export async function pull(repo: string, opts: GitOptions = {}): Promise<PullResult> {
+  const status = await must(repo, ["status", "--porcelain"]);
+  if (status.stdout.trim()) return { state: "dirty" };
+
+  try {
+    const fetch = await runGit(repo, ["fetch", "origin"], { timeoutMs: FETCH_TIMEOUT_MS, ...opts });
+    if (fetch.status !== 0) return { state: "offline", detail: fetch.stderr.trim() };
+  } catch (e) {
+    if (e instanceof GitError) return { state: "offline", detail: e.message };
+    throw e;
+  }
+
+  const ref = await upstreamRef(repo);
+  if (!ref) return { state: "ahead" };
+  const { ahead, behind } = await counts(repo, ref);
+  if (ahead && behind) return { state: "diverged" };
+  if (behind) {
+    await must(repo, ["merge", "--ff-only", ref]);
+    return { state: "ok" };
+  }
+  return { state: ahead ? "ahead" : "ok" };
+}
+
+const REJECTED = /rejected|non-fast-forward|fetch first|cannot lock ref|failed to update ref/i;
+
+async function head(repo: string): Promise<string> {
+  return (await must(repo, ["rev-parse", "HEAD"])).stdout;
+}
+
+async function push(repo: string): Promise<GitResult> {
+  const hasUpstream = (await runGit(repo, ["rev-parse", "--abbrev-ref", "@{u}"])).status === 0;
+  const args = hasUpstream ? ["push"] : ["push", "-u", "origin", "HEAD"];
+  return runGit(repo, args, { timeoutMs: PUSH_TIMEOUT_MS });
+}
+
+async function pushWithRetry(repo: string): Promise<{ pushed: boolean; reason?: string }> {
+  try {
+    let r = await push(repo);
+    if (r.status === 0) return { pushed: true };
+    if (!REJECTED.test(r.stderr)) return { pushed: false, reason: r.stderr.trim() || `push exited ${r.status}` };
+
+    const rebase = await runGit(repo, ["pull", "--rebase", "--autostash"], { timeoutMs: FETCH_TIMEOUT_MS });
+    if (rebase.status !== 0) {
+      await runGit(repo, ["rebase", "--abort"]).catch(() => undefined);
+      return { pushed: false, reason: `rebase conflict while retrying push: ${rebase.stderr.trim()}` };
+    }
+    r = await push(repo);
+    if (r.status === 0) return { pushed: true };
+    return { pushed: false, reason: r.stderr.trim() || `push exited ${r.status}` };
+  } catch (e) {
+    if (e instanceof GitError) return { pushed: false, reason: e.message };
+    throw e;
+  }
+}
+
+export async function commitAndPush(repo: string, message: string, paths?: string[]): Promise<PushResult> {
+  await must(repo, paths?.length ? ["add", "-A", "--", ...paths] : ["add", "-A"]);
+  const staged = await runGit(repo, ["diff", "--cached", "--quiet"]);
+  if (staged.status === 1) {
+    const args = ["-c", "user.useConfigOnly=true", "commit", "-q", "-m", message];
+    const commit = await runGit(repo, args);
+    if (commit.status !== 0) {
+      if (/user\.(name|email)|identity|who you are/i.test(commit.stderr)) {
+        throw new Error(`git identity is not configured in ${repo}: set user.name and user.email`);
+      }
+      throw failure(args, commit);
+    }
+  } else if (staged.status !== 0) {
+    throw failure(["diff"], staged);
+  }
+
+  const before = await head(repo);
+  const ref = await upstreamRef(repo);
+  if (ref && (await counts(repo, ref)).ahead === 0) return { commit: before, pushed: true };
+
+  const { pushed, reason } = await pushWithRetry(repo);
+  const commit = await head(repo);
+  return reason ? { commit, pushed, reason } : { commit, pushed };
+}
+
+export const STALE_LOCK_MS = 10 * 60_000;
+
+export interface LockOptions {
+  dir?: string;
+  staleMs?: number;
+}
+
+interface LockBody {
+  pid: number;
+  host: string;
+  at: number;
+  owner: string;
+}
+
+const readOwner = (file: string): string | null => {
+  try {
+    return (JSON.parse(readFileSync(file, "utf8")) as LockBody).owner ?? null;
+  } catch {
+    return null;
+  }
+};
+
+function lockAgeMs(file: string): number {
+  try {
+    const at = (JSON.parse(readFileSync(file, "utf8")) as LockBody).at;
+    if (typeof at === "number") return Date.now() - at;
+  } catch {
+    // unreadable body: fall back to mtime
+  }
+  try {
+    return Date.now() - statSync(file).mtimeMs;
+  } catch {
+    return Infinity;
+  }
+}
+
+export async function withLock<T>(fn: () => Promise<T> | T, opts: LockOptions = {}): Promise<T | "busy"> {
+  const dir = opts.dir ?? configDir();
+  const file = join(dir, "sync.lock");
+  const owner = randomBytes(8).toString("hex");
+  const body = JSON.stringify({ pid: process.pid, host: hostname(), at: Date.now(), owner } satisfies LockBody);
+  mkdirSync(dir, { recursive: true });
+
+  try {
+    writeFileSync(file, body, { flag: "wx" });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    if (lockAgeMs(file) < (opts.staleMs ?? STALE_LOCK_MS)) return "busy";
+    const tmp = `${file}.${owner}.tmp`;
+    writeFileSync(tmp, body, { flag: "wx" });
+    try {
+      renameSync(tmp, file);
+    } catch (err) {
+      unlinkSync(tmp);
+      throw err;
+    }
+    if (readOwner(file) !== owner) return "busy";
+  }
+
+  try {
+    return await fn();
+  } finally {
+    if (readOwner(file) === owner) {
+      try {
+        unlinkSync(file);
+      } catch {
+        // already gone
+      }
+    }
+  }
+}
