@@ -1,0 +1,250 @@
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { symlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Device } from "../../src/device.js";
+import { parsePolicy } from "../../src/policy/parse.js";
+import { applyLinks, createDirLink, planLinks, type LinkScope } from "../../src/render/links.js";
+import { loadState } from "../../src/state.js";
+import { git, tempDir } from "../helpers/git.js";
+
+const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
+let saved: Record<string, string | undefined>;
+let home: string;
+let lib: string;
+
+beforeEach(() => {
+  saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+  home = tempDir();
+  for (const k of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR"]) delete process.env[k];
+  Object.assign(process.env, { HOME: home, USERPROFILE: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, "gitconfig") });
+  lib = join(home, "lib");
+});
+
+afterEach(() => {
+  for (const [k, v] of Object.entries(saved)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+function write(path: string, text: string) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+}
+
+function library(names: string[]) {
+  for (const n of names) write(join(lib, n, "SKILL.md"), `---\nname: ${n}\n---\n`);
+}
+
+function checkout(rel: string, origin: string): string {
+  const dir = join(home, rel);
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "commit", "-q", "--allow-empty", "-m", "init");
+  git(dir, "remote", "add", "origin", origin);
+  return dir;
+}
+
+const device = (): Device => ({ device: "t", repo: lib, searchRoots: [join(home, "code")], linkKind: "symlink" });
+
+function policyOf(text: string) {
+  const { policy, errors } = parsePolicy(text, readdirSync(lib));
+  expect(errors).toEqual([]);
+  return policy;
+}
+
+async function sync(text: string, scope: LinkScope = "all") {
+  const state = loadState();
+  const plan = await planLinks(policyOf(text), device(), scope, state);
+  const result = await applyLinks(plan.actions, state);
+  return { plan, result, needsYou: [...plan.needsYou, ...result.needsYou], unchanged: [...plan.unchanged, ...result.unchanged] };
+}
+
+function symlinksUnder(dir: string, out: Record<string, string> = {}): Record<string, string> {
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (name === ".git" || name === ".home-isolated" || p === lib) continue;
+    const st = lstatSync(p);
+    if (st.isSymbolicLink()) out[p.slice(home.length + 1)] = readlinkSync(p);
+    else if (st.isDirectory()) symlinksUnder(p, out);
+  }
+  return out;
+}
+
+const everywhere = (skills: string[]) =>
+  `[targets]\neverywhere = { repos = "*" }\n` + skills.map((s) => `[[rule]]\ngive = ["skill:${s}"]\nto = "everywhere"\n`).join("");
+
+describe("skill links", () => {
+  it("one link per folder family; .claude/skills and .agents/skills both", async () => {
+    library(["pr"]);
+    const { result } = await sync(everywhere(["pr"]));
+    expect(symlinksUnder(home)).toEqual({
+      ".claude/skills/pr": join(lib, "pr"),
+      ".agents/skills/pr": join(lib, "pr"),
+    });
+    expect(result.changed.map((c) => [c.operation, c.item])).toEqual([["link", "skill:pr"], ["link", "skill:pr"]]);
+  });
+
+  it("writes once when .claude/skills → ../.agents/skills", async () => {
+    library(["a"]);
+    const repo = checkout("code/alpha", "git@github.com:o/alpha.git");
+    mkdirSync(join(repo, ".agents/skills"), { recursive: true });
+    mkdirSync(join(repo, ".claude"));
+    symlinkSync("../.agents/skills", join(repo, ".claude/skills"));
+    const { plan, result } = await sync(`[[rule]]\ngive = ["skill:a"]\nto = { repos = "github.com/o/alpha" }\n`);
+    expect(result.changed).toHaveLength(1);
+    expect(plan.actions.filter((a) => a.kind === "link").map((a) => a.agents)).toEqual([["claude", "codex", "pi"]]);
+    expect(readlinkSync(join(repo, ".agents/skills/a"))).toBe(join(lib, "a"));
+    expect(readFileSync(join(repo, ".git/info/exclude"), "utf8")).toContain("/.agents/skills/a\n");
+  });
+
+  it.each([
+    ["a real folder", (p: string) => write(join(p, "SKILL.md"), "mine"), "collision"],
+    ["a hand-made link elsewhere", (p: string) => symlinkSync(join(home, "elsewhere"), p), "collision"],
+    ["a link into the library the tool didn't create", (p: string) => symlinkSync(join(lib, "pr"), p), "unowned_link"],
+  ])("never replaces %s; reports it", async (_label, make, code) => {
+    library(["pr"]);
+    const path = join(home, ".claude/skills/pr");
+    mkdirSync(dirname(path), { recursive: true });
+    make(path);
+    const before = lstatSync(path).isSymbolicLink() ? readlinkSync(path) : readFileSync(join(path, "SKILL.md"), "utf8");
+    const { result, needsYou, unchanged } = await sync(everywhere(["pr"]));
+    const after = lstatSync(path).isSymbolicLink() ? readlinkSync(path) : readFileSync(join(path, "SKILL.md"), "utf8");
+    expect(after).toBe(before);
+    expect(result.changed.map((c) => c.summary)).toEqual([expect.stringContaining(".agents")]);
+    const reported = [...needsYou.map((n) => n.reason_code), ...unchanged.map((u) => u.reason_code)];
+    expect(reported).toEqual([code]);
+  });
+
+  it("never removes a link it does not own", async () => {
+    library(["pr", "old"]);
+    const hand = join(home, ".agents/skills/old");
+    mkdirSync(dirname(hand), { recursive: true });
+    symlinkSync(join(lib, "old"), hand);
+    const { result } = await sync(everywhere(["pr"]));
+    expect(readlinkSync(hand)).toBe(join(lib, "old"));
+    expect(result.changed.filter((c) => c.operation === "unlink")).toEqual([]);
+  });
+
+  it("removes an owned link only if its target is unchanged", async () => {
+    library(["pr", "hu"]);
+    await sync(everywhere(["pr", "hu"]));
+    const moved = join(home, ".claude/skills/hu");
+    const elsewhere = join(home, "elsewhere");
+    mkdirSync(elsewhere);
+    rmSync(moved);
+    symlinkSync(elsewhere, moved);
+    const { result } = await sync(everywhere([]));
+    expect(symlinksUnder(home)).toEqual({ ".claude/skills/hu": elsewhere });
+    expect(result.changed.map((c) => c.operation)).toEqual(["unlink", "unlink", "unlink"]);
+    expect(loadState().links).toEqual({});
+  });
+
+  it("never links a git-tracked path", async () => {
+    library(["a"]);
+    const repo = checkout("code/alpha", "git@github.com:o/alpha.git");
+    write(join(repo, ".agents/skills/a/SKILL.md"), "team copy");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "team");
+    const { unchanged } = await sync(`[[rule]]\ngive = ["skill:a"]\nto = { repos = "github.com/o/alpha" }\n`);
+    expect(readFileSync(join(repo, ".agents/skills/a/SKILL.md"), "utf8")).toBe("team copy");
+    expect(lstatSync(join(repo, ".claude/skills/a")).isSymbolicLink()).toBe(true);
+    expect(unchanged.map((u) => u.reason_code)).toEqual(["tracked_path"]);
+  });
+
+  it("generic agent needs no code: an [agents.opencode] entry receives .agents/skills links", async () => {
+    library(["pr"]);
+    const { plan } = await sync(`[agents.opencode]\nextends = "generic"\n` + everywhere(["pr"]));
+    const shared = plan.actions.find((a) => a.kind === "link" && a.path === join(home, ".agents/skills/pr"));
+    expect(shared?.kind === "link" && shared.agents).toEqual(["codex", "opencode", "pi"]);
+  });
+
+  it.each([
+    ["no marker", "", null, ["claude", "codex", "pi"]],
+    ["only the frontmatter marker", "disable-model-invocation: true\n", null, ["codex"]],
+    ["both markers", "disable-model-invocation: true\n", "interface:\n  x: 1\npolicy:\n  allow_implicit_invocation: false\n", []],
+  ])("invocation=\"manual\" with %s → needsYou per agent lacking it, master not edited", async (_l, front, yaml, agents) => {
+    const master = `---\nname: m\n${front}---\nbody\n`;
+    write(join(lib, "m", "SKILL.md"), master);
+    if (yaml) write(join(lib, "m", "agents/openai.yaml"), yaml);
+    const { needsYou } = await sync(`[skills]\nm = { invocation = "manual" }\n` + everywhere(["m"]));
+    expect(needsYou.filter((n) => n.reason_code === "manual_marker_missing").map((n) => n.agent).sort()).toEqual(agents);
+    expect(readFileSync(join(lib, "m", "SKILL.md"), "utf8")).toBe(master);
+  });
+
+  it("a temp machine with two repos and three agents gets exactly the resolver's links; a second run changes nothing", async () => {
+    library(["pr", "a", "b", "c", "p"]);
+    const alpha = checkout("code/alpha", "git@github.com:o/alpha.git");
+    const side = join(home, "wt/alpha-side");
+    git(alpha, "worktree", "add", "-q", "-b", "side", side);
+    const beta = checkout("code/nested/beta", "https://github.com/O/beta");
+    checkout("code/node_modules/gamma", "git@github.com:o/alpha.git");
+    const text = `[targets]
+everywhere = { repos = "*" }
+alpha = { repos = "github.com/o/alpha" }
+beta-claude-pi = { repos = "github.com/o/beta", agents = ["claude", "pi"] }
+beta-codex = { repos = "github.com/o/beta", agents = ["codex"] }
+pi-everywhere = { repos = "*", agents = ["pi"] }
+[[rule]]
+give = ["skill:pr"]
+to = "everywhere"
+[[rule]]
+give = ["skill:a"]
+to = "alpha"
+[[rule]]
+give = ["skill:p"]
+to = "pi-everywhere"
+[[rule]]
+give = ["skill:b"]
+to = "beta-claude-pi"
+[[rule]]
+give = ["skill:c"]
+to = "beta-codex"
+`;
+    const first = await sync(text);
+    const L = (n: string) => join(lib, n);
+    expect(symlinksUnder(home)).toEqual({
+      ".claude/skills/pr": L("pr"),
+      ".agents/skills/pr": L("pr"),
+      ".pi/agent/skills/p": L("p"),
+      "code/alpha/.claude/skills/a": L("a"),
+      "code/alpha/.agents/skills/a": L("a"),
+      "wt/alpha-side/.claude/skills/a": L("a"),
+      "wt/alpha-side/.agents/skills/a": L("a"),
+      "code/nested/beta/.claude/skills/b": L("b"),
+      "code/nested/beta/.pi/skills/b": L("b"),
+    });
+    expect(first.needsYou.map((n) => [n.reason_code, n.agent])).toEqual([["no_agent_root", "codex"]]);
+    expect(readFileSync(join(beta, ".git/info/exclude"), "utf8")).toMatch(/\/\.claude\/skills\/b\n\/\.pi\/skills\/b\n/);
+    expect(git(alpha, "status", "--porcelain")).toBe("");
+    expect(git(side, "status", "--porcelain")).toBe("");
+
+    const second = await sync(text);
+    expect(second.result.changed).toEqual([]);
+    expect(existsSync(join(home, ".config/agentcfg/owned.json"))).toBe(true);
+  });
+});
+
+describe("createDirLink", () => {
+  it.each([
+    ["win32", ["dir"], "junction", ["dir", "junction"]],
+    ["win32", ["dir", "junction"], "failed", ["dir", "junction"]],
+    ["darwin", ["dir"], "failed", ["dir"]],
+  ])("on %s with %j failing → %s, old link kept on failure", async (platform, failing, kind, calls) => {
+    const base = join(tempDir(), "Tyler Ho");
+    const [oldT, newT, link] = [join(base, "old"), join(base, "new"), join(base, "skills", "x")];
+    for (const d of [oldT, newT, dirname(link)]) mkdirSync(d, { recursive: true });
+    symlinkSync(oldT, link);
+    const seen: string[] = [];
+    const creator = async (target: string, path: string, type: "dir" | "junction") => {
+      seen.push(type);
+      if (failing.includes(type)) throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+      await symlink(target, path);
+    };
+    expect(await createDirLink(newT, link, { platform: platform as NodeJS.Platform, creator })).toBe(kind);
+    expect(seen).toEqual(calls);
+    expect(readlinkSync(link)).toBe(kind === "failed" ? oldT : newT);
+    expect(readdirSync(dirname(link))).toEqual(["x"]);
+  });
+});
