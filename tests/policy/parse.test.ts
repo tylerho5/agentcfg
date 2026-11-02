@@ -1,0 +1,165 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { parsePolicy } from "../../src/policy/parse.js";
+
+const contract = readFileSync(new URL("../fixtures/agentcfg.toml", import.meta.url), "utf8");
+const library = [
+  "pr", "humanizer", "committing-changes", "rpr", "clear-writing",
+  "trace-debug", "find-traces", "bug-report",
+  "datamining-claude-code-binary", "squash-commits", "discord-search", "gh-stack",
+];
+const parse = (text: string, lib = library) => parsePolicy(text, lib);
+
+describe("parsePolicy", () => {
+  it("parses the spec contract example", () => {
+    const { policy, errors } = parse(contract);
+    expect(errors).toEqual([]);
+    expect(policy.rules).toHaveLength(7);
+    expect(policy.rules[0]).toMatchObject({ verb: "give", items: ["bundle:core"], to: "everywhere" });
+    expect(policy.rules[6]).toMatchObject({ verb: "use_plugin", items: ["skill:gh-stack"], to: "side-project" });
+    expect(policy.targets["agent-repos"]?.repos).toHaveLength(3);
+    expect(policy.targets["pi-only"]).toEqual({ agents: ["pi"] });
+    expect(policy.mcp["atlas"]).toMatchObject({ sensitive: true });
+    expect(policy.mcp["discord"]).toMatchObject({ env: ["DISCORD_TOKEN"], skills: ["discord-search"] });
+    expect(policy.skills["squash-commits"]).toEqual({ lifecycle: "retired", since: "2026-11-01" });
+    expect(policy.bundles["core"]).toHaveLength(5);
+    expect(policy.exports["side-project"]).toMatchObject({ pr: "mirror" });
+    expect(policy.agents["claude"]).toMatchObject({ connectors: "off" });
+  });
+
+  it("keeps an explicit rule id and accepts an inline target", () => {
+    const { policy, errors } = parse(`
+[[rule]]
+id = "r1"
+deny = ["mcp:exa"]
+to = { agents = ["claude"], repos = "github.com/friend/side-project" }
+`);
+    expect(errors).toEqual([]);
+    expect(policy.rules[0]).toMatchObject({
+      id: "r1", verb: "deny", to: { agents: ["claude"], repos: "github.com/friend/side-project" },
+    });
+  });
+
+  it("unknown skill in a rule is an error naming the rule", () => {
+    const { errors } = parse(`
+[targets]
+all = { repos = "*" }
+[[rule]]
+give = ["skill:pr"]
+to = "all"
+[[rule]]
+id = "oops"
+give = ["skill:nope"]
+to = "all"
+`);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.location).toBe("rule 2 (oops)");
+    expect(errors[0]?.message).toContain("skill:nope");
+  });
+
+  it("checks only unqualified skills, and only defined bundles", () => {
+    const { errors } = parse(`
+[[rule]]
+give = ["skill:org-skills:query-db", "mcp:undefined-server"]
+to = { repos = "*" }
+[[rule]]
+give = ["bundle:missing"]
+to = { repos = "*" }
+`);
+    expect(errors.map((e) => e.location)).toEqual(["rule 2"]);
+    expect(errors[0]?.message).toContain("bundle:missing");
+  });
+
+  it("unknown target name and unknown bundle member are errors", () => {
+    const { errors } = parse(`
+[bundles]
+b = ["ghost"]
+[[rule]]
+give = ["skill:pr"]
+to = "nowhere"
+`);
+    expect(errors.map((e) => e.location).sort()).toEqual(["bundles.b", "rule 1"]);
+  });
+
+  it("sensitive server given to repos=\"*\" is an error", () => {
+    const base = `
+[mcp.atlas]
+url = "https://m.example.com/mcp"
+sensitive = true
+[targets]
+everywhere = { repos = "*" }
+agentsonly = { agents = ["pi"] }
+scoped = { repos = "github.com/o/*" }
+`;
+    const bad = (to: string) => parse(`${base}[[rule]]\ngive = ["mcp:atlas"]\nto = ${to}\n`).errors;
+    for (const to of ['"everywhere"', '"agentsonly"', '{ repos = "*" }']) {
+      const errors = bad(to);
+      expect(errors, to).toHaveLength(1);
+      expect(errors[0]?.location).toBe("rule 1");
+      expect(errors[0]?.message).toContain("mcp:atlas");
+    }
+    expect(bad('"scoped"')).toEqual([]);
+  });
+
+  it.each([
+    ["mcp command", '[mcp.a]\ncommand = "/Users/x/bin/node"'],
+    ["mcp arg", '[mcp.a]\ncommand = "node"\nargs = ["C:/Users/x/i.js"]'],
+    ["windows backslash", '[mcp.a]\ncommand = "C:\\\\Users\\\\x\\\\node.exe"'],
+    ["tilde", '[mcp.a]\ncommand = "~/bin/node"'],
+    ["target repo", '[targets]\nt = { repos = "/Users/x/code/r" }'],
+    ["external provides", '[external."plugin:p"]\nprovides = ["/abs/skill"]'],
+  ])("absolute path in any value is an error: %s", (_n, text) => {
+    const { errors } = parse(text);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.message).toMatch(/absolute path/);
+  });
+
+  it("allows {home} placeholders and URLs", () => {
+    const { errors } = parse('[mcp.a]\ncommand = "{home}/bin/node"\nurl = "https://x.example.com/mcp"');
+    expect(errors).toEqual([]);
+  });
+
+  it.each([
+    ["table of values", '[mcp.a]\ncommand = "x"\nenv = { TOKEN = "abc123" }'],
+    ["literal string", '[mcp.a]\ncommand = "x"\nenv = "sk-abc 123"'],
+    ["key=value entry", '[mcp.a]\ncommand = "x"\nenv = ["TOKEN=abc123"]'],
+  ])("literal value under env is an error (names only): %s", (_n, text) => {
+    const { errors } = parse(text);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.location).toBe("mcp.a");
+    expect(errors[0]?.message).toMatch(/env/);
+  });
+
+  it("[external] entries load as read-only", () => {
+    const { policy } = parse(contract);
+    const ext = policy.external["plugin:org-skills"];
+    expect(ext).toEqual({
+      owner: "Acme org, managed settings",
+      agents: ["claude"],
+      scope: "everywhere",
+      provides: ["skill:org-skills:query-db", "skill:org-skills:gh-stack"],
+      control: "none",
+    });
+    expect(Object.isFrozen(ext)).toBe(true);
+  });
+
+  it("user [agents.opencode] extends generic", () => {
+    const { policy, errors } = parse(contract);
+    expect(errors).toEqual([]);
+    expect(policy.agents["opencode"]).toMatchObject({
+      extends: "generic",
+      mcp: { file: "opencode.json", format: "opencode" },
+    });
+  });
+
+  it("a user agent without extends is an error unless it is built in", () => {
+    expect(parse("[agents.mine]\nconnectors = \"off\"").errors).toHaveLength(1);
+    expect(parse("[agents.pi]\nconnectors = \"off\"").errors).toEqual([]);
+  });
+
+  it("invalid TOML yields one error and an empty policy", () => {
+    const { policy, errors } = parse("[mcp.a\n");
+    expect(errors).toHaveLength(1);
+    expect(policy.rules).toEqual([]);
+  });
+});
