@@ -7,7 +7,7 @@ import { agentLabel, type Effect, type Result, type Unchanged } from "../output.
 import { parsePolicy } from "../policy/parse.js";
 import { visible } from "../policy/resolve.js";
 import { parseItemId, type Policy, type Rule, type Target } from "../policy/types.js";
-import { commitAndPush, pull, withLock } from "../repo.js";
+import { classifyPush, commitAndPush, pull, pushFailureAction, pushReasonLine, withLock } from "../repo.js";
 import { loadState, saveState } from "../state.js";
 import { commitPendingEdits, countRange, git, readDevice, recordOwnEdits, syncLocked, uncommitted } from "../sync.js";
 import {
@@ -294,16 +294,8 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
 }
 
 const SYNC_OWN_OPS = new Set(["adopt", "give", "capture"]);
-const REJECTED = /rejected|non-fast-forward|fetch first/i;
-const AUTH = /authentication|permission denied|could not read username|access denied|\b40[13]\b/i;
-
-function oneLine(text = ""): string {
-  const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
-  return (lines.find((l) => /^(fatal|error):/i.test(l)) ?? lines[0] ?? "unknown reason").replace(/^(fatal|error):\s*/i, "");
-}
-
-function pushFailed(inv: Invocation, ws: Workspace, res: Result, short: string, why: string) {
-  const kind = REJECTED.test(why) ? "push_rejected" : AUTH.test(why) ? "push_auth" : "offline";
+function pushFailed(inv: Invocation, ws: Workspace, res: Result, short: string, reason: string | undefined) {
+  const kind = classifyPush(reason);
   try {
     appendJournal([{
       timestamp: utc((inv.deps.clock ?? (() => new Date()))()), event: "push_rejected", item: "library", agent: "all",
@@ -312,9 +304,8 @@ function pushFailed(inv: Invocation, ws: Workspace, res: Result, short: string, 
   } catch {
     // the journal is history only
   }
-  if (kind === "offline") res.unchanged.push(note("push_pending", `Commit ${short} waits for the remote (${why}); the next sync pushes it`));
-  else if (kind === "push_auth") res.needsYou.push(needs("push_auth", `The remote refused the credentials for ${short} (${why}); fix git access to origin, then run ${NAME} sync`));
-  else res.needsYou.push(needs("push_rejected", `The remote did not accept ${short} (${why}); fetch the remote and reconcile ${ws.repo}, then run ${NAME} sync`));
+  if (kind === "offline") res.unchanged.push(note("push_pending", `Commit ${short} waits for the remote (${pushReasonLine(reason)}); the next sync pushes it`));
+  else res.needsYou.push(pushFailureAction(kind, short, reason, ws.repo, `run ${NAME} sync`));
 }
 
 export async function commitAndRender(inv: Invocation, ws: Workspace, message: string, paths: string[], res: Result): Promise<Result> {
@@ -323,7 +314,7 @@ export async function commitAndRender(inv: Invocation, ws: Workspace, message: s
     const push = await commitAndPush(ws.repo, message, files);
     res.commit = push.commit;
     res.pushed = push.pushed;
-    if (!push.pushed) pushFailed(inv, ws, res, push.commit.slice(0, 7), oneLine(push.reason));
+    if (!push.pushed) pushFailed(inv, ws, res, push.commit.slice(0, 7), push.reason);
   } catch (e) {
     try {
       const state = loadState();

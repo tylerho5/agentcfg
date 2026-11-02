@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { run } from "../src/cli.js";
@@ -215,6 +215,20 @@ describe("item commands", () => {
     expect(json.pushed).toBe(false);
     expect(json.unchanged).toContainEqual(expect.objectContaining({ reason_code: "push_pending" }));
     expect(json.unchanged.find((u: { reason_code: string }) => u.reason_code === "push_pending").reason).not.toContain("\n");
+  });
+
+  it("a push the remote declines is push_rejected under Needs you, with a one-line reason", async () => {
+    const hook = join(fx.bare, "hooks", "pre-receive");
+    writeFileSync(hook, "#!/bin/sh\nexit 1\n");
+    chmodSync(hook, 0o755);
+    const r = await cmd("give", "skill:humanizer", "--to", "billing", "--json");
+    const json = JSON.parse(r.stdout);
+    expect(r.code).toBe(1);
+    expect(json.pushed).toBe(false);
+    const n = json.needs_you.find((x: { reason_code: string }) => x.reason_code === "push_rejected");
+    expect(n.action).toContain("declined");
+    expect(n.action).not.toContain("\n");
+    expect(json.unchanged.map((u: { reason_code: string }) => u.reason_code)).not.toContain("push_pending");
   });
 
   it("target edit changes only the given fields", async () => {

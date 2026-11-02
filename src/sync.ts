@@ -15,7 +15,7 @@ import { exitCode, renderJson, renderText, type Change, type NeedsYou, type Resu
 import { writeExternal } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
 import type { External } from "./policy/types.js";
-import { commitAndPush, pull, withLock, type PullState, type PushResult } from "./repo.js";
+import { classifyPush, commitAndPush, pull, pushFailureAction, withLock, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
 import { applyOverrides, planOverrides, type OverrideAction } from "./render/overrides.js";
@@ -603,9 +603,10 @@ async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unc
   }
   out.stages.commit = "failed";
   const short = res.commit.slice(0, 7);
-  appendJournal([{ timestamp: utc(ctx.now()), event: "push_rejected", item: "library", agent: "all", scope: `device:${device.device}`, layer: "git", before: `local:${short}`, after: `local:${short}`, reason_code: pullState === "offline" ? "offline" : "push_rejected" }]);
-  if (pullState === "offline") notes.push(note("push_pending", `Commit ${short} waits for the remote; the next sync pushes it`));
-  else out.needsYou.push({ reason_code: "push_rejected", action: `The remote did not accept ${short} (${res.reason ?? "unknown reason"}); fetch and reconcile ${repo}, then sync again.` });
+  const kind = pullState === "offline" ? "offline" : classifyPush(res.reason);
+  appendJournal([{ timestamp: utc(ctx.now()), event: "push_rejected", item: "library", agent: "all", scope: `device:${device.device}`, layer: "git", before: `local:${short}`, after: `local:${short}`, reason_code: kind }]);
+  if (kind === "offline") notes.push(note("push_pending", `Commit ${short} waits for the remote; the next sync pushes it`));
+  else out.needsYou.push(pushFailureAction(kind, short, res.reason, repo, "sync again"));
 }
 
 // Commits edits an earlier run wrote but could not commit, when they are the only dirty paths.
