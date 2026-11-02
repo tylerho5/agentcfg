@@ -1,40 +1,32 @@
-import { execFile } from "node:child_process";
 import { normalize } from "node:path";
+import { failure, GitError, isNotRepo, runGit, type GitOptions } from "./git.js";
 
-export function runGit(cwd: string, args: string[]): Promise<string | null> {
-  return new Promise((resolve) => {
-    execFile("git", args, { cwd, encoding: "utf8", windowsHide: true, timeout: 10_000 }, (err, stdout) =>
-      resolve(err ? null : stdout.trim()),
-    );
-  });
+async function revParse(dir: string, args: string[], opts?: GitOptions): Promise<string> {
+  const full = ["rev-parse", "--path-format=absolute", ...args];
+  const r = await runGit(dir, full, opts);
+  if (r.status !== 0) throw isNotRepo(r) ? new GitError(`not a git repository: ${dir}`) : failure(full, r);
+  return normalize(r.stdout);
 }
 
-const native = (p: string) => normalize(p);
+export const gitPath = (dir: string, rel: string, opts?: GitOptions) =>
+  revParse(dir, ["--git-path", rel], opts);
 
-export async function gitPath(dir: string, rel: string): Promise<string> {
-  const out = await runGit(dir, ["rev-parse", "--path-format=absolute", "--git-path", rel]);
-  if (!out) throw new Error(`not a git repository: ${dir}`);
-  return native(out);
-}
+export const commonGitDir = (dir: string, opts?: GitOptions) => revParse(dir, ["--git-common-dir"], opts);
 
-export async function commonGitDir(dir: string): Promise<string> {
-  const out = await runGit(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-  if (!out) throw new Error(`not a git repository: ${dir}`);
-  return native(out);
-}
-
-export async function listWorktrees(repo: string): Promise<string[]> {
-  const out = await runGit(repo, ["worktree", "list", "--porcelain"]);
-  if (!out) return [];
+export async function listWorktrees(repo: string, opts?: GitOptions): Promise<string[]> {
+  const args = ["worktree", "list", "--porcelain"];
+  const r = await runGit(repo, args, opts);
+  if (isNotRepo(r)) return [];
+  if (r.status !== 0) throw failure(args, r);
   const paths: string[] = [];
-  for (const block of out.split(/\r?\n\r?\n/)) {
+  for (const block of r.stdout.split(/\r?\n\r?\n/)) {
     let path: string | null = null;
     let prunable = false;
     for (const line of block.split(/\r?\n/)) {
       if (line.startsWith("worktree ")) path = line.slice("worktree ".length);
       else if (line === "prunable" || line.startsWith("prunable ")) prunable = true;
     }
-    if (path && !prunable) paths.push(native(path));
+    if (path && !prunable) paths.push(normalize(path));
   }
   return paths;
 }

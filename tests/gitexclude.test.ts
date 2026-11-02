@@ -31,6 +31,14 @@ describe("mergeExclude", () => {
     expect(mergeExclude(added, [], M)).toBe(expected);
   });
 
+  it("replaces a CRLF block in place without adding a second one", () => {
+    const crlf = "# mine\r\n# agentcfg managed begin\r\n/a\r\n# agentcfg managed end\r\n/after\r\n";
+    expect(mergeExclude(crlf, ["/b"], M)).toBe(
+      "# mine\r\n# agentcfg managed begin\r\n/b\r\n# agentcfg managed end\r\n/after\r\n",
+    );
+    expect(mergeExclude(crlf, [], M)).toBe("# mine\r\n/after\r\n");
+  });
+
   it("leaves content alone when there is no block and nothing to add", () => {
     expect(mergeExclude("x", [], M)).toBe("x");
   });
