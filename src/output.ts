@@ -1,0 +1,111 @@
+export type Status = "applied" | "planned" | "no_change" | "refused" | "conflict";
+
+export interface Change {
+  operation: string;
+  item: string;
+  summary: string;
+}
+
+export interface Effect {
+  item: string;
+  agent: string;
+  scope: string;
+  layer: string;
+  before: string;
+  after: string;
+  state: "applied" | "planned" | "unchanged";
+  reason?: string;
+}
+
+export interface Unchanged {
+  items: string[];
+  reason_code: string;
+  reason: string;
+  text?: string;
+}
+
+export interface NeedsYou {
+  reason_code: string;
+  action: string;
+  agent?: string;
+  scope?: string;
+  device?: string;
+}
+
+export interface Result {
+  status: Status;
+  changed: Change[];
+  effect: Effect[];
+  unchanged: Unchanged[];
+  needsYou: NeedsYou[];
+  next: string[];
+  commit?: string;
+  pushed?: boolean;
+  changedText?: string;
+  effectNote?: string;
+  effectView?: "lines" | "table";
+}
+
+const AGENT_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", pi: "Pi" };
+const agentLabel = (id: string) => AGENT_LABELS[id] ?? id;
+const sentence = (s: string) => (s.endsWith(".") ? s : `${s}.`);
+const orNothing = (parts: string[]) => (parts.length ? parts.join(" ") : "Nothing.");
+
+function effectLine(e: Effect): string {
+  const layer = e.state === "planned" ? `${e.layer}, planned` : e.layer;
+  return `Effect: ${e.item} | ${agentLabel(e.agent)} x ${e.scope} | ${layer} | ${e.before} -> ${e.after}.`;
+}
+
+function effectLines(r: Result): string[] {
+  if (r.effectView === "table") {
+    const rows = r.effect.map((e) =>
+      [e.item, agentLabel(e.agent), e.scope, e.layer, e.before, e.after, e.reason ?? ""].join(" | "),
+    );
+    return ["Effect:", "Item | Agent | Scope | Layer | Before | After | Reason", ...rows];
+  }
+  if (r.effect.length === 0) return [`Effect: ${r.effectNote ?? "None."}`];
+  return r.effect.map(effectLine);
+}
+
+export function renderText(r: Result): string {
+  const changed = r.changedText ?? orNothing(r.changed.map((c) => sentence(c.summary)));
+  const unchanged = r.unchanged.length
+    ? r.unchanged.map((u) => u.text ?? u.reason).join(" ")
+    : "Nothing else was in scope.";
+  return [
+    `Changed: ${changed}`,
+    ...effectLines(r),
+    `Unchanged: ${unchanged}`,
+    `Needs you: ${orNothing(r.needsYou.map((n) => n.action))}`,
+    `Next: ${orNothing(r.next)}`,
+  ].join("\n") + "\n";
+}
+
+export function renderJson(r: Result): string {
+  return JSON.stringify(
+    {
+      status: r.status,
+      changed: r.changed,
+      effect: r.effect,
+      unchanged: r.unchanged.map(({ items, reason_code, reason }) => ({ items, reason_code, reason })),
+      needs_you: r.needsYou,
+      next: r.next,
+      commit: r.commit ?? null,
+      pushed: r.pushed ?? null,
+    },
+    null,
+    2,
+  );
+}
+
+export function exitCode(r: Result): 0 | 1 | 2 | 3 {
+  switch (r.status) {
+    case "conflict":
+      return 3;
+    case "refused":
+    case "planned":
+      return 2;
+    default:
+      return r.needsYou.length ? 1 : 0;
+  }
+}
