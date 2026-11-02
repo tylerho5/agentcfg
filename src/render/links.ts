@@ -81,7 +81,7 @@ export const inside = (dir: string, p: string) => {
 };
 const posixRel = (dir: string, p: string) => relative(dir, p).split(sep).join("/");
 
-function yamlGet(text: string, dotted: string): string | undefined {
+export function yamlGet(text: string, dotted: string): string | undefined {
   const keys = dotted.split(".");
   const indents: number[] = [];
   for (const line of text.split(/\r?\n/)) {
