@@ -1,0 +1,285 @@
+import { lstatSync, readdirSync, existsSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { codexPartHash, readCodexRegion, replaceCodexPart, skillsConfigBody } from "../agents/codex.js";
+import { activeAgents, loadRegistry, type Env } from "../agents/registry.js";
+import { expandHome, listLibrary, type Checkout, type Device } from "../device.js";
+import { editFile, TrackedPathError } from "../fsedit.js";
+import { NAME } from "../name.js";
+import type { Change, NeedsYou, Unchanged } from "../output.js";
+import { effective } from "../policy/resolve.js";
+import type { Policy } from "../policy/types.js";
+import { saveState, type State } from "../state.js";
+import { gitPath } from "../worktrees.js";
+import { inside, trackedPaths, writeExclude, type ExcludeAction } from "./links.js";
+
+export * from "./exports.js";
+
+const PART = "skills-config";
+
+export interface JsonOverride {
+  kind: "json";
+  file: string;
+  key: string;
+  shape: "list" | "map";
+  entries: string[];
+  tracked: string;
+}
+
+export interface CodexOverride {
+  kind: "codex";
+  file: string;
+  entries: string[];
+  scope: string[];
+}
+
+export type OverrideAction = JsonOverride | CodexOverride | ExcludeAction;
+
+export interface OverridePlan {
+  actions: OverrideAction[];
+  needsYou: NeedsYou[];
+  unchanged: Unchanged[];
+}
+
+export interface OverrideResult {
+  changed: Change[];
+  needsYou: NeedsYou[];
+  unchanged: Unchanged[];
+}
+
+const ownedKey = (file: string, key: string) => `override:${file}:${key}`;
+const readOwned = (state: State, file: string, key: string): string[] => {
+  try {
+    return JSON.parse(state.keys[ownedKey(file, key)] ?? "[]") as string[];
+  } catch {
+    return [];
+  }
+};
+const writeOwned = (state: State, file: string, key: string, owned: string[]) => {
+  if (owned.length) state.keys[ownedKey(file, key)] = JSON.stringify([...owned].sort());
+  else delete state.keys[ownedKey(file, key)];
+};
+
+const realDir = (p: string) => {
+  try {
+    return lstatSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+function duplicateFolders(root: string, visible: Set<string>): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(root);
+  } catch {
+    return [];
+  }
+  return names.filter((n) => visible.has(n) && realDir(join(root, n)) && existsSync(join(root, n, "SKILL.md"))).sort();
+}
+
+export async function planOverrides(
+  policy: Policy, device: Device, co: Checkout, state: State, env: Env = process.env,
+): Promise<OverridePlan> {
+  const registry = loadRegistry(policy, env);
+  const agents = activeAgents(policy).filter((a) => registry[a]);
+  const library = listLibrary(device.repo);
+  const plan: OverridePlan = { actions: [], needsYou: [], unchanged: [] };
+  const scopeId = `repo:${co.identity ?? co.path}`;
+  const visible = (a: string) =>
+    new Set([...effective(policy, a, co.identity).skills, ...effective(policy, a, null).skills].filter((s) => library.has(s)));
+
+  const codexDef = agents.map((a) => registry[a]!).find((d) => d.hideRepoCopy?.kind === "codex-skills-config");
+  const codexFile = codexDef?.hideRepoCopy ? expandHome(codexDef.hideRepoCopy.file) : null;
+  const codexEntries: string[] = [];
+  let sawJson = false;
+  const jsonFiles: string[] = [];
+
+  for (const wt of co.worktrees) {
+    const wants: { file: string; key: string; shape: "list" | "map"; entries: string[]; tracked: string }[] = [];
+    for (const a of agents) {
+      const def = registry[a]!;
+      const hide = def.hideRepoCopy;
+      if (hide?.kind === "pi-settings-filter") {
+        const entries = def.skillRoots.project
+          .filter((r) => r.kind === "family")
+          .flatMap((r) => duplicateFolders(join(wt, r.path), visible(a)))
+          .map((f) => `!${f}`);
+        wants.push({ file: join(wt, hide.file), key: hide.key, shape: "list", entries, tracked: "no_local_lever" });
+      } else if (hide?.kind === "codex-skills-config") {
+        for (const r of def.skillRoots.project.filter((x) => x.kind === "family")) {
+          for (const f of duplicateFolders(join(wt, r.path), visible(a))) codexEntries.push(join(wt, r.path, f, "SKILL.md"));
+        }
+      }
+      if (def.pluginOverride) {
+        const entries = effective(policy, a, co.identity).usePlugin
+          .filter((i) => i.startsWith("skill:"))
+          .map((i) => i.slice(6));
+        wants.push({ file: join(wt, def.pluginOverride.file), key: def.pluginOverride.key, shape: "map", entries, tracked: "tracked_settings" });
+      }
+    }
+    for (const w of wants) {
+      const entries = [...new Set(w.entries)].sort();
+      if (entries.length === 0 && readOwned(state, w.file, w.key).length === 0) continue;
+      const tracked = await trackedPaths(wt, [w.file]);
+      if (!tracked) {
+        plan.needsYou.push({ reason_code: "tracked_check_failed", scope: scopeId, action: `git ls-files failed in ${wt}; fix the checkout, then sync again.` });
+        continue;
+      }
+      if (tracked.size) {
+        if (entries.length) {
+          const names = entries.map((e) => e.replace(/^!/, "")).join(", ");
+          plan.needsYou.push({
+            reason_code: w.tracked, scope: scopeId,
+            action: w.tracked === "no_local_lever"
+              ? `${w.file} is tracked by git, so Pi has no local way to hide the repo copy of ${names}. ${NAME} does not edit tracked files; remove the repo copy through repo review.`
+              : `${w.file} is tracked by git; ${NAME} does not edit it. Turn off ${names} there through repo review.`,
+          });
+        }
+        continue;
+      }
+      sawJson = true;
+      jsonFiles.push(w.file);
+      plan.actions.push({ kind: "json", file: w.file, key: w.key, shape: w.shape, entries, tracked: w.tracked });
+    }
+  }
+
+  if (codexFile) {
+    const entries = [...new Set(codexEntries)].sort();
+    const ownedHere = readOwned(state, codexFile, PART).filter((p) => co.worktrees.some((w) => inside(w, p)));
+    if (entries.length || ownedHere.length) plan.actions.push({ kind: "codex", file: codexFile, entries, scope: co.worktrees });
+  }
+
+  if (sawJson && co.worktrees.length) {
+    plan.actions.push({ kind: "exclude", file: await gitPath(co.path, "info/exclude"), worktrees: co.worktrees, paths: jsonFiles });
+  }
+  return plan;
+}
+
+const errCode = (e: unknown) => (e as NodeJS.ErrnoException).code ?? (e as Error).message;
+const folderOf = (entry: string) => (entry.endsWith("SKILL.md") ? basename(dirname(entry)) : entry.replace(/^!/, ""));
+
+function editJson(a: JsonOverride, owned: string[]): { transform: (cur: string | null) => string | null | undefined; owned: string[] } {
+  let newOwned = owned;
+  const transform = (cur: string | null) => {
+    let obj: Record<string, unknown> = {};
+    if (cur !== null && cur.trim() !== "") {
+      const parsed: unknown = JSON.parse(cur);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("not a JSON object");
+      obj = parsed as Record<string, unknown>;
+    }
+    const had = obj[a.key];
+    let next: unknown;
+    if (a.shape === "list") {
+      if (had !== undefined && !Array.isArray(had)) throw new Error(`${a.key} is not an array`);
+      const arr = (had as string[] | undefined) ?? [];
+      const out = arr.filter((e) => !(owned.includes(e) && !a.entries.includes(e)));
+      for (const e of a.entries) if (!out.includes(e)) out.push(e);
+      newOwned = a.entries.filter((e) => owned.includes(e) || !arr.includes(e));
+      next = out.length ? out : undefined;
+    } else {
+      if (had !== undefined && (typeof had !== "object" || had === null || Array.isArray(had))) throw new Error(`${a.key} is not an object`);
+      const m = (had as Record<string, unknown> | undefined) ?? {};
+      const out = { ...m };
+      for (const o of owned) if (!a.entries.includes(o) && out[o] === "off") delete out[o];
+      for (const e of a.entries) if (!(e in out)) out[e] = "off";
+      newOwned = a.entries.filter((e) => (owned.includes(e) && m[e] === "off") || !(e in m));
+      next = Object.keys(out).length ? out : undefined;
+    }
+    if (next === undefined) delete obj[a.key];
+    else obj[a.key] = next;
+    if (Object.keys(obj).length === 0) return cur === null || owned.length === 0 ? undefined : null;
+    return `${JSON.stringify(obj, null, 2)}\n`;
+  };
+  return { transform, get owned() { return newOwned; } };
+}
+
+export async function applyOverrides(actions: OverrideAction[], state: State): Promise<OverrideResult> {
+  const out: OverrideResult = { changed: [], needsYou: [], unchanged: [] };
+  const fail = (path: string, e: unknown) => {
+    if (e instanceof TrackedPathError) {
+      out.needsYou.push({ reason_code: "tracked_path", action: `${path} is tracked by git; ${NAME} never writes tracked paths.` });
+    } else {
+      out.needsYou.push({ reason_code: "override_failed", action: `Could not update ${path} (${errCode(e)}); fix it, then sync again.` });
+    }
+  };
+  const report = (file: string, before: string[], after: string[]) => {
+    for (const e of after.filter((x) => !before.includes(x))) {
+      out.changed.push({ operation: "override", item: `skill:${folderOf(e)}`, summary: `Set ${e} in ${file}` });
+    }
+    for (const e of before.filter((x) => !after.includes(x))) {
+      out.changed.push({ operation: "unoverride", item: `skill:${folderOf(e)}`, summary: `Removed ${e} from ${file}` });
+    }
+  };
+
+  const excludes = actions.filter((a): a is ExcludeAction => a.kind === "exclude");
+  const blocked: string[] = [];
+  for (const x of excludes) {
+    for (const p of x.paths) state.keys[`exclude:${p}`] = "1";
+    try {
+      await writeExclude(x, state);
+    } catch (e) {
+      blocked.push(...x.worktrees);
+      for (const p of x.paths) delete state.keys[`exclude:${p}`];
+      out.needsYou.push({ reason_code: "exclude_failed", action: `Could not update ${x.file} (${errCode(e)}); fix it, then sync again.` });
+    }
+  }
+
+  try {
+    for (const a of actions) {
+      if (a.kind === "exclude") continue;
+      if (a.kind === "json") {
+        if (blocked.some((w) => inside(w, a.file))) continue;
+        try {
+          const owned = readOwned(state, a.file, a.key);
+          const edit = editJson(a, owned);
+          await editFile(a.file, edit.transform);
+          writeOwned(state, a.file, a.key, edit.owned);
+          if (edit.owned.length === 0) delete state.keys[`exclude:${a.file}`];
+          report(a.file, owned, edit.owned);
+        } catch (e) {
+          fail(a.file, e);
+        }
+        continue;
+      }
+      try {
+        const before = readOwned(state, a.file, PART);
+        const next = [...before.filter((p) => !a.scope.some((w) => inside(w, p))), ...a.entries].sort();
+        const hashKey = `codex:${a.file}:${PART}`;
+        let handEdited = false;
+        await editFile(a.file, (cur) => {
+          const body = readCodexRegion(cur ?? "")[PART];
+          if (body !== undefined && codexPartHash(body) !== state.hashes[hashKey]) {
+            if (body === skillsConfigBody(next)) return undefined;
+            handEdited = true;
+            return undefined;
+          }
+          return replaceCodexPart(cur ?? "", PART, skillsConfigBody(next));
+        });
+        if (handEdited) {
+          out.needsYou.push({
+            reason_code: "hand_edited",
+            action: `${a.file} has hand edits inside the ${NAME} region (${PART}). Delete that part to let ${NAME} rewrite it, then sync again.`,
+          });
+          continue;
+        }
+        writeOwned(state, a.file, PART, next);
+        if (next.length) state.hashes[hashKey] = codexPartHash(skillsConfigBody(next));
+        else delete state.hashes[hashKey];
+        report(a.file, before, next);
+      } catch (e) {
+        fail(a.file, e);
+      }
+    }
+  } finally {
+    for (const x of excludes) {
+      if (blocked.some((w) => x.worktrees.includes(w))) continue;
+      try {
+        await writeExclude(x, state);
+      } catch (e) {
+        out.needsYou.push({ reason_code: "exclude_failed", action: `Could not update ${x.file} (${errCode(e)}); fix it, then sync again.` });
+      }
+    }
+    saveState(state);
+  }
+  return out;
+}
