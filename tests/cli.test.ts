@@ -1,14 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { run } from "../src/cli.js";
 import type { Runner } from "../src/exec.js";
 import { NAME } from "../src/name.js";
 import type { SyncDeps } from "../src/sync.js";
 import { denyPublickey, git, tempDir } from "./helpers/git.js";
 
-const root = new URL("..", import.meta.url).pathname;
 const cli = new URL("../dist/cli.js", import.meta.url).pathname;
 
 const SPEC_COMMANDS = [
@@ -17,12 +16,8 @@ const SPEC_COMMANDS = [
 ];
 
 describe("cli binary", () => {
-  beforeAll(() => {
-    execFileSync("npm", ["run", "build"], { cwd: root, shell: process.platform === "win32" });
-    expect(existsSync(cli)).toBe(true);
-  }, 60_000);
-
   it("--help lists every spec command", () => {
+    expect(existsSync(cli)).toBe(true);
     const out = execFileSync(process.execPath, [cli, "--help"], { encoding: "utf8" });
     const listed = out.split("Commands:")[1]!.split("\n").map((l) => l.trim().split(/\s+/)[0]);
     for (const name of SPEC_COMMANDS) expect(listed).toContain(name);
