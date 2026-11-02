@@ -65,7 +65,7 @@ function toHome(v: string, home: string): string {
 
 const opaque = (seg: string) => seg.length >= 20 && /[A-Za-z]/.test(seg) && /\d/.test(seg);
 
-function inlineSecret(url: string | undefined, args: string[]): boolean {
+export function inlineSecret(url: string | undefined, args: string[]): boolean {
   if (url) {
     try {
       const u = new URL(url);

@@ -208,18 +208,24 @@ function hereFilter(registry: Record<string, AgentDef>, agents: string[], scope:
 }
 
 export async function sync(opts: SyncOptions, deps: SyncDeps = {}): Promise<SyncResult> {
-  const ctx = context(opts, deps);
   const loaded = readDevice();
   if (!("device" in loaded)) {
     if (loaded.missing) return noteResult(opts.quiet, loaded.result as Unchanged, [`Run ${NAME} install-device.`]);
     return { ...emptyResult(opts.quiet), changedText: "Nothing.", needsYou: [loaded.result as NeedsYou] };
   }
+  const r = await withLock(() => syncLocked(opts, deps, loaded.device)).catch((e: unknown) => failed(opts.quiet, e));
+  if (r === "busy") return noteResult(opts.quiet, note("sync_busy", `Another ${NAME} sync is running; this one did nothing`));
+  return r;
+}
+
+const failed = (quiet: boolean, e: unknown): SyncResult =>
+  ({ ...emptyResult(quiet), changedText: "Nothing.", needsYou: [{ reason_code: "sync_failed", action: `${NAME} sync failed (${safeMessage(e)}); fix it, then sync again.` }] });
+
+export async function syncLocked(opts: SyncOptions, deps: SyncDeps, device: Device): Promise<SyncResult> {
   try {
-    const r = await withLock(() => runSync(ctx, loaded.device));
-    if (r === "busy") return noteResult(opts.quiet, note("sync_busy", `Another ${NAME} sync is running; this one did nothing`));
-    return r;
+    return await runSync(context(opts, deps), device);
   } catch (e) {
-    return { ...emptyResult(opts.quiet), changedText: "Nothing.", needsYou: [{ reason_code: "sync_failed", action: `${NAME} sync failed (${safeMessage(e)}); fix it, then sync again.` }] };
+    return failed(opts.quiet, e);
   }
 }
 
@@ -506,7 +512,7 @@ function filesUnder(repo: string, rel: string): string[] {
   return out;
 }
 
-function recordOwnEdits(repo: string, state: State, policyWritten: boolean, adopted: string[]) {
+export function recordOwnEdits(repo: string, state: State, policyWritten: boolean, adopted: string[]) {
   const rec: OwnEdits = { ...readOwnEdits(state) };
   const paths = [...(policyWritten ? [POLICY_FILE] : []), ...adopted.flatMap((f) => filesUnder(repo, f))];
   for (const rel of paths) rec[rel] = entryId(repo, rel);

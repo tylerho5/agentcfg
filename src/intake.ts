@@ -32,6 +32,7 @@ export interface AdoptOptions {
   now?: Date;
   state?: State;
   link?: LinkOptions;
+  settle?: boolean;
   rename?: (from: string, to: string) => Promise<void>;
   remove?: (path: string) => Promise<void>;
 }
@@ -45,7 +46,7 @@ export interface AdoptResult {
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const EVERYWHERE = "everywhere";
 
-async function isSkillDir(dir: string): Promise<boolean> {
+export async function isSkillDir(dir: string): Promise<boolean> {
   try {
     return (await lstat(dir)).isDirectory() && (await lstat(join(dir, "SKILL.md"))).isFile();
   } catch {
@@ -82,7 +83,7 @@ async function settled(path: string, now: Date): Promise<boolean> {
 
 type Tracked = "tracked" | "untracked" | "failed";
 
-async function userScopeTracked(path: string, policyRepo: string): Promise<Tracked> {
+export async function userScopeTracked(path: string, policyRepo: string): Promise<Tracked> {
   const dir = dirname(path);
   const top = await runGit(dir, ["rev-parse", "--show-toplevel"]).catch(() => null);
   if (top === null) return "failed";
@@ -98,7 +99,7 @@ async function userScopeTracked(path: string, policyRepo: string): Promise<Track
   }
 }
 
-function frontmatterAuthor(dir: string): string | undefined {
+export function frontmatterAuthor(dir: string): string | undefined {
   let text = "";
   try {
     text = readFileSync(join(dir, "SKILL.md"), "utf8");
@@ -288,7 +289,7 @@ export async function adopt(
     return refuse({ reason_code: "state_unreadable", action: `Could not read the ownership state (${errText(e)}); fix it, then sync again.` });
   }
   try {
-    if (!(await isSkillDir(path)) || !(await settled(path, opts.now ?? new Date()))) {
+    if (!(await isSkillDir(path)) || (opts.settle !== false && !(await settled(path, opts.now ?? new Date())))) {
       return refuse({ reason_code: "adopt_changed", action: `${path} changed since it was scanned; it was left where it is.` });
     }
   } catch {
