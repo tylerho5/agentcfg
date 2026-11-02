@@ -4,6 +4,8 @@ import { hostname } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { configDir } from "./device.js";
 import { failure, GitError, runGit, type GitOptions, type GitResult } from "./git.js";
+import { mergeExclude } from "./gitexclude.js";
+import { NAME } from "./name.js";
 
 export type PullState = "ok" | "dirty" | "ahead" | "diverged" | "offline" | "fetch_failed";
 export interface PullResult {
@@ -39,9 +41,41 @@ async function counts(repo: string, ref: string): Promise<{ ahead: number; behin
   return { ahead: ahead ?? 0, behind: behind ?? 0 };
 }
 
+export const IGNORED = [".DS_Store", "__pycache__/", "*.pyc"];
+
+export const isDropping = (rel: string) => {
+  const segs = rel.split("/");
+  const base = segs.at(-1)!;
+  return base === ".DS_Store" || base.endsWith(".pyc") || segs.includes("__pycache__");
+};
+
+// Paths git would report as changed or untracked, without Finder and Python droppings.
+export async function dirtyPaths(repo: string, ...pathspec: string[]): Promise<string[]> {
+  const raw = (await must(repo, ["status", "--porcelain=v2", "-z", "-uall", ...(pathspec.length ? ["--", ...pathspec] : [])])).stdout;
+  const out: string[] = [];
+  const parts = raw.split("\0");
+  for (let i = 0; i < parts.length; i++) {
+    const f = parts[i]!.split(" ");
+    if (f[0] === "?" || f[0] === "!") out.push(parts[i]!.slice(2));
+    else if (f[0] === "1") out.push(f.slice(8).join(" "));
+    else if (f[0] === "2") out.push(f.slice(9).join(" ")), i++;
+    else if (f[0] === "u") out.push(f.slice(10).join(" "));
+  }
+  return out.filter((p) => !isDropping(p));
+}
+
+// Merges the managed ignore block into the policy repo's .gitignore; true when the file changed.
+export function ensureIgnore(repo: string): boolean {
+  const file = join(repo, ".gitignore");
+  const current = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const next = mergeExclude(current, IGNORED, NAME);
+  if (next === current) return false;
+  writeFileSync(file, next);
+  return true;
+}
+
 export async function pull(repo: string, opts: GitOptions = {}): Promise<PullResult> {
-  const status = await must(repo, ["status", "--porcelain"]);
-  if (status.stdout.trim()) return { state: "dirty" };
+  if ((await dirtyPaths(repo)).length) return { state: "dirty" };
 
   const fetchFailed = (detail: string): PullResult => ({ state: classifyRemote(detail) === "offline" ? "offline" : "fetch_failed", detail });
   try {

@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Runner } from "../src/exec.js";
 import { exitCode } from "../src/output.js";
+import { ensureIgnore } from "../src/repo.js";
 import { log } from "../src/journal.js";
 import { treeHash, withStamp } from "../src/render/exports.js";
 import { status } from "../src/status.js";
@@ -28,7 +29,7 @@ afterEach(() => {
 const later = () => new Date(Date.now() + 11 * 60_000);
 const okRunner: Runner = async () => ({ status: 0, stdout: "", stderr: "" });
 
-function remote(policy = "# policy\n", files: Record<string, string> = {}): string {
+function remote(policy = "# policy\n", files: Record<string, string> = {}, ignore = true): string {
   const bare = join(root, "remote.git");
   git(root, "init", "-q", "--bare", "-b", "main", bare);
   const seed = join(root, "seed");
@@ -39,6 +40,7 @@ function remote(policy = "# policy\n", files: Record<string, string> = {}): stri
     mkdirSync(dirname(join(seed, rel)), { recursive: true });
     writeFileSync(join(seed, rel), body);
   }
+  if (ignore) ensureIgnore(seed);
   git(seed, "add", "-A");
   git(seed, "-c", "user.name=s", "-c", "user.email=s@example.com", "commit", "-q", "-m", "seed");
   git(seed, "push", "-q", "-u", "origin", "main");
@@ -232,7 +234,7 @@ describe("sync", () => {
     git(a.clone, "config", "--unset", "user.email");
     skillFolder(join(a.home, ".claude/skills"), "trace-search");
     await sync({ scope: "all", quiet: false }, a.deps());
-    const extra = join(a.clone, "trace-search/__pycache__/notes");
+    const extra = join(a.clone, "trace-search/extra/notes");
     mkdirSync(dirname(extra), { recursive: true });
     if (kind === "file") writeFileSync(extra, "mine\n");
     else symlinkSync(a.home, extra);
@@ -243,6 +245,24 @@ describe("sync", () => {
     expect(r.needsYou.map((n) => n.reason_code)).toContain("dirty_clone");
     expect(r.pushed).toBeUndefined();
     expect(git(bare, "ls-tree", "-r", "--name-only", "main")).not.toContain("trace-search");
+  });
+
+  it("Finder and Python droppings in the library neither park sync nor get committed", async () => {
+    const bare = remote("# policy\n", { "pr/SKILL.md": "---\nname: pr\ndescription: test\n---\n" }, false);
+    const a = device("a", bare);
+    a.use();
+    writeFileSync(join(a.clone, ".DS_Store"), "x");
+    writeFileSync(join(a.clone, "pr/.DS_Store"), "x");
+    mkdirSync(join(a.clone, "pr/__pycache__"));
+    writeFileSync(join(a.clone, "pr/__pycache__/m.cpython-312.pyc"), "x");
+    const r = await sync({ scope: "all", quiet: false }, a.deps());
+    expect(r.needsYou).toEqual([]);
+    expect(r.stages).toMatchObject({ intake: "done", capture: "done", commit: "done" });
+    const tree = git(bare, "ls-tree", "-r", "--name-only", "main");
+    expect(tree).toContain(".gitignore");
+    expect(tree).not.toMatch(/DS_Store|__pycache__/);
+    expect(git(a.clone, "status", "--porcelain")).toBe("");
+    expect((await sync({ scope: "all", quiet: false }, a.deps())).status).toBe("no_change");
   });
 
   it("keeps a just-captured server when the policy write fails", async () => {

@@ -13,6 +13,7 @@ import { inside, planLinks, type Action } from "./render/links.js";
 import { planExports, type ExportState } from "./render/exports.js";
 import { planMcp } from "./render/mcp.js";
 import { planOverrides, type OverrideAction } from "./render/overrides.js";
+import { dirtyPaths } from "./repo.js";
 import { loadState, type State } from "./state.js";
 import { context, countRange, git, note, pendingOwnEdits, plural, readDevice, realOr, uncommitted, type Ctx, type SyncDeps } from "./sync.js";
 
@@ -74,7 +75,7 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
     drift.push(why);
   };
 
-  const porcelain = await git(repo, ["status", "--porcelain"]);
+  const porcelain = await dirtyPaths(repo).then((p) => p.join("\n"), () => null);
   if (porcelain === null) out.needsYou.push({ reason_code: "repo_unreadable", action: `${repo} is not a readable git checkout; fix it, then sync again.` });
   else if (porcelain) {
     let own: string[] | null = null;

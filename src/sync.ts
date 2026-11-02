@@ -17,7 +17,7 @@ import { exitCode, renderJson, renderText, type Change, type NeedsYou, type Resu
 import { writeExternal } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
 import type { External } from "./policy/types.js";
-import { classifyRemote, commitAndPush, fetchFailureAction, pull, pushFailureAction, withLock, type PullState, type PushResult } from "./repo.js";
+import { classifyRemote, commitAndPush, dirtyPaths, ensureIgnore, fetchFailureAction, pull, pushFailureAction, withLock, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
 import { applyOverrides, planOverrides, type OverrideAction } from "./render/overrides.js";
@@ -377,8 +377,15 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       text = next;
     });
 
-    if (text !== original || adopted.length) {
-      recordOwnEdits(repo, state, text !== original, adopted);
+    const ignore = (() => {
+      try {
+        return ensureIgnore(repo) ? [".gitignore"] : [];
+      } catch {
+        return [];
+      }
+    })();
+    if (text !== original || adopted.length || ignore.length) {
+      recordOwnEdits(repo, state, text !== original, adopted, ignore);
       saveState(state);
     }
     if (parsePolicy(text, libraryNames()).errors.length) {
@@ -523,9 +530,9 @@ function filesUnder(repo: string, rel: string): string[] {
   return out;
 }
 
-export function recordOwnEdits(repo: string, state: State, policyWritten: boolean, adopted: string[]) {
+export function recordOwnEdits(repo: string, state: State, policyWritten: boolean, adopted: string[], files: string[] = []) {
   const rec: OwnEdits = { ...readOwnEdits(state) };
-  const paths = [...(policyWritten ? [POLICY_FILE] : []), ...adopted.flatMap((f) => filesUnder(repo, f))];
+  const paths = [...(policyWritten ? [POLICY_FILE] : []), ...files, ...adopted.flatMap((f) => filesUnder(repo, f))];
   for (const rel of paths) rec[rel] = entryId(repo, rel);
   state.keys[OWN_EDITS] = JSON.stringify(rec);
 }
@@ -536,25 +543,11 @@ function clearOwnEdits(state: State) {
   saveState(state);
 }
 
-async function dirtyPaths(repo: string): Promise<string[]> {
-  const raw = (await git(repo, ["status", "--porcelain=v2", "-z", "-uall"])) ?? "";
-  const out: string[] = [];
-  const parts = raw.split("\0");
-  for (let i = 0; i < parts.length; i++) {
-    const f = parts[i]!.split(" ");
-    if (f[0] === "?" || f[0] === "!") out.push(parts[i]!.slice(2));
-    else if (f[0] === "1") out.push(f.slice(8).join(" "));
-    else if (f[0] === "2") out.push(f.slice(9).join(" ")), i++;
-    else if (f[0] === "u") out.push(f.slice(10).join(" "));
-  }
-  return out;
-}
-
 // The dirty paths, when each one is a file a previous sync wrote and is byte- and mode-identical to it.
 export async function pendingOwnEdits(repo: string, state: State): Promise<string[] | null> {
   const rec = readOwnEdits(state);
   if (!rec) return null;
-  const paths = await dirtyPaths(repo);
+  const paths = await dirtyPaths(repo).catch(() => []);
   if (!paths.length) return null;
   try {
     return paths.every((p) => rec[p] !== undefined && entryId(repo, p) === rec[p]) ? paths : null;
@@ -593,8 +586,8 @@ async function commitOwnEdits(device: Device, out: SyncResult, state: State, pat
 
 async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unchanged[], state: State) {
   const repo = device.repo;
-  const paths = [POLICY_FILE, ...new Set([...listLibrary(repo).values()].map((d) => relative(repo, d).split(sep)[0]!))];
-  const dirty = !!(await git(repo, ["status", "--porcelain", "--", ...paths]));
+  const paths = [POLICY_FILE, ".gitignore", ...new Set([...listLibrary(repo).values()].map((d) => relative(repo, d).split(sep)[0]!))];
+  const dirty = (await dirtyPaths(repo, ...paths)).length > 0;
   const ahead = await countRange(repo, ["HEAD", "--not", "--remotes"]);
   if (!dirty && ahead === 0) return;
   let res: PushResult;
@@ -602,7 +595,7 @@ async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unc
     res = await commitAndPush(repo, commitMessage(device.device, out.changed), paths);
   } catch (e) {
     out.stages.commit = "failed";
-    out.needsYou.push(uncommitted(repo, await dirtyPaths(repo), e));
+    out.needsYou.push(uncommitted(repo, await dirtyPaths(repo).catch(() => []), e));
     return;
   }
   clearOwnEdits(state);
