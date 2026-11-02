@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { builtinAgents, envDir, type Env } from "./agents/registry.js";
 import { discoverCheckouts, type Checkout, type Device } from "./device.js";
-import { commandMissing, runCommand, type Runner } from "./exec.js";
+import { runCommand, type Runner } from "./exec.js";
 import { runGit } from "./git.js";
 import type { External, Rule, Verb } from "./policy/types.js";
 
@@ -16,6 +16,7 @@ export interface ExternalOptions {
   managedSettingsFile?: string;
   run?: Runner;
   checkouts?: Checkout[];
+  previous?: Record<string, Readonly<External>>;
 }
 
 // Entry ids: plugin:<name>, connector:<name>, repo-skills:<identity>, repo-mcp:<identity>.
@@ -99,9 +100,11 @@ export function managedSettingsPath(platform: NodeJS.Platform): string {
   return "/etc/claude-code/managed-settings.json";
 }
 
-export function mcpServerNames(doc: unknown): string[] {
+export function mcpServerNames(doc: unknown, bareMap = false): string[] {
   const d = obj(doc);
-  return Object.keys(d.mcpServers !== undefined ? obj(d.mcpServers) : d);
+  if (d.mcpServers !== undefined) return Object.keys(obj(d.mcpServers));
+  const vals = Object.values(d);
+  return bareMap && vals.length > 0 && vals.every((v) => v && typeof v === "object" && !Array.isArray(v)) ? Object.keys(d) : [];
 }
 
 function plugins(opts: Required<Pick<ExternalOptions, "pluginsFile" | "managedSettingsFile">>, out: ExternalEntries) {
@@ -120,7 +123,7 @@ function plugins(opts: Required<Pick<ExternalOptions, "pluginsFile" | "managedSe
       for (const s of dirs(join(i.installPath, "skills"))) {
         if (hasFile(join(i.installPath, "skills", s, "SKILL.md"))) cur.provides.push(`skill:${name}:${s}`);
       }
-      for (const m of mcpServerNames(readJson(join(i.installPath, ".mcp.json")))) cur.provides.push(`mcp:${m}`);
+      for (const m of mcpServerNames(readJson(join(i.installPath, ".mcp.json")), true)) cur.provides.push(`mcp:${m}`);
     }
     found.set(name, cur);
   }
@@ -146,16 +149,19 @@ export function parseConnectors(stdout: string): string[] {
   return uniq(names);
 }
 
-async function connectors(run: Runner, out: ExternalEntries) {
-  let res;
+async function connectors(run: Runner, previous: Record<string, Readonly<External>>, out: ExternalEntries) {
+  let stdout: string | null = null;
   try {
-    res = await run("claude", ["mcp", "list"], { timeoutMs: 10_000 });
-  } catch (e) {
-    if (commandMissing(e)) return;
-    throw e;
+    const res = await run("claude", ["mcp", "list"], { timeoutMs: 30_000 });
+    if (res.status === 0) stdout = res.stdout;
+  } catch {
+    stdout = null;
   }
-  if (res.status !== 0) return;
-  for (const name of parseConnectors(res.stdout)) {
+  if (stdout === null) {
+    for (const [k, v] of Object.entries(previous)) if (k.startsWith("connector:")) out[k] = { ...v };
+    return;
+  }
+  for (const name of parseConnectors(stdout)) {
     out[`connector:${name}`] = {
       owner: "claude.ai account", agents: ["claude"], scope: "everywhere",
       provides: [`mcp:claude.ai ${name}`], control: CONTROLS.connector.text,
@@ -213,7 +219,7 @@ export async function discoverExternal(device: Device, opts: ExternalOptions = {
     pluginsFile: opts.pluginsFile ?? join(envDir(env, "CLAUDE_CONFIG_DIR", join(homedir(), ".claude")), "plugins", "installed_plugins.json"),
     managedSettingsFile: opts.managedSettingsFile ?? managedSettingsPath(opts.platform ?? process.platform),
   }, out);
-  await connectors(opts.run ?? runCommand, out);
+  await connectors(opts.run ?? runCommand, opts.previous ?? {}, out);
   await repos(env, opts.checkouts ?? (await discoverCheckouts(device)), out);
   return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }

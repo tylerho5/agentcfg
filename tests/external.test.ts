@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { checkoutAt, type Device } from "../src/device.js";
-import { checkControl, discoverExternal, type ExternalOptions } from "../src/external.js";
+import { checkControl, discoverExternal, parseConnectors, type ExternalOptions } from "../src/external.js";
 import { writeExternal } from "../src/policy/edit.js";
 import type { Rule } from "../src/policy/types.js";
 import { git, initRepo, tempDir } from "./helpers/git.js";
@@ -87,10 +87,29 @@ describe("discoverExternal", () => {
     expect(all["repo-mcp:github.com/acme/app"]).toMatchObject({ agents: ["claude"], provides: ["mcp:db"], control: "none" });
   });
 
-  it("skips connectors when claude is missing", async () => {
-    const run = async () => { throw Object.assign(new Error("x"), { code: "ENOENT" }); };
+  it.each([
+    ["ENOENT", () => Promise.reject(Object.assign(new Error("x"), { code: "ENOENT" }))],
+    ["timeout", () => Promise.reject(Object.assign(new Error("timed out"), { killed: true }))],
+    ["EACCES", () => Promise.reject(Object.assign(new Error("x"), { code: "EACCES" }))],
+    ["non-zero exit", () => Promise.resolve({ status: 1, stdout: "", stderr: "boom" })],
+  ])("claude failure (%s) never throws and adds no connectors", async (_n, run) => {
     const all = await discoverExternal(device, { ...opts, run, checkouts: [] });
     expect(Object.keys(all).some((k) => k.startsWith("connector:"))).toBe(false);
+    expect(all["plugin:org-skills"]).toBeDefined();
+  });
+
+  it("keeps previous connector entries when the query fails, and replaces them when it works", async () => {
+    const previous = { "connector:Old": { owner: "claude.ai account", agents: ["claude"], scope: "everywhere", provides: ["mcp:claude.ai Old"], control: "x" } };
+    const fail = () => Promise.reject(new Error("timeout"));
+    expect((await discoverExternal(device, { ...opts, run: fail, checkouts: [], previous }))["connector:Old"]).toEqual(previous["connector:Old"]);
+    const ok = await discoverExternal(device, { ...opts, checkouts: [], previous });
+    expect(ok["connector:Old"]).toBeUndefined();
+    expect(ok["connector:Gmail"]).toBeDefined();
+  });
+
+  it("ignores a repo .mcp.json without mcpServers", async () => {
+    put(join(repoPath, ".mcp.json"), JSON.stringify({ version: 1 }));
+    expect((await discover())["repo-mcp:github.com/acme/app"]).toBeUndefined();
   });
 
   it("writeExternal output is stable across runs", async () => {
@@ -128,5 +147,17 @@ describe("checkControl", () => {
 
   it("lets a personal copy of a team skill name be given", async () => {
     expect(checkControl(rule("give", "skill:pr"), await entries(), new Set(["skill:pr"]))).toBeNull();
+  });
+});
+
+describe("parseConnectors", () => {
+  it.each([
+    ["empty", "", []],
+    ["garbage", "\u0000??\nnot a server\n: :\n", []],
+    ["banner and non-connectors", "Checking MCP server health…\nrea: npx rea - ✔ Connected\n", []],
+    ["CRLF", "claude.ai Gmail: https://g/mcp - ✔ Connected\r\nclaude.ai Slack: https://s/mcp - ✘ Failed\r\n", ["Gmail", "Slack"]],
+    ["unexpected status text", "claude.ai Notion: https://n/mcp - something new (beta)\n", ["Notion"]],
+  ])("%s", (_n, stdout, names) => {
+    expect(parseConnectors(stdout)).toEqual(names);
   });
 });
