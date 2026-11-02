@@ -66,7 +66,7 @@ export interface LinkOutcome {
   leftovers: string[];
 }
 
-function realish(p: string): string {
+export function realish(p: string): string {
   try {
     return realpathSync(p);
   } catch {
@@ -74,6 +74,9 @@ function realish(p: string): string {
     return parent === p ? p : join(realish(parent), basename(p));
   }
 }
+
+// The key render uses for a link at p: its parent resolved, the link itself not followed.
+export const linkKey = (p: string) => join(realish(dirname(p)), basename(p));
 
 export const inside = (dir: string, p: string) => {
   const rel = relative(dir, p);
