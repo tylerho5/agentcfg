@@ -167,7 +167,7 @@ class Doc {
   }
 
   get text() { return this.lines.join("\n"); }
-  mk(...ls: string[]) { return ls.map((l) => (l === "" ? l : l + this.cr)); }
+  mk(...ls: string[]) { return ls.map((l) => l + this.cr); }
   blocks() { return scanBlocks(this.lines); }
   splice(at: number, remove: number, ...ls: string[]) { this.lines.splice(at, remove, ...this.mk(...ls)); }
 
@@ -316,14 +316,26 @@ export function writeExternal(text: string, entries: Record<string, Readonly<Ext
       if (v !== undefined) body.push(`${f.padEnd(8)} = ${render(v)}`);
     }
   }
-  body.push("");
 
-  if (start >= 0) {
-    doc.lines.splice(start, doc.lines.length - start, ...doc.mk(...body));
-  } else {
+  if (start < 0) {
     const end = doc.lines[doc.lines.length - 1] === "" ? doc.lines.length - 1 : doc.lines.length;
     const lead = end > 0 && doc.lines[end - 1]!.trim() !== "";
-    doc.lines.splice(end, doc.lines.length - end, ...doc.mk(...(lead ? [""] : []), ...body));
+    doc.lines.splice(end, doc.lines.length - end, ...doc.mk(...(lead ? [""] : []), ...body), "");
+    return doc.text;
   }
+
+  const after = blocks.filter((b) => b.header >= start);
+  const firstExt = after.findIndex((b) => b.family === "external");
+  let end: number;
+  if (firstExt >= 0) {
+    let last = firstExt;
+    while (after[last + 1]?.family === "external") last++;
+    end = after[last]!.contentEnd + 1;
+  } else {
+    const next = after[0];
+    end = next ? Math.max(start + 1, commentRunStart(doc.lines, next.header)) : doc.lines.length;
+  }
+  const toEof = end >= doc.lines.length;
+  doc.lines.splice(start, end - start, ...doc.mk(...body), ...(toEof ? [""] : []));
   return doc.text;
 }

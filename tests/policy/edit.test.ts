@@ -64,6 +64,13 @@ describe("addRule", () => {
     expect(parse(text).policy.rules[0]).toMatchObject({ verb: "deny", to: inline.to });
   });
 
+  it("keeps CRLF endings on inserted lines", () => {
+    const crlf = contract.replace(/\n/g, "\r\n");
+    const { text } = addRule(crlf, rule);
+    expect(text.replace(/\r\n/g, "")).not.toContain("\n");
+    expect(parse(text).errors).toEqual([]);
+  });
+
   it("derives the same id regardless of item order and key order", () => {
     const a = ruleId({ verb: "give", items: ["skill:pr", "skill:rpr"], to: { repos: "x", agents: ["pi"] } });
     const b = ruleId({ verb: "give", items: ["skill:rpr", "skill:pr"], to: { agents: ["pi"], repos: ["x"] } });
@@ -98,7 +105,8 @@ describe("upsertTarget", () => {
 
     const replaced = edited(contract, () => upsertTarget(contract, "agent-repos", { repos: ["github.com/a/b"], agents: ["pi"] }));
     expect(replaced).toContain('agent-repos = { repos = ["github.com/a/b"], agents = ["pi"] }\n');
-    expect(replaced).not.toContain("ledger\"]");
+    expect(replaced).not.toContain("billing-worker\",\n");
+    expect(replaced).toContain('billing      = { repos = "github.com/acme/billing-worker" }');
     expect(parse(replaced).policy.targets["agent-repos"]).toEqual({ repos: ["github.com/a/b"], agents: ["pi"] });
   });
 
@@ -161,6 +169,15 @@ describe("writeExternal", () => {
     expect(once.indexOf('[external."plugin:a"]')).toBeLessThan(once.indexOf('[external."plugin:b"]'));
     expect(parse(once).policy.external["plugin:b"]).toEqual(entries["plugin:b"]);
     expect(parse(once).policy.external["plugin:org-skills"]).toBeUndefined();
+    expect(writeExternal(once, { ...entries })).toBe(once);
+  });
+
+  it("keeps a rule appended below the external entries and stays idempotent", () => {
+    const tail = '\n[[rule]]\ngive = ["bundle:core"]\nto   = "billing"\n';
+    const withTail = contract + tail;
+    const once = edited(withTail, () => writeExternal(withTail, entries));
+    expect(once.endsWith(tail)).toBe(true);
+    expect(parse(once).policy.rules).toHaveLength(8);
     expect(writeExternal(once, { ...entries })).toBe(once);
   });
 
