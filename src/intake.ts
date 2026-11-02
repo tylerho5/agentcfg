@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { cp, lstat, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { AgentDef } from "./agents/registry.js";
+import { runGit } from "./git.js";
 import { discoverCheckouts, expandHome, listLibrary, type Device } from "./device.js";
 import { POLICY_FILE } from "./name.js";
 import type { Change, NeedsYou } from "./output.js";
@@ -28,9 +29,11 @@ export interface IntakeOptions {
 }
 
 export interface AdoptOptions {
+  now?: Date;
   state?: State;
   link?: LinkOptions;
   rename?: (from: string, to: string) => Promise<void>;
+  remove?: (path: string) => Promise<void>;
 }
 
 export interface AdoptResult {
@@ -73,6 +76,28 @@ async function newestMtime(dir: string): Promise<number> {
   return newest;
 }
 
+async function settled(path: string, now: Date): Promise<boolean> {
+  return now.getTime() - (await newestMtime(path)) >= SETTLE_MS;
+}
+
+type Tracked = "tracked" | "untracked" | "failed";
+
+async function userScopeTracked(path: string, policyRepo: string): Promise<Tracked> {
+  const dir = dirname(path);
+  const top = await runGit(dir, ["rev-parse", "--show-toplevel"]).catch(() => null);
+  if (top === null) return "failed";
+  if (top.status !== 0) return /not a git repository/i.test(top.stderr) ? "untracked" : "failed";
+  try {
+    const root = await realpath(top.stdout.trim());
+    if (root === (await realpath(policyRepo).catch(() => policyRepo))) return "untracked";
+    const real = join(await realpath(dir), basename(path));
+    const t = await trackedPaths(root, [real]);
+    return t === null ? "failed" : t.size > 0 ? "tracked" : "untracked";
+  } catch {
+    return "failed";
+  }
+}
+
 function frontmatterAuthor(dir: string): string | undefined {
   let text = "";
   try {
@@ -106,24 +131,37 @@ export async function scanIntake(
   }
   for (const [root, ids] of users) {
     for (const path of await realSkillDirs(root)) {
-      const key = realpathSync(path);
-      if (seen.has(key) || state.links[path] !== undefined) continue;
-      seen.add(key);
-      const name = basename(path);
-      const base = { name, path, agents: ids };
-      if (!SAFE_NAME.test(name)) {
-        out.push({ ...base, kind: "unsafe_name", needsYou: { reason_code: "unsafe_skill_name", action: `Rename ${path}; "${name}" cannot be used as a library folder name.` } });
+      try {
+        const key = realpathSync(path);
+        if (seen.has(key) || state.links[path] !== undefined) continue;
+        seen.add(key);
+        const name = basename(path);
+        const base = { name, path, agents: ids };
+        if (!SAFE_NAME.test(name)) {
+          out.push({ ...base, kind: "unsafe_name", needsYou: { reason_code: "unsafe_skill_name", action: `Rename ${path}; "${name}" cannot be used as a library folder name.` } });
+          continue;
+        }
+        if (!(await settled(path, now))) continue;
+        const tracked = await userScopeTracked(path, device.repo);
+        if (tracked === "tracked") continue;
+        if (tracked === "failed") {
+          out.push({
+            ...base, kind: "check_failed",
+            needsYou: { reason_code: "tracked_check_failed", action: `Could not check whether ${path} is tracked by git; fix the checkout, then sync again.` },
+          });
+          continue;
+        }
+        if (library.has(name) || out.some((c) => c.kind === "adopt" && c.name === name)) {
+          out.push({
+            ...base, kind: "collision",
+            needsYou: { reason_code: "intake_collision", action: `${path} has the same name as a skill already in the library; rename or remove one.` },
+          });
+          continue;
+        }
+        out.push({ ...base, kind: "adopt", author: frontmatterAuthor(path) });
+      } catch {
         continue;
       }
-      if (now.getTime() - (await newestMtime(path)) < SETTLE_MS) continue;
-      if (library.has(name) || out.some((c) => c.kind === "adopt" && c.name === name)) {
-        out.push({
-          ...base, kind: "collision",
-          needsYou: { reason_code: "intake_collision", action: `${path} has the same name as a skill already in the library; rename or remove one.` },
-        });
-        continue;
-      }
-      out.push({ ...base, kind: "adopt", author: frontmatterAuthor(path) });
     }
   }
 
@@ -160,7 +198,6 @@ export async function scanIntake(
 }
 
 async function copyVerified(from: string, to: string) {
-  await cp(from, to, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true, preserveTimestamps: true });
   const list = async (dir: string, prefix = ""): Promise<string[]> => {
     const rows: string[] = [];
     for (const e of await readdir(dir, { withFileTypes: true })) {
@@ -170,21 +207,44 @@ async function copyVerified(from: string, to: string) {
     }
     return rows.sort();
   };
-  const [a, b] = await Promise.all([list(from), list(to)]);
-  if (a.join("\n") !== b.join("\n")) {
-    await rm(to, { recursive: true, force: true });
-    throw new Error(`copy of ${from} did not verify`);
+  try {
+    await cp(from, to, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true, preserveTimestamps: true });
+    const [a, b] = await Promise.all([list(from), list(to)]);
+    if (a.join("\n") !== b.join("\n")) throw new Error(`copy of ${from} did not verify`);
+  } catch (e) {
+    await rm(to, { recursive: true, force: true }).catch(() => undefined);
+    throw e;
   }
 }
 
-async function moveDir(from: string, to: string, mv: (a: string, b: string) => Promise<void>) {
+async function moveDir(
+  from: string, to: string, mv: (a: string, b: string) => Promise<void>,
+  remove: (p: string) => Promise<void> = (p) => rm(p, { recursive: true, force: true }),
+): Promise<"moved" | "source_left"> {
   await mkdir(dirname(to), { recursive: true });
   try {
     await mv(from, to);
+    return "moved";
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "EXDEV") throw e;
     await copyVerified(from, to);
-    await rm(from, { recursive: true, force: true });
+    try {
+      await remove(from);
+      return "moved";
+    } catch {
+      return "source_left";
+    }
+  }
+}
+
+async function writeAtomic(file: string, text: string) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    await writeFile(tmp, text);
+    await rename(tmp, file);
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => undefined);
+    throw e;
   }
 }
 
@@ -221,18 +281,37 @@ export async function adopt(
   }
 
   const mv = opts.rename ?? rename;
+  let state: State;
   try {
-    await moveDir(path, dest, mv);
+    state = opts.state ?? loadState();
+  } catch (e) {
+    return refuse({ reason_code: "state_unreadable", action: `Could not read the ownership state (${errText(e)}); fix it, then sync again.` });
+  }
+  try {
+    if (!(await isSkillDir(path)) || !(await settled(path, opts.now ?? new Date()))) {
+      return refuse({ reason_code: "adopt_changed", action: `${path} changed since it was scanned; it was left where it is.` });
+    }
+  } catch {
+    return refuse({ reason_code: "adopt_changed", action: `${path} changed since it was scanned; it was left where it is.` });
+  }
+
+  let moved: "moved" | "source_left";
+  try {
+    moved = await moveDir(path, dest, mv, opts.remove);
   } catch (e) {
     return refuse({ reason_code: "adopt_failed", action: `Could not move ${path} into the library (${errText(e)}); it was left where it is.` });
   }
 
-  const state = opts.state ?? loadState();
   const policyFile = join(repo, POLICY_FILE);
   try {
-    await writeFile(policyFile, text);
+    await writeAtomic(policyFile, text);
   } catch (e) {
-    await moveDir(dest, path, mv).catch(() => undefined);
+    try {
+      if (moved === "source_left") throw new Error("source still present");
+      await moveDir(dest, path, mv);
+    } catch {
+      return refuse({ reason_code: "adopt_failed", action: `Could not write ${policyFile} (${errText(e)}) and could not move ${name} back; it is now at ${dest} (original location ${path}).` });
+    }
     return refuse({ reason_code: "adopt_failed", action: `Could not write ${policyFile} (${errText(e)}); ${path} was left where it is.` });
   }
 
@@ -241,13 +320,21 @@ export async function adopt(
     { operation: "give", item: `skill:${name}`, summary: `give skill:${name} to ${EVERYWHERE}` },
   ];
   const needsYou: NeedsYou[] = [];
+  if (moved === "source_left") {
+    needsYou.push({ reason_code: "source_cleanup_incomplete", action: `${name} was copied to ${dest}, but ${path} could not be fully removed; remove it, then sync again.` });
+    return { changed, needsYou, text };
+  }
   const link = await createDirLink(dest, path, opts.link);
   for (const p of link.leftovers) needsYou.push({ reason_code: "stray_link", action: `Remove ${p}; an agent may load it as an extra skill.` });
   if (link.kind === "failed") {
     needsYou.push({ reason_code: "link_back_failed", action: `${name} is now in the library at ${dest}, but ${path} could not be linked back; fix it, then sync again.` });
   } else {
     state.links[path] = dest;
-    saveState(state);
+    try {
+      saveState(state);
+    } catch (e) {
+      needsYou.push({ reason_code: "state_save_failed", action: `${path} was linked to ${dest} but the ownership state could not be saved (${errText(e)}); fix it, then sync again.` });
+    }
   }
   return { changed, needsYou, text };
 }
