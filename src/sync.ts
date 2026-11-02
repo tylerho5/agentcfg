@@ -11,7 +11,7 @@ import { discoverExternal } from "./external.js";
 import { ensureGitHooks } from "./hooks/git.js";
 import { installedLaunch, type Launch } from "./hooks/launch.js";
 import { runGit } from "./git.js";
-import { adopt, scanIntake } from "./intake.js";
+import { adopt, scanIntake, settled } from "./intake.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import { exitCode, renderJson, renderText, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
 import { writeExternal } from "./policy/edit.js";
@@ -272,6 +272,8 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     if (own) {
       ownEdits = true;
       if (await commitOwnEdits(device, out, state, own)) pulled = await stage("pull", () => pull(repo));
+    } else if (await commitSkillEdits(device, out, ctx.now())) {
+      pulled = await stage("pull", () => pull(repo));
     }
   }
   const pullState = pulled?.state;
@@ -582,6 +584,37 @@ async function commitOwnEdits(device: Device, out: SyncResult, state: State, pat
     return true;
   } catch (e) {
     out.needsYou.push(uncommitted(repo, paths, e));
+    return false;
+  }
+}
+
+// R40: dirty paths confined to library skill folders untouched for the settle time are the user's skill edits.
+async function commitSkillEdits(device: Device, out: SyncResult, now: Date): Promise<boolean> {
+  const repo = device.repo;
+  const folders = [...listLibrary(repo)].map(([name, dir]) => [name, relative(repo, dir).split(sep).join("/")] as const);
+  const paths = await dirtyPaths(repo).catch(() => []);
+  const hit = new Map<string, string>();
+  for (const p of paths) {
+    const f = folders.find(([, rel]) => p.startsWith(`${rel}/`));
+    if (!f || p.endsWith("/")) return false;
+    try {
+      if (!lstatSync(join(repo, ...p.split("/"))).isFile()) return false;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") return false;
+    }
+    hit.set(f[0], f[1]);
+  }
+  if (!hit.size) return false;
+  for (const rel of hit.values()) if (!(await settled(join(repo, ...rel.split("/")), now))) return false;
+  const items = [...hit.keys()].sort().map((n) => `skill:${n}`);
+  try {
+    const res = await commitAndPush(repo, `${NAME}: sync from ${device.device}: commit edits to ${items.join(", ")}`, paths);
+    out.commit = res.commit;
+    out.pushed = res.pushed;
+    if (res.pushed) out.counts.pushed_commits += 1;
+    out.changed.push(...items.map((item) => ({ operation: "commit", item, summary: `Committed your edits to ${item}` })));
+    return true;
+  } catch {
     return false;
   }
 }

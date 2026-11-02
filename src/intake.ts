@@ -78,7 +78,7 @@ async function newestMtime(dir: string): Promise<number> {
   return newest;
 }
 
-async function settled(path: string, now: Date): Promise<boolean> {
+export async function settled(path: string, now: Date): Promise<boolean> {
   return now.getTime() - (await newestMtime(path)) >= SETTLE_MS;
 }
 
