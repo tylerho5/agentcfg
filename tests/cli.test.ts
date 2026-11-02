@@ -1,6 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { beforeAll, describe, expect, it } from "vitest";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { run } from "../src/cli.js";
+import type { Runner } from "../src/exec.js";
+import { NAME } from "../src/name.js";
+import type { SyncDeps } from "../src/sync.js";
+import { git, tempDir } from "./helpers/git.js";
 
 const root = new URL("..", import.meta.url).pathname;
 const cli = new URL("../dist/cli.js", import.meta.url).pathname;
@@ -10,7 +16,7 @@ const SPEC_COMMANDS = [
   "target", "sync", "status", "explain", "matrix", "log", "install-device",
 ];
 
-describe("cli", () => {
+describe("cli binary", () => {
   beforeAll(() => {
     execFileSync("npm", ["run", "build"], { cwd: root, shell: process.platform === "win32" });
     expect(existsSync(cli)).toBe(true);
@@ -20,5 +26,307 @@ describe("cli", () => {
     const out = execFileSync(process.execPath, [cli, "--help"], { encoding: "utf8" });
     const listed = out.split("Commands:")[1]!.split("\n").map((l) => l.trim().split(/\s+/)[0]);
     for (const name of SPEC_COMMANDS) expect(listed).toContain(name);
+  });
+});
+
+const POLICY = `[mcp.discord]
+command = "discord-mcp"
+
+[mcp.atlas]
+url       = "https://atlas.example.com/mcp"
+sensitive = true
+
+[targets]
+everywhere  = { repos = "*" }
+side-project = { repos = "github.com/friend/side-project" }
+billing      = { repos = "github.com/acme/billing-worker" }
+pi-only     = { agents = ["pi"] }
+
+[[rule]]
+give = ["skill:pr"]
+to   = "everywhere"
+
+[[rule]]
+give = ["skill:rpr"]
+to   = "billing"
+
+[[rule]]
+give = ["mcp:discord"]
+to   = "side-project"
+
+[[rule]]
+only = ["mcp:discord"]
+to   = "pi-only"
+
+[exports]
+billing = { pr = "mirror" }
+
+# 4 · External (written by agentcfg; read-only)
+[external."plugin:org-skills"]
+owner    = "Acme org, managed settings"
+agents   = ["claude"]
+scope    = "everywhere"
+provides = ["skill:org-skills:gh-stack"]
+control  = "none"
+`;
+
+const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
+const okRunner: Runner = async () => ({ status: 0, stdout: "", stderr: "" });
+const skill = (dir: string, name: string) => {
+  mkdirSync(join(dir, name), { recursive: true });
+  writeFileSync(join(dir, name, "SKILL.md"), `---\nname: ${name}\ndescription: test\n---\n`);
+};
+
+let saved: Record<string, string | undefined>;
+let fx: { home: string; clone: string; bare: string; deps: SyncDeps };
+
+function setup() {
+  const dir = tempDir();
+  const bare = join(dir, "remote.git");
+  git(dir, "init", "-q", "--bare", "-b", "main", bare);
+  const seed = join(dir, "seed");
+  git(dir, "clone", "-q", bare, seed);
+  git(seed, "checkout", "-q", "-B", "main");
+  writeFileSync(join(seed, "agentcfg.toml"), POLICY);
+  for (const s of ["pr", "rpr", "humanizer"]) skill(seed, s);
+  git(seed, "add", "-A");
+  git(seed, "commit", "-q", "-m", "seed");
+  git(seed, "push", "-q", "-u", "origin", "main");
+
+  const home = join(dir, "home");
+  const clone = join(home, "skills");
+  git(dir, "clone", "-q", bare, clone);
+  git(clone, "config", "user.name", "t");
+  git(clone, "config", "user.email", "t@example.com");
+  const billing = join(home, "code", "billing-worker");
+  mkdirSync(billing, { recursive: true });
+  git(billing, "init", "-q", "-b", "main");
+  git(billing, "remote", "add", "origin", "git@github.com:acme/billing-worker.git");
+  const cfg = join(home, ".config", NAME);
+  mkdirSync(cfg, { recursive: true });
+  writeFileSync(join(cfg, "device.toml"), `device = "mbp"\nrepo = ${JSON.stringify(clone)}\nsearch_roots = [${JSON.stringify(join(home, "code"))}]\n`);
+  delete process.env.CLAUDE_CONFIG_DIR;
+  Object.assign(process.env, {
+    HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex"), PI_CODING_AGENT_DIR: join(home, ".pi/agent"),
+    GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, "gitconfig"),
+  });
+  const deps: SyncDeps = {
+    run: okRunner, cwd: home, env: process.env, getSecret: async () => null, setSecret: async () => undefined,
+    clock: () => new Date("2026-11-01T12:00:00Z"), managedSettingsFile: join(home, "managed-settings.json"),
+  };
+  return { home, clone, bare, deps };
+}
+
+beforeEach(() => {
+  saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+  fx = setup();
+});
+
+afterEach(() => {
+  for (const [k, v] of Object.entries(saved)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+const cmd = (...argv: string[]) => run(argv, fx.deps);
+const policyText = () => readFileSync(join(fx.clone, "agentcfg.toml"), "utf8");
+const remotePolicy = () => git(fx.bare, "show", "main:agentcfg.toml");
+
+describe("item commands", () => {
+  it("deny Discord on Claude is no change and names the rule that already decides it", async () => {
+    const r = await cmd("deny", "mcp:discord", "--agent", "claude");
+    expect(r.code).toBe(0);
+    expect(r.stdout).toMatch(/^Changed: Nothing\.$/m);
+    expect(r.stdout).toContain("only mcp:discord to pi-only");
+    expect(policyText()).toBe(POLICY);
+  });
+
+  it("refuses a rule against an org plugin with exit 2, naming the [external] entry", async () => {
+    const r = await cmd("deny", "skill:org-skills:gh-stack", "--agent", "claude");
+    expect(r.code).toBe(2);
+    expect(r.stdout).toContain('[external."plugin:org-skills"] records this org plugin');
+    expect(policyText()).toBe(POLICY);
+  });
+
+  it("a wide give prints a plan, then applies with --yes", async () => {
+    const plan = await cmd("give", "skill:humanizer", "--to", "everywhere");
+    expect(plan.code).toBe(2);
+    expect(plan.stdout).toContain(`Next: ${NAME} give skill:humanizer --to everywhere --yes\n`);
+    expect(policyText()).toBe(POLICY);
+
+    const done = await cmd("give", "skill:humanizer", "--to", "everywhere", "--yes");
+    expect(done.code).toBe(0);
+    expect(remotePolicy()).toContain('give = ["skill:humanizer"]');
+    expect(lstatSync(join(fx.home, ".claude/skills/humanizer")).isSymbolicLink()).toBe(true);
+  });
+
+  it("a repeated command is no change", async () => {
+    const first = await cmd("give", "skill:humanizer", "--repo", "billing-worker");
+    expect(first.code).toBe(0);
+    const head = git(fx.bare, "rev-parse", "main");
+    const again = await cmd("give", "skill:humanizer", "--repo", "billing-worker", "--json");
+    expect(JSON.parse(again.stdout).status).toBe("no_change");
+    expect(again.code).toBe(0);
+    expect(git(fx.bare, "rev-parse", "main")).toBe(head);
+  });
+
+  it("an unknown repo suggests the closest name and resolves no effects", async () => {
+    const r = await cmd("give", "skill:pr", "--repo", "billing-wroker", "--json");
+    expect(r.code).toBe(2);
+    const json = JSON.parse(r.stdout);
+    expect(json.effect).toEqual([]);
+    expect(json.unchanged[0].reason).toContain("Closest match: billing-worker");
+  });
+
+  it("revoke removes the item at exactly that target", async () => {
+    const r = await cmd("revoke", "skill:rpr", "--to", "billing", "--yes");
+    expect(r.code).toBe(0);
+    expect(remotePolicy()).not.toContain("skill:rpr");
+  });
+
+  it("--dry-run writes nothing", async () => {
+    const r = await cmd("give", "skill:humanizer", "--repo", "billing-worker", "--dry-run");
+    expect(r.code).toBe(2);
+    expect(policyText()).toBe(POLICY);
+    expect(existsSync(join(fx.home, "code/billing-worker/.claude/skills/humanizer"))).toBe(false);
+  });
+});
+
+describe("skill commands", () => {
+  it("new creates the skill in the library and gives it", async () => {
+    const r = await cmd("new", "release-checklist", "--to", "billing");
+    expect(r.code).toBe(0);
+    expect(git(fx.bare, "ls-tree", "-r", "--name-only", "main")).toContain("release-checklist/SKILL.md");
+    expect(remotePolicy()).toContain('give = ["skill:release-checklist"]');
+    expect((await cmd("new", "release-checklist")).code).toBe(2);
+  });
+
+  it("retire marks the skill retired with today's date", async () => {
+    const r = await cmd("retire", "rpr", "--yes");
+    expect(r.code).toBe(0);
+    expect(remotePolicy()).toMatch(/rpr = \{ lifecycle = "retired", since = "2026-11-01" \}/);
+  });
+});
+
+const L = (s: string) => new RegExp(`^${s}$`);
+const EFFECT = String.raw`Effect: \S+ \| \S+ x \S+ \| [a-z]+(, planned)? \| .+ -> .+\.`;
+const UNKNOWN = (kind: string) => [
+  L(String.raw`Changed: Nothing\.`),
+  L(String.raw`Effect: The request has an unknown ${kind}\. No target was resolved\.`),
+  L(String.raw`Unchanged: agentcfg\.toml and harness files\. Unknown ${kind}: \S+\. Closest match: \S+\.`),
+  L(String.raw`Needs you: Confirm the intended ${kind}\.`),
+  L(String.raw`Next: Use \S+ and retry\.`),
+];
+
+type Shape = (RegExp | { many: RegExp })[];
+const many = (s: string) => ({ many: L(s) });
+
+const TEMPLATES: Record<string, Shape> = {
+  applied: [L(String.raw`Changed: Gave skill:humanizer to billing\.`), many(EFFECT), L(String.raw`Unchanged: .+\.`), L(String.raw`Needs you: Nothing\.`), L(String.raw`Next: Nothing\.`)],
+  noChange: [L(String.raw`Changed: Nothing\.`), many(EFFECT), L(String.raw`Unchanged: .+\.`), L(String.raw`Needs you: Nothing\.`), L(String.raw`Next: Nothing\.`)],
+  plan: [
+    L(String.raw`Changed: Nothing\. This is a plan\.`), many(String.raw`Effect: \S+ \| \S+ x \S+ \| [a-z]+, planned \| .+ -> .+\.`),
+    L(String.raw`Unchanged: agentcfg\.toml and harness files\. This change needs --yes\.`),
+    L(String.raw`Needs you: Review (these \d+ effects|this effect)\.`), L(`Next: ${NAME} .+ --yes`),
+  ],
+  refusedExternal: [
+    L(String.raw`Changed: Nothing\.`), many(String.raw`Effect: \S+ \| \S+ x \S+ \| external \| (\S+) -> \1\.`),
+    L(String.raw`Unchanged: agentcfg\.toml \[external\."[^"]+"\] records this .+\. ${NAME} cannot change it\.`),
+    L(String.raw`Needs you: .+\.`), L(String.raw`Next: .+\.`),
+  ],
+  refusedSensitive: [
+    L(String.raw`Changed: Nothing\.`), many(String.raw`Effect: mcp:atlas \| \S+ x everywhere \| policy \| (\S+) -> \1\.`),
+    L(String.raw`Unchanged: mcp:atlas is sensitive\. ${NAME} will not give it to everywhere\.`),
+    L(String.raw`Needs you: Choose named repos and agents\.`), L(String.raw`Next: Replace everywhere with those targets, then retry\.`),
+  ],
+  unknownItem: UNKNOWN("item"),
+  unknownAgent: UNKNOWN("agent"),
+  unknownRepo: UNKNOWN("repo"),
+  explain: [
+    L(String.raw`Changed: Nothing\. Explain is read-only\.`), many(String.raw`Effect: \S+ \| \S+ x \S+ \| policy \| (\S+) -> \1\.`),
+    L(String.raw`Unchanged: .+\.`), L(String.raw`Needs you: Nothing\.`), L(String.raw`Next: Nothing\.`),
+  ],
+  matrix: [
+    L(String.raw`Changed: Nothing\. Matrix is read-only\.`), L("Effect:"), L(String.raw`Item \| Agent \| Scope \| Layer \| Before \| After \| Reason`),
+    many(String.raw`\S+ \| \S+ \| \S+ \| policy \| (\S+) \| \1 \| .+`), L(String.raw`Unchanged: .+\.`), L(String.raw`Needs you: Nothing\.`), L(String.raw`Next: Nothing\.`),
+  ],
+  log: [
+    L(String.raw`Changed: Nothing\. Log is read-only\.`), L(String.raw`Effect: None\. This command reads history\.`),
+    L(String.raw`Unchanged: Current state\. The log records earlier changes\.`), L(String.raw`Needs you: Nothing\.`), L(String.raw`Next: Nothing\.`),
+    { many: L(String.raw`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ \S+ .+`) },
+  ],
+  retiredTracked: [
+    L(String.raw`Changed: Retired skill:pr and removed its managed links\.`), many(String.raw`Effect: skill:pr \| \S+ x \S+ \| config \| \S+ -> absent\.`),
+    L(String.raw`Unchanged: billing’s tracked copy\. ${NAME} does not edit team-committed skills\.`),
+    L(String.raw`Needs you: Remove the tracked copy through repo review\.`), L(String.raw`Next: Open the removal change in billing\.`),
+  ],
+  retiredComplete: [
+    L(String.raw`Changed: Retired skill:rpr and removed its managed links\.`), many(String.raw`Effect: skill:rpr \| \S+ x \S+ \| config \| \S+ -> absent\.`),
+    L(String.raw`Unchanged: .+\.`), L(String.raw`Needs you: Nothing\.`), L(String.raw`Next: Nothing\.`),
+  ],
+  adopted: [
+    L(String.raw`Changed: Adopted skill:trace-search from Claude into the library\.`),
+    many(String.raw`Effect: skill:trace-search \| Claude x user \| source \| harness folder -> library link\.`),
+    L(String.raw`Unchanged: The skill content and Claude selection\. Adoption keeps both\.`),
+    L(String.raw`Needs you: Nothing\.`), L(String.raw`Next: Edit the library copy to update this skill\.`),
+  ],
+  sync: [
+    L(String.raw`Changed: Pulled \d+ commits?\. Adopted \d+ skills?\. Captured \d+ changes?\. Rendered \d+ files?\. Pushed \d+ commits?\.`),
+    many(EFFECT), L(String.raw`Unchanged: .+\.`), L(String.raw`Needs you: .+\.`), L(String.raw`Next: .+\.`),
+  ],
+  status: [
+    L(String.raw`Changed: Nothing\. Status is read-only\.`), many(String.raw`Effect: .+\.`),
+    L(String.raw`Unchanged: .+\.`), L(String.raw`Needs you: .+\.`), L(String.raw`Next: .+`),
+  ],
+};
+
+function matchShape(text: string, shape: Shape) {
+  const lines = text.trimEnd().split("\n");
+  let i = 0;
+  for (const part of shape) {
+    if (part instanceof RegExp) {
+      expect(lines[i], `line ${i}`).toMatch(part);
+      i++;
+    } else {
+      expect(lines[i], `line ${i}`).toMatch(part.many);
+      while (i < lines.length && part.many.test(lines[i]!)) i++;
+    }
+  }
+  expect(lines.slice(i)).toEqual([]);
+}
+
+const CASES: [string, string, string[], (() => void)?][] = [
+  ["give one repo", "applied", ["give", "skill:humanizer", "--to", "billing"]],
+  ["deny already off", "noChange", ["deny", "mcp:discord", "--agent", "claude"]],
+  ["wide give", "plan", ["give", "skill:humanizer", "--to", "everywhere"]],
+  ["org plugin", "refusedExternal", ["deny", "skill:org-skills:gh-stack", "--agent", "claude"]],
+  ["sensitive everywhere", "refusedSensitive", ["give", "mcp:atlas", "--to", "everywhere"]],
+  ["unknown item", "unknownItem", ["give", "skill:humanzier", "--to", "billing"]],
+  ["unknown agent", "unknownAgent", ["give", "skill:pr", "--agent", "cluade"]],
+  ["unknown repo", "unknownRepo", ["give", "skill:pr", "--repo", "github.com/acme/billing-wroker"]],
+  ["explain", "explain", ["explain", "mcp:discord", "--agent", "claude", "--repo", "side-project"]],
+  ["matrix", "matrix", ["matrix", "--repo", "billing-worker"]],
+  ["log", "log", ["log"], () => writeFileSync(join(fx.home, ".config", NAME, "journal.jsonl"), JSON.stringify({
+    timestamp: "2026-11-01T10:00:00Z", event: "applied", item: "skill:pr", agent: "pi", scope: "user", layer: "config", before: "absent", after: "linked", reason_code: null,
+  }) + "\n")],
+  ["retire with tracked copies", "retiredTracked", ["retire", "pr", "--yes"]],
+  ["retire complete", "retiredComplete", ["retire", "rpr", "--yes"]],
+  ["adopt", "adopted", ["adopt", "PATH"], () => skill(join(fx.home, ".claude/skills"), "trace-search")],
+  ["sync", "sync", ["sync"]],
+  ["status", "status", ["status"]],
+];
+
+describe("printed results match their docs/cli-messages.md template", () => {
+  it.each(CASES)("%s", async (_name, template, argv, prep) => {
+    prep?.();
+    const args = argv.map((a) => (a === "PATH" ? join(fx.home, ".claude/skills/trace-search") : a));
+    const r = await cmd(...args);
+    matchShape(r.stdout, TEMPLATES[template]!);
+  });
+
+  it("--json prints one JSON object and nothing else", async () => {
+    const r = await cmd("deny", "mcp:discord", "--agent", "claude", "--json");
+    expect(Object.keys(JSON.parse(r.stdout))).toEqual(["status", "changed", "effect", "unchanged", "needs_you", "next", "commit", "pushed"]);
   });
 });

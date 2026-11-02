@@ -1,56 +1,160 @@
 #!/usr/bin/env node
-import { Command } from "commander";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { Command, CommanderError } from "commander";
+import { failed } from "./commands/change.js";
+import type { Invocation } from "./commands/common.js";
+import { revoke, ruleCommand, targetCommand } from "./commands/items.js";
+import { explainCommand, formatEvents, logCommand, matrixCommand, statusCommand, syncCommand } from "./commands/query.js";
+import { adoptPath, newSkill, retire } from "./commands/skills.js";
 import { NAME } from "./name.js";
+import { exitCode, renderJson, renderText, type Result } from "./output.js";
+import type { SyncDeps } from "./sync.js";
+
+export interface RunOutput {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+interface Printed {
+  result: Result;
+  lines?: string[];
+  json?: Record<string, unknown>;
+}
+
+type Opts = Record<string, unknown>;
+type Handler = (inv: Invocation, args: string[], opts: Opts) => Promise<Result | Printed>;
 
 interface CommandSpec {
   name: string;
   description: string;
   args?: string;
-  options?: [string, string][];
+  options?: [string, string, "list"?][];
   subcommands?: CommandSpec[];
+  handler?: Handler;
 }
 
+const TARGET: CommandSpec["options"] = [
+  ["--to <target>", "A target named in the policy"],
+  ["--agent <id>", "An agent; repeat for more", "list"],
+  ["--repo <name>", "A repo by folder name, target name or identity; repeat for more", "list"],
+];
+
+const targets = (o: Opts) => ({ to: o.to as string | undefined, agent: o.agent as string[], repo: o.repo as string[] });
+
+const verb = (v: "give" | "only" | "deny" | "use_plugin"): Handler => (inv, [item], o) => ruleCommand(inv, v, item!, targets(o));
+
 const COMMANDS: CommandSpec[] = [
-  { name: "give", args: "<item> [targets...]", description: "Give an item to agents in a scope" },
-  { name: "only", args: "<item> [targets...]", description: "Give an item to only the named targets" },
-  { name: "deny", args: "<item> [targets...]", description: "Deny an item for the named targets" },
-  { name: "revoke", args: "<item> [targets...]", description: "Remove a rule for an item" },
-  { name: "use-plugin", args: "<item> <plugin> [targets...]", description: "Prefer a plugin's copy of an item" },
-  { name: "new", args: "<skill>", description: "Create a skill in the library" },
-  { name: "adopt", args: "[path]", description: "Adopt a skill folder into the library" },
-  { name: "retire", args: "<skill>", description: "Retire a skill and remove its managed links" },
+  { name: "give", args: "<item>", options: TARGET, description: "Give an item to agents in a scope", handler: verb("give") },
+  { name: "only", args: "<item>", options: TARGET, description: "Limit an item to the named target", handler: verb("only") },
+  { name: "deny", args: "<item>", options: TARGET, description: "Deny an item for the named target", handler: verb("deny") },
+  {
+    name: "revoke", args: "[item]", options: [...TARGET!, ["--id <rule-id>", "Remove one rule by its id"]],
+    description: "Remove an item from the rules at a target", handler: (inv, [item], o) => revoke(inv, item, o.id as string | undefined, targets(o)),
+  },
+  { name: "use-plugin", args: "<item>", options: TARGET, description: "Prefer the plugin copy of an item", handler: verb("use_plugin") },
+  { name: "new", args: "<skill>", options: TARGET, description: "Create a skill in the library", handler: (inv, [name], o) => newSkill(inv, name!, targets(o)) },
+  { name: "adopt", args: "<path>", description: "Adopt a skill folder into the library", handler: (inv, [path]) => adoptPath(inv, path!) },
+  { name: "retire", args: "<skill>", description: "Retire a skill and remove its managed links", handler: (inv, [name]) => retire(inv, name!) },
   { name: "install", args: "<source>", description: "Install a skill from a source" },
   {
     name: "target",
     description: "Manage targets",
-    subcommands: [
-      { name: "add", args: "<name> [args...]", description: "Add a target" },
-      { name: "edit", args: "<name> [args...]", description: "Edit a target" },
-    ],
+    subcommands: (["add", "edit"] as const).map((mode) => ({
+      name: mode, args: "<name>", description: `${mode === "add" ? "Add" : "Edit"} a target`,
+      options: [["--repos <list>", "Comma-separated repos", "list"], ["--agents <list>", "Comma-separated agents", "list"]],
+      handler: (inv, [name], o) => targetCommand(inv, mode, name!, o.repos as string[], o.agents as string[]),
+    })),
   },
-  { name: "sync", description: "Pull, adopt, capture, render and push", options: [["--here", "Sync only the current repo"]] },
-  { name: "status", description: "Check rendered config against the policy" },
-  { name: "explain", args: "<item> [targets...]", description: "Explain why an item resolves the way it does" },
-  { name: "matrix", description: "Show every item by agent and scope" },
-  { name: "log", description: "Show recent events" },
+  { name: "sync", description: "Pull, adopt, capture, render and push", options: [["--here", "Sync only the current repo"]], handler: (inv, _a, o) => syncCommand(inv, !!o.here) },
+  { name: "status", description: "Check rendered config against the policy", handler: (inv) => statusCommand(inv) },
+  {
+    name: "explain", args: "<item>", options: [["--repo <name>", "The repo to explain"], ["--agent <id>", "An agent; repeat for more", "list"]],
+    description: "Explain why an item resolves the way it does", handler: (inv, [item], o) => explainCommand(inv, item!, { agent: o.agent as string[], repo: o.repo as string | undefined }),
+  },
+  {
+    name: "matrix", options: [["--repo <name>", "Show every agent in one repo"], ["--agent <id>", "Show one agent in every repo"]],
+    description: "Show every item by agent and scope", handler: (inv, _a, o) => matrixCommand(inv, { agent: o.agent as string | undefined, repo: o.repo as string | undefined }),
+  },
+  {
+    name: "log", options: [["--since <date>", "Only events at or after this time"]], description: "Show recent events",
+    handler: async (_inv, _a, o) => {
+      const { result, events } = await logCommand(o.since as string | undefined);
+      return { result, lines: formatEvents(events), json: { events } };
+    },
+  },
   { name: "install-device", description: "Set up this device" },
 ];
 
-function declare(parent: Command, spec: CommandSpec): void {
-  const cmd = parent.command(spec.name).description(spec.description);
-  if (spec.subcommands) {
-    for (const sub of spec.subcommands) declare(cmd, sub);
-    return;
+const collect = (v: string, prev: string[] = []) => [...prev, v];
+
+export async function run(argv: string[], deps: SyncDeps = {}): Promise<RunOutput> {
+  let stdout = "";
+  let stderr = "";
+  let code = 0;
+  const program = new Command(NAME)
+    .description("Declarative skills and MCP configuration for coding agents")
+    .exitOverride()
+    .configureOutput({ writeOut: (s) => { stdout += s; }, writeErr: (s) => { stderr += s; } });
+
+  const declare = (parent: Command, spec: CommandSpec) => {
+    const cmd = parent.command(spec.name).description(spec.description);
+    if (spec.subcommands) {
+      for (const sub of spec.subcommands) declare(cmd, sub);
+      return;
+    }
+    if (spec.args) cmd.arguments(spec.args);
+    for (const [flags, desc, kind] of spec.options ?? []) {
+      if (kind === "list") cmd.option(flags, desc, collect, []);
+      else cmd.option(flags, desc);
+    }
+    cmd.option("--json", "Print the result as JSON").option("--dry-run", "Show the planned effects and write nothing").option("--yes", "Confirm a plan");
+    cmd.action(async (...params: unknown[]) => {
+      const opts = cmd.opts();
+      const args = params.slice(0, cmd.registeredArguments.length).filter((a): a is string => typeof a === "string");
+      if (!spec.handler) {
+        stderr += `${NAME} ${spec.name}: not implemented yet\n`;
+        code = 2;
+        return;
+      }
+      const inv: Invocation = { argv, flags: { json: !!opts.json, dryRun: !!opts.dryRun, yes: !!opts.yes }, deps };
+      let out: Result | Printed;
+      try {
+        out = await spec.handler(inv, args, opts);
+      } catch (e) {
+        out = failed(e);
+      }
+      const p: Printed = "result" in out ? out : { result: out };
+      stdout += inv.flags.json
+        ? `${JSON.stringify({ ...JSON.parse(renderJson(p.result)), ...(p.json ?? {}) }, null, 2)}\n`
+        : renderText(p.result) + (p.lines?.length ? `${p.lines.join("\n")}\n` : "");
+      code = exitCode(p.result);
+    });
+  };
+  for (const spec of COMMANDS) declare(program, spec);
+
+  try {
+    await program.parseAsync(argv, { from: "user" });
+  } catch (e) {
+    if (e instanceof CommanderError) return { code: e.exitCode === 0 ? 0 : 2, stdout, stderr };
+    throw e;
   }
-  if (spec.args) cmd.arguments(spec.args);
-  cmd.option("--json", "Print the result as JSON").option("--yes", "Confirm a plan");
-  for (const [flags, desc] of spec.options ?? []) cmd.option(flags, desc);
-  cmd.allowExcessArguments().action(() => {
-    process.stderr.write(`${NAME} ${spec.name}: not implemented yet\n`);
-    process.exitCode = 2;
-  });
+  return { code, stdout, stderr };
 }
 
-const program = new Command(NAME).description("Declarative skills and MCP configuration for coding agents");
-for (const spec of COMMANDS) declare(program, spec);
-program.parse();
+function isMain(): boolean {
+  try {
+    return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMain()) {
+  run(process.argv.slice(2)).then((r) => {
+    process.stdout.write(r.stdout);
+    process.stderr.write(r.stderr);
+    process.exitCode = r.code;
+  });
+}
