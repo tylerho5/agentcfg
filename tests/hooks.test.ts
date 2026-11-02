@@ -227,6 +227,23 @@ describe("stable node path", () => {
 
 describe("timer and watcher", () => {
   it.each([
+    [1, []],
+    [99, ["service_failed", "service_failed"]],
+  ])("retries a launchd bootstrap that fails with error 5 after bootout (%d failures)", async (failures, codes) => {
+    const tries: number[] = [];
+    let left = failures;
+    const run: Runner = async (_cmd, args) => {
+      if (args[0] !== "bootstrap") return { status: 0, stdout: "", stderr: "" };
+      tries.push(1);
+      if (left-- > 0) return { status: 5, stdout: "", stderr: "Bootstrap failed: 5: Input/output error\n" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const r = await installServices(launch("/opt/a/cli.js"), { run, platform: "darwin", state: loadState(), uid: 501, sleep: async () => undefined });
+    expect(r.needsYou.map((n) => n.reason_code)).toEqual(codes);
+    expect(tries).toHaveLength(failures === 1 ? 3 : 10);
+  });
+
+  it.each([
     ["darwin", ["Library/LaunchAgents/com.agentcfg.sync.plist", "Library/LaunchAgents/com.agentcfg.watch.plist"], "launchctl"],
     ["linux", [".config/systemd/user/agentcfg-sync.timer", ".config/systemd/user/agentcfg-sync.service", ".config/systemd/user/agentcfg-watch.service"], "systemctl"],
     ["win32", [".config/agentcfg/sync.vbs", ".config/agentcfg/watch.vbs"], "schtasks"],

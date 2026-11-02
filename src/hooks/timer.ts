@@ -17,13 +17,18 @@ export interface ServiceDeps {
   platform?: NodeJS.Platform;
   uid?: number;
   env?: Env;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 interface Service {
   name: string;
   files: { path: string; text: string }[];
-  load: { cmd: string; args: string[]; optional?: boolean }[];
+  load: { cmd: string; args: string[]; optional?: boolean; tries?: number }[];
 }
+
+// launchctl bootout returns before the old job is gone; bootstrap fails with error 5 until it is.
+const BOOTSTRAP_TRIES = 5;
+const RETRY_MS = 200;
 
 const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -64,7 +69,7 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
         name, files: [{ path, text: plist(label, args, env.PATH, extra) }],
         load: [
           { cmd: "launchctl", args: ["bootout", `gui/${uid}/${label}`], optional: true },
-          { cmd: "launchctl", args: ["bootstrap", `gui/${uid}`, path] },
+          { cmd: "launchctl", args: ["bootstrap", `gui/${uid}`, path], tries: BOOTSTRAP_TRIES },
         ],
       };
     };
@@ -135,8 +140,14 @@ export async function installServices(l: Launch, deps: ServiceDeps): Promise<Ste
     }
     if (!wrote && deps.state.keys[key] === digest(s)) continue;
     let failed: string | null = null;
+    const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
     for (const c of s.load) {
-      const r = await deps.run(c.cmd, c.args).catch((e: unknown) => ({ status: -1, stdout: "", stderr: (e as Error).message }));
+      let r = { status: -1, stdout: "", stderr: "" };
+      for (let i = 0; i < (c.tries ?? 1); i++) {
+        if (i) await sleep(RETRY_MS);
+        r = await deps.run(c.cmd, c.args).catch((e: unknown) => ({ status: -1, stdout: "", stderr: (e as Error).message }));
+        if (r.status === 0) break;
+      }
       if (r.status !== 0 && !c.optional) {
         failed = `${c.cmd} ${c.args.join(" ")}: ${r.stderr.trim().split("\n")[0] || `exit ${r.status}`}`;
         break;
