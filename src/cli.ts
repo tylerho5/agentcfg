@@ -7,9 +7,13 @@ import type { Invocation } from "./commands/common.js";
 import { revoke, ruleCommand, targetCommand } from "./commands/items.js";
 import { explainCommand, formatEvents, logCommand, matrixCommand, statusCommand, syncCommand } from "./commands/query.js";
 import { adoptPath, newSkill, retire } from "./commands/skills.js";
+import { gitHook } from "./hooks/git.js";
+import { installedLaunch, spawnDetached } from "./hooks/launch.js";
+import { watchMain } from "./hooks/watch.js";
+import { installDevice } from "./install.js";
 import { NAME } from "./name.js";
 import { exitCode, renderJson, renderText, type Result } from "./output.js";
-import type { SyncDeps } from "./sync.js";
+import { sync, type SyncDeps } from "./sync.js";
 
 export interface RunOutput {
   code: number;
@@ -33,6 +37,8 @@ interface CommandSpec {
   options?: [string, string, "list"?][];
   subcommands?: CommandSpec[];
   handler?: Handler;
+  raw?: (args: string[], deps: SyncDeps) => Promise<void>;
+  hidden?: boolean;
 }
 
 const TARGET: CommandSpec["options"] = [
@@ -57,7 +63,7 @@ const COMMANDS: CommandSpec[] = [
   { name: "new", args: "<skill>", options: TARGET, description: "Create a skill in the library", handler: (inv, [name], o) => newSkill(inv, name!, targets(o)) },
   { name: "adopt", args: "<path>", description: "Adopt a skill folder into the library", handler: (inv, [path]) => adoptPath(inv, path!) },
   { name: "retire", args: "<skill>", description: "Retire a skill and remove its managed links", handler: (inv, [name]) => retire(inv, name!) },
-  { name: "install", args: "<source>", description: "Install a skill from a source" },
+  { name: "install", args: "<repo-url>", description: "Set up this device from your skills repo", handler: (inv, [url]) => installDevice({ repoUrl: url! }, inv.deps) },
   {
     name: "target",
     description: "Manage targets",
@@ -84,8 +90,21 @@ const COMMANDS: CommandSpec[] = [
       return { result, lines: formatEvents(events), json: { events } };
     },
   },
-  { name: "install-device", description: "Set up this device" },
+  { name: "install-device", args: "<repo-url>", description: "Set up this device from your skills repo", handler: (inv, [url]) => installDevice({ repoUrl: url! }, inv.deps) },
+  { name: "watch", description: "Watch agent config and skill folders and sync on change", raw: (_a, deps) => watchMain(deps) },
+  { name: "hook", args: "[args...]", description: "Entry point for agent and git hooks", hidden: true, raw: hook },
 ];
+
+// Never fails and prints nothing: agents and git wait on this.
+async function hook([kind, ...rest]: string[], deps: SyncDeps): Promise<void> {
+  try {
+    if (kind === "git") await gitHook(rest, deps.cwd ?? process.cwd(), deps.env);
+    else if (kind === "sync") await sync({ scope: "all", quiet: true }, deps);
+    else if (kind) spawnDetached(installedLaunch(), ["hook", "sync"]);
+  } catch {
+    // a hook never reports failure; status shows what the last sync did
+  }
+}
 
 const collect = (v: string, prev: string[] = []) => [...prev, v];
 
@@ -99,12 +118,25 @@ export async function run(argv: string[], deps: SyncDeps = {}): Promise<RunOutpu
     .configureOutput({ writeOut: (s) => { stdout += s; }, writeErr: (s) => { stderr += s; } });
 
   const declare = (parent: Command, spec: CommandSpec) => {
-    const cmd = parent.command(spec.name).description(spec.description);
+    const cmd = parent.command(spec.name, { hidden: !!spec.hidden }).description(spec.description);
     if (spec.subcommands) {
       for (const sub of spec.subcommands) declare(cmd, sub);
       return;
     }
     if (spec.args) cmd.arguments(spec.args);
+    if (spec.raw) {
+      const raw = spec.raw;
+      cmd.allowUnknownOption().action(async (...params: unknown[]) => {
+        const args = params.slice(0, cmd.registeredArguments.length).flat().filter((a): a is string => typeof a === "string");
+        try {
+          await raw(args, deps);
+        } catch (e) {
+          stderr += `${NAME} ${spec.name}: ${e instanceof Error ? e.message : String(e)}\n`;
+          code = 2;
+        }
+      });
+      return;
+    }
     for (const [flags, desc, kind] of spec.options ?? []) {
       if (kind === "list") cmd.option(flags, desc, collect, []);
       else cmd.option(flags, desc);
@@ -157,6 +189,7 @@ if (isMain()) {
       process.stdout.write(r.stdout);
       process.stderr.write(r.stderr);
       process.exitCode = r.code;
+      if (process.argv[2] === "hook") process.exit(0);
     },
     (e: unknown) => {
       process.stderr.write(`${NAME}: ${(e instanceof Error ? e.message : String(e)).split("\n")[0]}\n`);
