@@ -24,7 +24,6 @@ import { sync, type SyncDeps } from "./sync.js";
 export const BUNDLED_SKILL = "managing-agent-config";
 
 export interface InstallDeps extends SyncDeps {
-  launch?: Launch;
   platform?: NodeJS.Platform;
   hostname?: string;
   uid?: number;

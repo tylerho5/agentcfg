@@ -1,27 +1,27 @@
 import { readFileSync, realpathSync } from "node:fs";
-import { chmod } from "node:fs/promises";
-import { join } from "node:path";
+import { chmod, readFile, stat } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 import type { Env } from "../agents/registry.js";
-import { checkoutAt, listLibrary } from "../device.js";
+import { checkoutAt, listLibrary, loadDevice } from "../device.js";
 import { EditConflictError, editFile, TrackedPathError } from "../fsedit.js";
 import { runGit } from "../git.js";
 import { NAME, POLICY_FILE } from "../name.js";
+import type { NeedsYou } from "../output.js";
 import { parsePolicy } from "../policy/parse.js";
 import { applyLinks, inside, planLinks } from "../render/links.js";
 import { applyOverrides, planOverrides } from "../render/overrides.js";
 import { withLock } from "../repo.js";
 import { loadState } from "../state.js";
-import { readDevice } from "../sync.js";
 import { gitPath } from "../worktrees.js";
 import { emptyStep, launchCommand, quotePath, type Launch, type Step } from "./launch.js";
 
 export const POST_CHECKOUT = "post-checkout";
-export const GIT_HOOK_BUDGET_MS = 10_000;
-const LOCK_WAIT_MS = 5_000;
+export const LOCK_WAIT_MS = 5_000;
 const BEGIN = `# >>> ${NAME} ${POST_CHECKOUT} >>>`;
 const END = `# <<< ${NAME} ${POST_CHECKOUT} <<<`;
 const RC = `${NAME.replace(/\W/g, "_")}_rc`;
-const SH = /^#!\s*\S*\b(sh|bash|dash|zsh|ksh)\b/;
+const SH = /^#!\s*(\S*\/)?(env\s+)?(sh|bash|dash|zsh|ksh)\b/;
+const ESCAPES = /^\s*(exit|exec|\.|source)(\s|$)/m;
 
 export function postCheckoutBlock(l: Launch, platform: NodeJS.Platform = process.platform): string {
   return [
@@ -35,15 +35,17 @@ export function postCheckoutBlock(l: Launch, platform: NodeJS.Platform = process
   ].join("\n");
 }
 
-// null: an existing hook agentcfg cannot safely chain into.
+// null: an existing hook agentcfg cannot safely chain into (not sh, exits early, or sources a hook manager's script).
 export function chainPostCheckout(current: string | null, block: string): string | null {
   if (current === null || current.trim() === "") return `#!/bin/sh\n${block}\n`;
   const b = current.indexOf(BEGIN);
   const e = current.indexOf(END);
-  if (b >= 0 && e > b) return current.slice(0, b) + block + current.slice(e + END.length);
-  const first = current.split(/\r?\n/, 1)[0]!;
+  const has = b >= 0 && e > b;
+  const theirs = has ? current.slice(0, b) + current.slice(e + END.length) : current;
+  const first = theirs.split(/\r?\n/, 1)[0]!;
   if (first.startsWith("#!") && !SH.test(first)) return null;
-  if (/^\s*(exit|exec)\b/m.test(current)) return null;
+  if (ESCAPES.test(theirs)) return null;
+  if (has) return current.slice(0, b) + block + current.slice(e + END.length);
   return `${current}${current.endsWith("\n") ? "" : "\n"}${block}\n`;
 }
 
@@ -63,10 +65,10 @@ export async function installGitHook(hooksDir: string, l: Launch, platform: Node
     if (refused) {
       step.needsYou.push({
         reason_code: "git_hook_unchainable",
-        action: `${file} is not a plain sh script ${NAME} can extend; add this line at its end: ${launchCommand(l, ["hook", "git", '"$1"', '"$2"', '"$3"'], platform)} || true`,
+        action: unchainable(file, l, platform),
       });
     } else if (wrote) {
-      if (created) await chmod(file, 0o755);
+      await chmod(file, created ? 0o755 : ((await stat(file)).mode & 0o7777) | 0o111);
       step.changed.push({ operation: "hook", item: `git:${POST_CHECKOUT}`, summary: `${created ? "Installed" : "Updated"} the ${POST_CHECKOUT} hook in ${file}` });
     }
   } catch (e) {
@@ -77,17 +79,41 @@ export async function installGitHook(hooksDir: string, l: Launch, platform: Node
   return step;
 }
 
-export async function installGitHooks(checkouts: string[], l: Launch, platform: NodeJS.Platform = process.platform): Promise<Step> {
-  const step = emptyStep();
+const unchainable = (where: string, l: Launch, platform: NodeJS.Platform) =>
+  `${where} cannot be extended safely (not a plain sh script, it exits early, or it hands off to a hook manager such as husky); ` +
+  `add this line to the hook script that actually runs (for husky, .husky/${POST_CHECKOUT}): ${launchCommand(l, ["hook", "git", '"$1"', '"$2"', '"$3"'], platform)} || true`;
+
+interface HookDirs {
+  dirs: string[];
+  needsYou: NeedsYou[];
+}
+
+// A relative core.hooksPath belongs to a hook manager that regenerates its folder, so agentcfg never writes there.
+async function hookDirs(checkouts: string[], l: Launch, platform: NodeJS.Platform): Promise<HookDirs> {
   const dirs = new Set<string>();
+  const needsYou: NeedsYou[] = [];
   for (const co of checkouts) {
     try {
-      dirs.add(await gitPath(co, "hooks"));
+      const dir = await gitPath(co, "hooks");
+      const cfg = await runGit(co, ["config", "--get", "core.hooksPath"]);
+      const set = cfg.status === 0 ? cfg.stdout : "";
+      if (set && !isAbsolute(set) && !set.startsWith("~")) {
+        needsYou.push({ reason_code: "git_hook_unchainable", action: unchainable(`${co} (core.hooksPath = ${set})`, l, platform) });
+        continue;
+      }
+      dirs.add(dir);
     } catch (e) {
-      step.needsYou.push({ reason_code: "git_hook_failed", action: `Could not find the git hooks folder of ${co} (${(e as Error).message}); fix the checkout, then run ${NAME} install-device again.` });
+      needsYou.push({ reason_code: "git_hook_failed", action: `Could not find the git hooks folder of ${co} (${(e as Error).message}); fix the checkout, then run ${NAME} install-device again.` });
     }
   }
-  for (const dir of [...dirs].sort()) {
+  return { dirs: [...dirs].sort(), needsYou };
+}
+
+export async function installGitHooks(checkouts: string[], l: Launch, platform: NodeJS.Platform = process.platform): Promise<Step> {
+  const step = emptyStep();
+  const found = await hookDirs(checkouts, l, platform);
+  step.needsYou.push(...found.needsYou);
+  for (const dir of found.dirs) {
     const s = await installGitHook(dir, l, platform);
     step.changed.push(...s.changed);
     step.needsYou.push(...s.needsYou);
@@ -95,17 +121,35 @@ export async function installGitHooks(checkouts: string[], l: Launch, platform: 
   return step;
 }
 
+// For sync: adds the hook where it is missing; only failures surface, a hook that cannot be chained is install's to report.
+export async function ensureGitHooks(checkouts: string[], l: Launch, platform: NodeJS.Platform = process.platform): Promise<NeedsYou[]> {
+  const out: NeedsYou[] = [];
+  const found = await hookDirs(checkouts, l, platform);
+  out.push(...found.needsYou.filter((n) => n.reason_code === "git_hook_failed"));
+  for (const dir of found.dirs) {
+    const text = await readFile(join(dir, POST_CHECKOUT), "utf8").catch(() => null);
+    if (text?.includes(BEGIN)) continue;
+    const s = await installGitHook(dir, l, platform);
+    out.push(...s.needsYou.filter((n) => n.reason_code !== "git_hook_unchainable"));
+  }
+  return out;
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // Places links and repo-copy overrides for one worktree from the local clone; no pull, no push.
-export async function renderWorktree(cwd: string, env: Env = process.env): Promise<void> {
-  const loaded = readDevice();
-  if (!("device" in loaded)) return;
-  const device = loaded.device;
+// Only waiting for the lock is bounded: a render that holds the lock always finishes and releases it.
+export async function renderWorktree(cwd: string, env: Env = process.env, lockWaitMs = LOCK_WAIT_MS): Promise<void> {
+  let device;
+  try {
+    device = loadDevice();
+  } catch {
+    return;
+  }
   const top = await runGit(cwd, ["rev-parse", "--show-toplevel"]);
   if (top.status !== 0) return;
   const wt = realpathSync(top.stdout);
-  const deadline = Date.now() + LOCK_WAIT_MS;
+  const deadline = Date.now() + lockWaitMs;
   for (;;) {
     const r = await withLock(async () => {
       const state = loadState();
@@ -123,12 +167,7 @@ export async function renderWorktree(cwd: string, env: Env = process.env): Promi
 }
 
 // Acts on a branch checkout from a null previous HEAD: what `git worktree add` passes.
-export async function gitHook(args: string[], cwd: string, env: Env = process.env, budgetMs = GIT_HOOK_BUDGET_MS): Promise<void> {
+export async function gitHook(args: string[], cwd: string, env: Env = process.env, lockWaitMs = LOCK_WAIT_MS): Promise<void> {
   if (args[2] !== "1" || !/^0+$/.test(args[0] ?? "")) return;
-  let timer: NodeJS.Timeout | undefined;
-  await Promise.race([
-    renderWorktree(cwd, env).catch(() => undefined),
-    new Promise<void>((r) => { timer = setTimeout(r, budgetMs); timer.unref(); }),
-  ]);
-  clearTimeout(timer);
+  await renderWorktree(cwd, env, lockWaitMs).catch(() => undefined);
 }
