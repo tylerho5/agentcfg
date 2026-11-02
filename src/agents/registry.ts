@@ -21,6 +21,7 @@ export interface AgentDef {
   mcp: { user?: string; project?: string; format: string };
   hideRepoCopy?: { kind: string; file: string; key: string; match: string };
   manualOnly?: ManualOnlyMarker;
+  pluginOverride?: { file: string; key: string };
   loadsSkillsBeforeSessionHook: boolean;
   requiresProjectTrust: boolean;
   hook?: { kind: string; guarded?: boolean };

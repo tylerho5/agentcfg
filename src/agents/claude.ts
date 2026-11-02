@@ -8,6 +8,7 @@ export const claude = (env: Env): AgentDef => ({
   },
   mcp: { user: `${envDir(env, "CLAUDE_CONFIG_DIR", "~")}/.claude.json`, project: ".mcp.json", format: "claude" },
   manualOnly: { kind: "frontmatter", key: "disable-model-invocation", value: "true" },
+  pluginOverride: { file: ".claude/settings.local.json", key: "skillOverrides" },
   loadsSkillsBeforeSessionHook: true,
   requiresProjectTrust: false,
   hook: { kind: "claude-session-start" },
