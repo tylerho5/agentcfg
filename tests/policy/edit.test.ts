@@ -199,6 +199,14 @@ describe("writeExternal", () => {
     expect(text).toMatch(/provides = \[\]\n\n\[\[rule\]\]/);
   });
 
+  it("keeps a free-standing comment between the section and a later table", () => {
+    const note = "# hand note: keep me";
+    const text = contract + `\n${note}\n\n[[rule]]\ngive = ["bundle:core"]\nto   = "billing"\n`;
+    const once = edited(text, () => writeExternal(text, entries));
+    expect(once).toContain(`\n\n${note}\n\n[[rule]]`);
+    expect(writeExternal(once, { ...entries })).toBe(once);
+  });
+
   it("appends the section when missing and can empty it", () => {
     const noExt = contract.slice(0, contract.indexOf("# 4 "));
     const text = edited(noExt, () => writeExternal(noExt, entries));

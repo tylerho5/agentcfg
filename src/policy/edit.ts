@@ -324,11 +324,13 @@ export function writeExternal(text: string, entries: Record<string, Readonly<Ext
     return doc.text;
   }
 
-  const externals = blocks.filter((b) => b.family === "external" && b.header >= start);
-  for (const b of externals.reverse()) doc.removeLines(b.header, b.contentEnd);
-  const next = doc.blocks().find((b) => b.header >= start);
-  const floor = comment >= 0 ? start + 1 : start;
-  const end = next ? Math.max(floor, commentRunStart(doc.lines, next.header)) : doc.lines.length;
-  doc.lines.splice(start, end - start, ...doc.mk(...body, ...(next ? [""] : [])), ...(next ? [] : [""]));
+  const after = blocks.filter((b) => b.header >= start);
+  let runEnd = start + (comment >= 0 ? 1 : 0);
+  let inRun = 0;
+  while (after[inRun]?.family === "external") runEnd = after[inRun++]!.contentEnd + 1;
+  for (const b of after.slice(inRun).filter((x) => x.family === "external").reverse()) doc.removeLines(b.header, b.contentEnd);
+  doc.lines.splice(start, runEnd - start, ...doc.mk(...body));
+  const idx = start + body.length;
+  if (idx < doc.lines.length && doc.lines[idx]!.trim() !== "") doc.splice(idx, 0, "");
   return doc.text;
 }
