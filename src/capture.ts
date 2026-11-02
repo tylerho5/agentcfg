@@ -60,7 +60,8 @@ const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x)
 function toHome(v: string, home: string): string {
   if (/^~([\\/]|$)/.test(v)) return `{home}${v.slice(1)}`;
   if (v === home || v.startsWith(`${home}/`) || v.startsWith(`${home}\\`)) return `{home}${v.slice(home.length)}`;
-  return v;
+  const eq = v.indexOf("=");
+  return eq > 0 && !/^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v.slice(0, eq + 1) + toHome(v.slice(eq + 1), home) : v;
 }
 
 const opaque = (seg: string) => seg.length >= 20 && /[A-Za-z]/.test(seg) && /\d/.test(seg);
