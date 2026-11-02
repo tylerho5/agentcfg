@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { parse as parseToml } from "smol-toml";
+import { NAME } from "../name.js";
 import { envDir, type AgentDef, type Env } from "./registry.js";
 
 export const codex = (env: Env): AgentDef => {
@@ -19,3 +22,72 @@ export const codex = (env: Env): AgentDef => {
     hook: { kind: "codex-hook" },
   };
 };
+
+const BEGIN = `# ${NAME} managed region begin`;
+const END = `# ${NAME} managed region end`;
+const PART = new RegExp(`^# ${NAME} part: (.+?)\\s*$`);
+const line = (text: string) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[ \\t]*(\\r?\\n|$)`, "gm");
+
+interface Region {
+  start: number;
+  end: number;
+  eol: string;
+  parts: [string, string][];
+}
+
+function findRegion(text: string): Region | null {
+  const begins = [...text.matchAll(line(BEGIN))];
+  const ends = [...text.matchAll(line(END))];
+  if (begins.length !== ends.length || begins.length > 1) throw new Error(`malformed ${NAME} region in codex config`);
+  const b = begins[0];
+  const e = ends[0];
+  if (!b || !e) return null;
+  if (e.index! < b.index!) throw new Error(`malformed ${NAME} region in codex config`);
+  const parts: [string, string][] = [];
+  for (const l of text.slice(b.index! + b[0].length, e.index).split(/\r?\n/)) {
+    const m = PART.exec(l);
+    if (m) parts.push([m[1]!, ""]);
+    else if (parts.length) parts[parts.length - 1]![1] += `${l}\n`;
+  }
+  return {
+    start: b.index!,
+    end: e.index! + e[0].length,
+    eol: b[1] || "\n",
+    parts: parts.map(([n, body]) => [n, body.replace(/\n+$/, "")]),
+  };
+}
+
+export const readCodexRegion = (text: string): Record<string, string> =>
+  Object.fromEntries(findRegion(text)?.parts ?? []);
+
+export const codexPartHash = (body: string): string => createHash("sha256").update(body.replace(/\s+$/, "")).digest("hex");
+
+export function replaceCodexPart(text: string, part: string, body: string): string {
+  const region = findRegion(text);
+  const parts = new Map(region?.parts ?? []);
+  const trimmed = body.replace(/\s+$/, "");
+  if (trimmed === "") parts.delete(part);
+  else parts.set(part, trimmed);
+  let next: string;
+  if (parts.size === 0) {
+    next = region ? text.slice(0, region.start) + text.slice(region.end) : text;
+  } else {
+    const eol = region?.eol ?? (text.includes("\r\n") ? "\r\n" : "\n");
+    const block =
+      `${BEGIN}${eol}` +
+      [...parts].map(([n, b]) => `# ${NAME} part: ${n}${eol}${b.split("\n").join(eol)}${eol}`).join("") +
+      `${END}${eol}`;
+    if (region) next = text.slice(0, region.start) + block + text.slice(region.end);
+    else next = text + (text !== "" && !text.endsWith("\n") ? eol : "") + block;
+  }
+  if (next === text) return text;
+  try {
+    parseToml(next);
+  } catch (e) {
+    throw new Error(`codex config would not be valid TOML (${(e as Error).message.split("\n")[0]})`);
+  }
+  return next;
+}
+
+export const skillsConfigBody = (skillMdPaths: string[]): string =>
+  [...new Set(skillMdPaths)].sort().map((p) => `[[skills.config]]\npath = ${JSON.stringify(p)}\nenabled = false`).join("\n\n");

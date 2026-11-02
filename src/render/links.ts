@@ -75,7 +75,7 @@ function realish(p: string): string {
   }
 }
 
-const inside = (dir: string, p: string) => {
+export const inside = (dir: string, p: string) => {
   const rel = relative(dir, p);
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 };
@@ -114,7 +114,7 @@ const markerAction = (dir: string, m: ManualOnlyMarker) =>
     ? `Set ${m.key}: ${m.value} in ${join(dir, m.file)}.`
     : `Add "${m.key}: ${m.value}" to the frontmatter of ${join(dir, "SKILL.md")}.`;
 
-async function trackedPaths(worktree: string, paths: string[]): Promise<Set<string> | null> {
+export async function trackedPaths(worktree: string, paths: string[]): Promise<Set<string> | null> {
   if (paths.length === 0) return new Set();
   const rels = paths.map((p) => posixRel(worktree, p));
   const r = await runGit(worktree, ["--literal-pathspecs", "ls-files", "-z", "--", ...rels]).catch(() => null);
@@ -318,8 +318,9 @@ export async function createDirLink(target: string, link: string, opts: LinkOpti
   }
 }
 
-async function writeExclude(a: ExcludeAction, state: State, extra: string[] = []) {
-  const lines = [...Object.keys(state.links), ...extra].flatMap((p) =>
+export async function writeExclude(a: ExcludeAction, state: State, extra: string[] = []) {
+  const kept = Object.keys(state.keys).filter((k) => k.startsWith("exclude:")).map((k) => k.slice(8));
+  const lines = [...Object.keys(state.links), ...kept, ...extra].flatMap((p) =>
     a.worktrees.filter((w) => inside(w, p)).map((w) => `/${posixRel(w, p)}`),
   );
   let current = "";
