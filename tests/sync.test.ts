@@ -226,25 +226,23 @@ describe("sync", () => {
     expect(git(a.clone, "status", "--porcelain")).toBe("");
   });
 
-  it.each(["file", "symlink"])("never commits a user-added %s inside an adopted folder", async (kind) => {
-    const bare = remote();
+  it.each([
+    ["a settled edit inside a library skill", "pr/notes.md", later, true],
+    ["a fresh edit inside a library skill", "pr/notes.md", () => new Date(), false],
+    ["a symlink inside a library skill", "pr/link", later, false],
+    ["a hand edit to agentcfg.toml", "agentcfg.toml", later, false],
+  ])("auto-commits %s only when R40 allows it", async (_n, rel, clock, committed) => {
+    const bare = remote("# policy\n", { "pr/SKILL.md": "---\nname: pr\ndescription: test\n---\n" });
     const a = device("a", bare);
     a.use();
-    git(a.clone, "config", "--unset", "user.name");
-    git(a.clone, "config", "--unset", "user.email");
-    skillFolder(join(a.home, ".claude/skills"), "trace-search");
     await sync({ scope: "all", quiet: false }, a.deps());
-    const extra = join(a.clone, "trace-search/extra/notes");
-    mkdirSync(dirname(extra), { recursive: true });
-    if (kind === "file") writeFileSync(extra, "mine\n");
-    else symlinkSync(a.home, extra);
-
-    git(a.clone, "config", "user.name", "a");
-    git(a.clone, "config", "user.email", "a@example.com");
-    const r = await sync({ scope: "all", quiet: false }, a.deps());
-    expect(r.needsYou.map((n) => n.reason_code)).toContain("dirty_clone");
-    expect(r.pushed).toBeUndefined();
-    expect(git(bare, "ls-tree", "-r", "--name-only", "main")).not.toContain("trace-search");
+    const file = join(a.clone, rel);
+    if (rel.endsWith("link")) symlinkSync(a.home, file);
+    else writeFileSync(file, `${existsSync(file) ? readFileSync(file, "utf8") : ""}# mine\n`);
+    const r = await sync({ scope: "all", quiet: false }, a.deps({ clock }));
+    expect(r.needsYou.map((n) => n.reason_code)).toEqual(committed ? [] : ["dirty_clone"]);
+    expect(git(bare, "ls-tree", "-r", "--name-only", "main").includes("pr/notes.md")).toBe(committed);
+    if (committed) expect(r.stages.intake).toBe("done");
   });
 
   it("Finder and Python droppings in the library neither park sync nor get committed", async () => {
