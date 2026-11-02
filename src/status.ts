@@ -10,10 +10,18 @@ import { NAME, POLICY_FILE } from "./name.js";
 import type { Effect, NeedsYou, Result, Unchanged } from "./output.js";
 import { parsePolicy } from "./policy/parse.js";
 import { inside, planLinks, type Action } from "./render/links.js";
+import { planExports, type ExportState } from "./render/exports.js";
 import { planMcp } from "./render/mcp.js";
 import { planOverrides, type OverrideAction } from "./render/overrides.js";
 import { loadState, type State } from "./state.js";
 import { context, countRange, git, note, plural, readDevice, realOr, type Ctx, type SyncDeps } from "./sync.js";
+
+const EXPORT_ACTIONS: Record<Exclude<ExportState, "in_sync">, (skill: string, repo: string) => string> = {
+  library_ahead: (k, r) => `The library copy of ${k} is newer than the copy in ${r}; open a PR in ${r} with the export patch.`,
+  edited_in_repo: (k, r) => `The copy of ${k} in ${r} was edited there; update the library from it, or open a PR in ${r} to restore it.`,
+  both_changed: (k, r) => `The library and ${r} both changed ${k}; merge them by hand, then open a PR in ${r} with the result.`,
+  fork_changed: (k, r) => `The copy of ${k} in ${r} has no stamp from the library history; compare it by hand before updating either side.`,
+};
 
 function pendingLink(a: Action, state: State): boolean {
   if (a.kind === "exclude") return false;
@@ -114,6 +122,13 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
     const ov = await planOverrides(policy, device, co, state, ctx.env);
     out.needsYou.push(...ov.needsYou);
     for (const a of ov.actions) if (pendingOverride(a, state)) drift.push(`${a.file} needs its overrides updated`);
+  }
+  const exports = await planExports(policy, listLibrary(repo), checkouts);
+  out.needsYou.push(...exports.needsYou);
+  for (const x of exports.states) {
+    if (x.state === "in_sync") continue;
+    out.effect.push({ item: `skill:${x.skill}`, agent: "all", scope: x.repo, layer: "source", before: x.state, after: x.state, state: "unchanged" });
+    out.needsYou.push({ reason_code: `export_${x.state}`, scope: x.repo, action: EXPORT_ACTIONS[x.state](x.skill, x.repo) });
   }
   const mcp = await planMcp(policy, device, "all", state, { env: ctx.env, getSecret: ctx.getSecret });
   out.needsYou.push(...mcp.needsYou);

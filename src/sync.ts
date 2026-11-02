@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize, relative, sep } from "node:path";
 import { safeMessage } from "./agents/mcpserver.js";
@@ -14,11 +15,12 @@ import { exitCode, renderJson, renderText, type Change, type NeedsYou, type Resu
 import { writeExternal } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
 import type { External } from "./policy/types.js";
-import { commitAndPush, pull, withLock, type PullState } from "./repo.js";
+import { commitAndPush, pull, withLock, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
 import { applyOverrides, planOverrides, type OverrideAction } from "./render/overrides.js";
 import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js";
+import { treeHash } from "./render/exports.js";
 import { getSecret, setSecret } from "./secrets.js";
 import { loadState, saveState, type State } from "./state.js";
 
@@ -244,30 +246,44 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   const policyFile = join(repo, POLICY_FILE);
   const { scoped, here } = await scopeCheckouts(ctx, device, notes);
 
+  let state: State;
+  try {
+    state = loadState();
+  } catch (e) {
+    out.needsYou.push({ reason_code: "state_unreadable", action: `Could not read the ownership state (${safeMessage(e)}); fix it, then sync again.` });
+    return finish(ctx, device, out, notes, undefined);
+  }
+
   const headBefore = await git(repo, ["rev-parse", "HEAD"]);
-  const pulled = await stage("pull", () => pull(repo));
+  let pulled = await stage("pull", () => pull(repo));
+  let ownEdits = false;
+  if (pulled?.state === "dirty") {
+    const own = await pendingOwnEdits(repo, state);
+    if (own) {
+      ownEdits = true;
+      if (await commitOwnEdits(ctx, device, out, state, own)) pulled = await stage("pull", () => pull(repo));
+    }
+  }
   const pullState = pulled?.state;
   if (pullState === "ok" || pullState === "ahead") {
     out.counts.pulled_commits = headBefore ? await countRange(repo, [`${headBefore}..HEAD`]) : 0;
   } else if (pullState) {
     out.stages.pull = pullState === "offline" ? "failed" : "not_run";
     if (pullState === "offline") notes.push(note("pull_offline", `Could not reach the remote; rendered from the local ${POLICY_FILE}`));
-    if (pullState === "dirty") out.needsYou.push({ reason_code: "dirty_clone", action: `Commit or move your local changes in ${repo}; ${NAME} rendered from the local file and did not pull or push.` });
+    if (pullState === "dirty" && !ownEdits) out.needsYou.push({ reason_code: "dirty_clone", action: `Commit or move your local changes in ${repo}; ${NAME} rendered from the local file and did not pull or push.` });
     if (pullState === "diverged") out.needsYou.push({ reason_code: "diverged_clone", action: `Reconcile the branches in ${repo}; ${NAME} rendered from the local file and did not merge or push.` });
   }
   const writable = pullState !== undefined && WRITABLE.includes(pullState);
 
   let text: string;
-  let state: State;
   try {
     text = readFileSync(policyFile, "utf8");
-    state = loadState();
   } catch (e) {
-    out.needsYou.push({ reason_code: "policy_unreadable", action: `Could not read ${policyFile} or the ownership state (${safeMessage(e)}); fix it, then sync again.` });
+    out.needsYou.push({ reason_code: "policy_unreadable", action: `Could not read ${policyFile} (${safeMessage(e)}); fix it, then sync again.` });
     return finish(ctx, device, out, notes, pullState);
   }
   const libraryNames = () => [...listLibrary(repo).keys()];
-  let parsed = parsePolicy(text, libraryNames());
+  const parsed = parsePolicy(text, libraryNames());
   if (parsed.errors.length) {
     out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${parsed.errors[0]!.message}); fix it, then sync again.` });
     return finish(ctx, device, out, notes, pullState);
@@ -284,6 +300,17 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   const now = ctx.now();
 
   if (writable) {
+    const original = text;
+    const adopted: string[] = [];
+    const accept = (next: string): boolean => {
+      const p = parsePolicy(next, libraryNames());
+      if (p.errors.length) {
+        out.needsYou.push({ reason_code: "policy_invalid", action: `${NAME} edits would leave ${POLICY_FILE} invalid (${p.errors[0]!.message}); they were not written. Sync again, or fix the file.` });
+        return false;
+      }
+      policy = p.policy;
+      return true;
+    };
     await stage("intake", async () => {
       for (const c of await scanIntake(scoped, registry, now, { state })) {
         if (c.kind !== "adopt") {
@@ -295,24 +322,32 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
         out.changed.push(...r.changed);
         out.needsYou.push(...r.needsYou);
         if (!r.changed.some((x) => x.operation === "adopt")) continue;
+        const dir = listLibrary(repo).get(c.name);
+        if (dir) adopted.push(relative(repo, dir).split(sep).join("/"));
         out.counts.adopted_skills++;
         for (const agent of c.agents) {
           out.effect.push({ item: `skill:${c.name}`, agent, scope: "user", layer: "source", before: "harness folder", after: "library link", state: "applied" });
         }
       }
+      accept(text);
     });
 
     await stage("capture", async () => {
-      const cap = await capture(scoped, text, { state, env: ctx.env, checkouts, getSecret: ctx.getSecret, setSecret: ctx.setSecret });
-      saveState(state);
+      const draft = structuredClone(state);
+      const cap = await capture(scoped, text, { state: draft, env: ctx.env, checkouts, getSecret: ctx.getSecret, setSecret: ctx.setSecret });
       out.needsYou.push(...cap.needsYou);
       for (const c of cap.conflicts) {
         captureConflicts.push({ item: c.item, scope: c.scope });
         out.needsYou.push({ reason_code: c.reason_code, agent: c.agent, scope: c.scope, action: c.action });
       }
       if (cap.refused) return;
-      if (cap.text !== text) writeAtomic(policyFile, cap.text);
-      text = cap.text;
+      if (cap.text !== text) {
+        if (!accept(cap.text)) return;
+        writeAtomic(policyFile, cap.text);
+        text = cap.text;
+      }
+      Object.assign(state, { links: draft.links, keys: draft.keys, hashes: draft.hashes });
+      saveState(state);
       out.changed.push(...cap.changes);
       out.effect.push(...cap.effects);
       out.counts.captured_changes = cap.changes.length;
@@ -325,17 +360,21 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       const found = await discoverExternal(scoped, { env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile });
       const merged = mergeExternal(previous, found);
       if (canonicalExternal(merged) === canonicalExternal(previous)) return;
-      text = writeExternal(text, merged);
-      writeAtomic(policyFile, text);
+      const next = writeExternal(text, merged);
+      if (!accept(next)) return;
+      writeAtomic(policyFile, next);
+      text = next;
     });
 
-    parsed = parsePolicy(text, libraryNames());
-    if (parsed.errors.length) {
+    if (text !== original || adopted.length) {
+      recordOwnEdits(repo, state, adopted);
+      saveState(state);
+    }
+    if (parsePolicy(text, libraryNames()).errors.length) {
       out.stages.commit = "failed";
-      out.needsYou.push({ reason_code: "policy_invalid", action: `${NAME} edits left ${POLICY_FILE} invalid (${parsed.errors[0]!.message}); nothing was committed. Fix the file, then sync again.` });
+      out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} is invalid; nothing was committed. Fix the file, then sync again.` });
     } else {
-      policy = parsed.policy;
-      await stage("commit", () => commitStage(ctx, device, out, notes, pullState!));
+      await stage("commit", () => commitStage(ctx, device, out, notes, pullState!, state));
     }
   } else {
     for (const s of ["intake", "capture", "external", "commit"] as Stage[]) out.stages[s] = "not_run";
@@ -426,23 +465,126 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   });
 
   const conflicted = (n: NeedsYou) =>
-    DEDUPED.has(n.reason_code) && captureConflicts.some((c) => c.scope === n.scope && n.action.includes(c.item));
+    DEDUPED.has(n.reason_code) && captureConflicts.some((c) => c.scope === n.scope && mentions(n.action, c.item));
   out.needsYou.push(...renderNeeds.filter((n) => !conflicted(n)));
   out.counts.rendered_files = touched.size;
   return finish(ctx, device, out, notes, pullState);
 }
 
-async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unchanged[], pullState: PullState) {
+const OWN_EDITS = "sync:uncommitted";
+const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const mentions = (text: string, item: string) => new RegExp(`(^|[\\s(])${escapeRe(item)}(?=$|[\\s.,;:)])`).test(text);
+
+interface OwnEdits {
+  policy: string;
+  folders: Record<string, string>;
+}
+
+function readOwnEdits(state: State): OwnEdits | null {
+  try {
+    return state.keys[OWN_EDITS] ? (JSON.parse(state.keys[OWN_EDITS]) as OwnEdits) : null;
+  } catch {
+    return null;
+  }
+}
+
+function recordOwnEdits(repo: string, state: State, adopted: string[]) {
+  const prev = readOwnEdits(state);
+  const folders = { ...prev?.folders };
+  for (const f of adopted) folders[f] = treeHash(join(repo, f));
+  state.keys[OWN_EDITS] = JSON.stringify({ policy: sha(readFileSync(join(repo, POLICY_FILE))), folders } satisfies OwnEdits);
+}
+
+function clearOwnEdits(state: State) {
+  if (state.keys[OWN_EDITS] === undefined) return;
+  delete state.keys[OWN_EDITS];
+  saveState(state);
+}
+
+async function dirtyPaths(repo: string): Promise<string[]> {
+  const raw = (await git(repo, ["status", "--porcelain=v2", "-z", "-uall"])) ?? "";
+  const out: string[] = [];
+  const parts = raw.split("\0");
+  for (let i = 0; i < parts.length; i++) {
+    const f = parts[i]!.split(" ");
+    if (f[0] === "?" || f[0] === "!") out.push(parts[i]!.slice(2));
+    else if (f[0] === "1") out.push(f.slice(8).join(" "));
+    else if (f[0] === "2") out.push(f.slice(9).join(" ")), i++;
+    else if (f[0] === "u") out.push(f.slice(10).join(" "));
+  }
+  return out;
+}
+
+// The dirty paths when every one of them is an edit a previous sync wrote and the content is unchanged since.
+async function pendingOwnEdits(repo: string, state: State): Promise<string[] | null> {
+  const rec = readOwnEdits(state);
+  if (!rec) return null;
+  const paths = await dirtyPaths(repo);
+  if (!paths.length) return null;
+  const folderOf = (p: string) => Object.keys(rec.folders).find((f) => p.startsWith(`${f}/`));
+  try {
+    for (const p of paths) {
+      if (p === POLICY_FILE) {
+        if (sha(readFileSync(join(repo, POLICY_FILE))) !== rec.policy) return null;
+      } else if (!folderOf(p)) return null;
+    }
+    for (const f of new Set(paths.map(folderOf).filter((f): f is string => !!f))) {
+      if (treeHash(join(repo, f)) !== rec.folders[f]) return null;
+    }
+  } catch {
+    return null;
+  }
+  return paths;
+}
+
+function uncommitted(repo: string, paths: string[], e: unknown): NeedsYou {
+  const why = e instanceof Error ? e.message : String(e);
+  const fix = /identity|user\.(name|email)/i.test(why) ? `set git user.name and user.email in ${repo}` : "fix that";
+  return {
+    reason_code: "uncommitted_sync_edits",
+    action: `${NAME} wrote ${paths.join(", ") || POLICY_FILE} in ${repo} but could not commit (${why}); ${fix}, and the next sync commits them.`,
+  };
+}
+
+async function commitOwnEdits(ctx: Ctx, device: Device, out: SyncResult, state: State, paths: string[]): Promise<boolean> {
+  const repo = device.repo;
+  if (parsePolicy(readFileSync(join(repo, POLICY_FILE), "utf8"), [...listLibrary(repo).keys()]).errors.length) {
+    out.needsYou.push(uncommitted(repo, paths, new Error(`${POLICY_FILE} is invalid`)));
+    return false;
+  }
+  try {
+    const res = await commitAndPush(repo, `${NAME}: sync from ${device.device}: commit earlier sync edits`, paths);
+    clearOwnEdits(state);
+    out.commit = res.commit;
+    out.pushed = res.pushed;
+    if (res.pushed) out.counts.pushed_commits += 1;
+    return true;
+  } catch (e) {
+    out.needsYou.push(uncommitted(repo, paths, e));
+    return false;
+  }
+}
+
+async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unchanged[], pullState: PullState, state: State) {
   const repo = device.repo;
   const paths = [POLICY_FILE, ...new Set([...listLibrary(repo).values()].map((d) => relative(repo, d).split(sep)[0]!))];
   const dirty = !!(await git(repo, ["status", "--porcelain", "--", ...paths]));
   const ahead = await countRange(repo, ["HEAD", "--not", "--remotes"]);
   if (!dirty && ahead === 0) return;
-  const res = await commitAndPush(repo, commitMessage(device.device, out.changed), paths);
+  let res: PushResult;
+  try {
+    res = await commitAndPush(repo, commitMessage(device.device, out.changed), paths);
+  } catch (e) {
+    out.stages.commit = "failed";
+    out.needsYou.push(uncommitted(repo, await dirtyPaths(repo), e));
+    return;
+  }
+  clearOwnEdits(state);
   out.commit = res.commit;
   out.pushed = res.pushed;
   if (res.pushed) {
-    out.counts.pushed_commits = ahead + (dirty ? 1 : 0);
+    out.counts.pushed_commits += ahead + (dirty ? 1 : 0);
     return;
   }
   out.stages.commit = "failed";
@@ -455,12 +597,13 @@ async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unc
 function changedLine(out: SyncResult): string {
   const s = out.stages;
   const c = out.counts;
-  const part = (stage: Stage, done: string, label: string) => (s[stage] === "not_run" ? `${label} not run` : done);
+  const part = (stage: Stage, done: string, label: string) =>
+    s[stage] === "not_run" ? `${label} not run` : s[stage] === "failed" ? `${label} failed` : done;
   const push = out.commit && out.pushed === false
     ? `Created local commit ${out.commit.slice(0, 7)}. Push failed`
     : part("commit", `Pushed ${plural(c.pushed_commits, "commit")}`, "Push");
   return [
-    part("pull", `Pulled ${plural(c.pulled_commits, "commit")}`, "Pull").replace(/^Pulled .*/, (x) => (s.pull === "failed" ? "Pull failed" : x)),
+    part("pull", `Pulled ${plural(c.pulled_commits, "commit")}`, "Pull"),
     part("intake", `Adopted ${plural(c.adopted_skills, "skill")}`, "Intake"),
     part("capture", `Captured ${plural(c.captured_changes, "change")}`, "Capture"),
     part("render", `Rendered ${plural(c.rendered_files, "file")}`, "Render"),
