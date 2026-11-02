@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { homedir } from "node:os";
 import { parse as parseToml } from "smol-toml";
 
 export type NativeServer = Record<string, unknown>;
@@ -12,8 +13,20 @@ const canon = (v: unknown): unknown => {
 };
 const isEmpty = (v: unknown) => (Array.isArray(v) ? v.length === 0 : typeof v === "object" && v !== null && Object.keys(v).length === 0);
 
+// ~ and the home path name the same file, so they hash the same: capture stores ~ as {home}, render writes the home path.
+const tilde = (v: unknown, home: string): unknown => {
+  if (typeof v !== "string") return v;
+  if (/^~([\\/]|$)/.test(v)) return home + v.slice(1);
+  const eq = v.indexOf("=");
+  return eq > 0 && !/^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v.slice(0, eq + 1) + (tilde(v.slice(eq + 1), home) as string) : v;
+};
+
 export function normalizeServer(s: NativeServer): NativeServer {
   const o = { ...s };
+  const home = homedir();
+  o.command = tilde(o.command, home);
+  if (o.command === undefined) delete o.command;
+  if (Array.isArray(o.args)) o.args = o.args.map((a) => tilde(a, home));
   if (o.type === "stdio") delete o.type;
   for (const k of ["args", "env"]) if (isEmpty(o[k])) delete o[k];
   return canon(o) as NativeServer;

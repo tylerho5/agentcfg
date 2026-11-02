@@ -369,6 +369,19 @@ describe("sync", () => {
     expect(tree).toContain("README.md");
   });
 
+  it("adopts a native server written with ~/ without rewriting it", async () => {
+    const bare = remote(`[targets]\neverywhere = { repos = "*" }\n`);
+    const a = device("a", bare);
+    a.use();
+    const piFile = join(a.home, ".pi/agent/mcp-adapter.json");
+    mkdirSync(dirname(piFile), { recursive: true });
+    const native = JSON.stringify({ mcpServers: { fresh: { command: "~/bin/srv", args: ["--root=~/data"] } } });
+    writeFileSync(piFile, native);
+    await sync({ scope: "all", quiet: false }, a.deps());
+    expect(readFileSync(join(a.clone, "agentcfg.toml"), "utf8")).toContain('command = "{home}/bin/srv"');
+    expect(readFileSync(piFile, "utf8")).toBe(native);
+  });
+
   it("keeps a just-captured server when the policy write fails", async () => {
     const bare = remote(`[targets]\neverywhere = { repos = "*" }\n`);
     const a = device("a", bare);
