@@ -28,6 +28,8 @@ const END = `# ${NAME} managed region end`;
 const PART = new RegExp(`^# ${NAME} part: (.+?)\\s*$`);
 const line = (text: string) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[ \\t]*(\\r?\\n|$)`, "gm");
 
+export class CodexRegionError extends Error {}
+
 interface Region {
   start: number;
   end: number;
@@ -38,16 +40,17 @@ interface Region {
 function findRegion(text: string): Region | null {
   const begins = [...text.matchAll(line(BEGIN))];
   const ends = [...text.matchAll(line(END))];
-  if (begins.length !== ends.length || begins.length > 1) throw new Error(`malformed ${NAME} region in codex config`);
+  if (begins.length !== ends.length || begins.length > 1) throw new CodexRegionError(`malformed ${NAME} region in codex config`);
   const b = begins[0];
   const e = ends[0];
   if (!b || !e) return null;
-  if (e.index! < b.index!) throw new Error(`malformed ${NAME} region in codex config`);
+  if (e.index! < b.index!) throw new CodexRegionError(`malformed ${NAME} region in codex config`);
   const parts: [string, string][] = [];
   for (const l of text.slice(b.index! + b[0].length, e.index).split(/\r?\n/)) {
     const m = PART.exec(l);
     if (m) parts.push([m[1]!, ""]);
     else if (parts.length) parts[parts.length - 1]![1] += `${l}\n`;
+    else if (l.trim() !== "") throw new CodexRegionError(`${NAME} region in codex config has lines outside any part`);
   }
   return {
     start: b.index!,

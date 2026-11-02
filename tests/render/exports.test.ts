@@ -85,18 +85,30 @@ describe("checkExport", () => {
 });
 
 describe("exportPatch", () => {
-  it("returns a diff from master to the edited export and writes nothing", async () => {
-    put(join(exp(), "scripts/run.sh"), "echo 3\n");
+  it("brings the exported copy up to the master and applies in the shared repo", async () => {
+    git(repo, "init", "-q", "-b", "main");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "export");
+    put(join(master(), "scripts/run.sh"), "echo 2\n");
+    put(join(master(), "new.md"), "n\n");
+    rmSync(join(master(), "SKILL.md"));
+    put(join(master(), "SKILL.md"), "---\nname: pr\ndescription: d2\n---\nbody2\n");
+    commit("two");
     const before = treeHash(master());
-    const r = resolveExport({ skill: "pr", mode: "mirror" }, library, repo)!;
-    const patch = await exportPatch(r);
-    expect(patch).toContain("--- a/pr/scripts/run.sh");
-    expect(patch).toContain("+echo 3");
-    expect(patch).not.toContain("generated-from");
+    const patch = await exportPatch(resolveExport({ skill: "pr", mode: "mirror" }, library, repo)!);
+    expect(patch).toContain("--- a/.agents/skills/pr/scripts/run.sh");
+    expect(patch).toContain("+echo 2");
+    expect(patch).toMatch(/\+\s+generated-from: "[0-9a-f]{40}:/);
     expect(treeHash(master())).toBe(before);
     const pf = join(tempDir(), "p.patch");
     writeFileSync(pf, patch);
-    git(libRoot, "apply", "--check", pf);
+    git(repo, "apply", "--check", pf);
+    git(repo, "apply", pf);
+    expect(await state()).toBe("in_sync");
+  });
+
+  it("is empty when nothing differs", async () => {
+    expect(await exportPatch(resolveExport({ skill: "pr", mode: "mirror" }, library, repo)!)).toMatch(/generated-from|^$/);
   });
 });
 

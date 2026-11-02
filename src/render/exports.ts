@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { runGit } from "../git.js";
@@ -19,6 +19,7 @@ export interface ResolvedExport {
   skill: string;
   master: string;
   dir: string;
+  repo: string;
 }
 
 const SKIP = new Set([".DS_Store", "__pycache__"]);
@@ -86,7 +87,7 @@ function exportDir(entry: ExportEntry, repo: string): string | undefined {
 export function resolveExport(entry: ExportEntry, library: Map<string, string>, repo: string): ResolvedExport | null {
   const master = library.get(entry.skill);
   const dir = exportDir(entry, repo);
-  return master && dir ? { skill: entry.skill, master, dir } : null;
+  return master && dir ? { skill: entry.skill, master, dir, repo } : null;
 }
 
 async function inHistory(master: string, commit: string): Promise<boolean> {
@@ -110,21 +111,26 @@ export async function checkExport(entry: ExportEntry, library: Map<string, strin
   return "both_changed";
 }
 
-function copyClean(from: string, to: string) {
+function copyTree(from: string, to: string, stamp?: string) {
   for (const rel of files(from)) {
     const dest = join(to, ...rel.split("/"));
     mkdirSync(dirname(dest), { recursive: true });
-    writeFileSync(dest, content(from, rel));
+    const raw = readFileSync(join(from, rel));
+    writeFileSync(dest, stamp && rel === "SKILL.md" ? withStamp(raw.toString("utf8"), stamp) : raw);
   }
 }
 
+// Patch for the repo holding the export: brings it up to the library master, new stamp included.
 export async function exportPatch(r: ResolvedExport): Promise<string> {
-  const top = await runGit(r.master, ["rev-parse", "--show-toplevel"]).catch(() => null);
-  const rel = (top?.status === 0 ? relative(top.stdout, r.master) : basename(r.master)).split(sep).join("/");
+  const top = await runGit(r.dir, ["rev-parse", "--show-toplevel"]).catch(() => null);
+  const root = realpathSync(top?.status === 0 ? top.stdout : r.repo);
+  const rel = relative(root, realpathSync(r.dir)).split(sep).join("/");
+  const head = await runGit(r.master, ["rev-parse", "HEAD"]).catch(() => null);
+  const stamp = head?.status === 0 ? `${head.stdout}:${treeHash(r.master)}` : undefined;
   const tmp = mkdtempSync(join(tmpdir(), "agentcfg-patch-"));
   try {
-    copyClean(r.master, join(tmp, "a", rel));
-    copyClean(r.dir, join(tmp, "b", rel));
+    copyTree(r.dir, join(tmp, "a", rel));
+    copyTree(r.master, join(tmp, "b", rel), stamp);
     const d = await runGit(tmp, ["-c", "core.quotepath=off", "diff", "--no-prefix", "--no-index", "--no-color", "--", "a", "b"]);
     return d.stdout === "" ? "" : `${d.stdout}\n`;
   } finally {

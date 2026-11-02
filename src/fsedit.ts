@@ -1,5 +1,5 @@
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { basename, dirname } from "node:path";
+import { chmod, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { NAME } from "./name.js";
 import { runGit } from "./git.js";
 
@@ -15,6 +15,18 @@ async function isTracked(path: string): Promise<boolean> {
   return r?.status === 0;
 }
 
+async function realTarget(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch {
+    try {
+      return join(await realpath(dirname(path)), basename(path));
+    } catch {
+      return path;
+    }
+  }
+}
+
 async function readOrNull(path: string): Promise<string | null> {
   try {
     return await readFile(path, "utf8");
@@ -27,8 +39,9 @@ async function readOrNull(path: string): Promise<string | null> {
 export type Transform = (current: string | null) => string | null | undefined;
 
 // undefined keeps the file, null deletes it. Re-reads before replacing and retries once if the file moved underneath.
-export async function editFile(path: string, transform: Transform): Promise<boolean> {
-  if (await isTracked(path)) throw new TrackedPathError(path);
+export async function editFile(given: string, transform: Transform): Promise<boolean> {
+  const path = await realTarget(given);
+  if (await isTracked(path)) throw new TrackedPathError(given);
   for (let attempt = 0; attempt < 2; attempt++) {
     const current = await readOrNull(path);
     const next = transform(current);
@@ -40,7 +53,9 @@ export async function editFile(path: string, transform: Transform): Promise<bool
     }
     await mkdir(dirname(path), { recursive: true });
     const tmp = `${path}.${NAME}-${process.pid}`;
+    const mode = (await stat(path).catch(() => null))?.mode;
     await writeFile(tmp, next);
+    if (mode !== undefined) await chmod(tmp, mode & 0o7777);
     if ((await readOrNull(path)) !== current) {
       await rm(tmp, { force: true });
       continue;

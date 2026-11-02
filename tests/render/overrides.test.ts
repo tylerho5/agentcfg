@@ -133,7 +133,7 @@ describe("personal copy wins", () => {
     library(["pr", "gh"]);
     repoCopy("pr");
     commitAll();
-    const text = `[targets]\nhere = { repos = "github.com/o/app" }\n[[rule]]\ngive = ["skill:pr", "skill:gh"]\nto = "here"\n`;
+    const text = `[targets]\nhere = { repos = "github.com/o/app" }\neverywhere = { repos = "*" }\n[[rule]]\ngive = ["skill:gh"]\nto = "here"\n[[rule]]\ngive = ["skill:pr"]\nto = "everywhere"\n`;
     await run(text);
     const { policy } = parsePolicy(text, readdirSync(lib));
     const state = loadState();
@@ -142,6 +142,81 @@ describe("personal copy wins", () => {
     expect(exclude()).toContain("/.agents/skills/gh");
     await run(text);
     expect(exclude()).toContain("/.agents/skills/gh");
+  });
+
+  it("hides nothing when the personal copy is not reachable for the agent", async () => {
+    library(["pr"]);
+    repoCopy("pr");
+    commitAll();
+    const repoOnly = `[targets]\nhere = { repos = "github.com/o/app" }\n[[rule]]\ngive = ["skill:pr"]\nto = "here"\n`;
+    const { needsYou } = await run(repoOnly);
+    expect(needsYou.map((n) => [n.reason_code, n.agent]).sort()).toEqual([["personal_copy_unreachable", "codex"], ["personal_copy_unreachable", "pi"]]);
+    expect(existsSync(piFile())).toBe(false);
+    expect(existsSync(codexFile)).toBe(false);
+  });
+
+  it("a link placed in an agent-specific root makes the copy reachable for that agent only", async () => {
+    library(["pr"]);
+    repoCopy("pr");
+    commitAll();
+    const state = loadState();
+    state.links[join(repo, ".pi/skills/pr")] = join(lib, "pr");
+    const { policy } = parsePolicy(`[targets]\nhere = { repos = "github.com/o/app" }\n[[rule]]\ngive = ["skill:pr"]\nto = "here"\n`, ["pr"]);
+    const plan = await planOverrides(policy, device(), await checkoutAt(repo), state);
+    await applyOverrides(plan.actions, state);
+    expect(json(piFile()).skills).toEqual(["!pr"]);
+    expect(plan.needsYou.map((n) => n.agent)).toEqual(["codex"]);
+    expect(existsSync(codexFile)).toBe(false);
+  });
+
+  it("edits only the owned key and keeps the rest of the file byte for byte", async () => {
+    library(["pr"]);
+    repoCopy("pr");
+    commitAll();
+    const original = `{\n    "theme":   "x",\n    "nested": { "a": [1,   2] }\n}\n`;
+    write(piFile(), original);
+    await run(everywhere(["pr"]));
+    expect(readFileSync(piFile(), "utf8")).toBe(`{\n    "theme":   "x",\n    "nested": { "a": [1,   2] },\n    "skills": [\n        "!pr"\n    ]\n}\n`);
+    await run(`[targets]\neverywhere = { repos = "*" }\n`);
+    expect(readFileSync(piFile(), "utf8")).toBe(`{\n    "theme":   "x",\n    "nested": { "a": [1,   2] }\n}\n`);
+  });
+
+  it("writes nothing when a compact file already has the entry", async () => {
+    library(["pr"]);
+    repoCopy("pr");
+    commitAll();
+    write(piFile(), `{"a":1,"skills":["!pr"]}`);
+    await run(everywhere(["pr"]));
+    expect(readFileSync(piFile(), "utf8")).toBe(`{"a":1,"skills":["!pr"]}`);
+    write(piFile(), `{"a":1}`);
+    await run(everywhere(["pr"]));
+    expect(readFileSync(piFile(), "utf8")).toBe(`{"a":1,"skills":["!pr"]}`);
+  });
+
+  it.each([
+    ["pi", "skills", (t: string) => t.replace('"!pr"', '"!other"'), "pr", () => everywhere(["pr"])],
+    ["claude", "skillOverrides", (t: string) => t.replace('"off"', '"on"'), "gh-stack", () => `[targets]\neverywhere = { repos = "*" }\n[[rule]]\nuse_plugin = ["skill:gh-stack"]\nto = "everywhere"\n`],
+  ])("a hand edit of an owned %s entry is reported and left alone", async (agent, _key, tweak, name, policyText) => {
+    library([name]);
+    if (agent === "pi") repoCopy(name);
+    commitAll();
+    await run(policyText());
+    const file = agent === "pi" ? piFile() : join(repo, ".claude/settings.local.json");
+    const edited = tweak(readFileSync(file, "utf8"));
+    writeFileSync(file, edited);
+    const { needsYou } = await run(policyText());
+    expect(needsYou.map((n) => n.reason_code)).toContain("hand_edited");
+    expect(readFileSync(file, "utf8")).toBe(edited);
+  });
+
+  it("a stray line inside the codex region is reported, not dropped", async () => {
+    library(["pr"]);
+    repoCopy("pr");
+    commitAll();
+    write(codexFile, `# agentcfg managed region begin\nstray = 1\n# agentcfg managed region end\n`);
+    const { needsYou } = await run(everywhere(["pr"]));
+    expect(needsYou.map((n) => n.reason_code)).toEqual(["hand_edited"]);
+    expect(readFileSync(codexFile, "utf8")).toContain("stray = 1");
   });
 
   it("writes nothing for Claude when the personal copy already wins", async () => {
