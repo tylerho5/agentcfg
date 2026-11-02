@@ -57,14 +57,17 @@ export interface McpResult {
   unchanged: Unchanged[];
 }
 
+// hold: native changes were not captured this run, so an owned server that is now absent stays absent and owned.
 export interface McpPlanOptions {
   env?: Env;
   getSecret?: (name: string) => Promise<string | null>;
+  hold?: boolean;
 }
 
 export interface McpApplyOptions {
   run?: Runner;
   beforeReplace?: (path: string) => void | Promise<void>;
+  hold?: boolean;
 }
 
 export interface Reconcile {
@@ -73,11 +76,12 @@ export interface Reconcile {
   hand: string[];
   collide: string[];
   stuck: string[];
+  held: string[];
   own: Hashes;
 }
 
-export function reconcile(current: Hashes, desired: Servers, owned: Hashes, fixed: string[] = []): Reconcile {
-  const r: Reconcile = { set: [], remove: [], hand: [], collide: [], stuck: [], own: {} };
+export function reconcile(current: Hashes, desired: Servers, owned: Hashes, fixed: string[] = [], hold = false): Reconcile {
+  const r: Reconcile = { set: [], remove: [], hand: [], collide: [], stuck: [], held: [], own: {} };
   for (const n of [...new Set([...Object.keys(desired), ...Object.keys(owned)])].sort()) {
     const c = current[n];
     const h = owned[n];
@@ -88,6 +92,9 @@ export function reconcile(current: Hashes, desired: Servers, owned: Hashes, fixe
       } else if (c !== undefined && fixed.includes(n)) {
         r.collide.push(n);
         if (h !== undefined) r.own[n] = h;
+      } else if (c === undefined && h !== undefined && hold) {
+        r.held.push(n);
+        r.own[n] = h;
       } else if (c === undefined || c === h) {
         r.set.push(n);
         r.own[n] = d;
@@ -134,11 +141,11 @@ function nativeDef(def: McpDef, kind: FileKind | "claude", secrets: Record<strin
   return out;
 }
 
-async function preview(a: Located, state: State): Promise<Reconcile> {
+async function preview(a: Located, state: State, hold: boolean): Promise<Reconcile> {
   const owned = ownedAt(state, locOf(a));
-  if (a.kind === "claude") return reconcile(await claudeCurrent(a.config, a.cwd, owned), a.desired, owned);
+  if (a.kind === "claude") return reconcile(await claudeCurrent(a.config, a.cwd, owned), a.desired, owned, [], hold);
   const v = CODECS[a.kind].view(await readOrNull(a.file), owned, state.hashes[stampKey(a)]);
-  return reconcile(v.current, a.desired, v.owned, v.fixed);
+  return reconcile(v.current, a.desired, v.owned, v.fixed, hold);
 }
 
 export async function planMcp(
@@ -253,7 +260,7 @@ export async function planMcp(
     }
     let r: Reconcile;
     try {
-      r = await preview(a, state);
+      r = await preview(a, state, !!opts.hold);
     } catch (e) {
       need(`read\0${locOf(a)}`, { reason_code: "mcp_failed", scope: a.scope, action: `Could not read ${a.kind === "claude" ? a.config : a.file} (${safeMessage(e)}); fix it, then sync again.` });
       continue;
@@ -266,6 +273,9 @@ export async function planMcp(
           action: `Codex ignores ${a.file} until it trusts ${t.checkout.path}. Open Codex there and trust the project.`,
         });
       }
+    }
+    for (const n of r.held) {
+      plan.unchanged.push({ items: [`mcp:${n}`], reason_code: "removal_pending", reason: `mcp:${n} is missing from ${where(a)}; ${NAME} left it out until a sync can capture the removal` });
     }
     const owned = ownedAt(state, locOf(a));
     const quiet = !r.set.length && !r.remove.length && !r.hand.length && !r.collide.length && !r.stuck.length &&
@@ -353,7 +363,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
       const owned = ownedAt(state, loc);
       if (a.kind === "claude") {
         const current = await claudeCurrent(a.config, a.cwd, owned);
-        const r = reconcile(current, a.desired, owned);
+        const r = reconcile(current, a.desired, owned, [], !!opts.hold);
         const res = await runClaudeMcp(opts.run ?? runCommand, {
           scope: a.claudeScope, cwd: a.cwd, desired: a.desired, set: r.set, remove: r.remove, present: Object.keys(current),
         });
@@ -386,7 +396,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
         await editFile(a.file, (cur) => {
           const v = codec.view(cur, owned, state.hashes[stampKey(a)]);
           current = v.current;
-          r = reconcile(v.current, a.desired, v.owned, v.fixed);
+          r = reconcile(v.current, a.desired, v.owned, v.fixed, !!opts.hold);
           const writes = r.set.length > 0 || r.remove.length > 0;
           blocked = (writes && !!v.edited) || (r.hand.length > 0 && !!codec.blockOnHand);
           written = blocked || !writes ? undefined : codec.write(cur, { desired: a.desired, set: r.set, remove: r.remove, own: r.own });

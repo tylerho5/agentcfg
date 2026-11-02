@@ -265,6 +265,36 @@ describe("sync", () => {
     expect((await sync({ scope: "all", quiet: false }, a.deps())).status).toBe("no_change");
   });
 
+  it.each([
+    ["dirty", "dirty_clone"],
+    ["diverged", "diverged_clone"],
+  ])("a %s clone skips the write stages, renders, and keeps a native removal for the next capture", async (kind, code) => {
+    const bare = remote(DEMO_EVERYWHERE);
+    const a = device("a", bare);
+    a.use();
+    await sync({ scope: "all", quiet: false }, a.deps());
+    const piFile = join(a.home, ".pi/agent/mcp-adapter.json");
+    writeFileSync(piFile, JSON.stringify({ mcpServers: {} }));
+    writeFileSync(join(a.clone, "agentcfg.toml"), `${DEMO_EVERYWHERE}# mine\n`);
+    if (kind === "diverged") {
+      git(a.clone, "commit", "-qam", "hand edit");
+      const other = device("b", bare);
+      writeFileSync(join(other.clone, "agentcfg.toml"), `${DEMO_EVERYWHERE}# theirs\n`);
+      git(other.clone, "commit", "-qam", "other edit");
+      git(other.clone, "push", "-q");
+      a.use();
+    }
+    const r = await sync({ scope: "all", quiet: false }, a.deps());
+    expect(r.stages).toMatchObject({ intake: "not_run", capture: "not_run", external: "not_run", commit: "not_run", render: "done" });
+    expect(r.needsYou.map((n) => n.reason_code)).toEqual([code]);
+    expect(JSON.parse(readFileSync(piFile, "utf8")).mcpServers).toEqual({});
+
+    git(a.clone, "reset", "-q", "--hard", kind === "diverged" ? "origin/main" : "HEAD");
+    await sync({ scope: "all", quiet: false }, a.deps());
+    expect(readFileSync(join(a.clone, "agentcfg.toml"), "utf8")).toMatch(/deny = \["mcp:demo"\]/);
+    expect(JSON.parse(readFileSync(piFile, "utf8")).mcpServers).toEqual({});
+  });
+
   it("keeps a just-captured server when the policy write fails", async () => {
     const bare = remote(`[targets]\neverywhere = { repos = "*" }\n`);
     const a = device("a", bare);
