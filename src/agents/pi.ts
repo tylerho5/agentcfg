@@ -1,5 +1,5 @@
 import { setPath } from "../jsonedit.js";
-import { hashes, type McpFileCodec, type Servers } from "./mcpserver.js";
+import { FormatError, hashes, parseJson, type McpFileCodec, type Servers } from "./mcpserver.js";
 import { envDir, type AgentDef, type Env } from "./registry.js";
 
 export const pi = (env: Env): AgentDef => {
@@ -30,10 +30,10 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 // Pi's mcp-adapter.json and generic .mcp.json share the {"mcpServers": {...}} shape.
 export function readMcpJson(text: string | null): Servers {
   if (text === null || text.trim() === "") return {};
-  const doc: unknown = JSON.parse(text);
-  if (!isObject(doc)) throw new Error("not a JSON object");
+  const doc = parseJson(text);
+  if (!isObject(doc)) throw new FormatError("not a JSON object");
   if (doc.mcpServers === undefined) return {};
-  if (!isObject(doc.mcpServers)) throw new Error("mcpServers is not an object");
+  if (!isObject(doc.mcpServers)) throw new FormatError("mcpServers is not an object");
   return doc.mcpServers as Servers;
 }
 

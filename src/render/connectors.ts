@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { parseJson } from "../agents/mcpserver.js";
 import { envDir, type AgentDef, type Env } from "../agents/registry.js";
 import { expandHome } from "../device.js";
 import { editFile, type EditOptions } from "../fsedit.js";
@@ -24,7 +25,7 @@ function step(cur: unknown, disable: boolean, owned: boolean): Step {
   return cur === true ? "remove" : "release";
 }
 const valueIn = (text: string | null): unknown =>
-  text === null || text.trim() === "" ? undefined : (JSON.parse(text) as Record<string, unknown>)[KEY];
+  text === null || text.trim() === "" ? undefined : (parseJson(text) as Record<string, unknown> | null)?.[KEY];
 const ownKey = (file: string) => `connectors:${file}`;
 
 async function readOrNull(path: string): Promise<string | null> {

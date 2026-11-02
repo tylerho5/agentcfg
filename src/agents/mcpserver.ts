@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { parse as parseToml } from "smol-toml";
 
 export type NativeServer = Record<string, unknown>;
 export type Servers = Record<string, NativeServer>;
@@ -24,6 +25,7 @@ export const hashes = (servers: Servers): Hashes => Object.fromEntries(Object.en
 export interface McpView {
   current: Hashes;
   owned: Hashes;
+  edited?: boolean;
 }
 
 export interface McpWrite {
@@ -34,8 +36,37 @@ export interface McpWrite {
 }
 
 // One native file format. view() reads what is there; write() returns the new text (undefined keeps, null deletes).
+// A codec with stamp() owns a block: edited = the block differs from the stamp of what agentcfg last wrote.
 export interface McpFileCodec {
-  view(text: string | null, owned: Hashes): McpView;
+  view(text: string | null, owned: Hashes, stamp?: string): McpView;
   write(text: string | null, w: McpWrite): string | null | undefined;
+  stamp?(text: string | null): string | undefined;
   blockOnHand?: boolean;
 }
+
+// Parser messages quote the offending text, which may hold a secret; this keeps only the line number.
+export class FormatError extends Error {}
+
+export function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    const line = /line (\d+)/.exec((e as Error).message)?.[1];
+    throw new FormatError(`not valid JSON${line ? ` (line ${line})` : ""}`);
+  }
+}
+
+export function parseTomlText(text: string): Record<string, unknown> {
+  try {
+    return parseToml(text);
+  } catch (e) {
+    const line = (e as { line?: unknown }).line;
+    throw new FormatError(`not valid TOML${typeof line === "number" ? ` (line ${line})` : ""}`);
+  }
+}
+
+export const safeMessage = (e: unknown): string => {
+  if (e instanceof FormatError) return e.message;
+  const code = (e as NodeJS.ErrnoException).code;
+  return typeof code === "string" ? code : "unexpected error";
+};
