@@ -108,6 +108,8 @@ scoped = { repos = "github.com/o/*" }
     ["tilde", '[mcp.a]\ncommand = "~/bin/node"'],
     ["target repo", '[targets]\nt = { repos = "/Users/x/code/r" }'],
     ["external provides", '[external."plugin:p"]\nprovides = ["/abs/skill"]'],
+    ["flag value", '[mcp.a]\ncommand = "srv"\nargs = ["--config=/opt/x/c.json"]'],
+    ["key=value arg", '[mcp.a]\ncommand = "srv"\nargs = ["root=C:/Users/x"]'],
   ])("absolute path in any value is an error: %s", (_n, text) => {
     const { errors } = parse(text);
     expect(errors).toHaveLength(1);

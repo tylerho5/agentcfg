@@ -30,7 +30,12 @@ function field<K extends Kind>(
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const URL_LIKE = /^[a-z][a-z0-9+.-]*:\/\//i;
 const ABSOLUTE = /^(\/[^/\s]+\/|[A-Za-z]:[\\/]|~([\\/]|$)|\\\\[^\\]+\\)/;
-export const isAbsolutePath = (v: string) => !URL_LIKE.test(v) && ABSOLUTE.test(v);
+export const isAbsolutePath = (v: string): boolean => {
+  if (URL_LIKE.test(v)) return false;
+  if (ABSOLUTE.test(v)) return true;
+  const eq = v.indexOf("=");
+  return eq > 0 && isAbsolutePath(v.slice(eq + 1));
+};
 
 export function parsePolicy(text: string, libraryNames: string[]): { policy: Policy; errors: PolicyError[] } {
   const policy = emptyPolicy();
