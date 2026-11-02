@@ -1,0 +1,60 @@
+import type { Policy } from "../policy/types.js";
+import { claude } from "./claude.js";
+import { codex } from "./codex.js";
+import { generic } from "./generic.js";
+import { pi } from "./pi.js";
+
+export type RootKind = "family" | "specific";
+
+export interface SkillRoot {
+  path: string;
+  kind: RootKind;
+}
+
+export type ManualOnlyMarker =
+  | { kind: "frontmatter"; key: string; value: string }
+  | { kind: "yaml"; file: string; key: string; value: string };
+
+export interface AgentDef {
+  id: string;
+  skillRoots: { user: SkillRoot[]; project: SkillRoot[] };
+  mcp: { user?: string; project?: string; format: string };
+  hideRepoCopy?: { kind: string; file: string; key: string; match: string };
+  manualOnly?: ManualOnlyMarker;
+  loadsSkillsBeforeSessionHook: boolean;
+  requiresProjectTrust: boolean;
+  hook?: { kind: string; guarded?: boolean };
+  connectors?: string;
+}
+
+export type Env = Record<string, string | undefined>;
+
+export const envDir = (env: Env, name: string, fallback: string) =>
+  env[name] ? env[name]!.replace(/[\\/]+$/, "") : fallback;
+
+export const builtinAgents = (env: Env = process.env): Record<string, AgentDef> => ({
+  claude: claude(env),
+  pi: pi(env),
+  codex: codex(env),
+  generic: generic(),
+});
+
+export const DEFAULT_ACTIVE = ["claude", "pi", "codex"];
+
+export function loadRegistry(policy: Policy, env: Env = process.env): Record<string, AgentDef> {
+  const builtins = builtinAgents(env);
+  const reg: Record<string, AgentDef> = { ...builtins };
+  for (const [id, entry] of Object.entries(policy.agents)) {
+    const base = builtins[entry.extends ?? id];
+    if (!base) continue;
+    const def: AgentDef = structuredClone({ ...base, id });
+    if (entry.connectors !== undefined) def.connectors = entry.connectors;
+    if (entry.mcp?.file !== undefined) def.mcp.project = entry.mcp.file;
+    if (entry.mcp?.format !== undefined) def.mcp.format = entry.mcp.format;
+    reg[id] = def;
+  }
+  return reg;
+}
+
+export const activeAgents = (policy: Policy): string[] =>
+  [...new Set([...DEFAULT_ACTIVE, ...Object.keys(policy.agents)])].sort();

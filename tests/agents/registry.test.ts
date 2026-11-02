@@ -1,0 +1,32 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { builtinAgents, loadRegistry } from "../../src/agents/registry.js";
+import { parsePolicy } from "../../src/policy/parse.js";
+
+const userPaths = (env: NodeJS.ProcessEnv, agent: string) =>
+  builtinAgents(env)[agent]!.skillRoots.user.map((r) => `${r.kind}:${r.path}`);
+
+describe("agent registry", () => {
+  it.each([
+    ["claude", "CLAUDE_CONFIG_DIR", ["family:~/.claude/skills"], ["family:/env/dir/skills"]],
+    ["pi", "PI_CODING_AGENT_DIR", ["family:~/.agents/skills", "specific:~/.pi/agent/skills"], ["family:~/.agents/skills", "specific:/env/dir/skills"]],
+    ["codex", "CODEX_HOME", ["family:~/.agents/skills", "specific:~/.codex/skills"], ["family:~/.agents/skills", "specific:/env/dir/skills"]],
+  ])("%s user roots honor %s", (agent, name, defaults, withEnv) => {
+    expect(userPaths({}, agent)).toEqual(defaults);
+    expect(userPaths({ [name]: "/env/dir" }, agent)).toEqual(withEnv);
+  });
+
+  it("extends copies a built-in, then applies the user entry", () => {
+    const text = readFileSync(new URL("../fixtures/agentcfg.toml", import.meta.url), "utf8");
+    const { policy } = parsePolicy(text, []);
+    const reg = loadRegistry(policy, {});
+    const generic = builtinAgents({}).generic!;
+    expect(reg.opencode).toEqual({
+      ...generic,
+      id: "opencode",
+      mcp: { ...generic.mcp, project: "opencode.json", format: "opencode" },
+    });
+    expect(reg.claude!.connectors).toBe("off");
+    expect(reg.claude!.skillRoots).toEqual(builtinAgents({}).claude!.skillRoots);
+  });
+});
