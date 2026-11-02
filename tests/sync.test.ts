@@ -3,7 +3,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Runner } from "../src/exec.js";
 import { exitCode } from "../src/output.js";
-import { log, status, sync, type SyncDeps } from "../src/sync.js";
+import { log } from "../src/journal.js";
+import { status } from "../src/status.js";
+import { sync, type SyncDeps } from "../src/sync.js";
 import { git, tempDir } from "./helpers/git.js";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
@@ -223,7 +225,7 @@ describe("status and log", () => {
     skillFolder(join(a.home, ".claude/skills"), "trace-search");
     const since = new Date(Date.now() - 60_000);
     await sync({ scope: "all", quiet: true }, a.deps());
-    const lines = await log({ since }, a.deps());
+    const lines = await log({ since });
     expect(lines.some((l) => l.event === "commit" && /sync/.test(l.subject ?? ""))).toBe(true);
     expect(lines.some((l) => l.event === "applied" && l.item === "skill:trace-search")).toBe(true);
     const times = lines.map((l) => l.timestamp);
