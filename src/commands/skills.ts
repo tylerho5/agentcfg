@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { expandHome, listLibrary } from "../device.js";
 import { adopt, frontmatterAuthor, isSkillDir, userScopeTracked } from "../intake.js";
-import { NAME } from "../name.js";
+import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type Result } from "../output.js";
 import { addRule, defineItem, upsertTarget } from "../policy/edit.js";
 import { realOr } from "../sync.js";
@@ -134,7 +134,7 @@ export function adoptPath(inv: Invocation, input: string): Promise<Result> {
     if (inv.flags.dryRun) {
       return result("planned", {
         changedText: "Nothing. This is a dry run.", effect: effect("planned"),
-        unchanged: [note("dry_run", "The skill folder and agentcfg.toml. --dry-run writes nothing")],
+        unchanged: [note("dry_run", `The skill folder and ${POLICY_FILE}. --dry-run writes nothing`)],
         next: [commandLine(inv.argv.filter((a) => a !== "--dry-run"))],
       });
     }

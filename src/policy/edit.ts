@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { parse as parseToml, stringify } from "smol-toml";
+import { NAME } from "../name.js";
 import { VERBS, parseItemId, type External, type McpDef, type Rule, type SkillSettings, type Target } from "./types.js";
 
-const EXTERNAL_HEADER = "# 4 · External (written by agentcfg; read-only)";
+const EXTERNAL_HEADER = `# 4 · External (written by ${NAME}; read-only)`;
 const EXTERNAL_COMMENT = /^#\s*4\s*·\s*External/;
 
 const FAMILY_RANK: Record<string, number> = {
