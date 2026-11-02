@@ -29,6 +29,7 @@ function field<K extends Kind>(
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const URL_LIKE = /^[a-z][a-z0-9+.-]*:\/\//i;
 const ABSOLUTE = /^(\/[^/\s]+\/|[A-Za-z]:[\\/]|~([\\/]|$)|\\\\[^\\]+\\)/;
+export const isAbsolutePath = (v: string) => !URL_LIKE.test(v) && ABSOLUTE.test(v);
 
 export function parsePolicy(text: string, libraryNames: string[]): { policy: Policy; errors: PolicyError[] } {
   const policy = emptyPolicy();
@@ -228,7 +229,7 @@ function readRule(
 
 function checkPaths(v: unknown, loc: string, err: (l: string, m: string) => void): void {
   if (typeof v === "string") {
-    if (!URL_LIKE.test(v) && ABSOLUTE.test(v)) err(loc, `absolute path "${v}"; use {home}/... instead`);
+    if (isAbsolutePath(v)) err(loc, `absolute path "${v}"; use {home}/... instead`);
   } else if (Array.isArray(v)) {
     v.forEach((x) => checkPaths(x, loc, err));
   } else if (isTable(v)) {
