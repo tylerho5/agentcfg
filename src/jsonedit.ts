@@ -1,0 +1,76 @@
+interface Member {
+  key: string;
+  start: number;
+  valStart: number;
+  valEnd: number;
+}
+
+interface Scan {
+  open: number;
+  close: number;
+  members: Member[];
+}
+
+const WS = /\s/;
+
+function skipString(t: string, i: number): number {
+  for (i++; t[i] !== '"'; i++) if (t[i] === "\\") i++;
+  return i + 1;
+}
+
+function skipValue(t: string, i: number): number {
+  if (t[i] === '"') return skipString(t, i);
+  if (t[i] === "{" || t[i] === "[") {
+    let depth = 0;
+    for (; i < t.length; i++) {
+      if (t[i] === '"') i = skipString(t, i) - 1;
+      else if (t[i] === "{" || t[i] === "[") depth++;
+      else if (t[i] === "}" || t[i] === "]") if (--depth === 0) return i + 1;
+    }
+    return i;
+  }
+  while (i < t.length && !/[,}\]\s]/.test(t[i]!)) i++;
+  return i;
+}
+
+function scan(t: string): Scan {
+  const ws = (i: number) => {
+    while (WS.test(t[i] ?? "x")) i++;
+    return i;
+  };
+  const open = ws(0);
+  const members: Member[] = [];
+  let i = ws(open + 1);
+  while (t[i] !== "}") {
+    const end = skipString(t, i);
+    const key = JSON.parse(t.slice(i, end)) as string;
+    const valStart = ws(ws(end) + 1);
+    const valEnd = skipValue(t, valStart);
+    members.push({ key, start: i, valStart, valEnd });
+    i = ws(valEnd);
+    if (t[i] === ",") i = ws(i + 1);
+  }
+  return { open, close: i, members };
+}
+
+// Changes one top-level member of a JSON object text and leaves every other byte alone.
+export function setMember(text: string, key: string, value: unknown): string {
+  const { open, close, members } = scan(text);
+  const pretty = text.includes("\n");
+  const unit = /\n([ \t]+)"/.exec(text)?.[1] ?? "  ";
+  const ser = (v: unknown) => (pretty ? JSON.stringify(v, null, unit).split("\n").join(`\n${unit}`) : JSON.stringify(v));
+  const at = members.findIndex((m) => m.key === key);
+  const member = `${JSON.stringify(key)}${pretty ? ": " : ":"}${value === undefined ? "" : ser(value)}`;
+  if (at >= 0) {
+    const m = members[at]!;
+    if (value !== undefined) return text.slice(0, m.valStart) + ser(value) + text.slice(m.valEnd);
+    const next = members[at + 1];
+    if (next) return text.slice(0, m.start) + text.slice(next.start);
+    const prev = members[at - 1];
+    return prev ? text.slice(0, prev.valEnd) + text.slice(m.valEnd) : text.slice(0, open + 1) + text.slice(close);
+  }
+  if (value === undefined) return text;
+  const last = members[members.length - 1];
+  if (!last) return text.slice(0, open + 1) + (pretty ? `\n${unit}${member}\n` : member) + text.slice(close);
+  return text.slice(0, last.valEnd) + (pretty ? `,\n${unit}${member}` : `,${member}`) + text.slice(last.valEnd);
+}

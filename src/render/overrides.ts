@@ -1,9 +1,10 @@
 import { lstatSync, readdirSync, existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { codexPartHash, readCodexRegion, replaceCodexPart, skillsConfigBody } from "../agents/codex.js";
+import { CodexRegionError, codexPartHash, readCodexRegion, replaceCodexPart, skillsConfigBody } from "../agents/codex.js";
 import { activeAgents, loadRegistry, type Env } from "../agents/registry.js";
 import { expandHome, listLibrary, type Checkout, type Device } from "../device.js";
 import { editFile, TrackedPathError } from "../fsedit.js";
+import { setMember } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import type { Change, NeedsYou, Unchanged } from "../output.js";
 import { effective } from "../policy/resolve.js";
@@ -88,6 +89,21 @@ export async function planOverrides(
   const visible = (a: string) =>
     new Set([...effective(policy, a, co.identity).skills, ...effective(policy, a, null).skills].filter((s) => library.has(s)));
 
+  const userVisible = (a: string) => new Set(effective(policy, a, null).skills);
+  const hideable = (a: string, wt: string, folders: string[]): string[] => {
+    const def = registry[a]!;
+    const placed = (f: string) =>
+      Object.keys(state.links).some((p) => basename(p) === f && inside(wt, p) && def.skillRoots.project.some((r) => join(wt, r.path) === dirname(p)));
+    const ok = folders.filter((f) => userVisible(a).has(f) || placed(f));
+    for (const f of folders.filter((x) => !ok.includes(x))) {
+      plan.needsYou.push({
+        reason_code: "personal_copy_unreachable", agent: a, scope: scopeId,
+        action: `${f} is visible to ${a} only through the repo copy in ${wt}, and the personal copy is not linked for ${a} there. Give ${f} at user scope or remove the repo copy through repo review.`,
+      });
+    }
+    return ok;
+  };
+
   const codexDef = agents.map((a) => registry[a]!).find((d) => d.hideRepoCopy?.kind === "codex-skills-config");
   const codexFile = codexDef?.hideRepoCopy ? expandHome(codexDef.hideRepoCopy.file) : null;
   const codexEntries: string[] = [];
@@ -100,14 +116,14 @@ export async function planOverrides(
       const def = registry[a]!;
       const hide = def.hideRepoCopy;
       if (hide?.kind === "pi-settings-filter") {
-        const entries = def.skillRoots.project
+        const dups = def.skillRoots.project
           .filter((r) => r.kind === "family")
-          .flatMap((r) => duplicateFolders(join(wt, r.path), visible(a)))
-          .map((f) => `!${f}`);
+          .flatMap((r) => duplicateFolders(join(wt, r.path), visible(a)));
+        const entries = hideable(a, wt, dups).map((f) => `!${f}`);
         wants.push({ file: join(wt, hide.file), key: hide.key, shape: "list", entries, tracked: "no_local_lever" });
       } else if (hide?.kind === "codex-skills-config") {
         for (const r of def.skillRoots.project.filter((x) => x.kind === "family")) {
-          for (const f of duplicateFolders(join(wt, r.path), visible(a))) codexEntries.push(join(wt, r.path, f, "SKILL.md"));
+          for (const f of hideable(a, wt, duplicateFolders(join(wt, r.path), visible(a)))) codexEntries.push(join(wt, r.path, f, "SKILL.md"));
         }
       }
       if (def.pluginOverride) {
@@ -158,9 +174,15 @@ export async function planOverrides(
 const errCode = (e: unknown) => (e as NodeJS.ErrnoException).code ?? (e as Error).message;
 const folderOf = (entry: string) => (entry.endsWith("SKILL.md") ? basename(dirname(entry)) : entry.replace(/^!/, ""));
 
-function editJson(a: JsonOverride, owned: string[]): { transform: (cur: string | null) => string | null | undefined; owned: string[] } {
-  let newOwned = owned;
-  const transform = (cur: string | null) => {
+interface JsonEdit {
+  transform: (cur: string | null) => string | null | undefined;
+  owned: string[];
+  hand: string[];
+}
+
+function editJson(a: JsonOverride, owned: string[]): JsonEdit {
+  const edit: JsonEdit = { transform: () => undefined, owned, hand: [] };
+  edit.transform = (cur) => {
     let obj: Record<string, unknown> = {};
     if (cur !== null && cur.trim() !== "") {
       const parsed: unknown = JSON.parse(cur);
@@ -172,25 +194,30 @@ function editJson(a: JsonOverride, owned: string[]): { transform: (cur: string |
     if (a.shape === "list") {
       if (had !== undefined && !Array.isArray(had)) throw new Error(`${a.key} is not an array`);
       const arr = (had as string[] | undefined) ?? [];
+      const hand = a.entries.filter((e) => owned.includes(e) && !arr.includes(e));
       const out = arr.filter((e) => !(owned.includes(e) && !a.entries.includes(e)));
-      for (const e of a.entries) if (!out.includes(e)) out.push(e);
-      newOwned = a.entries.filter((e) => owned.includes(e) || !arr.includes(e));
+      for (const e of a.entries) if (!out.includes(e) && !hand.includes(e)) out.push(e);
+      edit.hand = hand;
+      edit.owned = [...a.entries.filter((e) => !hand.includes(e) && (owned.includes(e) || !arr.includes(e))), ...hand];
       next = out.length ? out : undefined;
     } else {
       if (had !== undefined && (typeof had !== "object" || had === null || Array.isArray(had))) throw new Error(`${a.key} is not an object`);
       const m = (had as Record<string, unknown> | undefined) ?? {};
+      const hand = a.entries.filter((e) => owned.includes(e) && m[e] !== "off");
       const out = { ...m };
       for (const o of owned) if (!a.entries.includes(o) && out[o] === "off") delete out[o];
-      for (const e of a.entries) if (!(e in out)) out[e] = "off";
-      newOwned = a.entries.filter((e) => (owned.includes(e) && m[e] === "off") || !(e in m));
+      for (const e of a.entries) if (!(e in out) && !hand.includes(e)) out[e] = "off";
+      edit.hand = hand;
+      edit.owned = [...a.entries.filter((e) => !hand.includes(e) && ((owned.includes(e) && m[e] === "off") || !(e in m))), ...hand];
       next = Object.keys(out).length ? out : undefined;
     }
-    if (next === undefined) delete obj[a.key];
-    else obj[a.key] = next;
-    if (Object.keys(obj).length === 0) return cur === null || owned.length === 0 ? undefined : null;
-    return `${JSON.stringify(obj, null, 2)}\n`;
+    if (JSON.stringify(had) === JSON.stringify(next)) return undefined;
+    const rest = Object.keys(obj).filter((k) => k !== a.key);
+    if (next === undefined && rest.length === 0) return cur === null || owned.length === 0 ? undefined : null;
+    if (cur === null || cur.trim() === "") return `${JSON.stringify({ [a.key]: next }, null, 2)}\n`;
+    return setMember(cur, a.key, next);
   };
-  return { transform, get owned() { return newOwned; } };
+  return edit;
 }
 
 export async function applyOverrides(actions: OverrideAction[], state: State): Promise<OverrideResult> {
@@ -236,6 +263,12 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
           writeOwned(state, a.file, a.key, edit.owned);
           if (edit.owned.length === 0) delete state.keys[`exclude:${a.file}`];
           report(a.file, owned, edit.owned);
+          if (edit.hand.length) {
+            out.needsYou.push({
+              reason_code: "hand_edited",
+              action: `${a.file} no longer has ${edit.hand.join(", ")} as ${NAME} wrote it; ${NAME} left it. Restore the entry or drop the rule, then sync again.`,
+            });
+          }
         } catch (e) {
           fail(a.file, e);
         }
@@ -267,7 +300,9 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
         else delete state.hashes[hashKey];
         report(a.file, before, next);
       } catch (e) {
-        fail(a.file, e);
+        if (e instanceof CodexRegionError) {
+          out.needsYou.push({ reason_code: "hand_edited", action: `${a.file}: ${e.message}. Fix the ${NAME} region by hand or delete it, then sync again.` });
+        } else fail(a.file, e);
       }
     }
   } finally {
