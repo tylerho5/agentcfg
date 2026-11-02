@@ -25,6 +25,8 @@ const NETWORK = new Set(["fetch", "pull", "push", "clone", "ls-remote"]);
 export function gitEnv(base: NodeJS.ProcessEnv = process.env, batchSsh = true): NodeJS.ProcessEnv {
   const env = { ...base };
   for (const key of STRIPPED_ENV) delete env[key];
+  env.LC_ALL = "C";
+  env.LANGUAGE = "C";
   env.GIT_TERMINAL_PROMPT = "0";
   env.GCM_INTERACTIVE = "never";
   if (batchSsh && !env.GIT_SSH_COMMAND) env.GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
