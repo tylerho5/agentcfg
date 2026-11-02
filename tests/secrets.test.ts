@@ -2,7 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { RunOptions, Runner } from "../src/exec.js";
-import { getSecret, setSecret } from "../src/secrets.js";
+import { getSecret, securityQuote, setSecret } from "../src/secrets.js";
 import { tempDir } from "./helpers/git.js";
 
 interface Call {
@@ -11,14 +11,14 @@ interface Call {
   opts: RunOptions;
 }
 
-function fake(reply: (c: Call) => { status: number; stdout?: string } | "missing") {
+function fake(reply: (c: Call) => { status: number; stdout?: string; stderr?: string } | "missing") {
   const calls: Call[] = [];
   const run: Runner = async (cmd, args, opts = {}) => {
     const c = { cmd, args, opts };
     calls.push(c);
     const r = reply(c);
     if (r === "missing") throw Object.assign(new Error(`spawn ${cmd} ENOENT`), { code: "ENOENT" });
-    return { status: r.status, stdout: r.stdout ?? "", stderr: "" };
+    return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
   };
   return { run, calls };
 }
@@ -64,5 +64,33 @@ describe("secrets", () => {
     expect(await getSecret("TOKEN", { platform: "linux", run, file })).toBe(VALUE);
     expect(readFileSync(file, "utf8")).toContain("OTHER");
     if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it("macOS stores through security -i on stdin, never argv", async () => {
+    const { run, calls } = fake(() => ({ status: 0 }));
+    await setSecret("TOKEN", VALUE, { platform: "darwin", run, file: join(tempDir(), "s.toml") });
+    expect(calls[0]!.args).toEqual(["-i"]);
+    expect(calls[0]!.opts.input).toBe(`add-generic-password -U -s agentcfg -a TOKEN -w ${securityQuote(VALUE)}\n`);
+  });
+
+  it.each(['plain', 'with space', 'q"uote', 'back\\slash\\', `mix " \\ ' x`])("security -i quoting round-trips %s", (v) => {
+    const unquote = (q: string) => {
+      expect(q.startsWith('"') && q.endsWith('"')).toBe(true);
+      let out = "";
+      for (let i = 1; i < q.length - 1; i++) {
+        if (q[i] === "\\") i++;
+        else expect(q[i]).not.toBe('"');
+        out += q[i];
+      }
+      return out;
+    };
+    expect(unquote(securityQuote(v))).toBe(v);
+  });
+
+  it("falls back to the file when the secret service is unreachable", async () => {
+    const file = join(tempDir(), "agentcfg/secrets.toml");
+    const { run } = fake(() => ({ status: 1, stderr: "Cannot autolaunch D-Bus without X11 $DISPLAY" }));
+    expect(await setSecret("TOKEN", VALUE, { platform: "linux", run, file })).toEqual({ store: "file", file });
+    expect(await getSecret("TOKEN", { platform: "linux", run, file })).toBe(VALUE);
   });
 });
