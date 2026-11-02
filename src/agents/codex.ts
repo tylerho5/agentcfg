@@ -94,3 +94,29 @@ export function replaceCodexPart(text: string, part: string, body: string): stri
 
 export const skillsConfigBody = (skillMdPaths: string[]): string =>
   [...new Set(skillMdPaths)].sort().map((p) => `[[skills.config]]\npath = ${JSON.stringify(p)}\nenabled = false`).join("\n\n");
+
+export type McpServers = Record<string, Record<string, unknown>>;
+
+const tomlKey = (k: string) => (/^[A-Za-z0-9_-]+$/.test(k) ? k : JSON.stringify(k));
+const tomlValue = (v: unknown): string => {
+  if (Array.isArray(v)) return `[${v.map(tomlValue).join(", ")}]`;
+  if (typeof v === "object" && v !== null) return `{ ${Object.entries(v).map(([k, x]) => `${tomlKey(k)} = ${tomlValue(x)}`).join(", ")} }`;
+  return typeof v === "string" ? JSON.stringify(v) : String(v);
+};
+
+export const mcpServersBody = (servers: McpServers): string =>
+  Object.keys(servers).sort().map((n) =>
+    [`[mcp_servers.${tomlKey(n)}]`, ...Object.entries(servers[n]!).map(([k, v]) => `${tomlKey(k)} = ${tomlValue(v)}`)].join("\n"),
+  ).join("\n\n");
+
+export const readCodexMcp = (text: string): McpServers =>
+  ((parseToml(text) as { mcp_servers?: McpServers }).mcp_servers ?? {});
+
+export function codexTrusted(configText: string, project: string): boolean {
+  try {
+    const t = parseToml(configText) as { projects?: Record<string, { trust_level?: unknown }> };
+    return t.projects?.[project]?.trust_level === "trusted";
+  } catch {
+    return false;
+  }
+}

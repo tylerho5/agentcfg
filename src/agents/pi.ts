@@ -1,3 +1,4 @@
+import { setPath } from "../jsonedit.js";
 import { envDir, type AgentDef, type Env } from "./registry.js";
 
 export const pi = (env: Env): AgentDef => {
@@ -22,3 +23,25 @@ export const pi = (env: Env): AgentDef => {
     hook: { kind: "pi-extension", guarded: true },
   };
 };
+
+export type McpServers = Record<string, Record<string, unknown>>;
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+// Pi's mcp-adapter.json and generic .mcp.json share the {"mcpServers": {...}} shape.
+export function readMcpJson(text: string | null): McpServers {
+  if (text === null || text.trim() === "") return {};
+  const doc: unknown = JSON.parse(text);
+  if (!isObject(doc)) throw new Error("not a JSON object");
+  if (doc.mcpServers === undefined) return {};
+  if (!isObject(doc.mcpServers)) throw new Error("mcpServers is not an object");
+  return doc.mcpServers as McpServers;
+}
+
+export function editMcpJson(text: string | null, set: McpServers, remove: string[]): string | null {
+  let out = text !== null && text.trim() !== "" ? text : "{}\n";
+  for (const n of remove) out = setPath(out, ["mcpServers", n], undefined);
+  for (const [n, def] of Object.entries(set)) out = setPath(out, ["mcpServers", n], def);
+  if (Object.keys(readMcpJson(out)).length === 0) out = setPath(out, ["mcpServers"], undefined);
+  return Object.keys(JSON.parse(out) as object).length === 0 && text !== null ? null : out;
+}

@@ -54,12 +54,28 @@ function scan(t: string): Scan {
 }
 
 // Changes one top-level member of a JSON object text and leaves every other byte alone.
-export function setMember(text: string, key: string, value: unknown): string {
+export const setMember = (text: string, key: string, value: unknown): string => setPath(text, [key], value);
+
+// Same for a member nested in objects; missing parents are created.
+export function setPath(text: string, path: string[], value: unknown): string {
+  const step = /\n([ \t]+)"/.exec(text)?.[1] ?? "  ";
+  return edit(text, path, value, text.includes("\n"), step, "");
+}
+
+function edit(text: string, path: string[], value: unknown, pretty: boolean, step: string, base: string): string {
   const { open, close, members } = scan(text);
-  const pretty = text.includes("\n");
-  const unit = /\n([ \t]+)"/.exec(text)?.[1] ?? "  ";
-  const ser = (v: unknown) => (pretty ? JSON.stringify(v, null, unit).split("\n").join(`\n${unit}`) : JSON.stringify(v));
+  const [key, ...rest] = path as [string, ...string[]];
   const at = members.findIndex((m) => m.key === key);
+  if (rest.length) {
+    const m = members[at];
+    if (m && text[m.valStart] === "{") {
+      return text.slice(0, m.valStart) + edit(text.slice(m.valStart, m.valEnd), rest, value, pretty, step, base + step) + text.slice(m.valEnd);
+    }
+    if (value === undefined) return text;
+    value = rest.reduceRight<unknown>((v, k) => ({ [k]: v }), value);
+  }
+  const unit = base + step;
+  const ser = (v: unknown) => (pretty ? JSON.stringify(v, null, step).split("\n").join(`\n${unit}`) : JSON.stringify(v));
   const member = `${JSON.stringify(key)}${pretty ? ": " : ":"}${value === undefined ? "" : ser(value)}`;
   if (at >= 0) {
     const m = members[at]!;
@@ -71,6 +87,6 @@ export function setMember(text: string, key: string, value: unknown): string {
   }
   if (value === undefined) return text;
   const last = members[members.length - 1];
-  if (!last) return text.slice(0, open + 1) + (pretty ? `\n${unit}${member}\n` : member) + text.slice(close);
+  if (!last) return text.slice(0, open + 1) + (pretty ? `\n${unit}${member}\n${base}` : member) + text.slice(close);
   return text.slice(0, last.valEnd) + (pretty ? `,\n${unit}${member}` : `,${member}`) + text.slice(last.valEnd);
 }
