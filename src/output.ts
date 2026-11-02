@@ -24,12 +24,24 @@ export interface Unchanged {
   text?: string;
 }
 
+export interface ConflictFields {
+  item: string;
+  agent: string;
+  scope: string;
+  field: string;
+  policy_source: string;
+  harness_source: string;
+  policy_value: string;
+  harness_value: string;
+}
+
 export interface NeedsYou {
   reason_code: string;
   action: string;
   agent?: string;
   scope?: string;
   device?: string;
+  conflict?: ConflictFields;
 }
 
 export interface Result {

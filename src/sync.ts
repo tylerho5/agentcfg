@@ -13,7 +13,7 @@ import { installedLaunch, type Launch } from "./hooks/launch.js";
 import { runGit } from "./git.js";
 import { adopt, scanIntake, settled } from "./intake.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
-import { exitCode, renderJson, renderText, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
+import { agentLabel, exitCode, renderJson, renderText, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
 import { writeExternal } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
 import type { External } from "./policy/types.js";
@@ -364,8 +364,13 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       const cap = await capture(scoped, text, { state: draft, env: ctx.env, checkouts, getSecret: ctx.getSecret, setSecret: ctx.setSecret });
       out.needsYou.push(...cap.needsYou);
       for (const c of cap.conflicts) {
+        const { reason_code, action, ...conflict } = c;
         captureConflicts.push({ item: c.item, scope: c.scope });
-        out.needsYou.push({ reason_code: c.reason_code, agent: c.agent, scope: c.scope, action: c.action });
+        out.needsYou.push({ reason_code, agent: c.agent, scope: c.scope, action, conflict });
+        if (reason_code !== "definition_conflict") continue;
+        const harness = `${c.field}=${c.harness_value}`;
+        out.effect.push({ item: c.item, agent: c.agent, scope: c.scope, layer: "config", before: harness, after: harness, state: "unchanged" });
+        notes.push(note("definition_conflict", `${POLICY_FILE} defines ${c.field}=${c.policy_value}. The ${agentLabel(c.agent)} config defines ${harness}. ${NAME} kept both files`));
       }
       if (cap.refused) return;
       if (cap.text !== text) {
@@ -695,7 +700,7 @@ async function finish(ctx: Ctx, device: Device, out: SyncResult, notes: Unchange
   const ts = utc(ctx.now());
   try {
     appendJournal([
-      ...out.effect.map((e): JournalEvent => ({
+      ...out.effect.filter((e) => e.state !== "unchanged").map((e): JournalEvent => ({
         timestamp: ts, event: e.layer === "policy" ? "captured" : "applied", item: e.item, agent: e.agent, scope: e.scope,
         layer: e.layer, before: e.before, after: e.after, reason_code: null,
       })),
@@ -706,9 +711,11 @@ async function finish(ctx: Ctx, device: Device, out: SyncResult, notes: Unchange
     out.stages.journal = "failed";
     notes.push(note("journal_failed", `Could not write ${journalFile()} (${safeMessage(e)})`));
   }
-  out.status = out.changed.length ? "applied" : "no_change";
+  out.status = out.needsYou.some((n) => DEDUPED.has(n.reason_code)) ? "conflict" : out.changed.length ? "applied" : "no_change";
   out.changedText = changedLine(out);
   out.unchanged = notes.length ? notes : [note("in_sync", `All checked configs match ${POLICY_FILE}`)];
-  if (out.needsYou.length) out.next = [`Fix the items under Needs you, then run ${NAME} sync.`];
+  const only = out.needsYou.length === 1 ? out.needsYou[0]!.conflict : undefined;
+  if (only) out.next = [`Resolve the ${only.field} difference, then run ${NAME} sync.`];
+  else if (out.needsYou.length) out.next = [`Fix the items under Needs you, then run ${NAME} sync.`];
   return out;
 }

@@ -2,7 +2,7 @@ import { chmodSync, cpSync, symlinkSync, existsSync, lstatSync, mkdirSync, readF
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Runner } from "../src/exec.js";
-import { exitCode } from "../src/output.js";
+import { exitCode, renderJson, renderText } from "../src/output.js";
 import { ensureIgnore } from "../src/repo.js";
 import { log } from "../src/journal.js";
 import { treeHash, withStamp } from "../src/render/exports.js";
@@ -381,7 +381,17 @@ describe("sync", () => {
     mkdirSync(join(a.home, ".pi/agent"), { recursive: true });
     writeFileSync(piFile, JSON.stringify({ mcpServers: { demo: { command: "other" } } }));
     const r = await sync({ scope: "all", quiet: false }, a.deps());
-    expect(r.needsYou.filter((n) => n.reason_code === "definition_conflict" && n.action.includes("demo"))).toHaveLength(1);
+    const conflicts = r.needsYou.filter((n) => n.reason_code === "definition_conflict" && n.action.includes("demo"));
+    expect(conflicts).toHaveLength(1);
+    expect(r.status).toBe("conflict");
+    expect(exitCode(r)).toBe(3);
+    expect(JSON.parse(renderJson(r)).needs_you.find((n: { reason_code: string }) => n.reason_code === "definition_conflict").conflict).toEqual({
+      item: "mcp:demo", agent: "pi", scope: "user", field: "command", policy_source: "agentcfg.toml",
+      harness_source: `${piFile}:mcpServers`, policy_value: "demo", harness_value: "other",
+    });
+    expect(r.effect).toContainEqual({ item: "mcp:demo", agent: "pi", scope: "user", layer: "config", before: "command=other", after: "command=other", state: "unchanged" });
+    expect(r.next).toEqual(["Resolve the command difference, then run agentcfg sync."]);
+    expect(renderText(r)).toContain("agentcfg.toml defines command=demo. The Pi config defines command=other. agentcfg kept both files.");
     expect(JSON.parse(readFileSync(piFile, "utf8")).mcpServers.demo.command).toBe("other");
   });
 
