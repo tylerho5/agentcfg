@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { Command, CommanderError } from "commander";
 import { failed } from "./commands/change.js";
 import type { Invocation } from "./commands/common.js";
+import { importCommand } from "./commands/import.js";
 import { revoke, ruleCommand, targetCommand } from "./commands/items.js";
 import { explainCommand, formatEvents, logCommand, matrixCommand, statusCommand, syncCommand } from "./commands/query.js";
 import { adoptPath, newSkill, retire } from "./commands/skills.js";
@@ -89,6 +90,10 @@ const COMMANDS: CommandSpec[] = [
       const { result, events } = await logCommand(o.since as string | undefined);
       return { result, lines: formatEvents(events), json: { events } };
     },
+  },
+  {
+    name: "import", options: [["--force", "Replace an existing policy file"]],
+    description: "Write a first policy from this machine's current state", handler: (inv, _a, o) => importCommand(inv, !!o.force),
   },
   { name: "install-device", args: "<repo-url>", description: "Set up this device from your skills repo", handler: (inv, [url]) => installDevice({ repoUrl: url! }, inv.deps) },
   { name: "watch", description: "Watch agent config and skill folders and sync on change", raw: (_a, deps) => watchMain(deps) },

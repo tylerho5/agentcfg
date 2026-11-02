@@ -297,6 +297,12 @@ function defineMcp(doc: Doc, name: string, def: McpDef) {
   }
 }
 
+export function setExport(text: string, repo: string, skills: Record<string, string>): string {
+  const doc = new Doc(text);
+  doc.upsertEntry("exports", repo, render(skills));
+  return doc.text;
+}
+
 const EXTERNAL_FIELDS = ["owner", "agents", "scope", "provides", "control"] as const;
 
 export function writeExternal(text: string, entries: Record<string, Readonly<External>>): string {

@@ -93,8 +93,22 @@ export function replaceCodexPart(text: string, part: string, body: string): stri
   return next;
 }
 
+export const SKILLS_PART = "skills-config";
+
 export const skillsConfigBody = (skillMdPaths: string[]): string =>
   [...new Set(skillMdPaths)].sort().map((p) => `[[skills.config]]\npath = ${JSON.stringify(p)}\nenabled = false`).join("\n\n");
+
+type SkillsConfig = { skills?: { config?: { path?: unknown; enabled?: unknown }[] } };
+const disabledPaths = (text: string): string[] =>
+  ((parseTomlText(text) as SkillsConfig).skills?.config ?? [])
+    .filter((c) => c.enabled === false && typeof c.path === "string").map((c) => c.path as string);
+
+// [[skills.config]] enabled = false entries written by hand, outside the managed region.
+export function disabledOutsideRegion(text: string): string[] {
+  const part = readCodexRegion(text)[SKILLS_PART];
+  const mine = new Set(part ? disabledPaths(part) : []);
+  return disabledPaths(text).filter((p) => !mine.has(p));
+}
 
 const tomlKey = (k: string) => (/^[A-Za-z0-9_-]+$/.test(k) ? k : JSON.stringify(k));
 const tomlValue = (v: unknown): string => {

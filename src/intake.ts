@@ -26,6 +26,7 @@ export interface IntakeCandidate {
 
 export interface IntakeOptions {
   state?: State;
+  settle?: boolean;
 }
 
 export interface AdoptOptions {
@@ -142,7 +143,7 @@ export async function scanIntake(
           out.push({ ...base, kind: "unsafe_name", needsYou: { reason_code: "unsafe_skill_name", action: `Rename ${path}; "${name}" cannot be used as a library folder name.` } });
           continue;
         }
-        if (!(await settled(path, now))) continue;
+        if (opts.settle !== false && !(await settled(path, now))) continue;
         const tracked = await userScopeTracked(path, device.repo);
         if (tracked === "tracked") continue;
         if (tracked === "failed") {

@@ -23,7 +23,7 @@ export interface ResolvedExport {
 }
 
 const SKIP = new Set([".DS_Store", "__pycache__"]);
-const EXPORT_ROOTS = [".agents/skills", ".claude/skills"];
+export const EXPORT_ROOTS = [".agents/skills", ".claude/skills"];
 const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---/;
 
 export function stampOf(skillMd: string): string | undefined {

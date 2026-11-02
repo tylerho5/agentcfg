@@ -81,7 +81,7 @@ export function inlineSecret(url: string | undefined, args: string[]): boolean {
   });
 }
 
-function toDef(n: NativeServer, home: string): Mapped {
+export function toDef(n: NativeServer, home: string): Mapped {
   const extra = Object.keys(n).filter((k) => !KNOWN.has(k));
   const { type, command, args = [], url, env = {} } = n as Record<string, unknown>;
   const envOk = typeof env === "object" && env !== null && !Array.isArray(env) &&
@@ -103,7 +103,7 @@ function toDef(n: NativeServer, home: string): Mapped {
 }
 
 const comparable = (d: McpDef) => ({ command: d.command, args: d.args ?? [], url: d.url, env: [...(d.env ?? [])].sort() });
-const differs = (a: McpDef, b: McpDef) => FIELDS.filter((f) => JSON.stringify(comparable(a)[f]) !== JSON.stringify(comparable(b)[f]));
+export const differs = (a: McpDef, b: McpDef) => FIELDS.filter((f) => JSON.stringify(comparable(a)[f]) !== JSON.stringify(comparable(b)[f]));
 
 function safeValue(d: McpDef, f: (typeof FIELDS)[number]): string {
   if (f === "command") return d.command ?? "";
@@ -134,7 +134,7 @@ function targetFor(policy: Policy, text: string, s: Surface, verb: "give" | "den
   return { text, to: agents ? { repos, agents } : { repos } };
 }
 
-async function readSurface(s: Surface, needsYou: NeedsYou[]): Promise<{ servers: Servers; raw: string } | null> {
+export async function readSurface(s: Surface, needsYou: NeedsYou[]): Promise<{ servers: Servers; raw: string } | null> {
   if (s.base) {
     const tracked = await trackedPaths(s.base, [s.file]);
     if (!tracked) {
