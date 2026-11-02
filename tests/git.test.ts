@@ -1,9 +1,15 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { GitError, runGit } from "../src/git.js";
+import { GitError, gitEnv, runGit } from "../src/git.js";
 import { repoIdentity, normalizeRemote } from "../src/identity.js";
 import { listWorktrees } from "../src/worktrees.js";
 import { git, initRepo, tempDir } from "./helpers/git.js";
+
+describe("git environment", () => {
+  it("forces English messages so stderr matching works under any locale", () => {
+    expect(gitEnv({ LANG: "de_DE.UTF-8", LC_ALL: "de_DE.UTF-8", LANGUAGE: "de" })).toMatchObject({ LC_ALL: "C", LANGUAGE: "C" });
+  });
+});
 
 describe("git failures", () => {
   it("throws GitError when git cannot run, instead of reporting no origin", async () => {
