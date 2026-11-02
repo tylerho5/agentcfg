@@ -89,13 +89,25 @@ export async function pull(repo: string, opts: GitOptions = {}): Promise<PullRes
   const ref = await upstreamRef(repo);
   if (!ref) return { state: "ahead" };
   const { ahead, behind } = await counts(repo, ref);
-  if (ahead && behind) return { state: "diverged" };
+  if (ahead && behind) return (await rebaseOwnCommits(repo, ref)) ? { state: "ahead" } : { state: "diverged" };
   if (behind) {
     const merge = await runGit(repo, ["merge", "--ff-only", ref]);
     if (merge.status !== 0) return { state: "diverged", detail: merge.stderr.trim() };
     return { state: "ok" };
   }
   return { state: ahead ? "ahead" : "ok" };
+}
+
+export const OWN_COMMIT_PREFIX = `${NAME}: `;
+
+// Rebases the local-only commits onto ref when every one of them is a commit agentcfg made.
+async function rebaseOwnCommits(repo: string, ref: string): Promise<boolean> {
+  const subjects = (await must(repo, ["log", "--format=%s", `${ref}..HEAD`])).stdout.split("\n");
+  if (!subjects.every((s) => s.startsWith(OWN_COMMIT_PREFIX))) return false;
+  const r = await runGit(repo, ["rebase", "-q", ref]);
+  if (r.status === 0) return true;
+  await runGit(repo, ["rebase", "--abort"]).catch(() => undefined);
+  return false;
 }
 
 const REJECTED = /rejected|non-fast-forward|fetch first|cannot lock ref|failed to update ref/i;

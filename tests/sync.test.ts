@@ -314,6 +314,28 @@ describe("sync", () => {
     expect(readFileSync(cfg, "utf8")).toContain("[mcp_servers.ctx]");
   });
 
+  it("rebases its own offline commit onto a commit another device pushed meanwhile", async () => {
+    const bare = remote();
+    const a = device("a", bare);
+    const b = device("b", bare);
+    a.use();
+    git(a.clone, "remote", "set-url", "origin", "http://127.0.0.1:9/x.git");
+    skillFolder(join(a.home, ".claude/skills"), "mcp-builder");
+    expect((await sync({ scope: "all", quiet: false }, a.deps())).pushed).toBe(false);
+    writeFileSync(join(b.clone, "README.md"), "notes\n");
+    git(b.clone, "add", "README.md");
+    git(b.clone, "commit", "-qm", "readme");
+    git(b.clone, "push", "-q");
+
+    git(a.clone, "remote", "set-url", "origin", bare);
+    const r = await sync({ scope: "all", quiet: false }, a.deps());
+    expect(r.needsYou).toEqual([]);
+    expect(r.pushed).toBe(true);
+    const tree = git(bare, "ls-tree", "-r", "--name-only", "main");
+    expect(tree).toContain("mcp-builder/SKILL.md");
+    expect(tree).toContain("README.md");
+  });
+
   it("keeps a just-captured server when the policy write fails", async () => {
     const bare = remote(`[targets]\neverywhere = { repos = "*" }\n`);
     const a = device("a", bare);
