@@ -74,6 +74,7 @@ async function run(text: string, opts: Partial<CaptureOptions> = {}) {
   const state = loadState();
   const out = await capture(device(), text, {
     state,
+    getSecret: async (n) => secrets[n] ?? null,
     setSecret: async (n, v) => { secrets[n] = v; },
     ...opts,
   });
@@ -141,7 +142,12 @@ describe("capture", () => {
     expect(JSON.parse(read(claudeJson())).projects[deck].mcpServers).toEqual({});
   });
 
-  it("add respects an existing only rule (Datadog added via Claude stays Pi-only)", async () => {
+  it.each([
+    ["no stored credential", null, ["capture_blocked"]],
+    ["the same stored credential", "tok-9", ["capture_blocked"]],
+    ["a different stored credential", "tok-1", ["secret_conflict", "capture_blocked"]],
+  ])("add respects an existing only rule (Datadog added via Claude stays Pi-only), %s", async (_label, have, codes) => {
+    if (have) secrets.DATADOG_TOKEN = have;
     const deck = repo("side-project", "git@github.com:friend/side-project.git");
     const text = `[mcp.datadog]\ncommand = "{home}/.local/bin/node"\nargs = ["{home}/code/datadog-mcp/index.js"]\nenv = ["DATADOG_TOKEN"]\n` +
       BASE + rule("give", ["datadog", "exa"], "side-project") + rule("only", ["datadog"], "pi-only");
@@ -151,9 +157,11 @@ describe("capture", () => {
     const out = await run(text);
     expect(out.text).toBe(text);
     expect(AGENTS.map((a) => visible(out.policy, "mcp:datadog", a, DECK))).toEqual([false, true, false]);
-    expect(secrets).toEqual({ DATADOG_TOKEN: "tok-9" });
-    expect(out.needsYou.map((n) => n.reason_code)).toEqual(["capture_blocked"]);
-    expect(out.needsYou[0]!.action).toContain("mcp:datadog");
+    expect(secrets).toEqual({ DATADOG_TOKEN: have ?? "tok-9" });
+    expect(out.needsYou.map((n) => n.reason_code)).toEqual(codes);
+    expect(out.needsYou.every((n) => n.action.includes("mcp:datadog"))).toBe(true);
+    expect(JSON.stringify(out.needsYou)).not.toMatch(/tok-/);
+    expect(Object.keys(out.state.hashes).some((k) => k.endsWith("#datadog"))).toBe(true);
   });
 
   it.each([
@@ -184,6 +192,9 @@ describe("capture", () => {
 
   it.each([
     ["a token in the url", { url: "https://x.example/mcp?api_key=abc123" }, "capture_secret_inline"],
+    ["any query string in the url", { url: "https://x.example/mcp?sig=abc123" }, "capture_secret_inline"],
+    ["an opaque token in the url path", { url: "https://x.example/mcp/abc123def456ghi789jkl0/sse" }, "capture_secret_inline"],
+    ["a token flag after a non-URL url", { url: "not a url", args: ["--token=abc123"] }, "capture_secret_inline"],
     ["a token flag in args", { command: "npx", args: ["srv", "--auth-token", "abc123"] }, "capture_secret_inline"],
     ["an absolute path outside home", { command: "/opt/tools/srv" }, "capture_absolute_path"],
     ["a field agentcfg cannot store", { url: "https://x.example/mcp", headers: { Authorization: "Bearer abc123" } }, "capture_unsupported"],
@@ -193,6 +204,25 @@ describe("capture", () => {
     expect([out.text, out.changes, secrets]).toEqual([BASE, [], {}]);
     expect(out.needsYou.map((n) => n.reason_code)).toEqual([code]);
     expect(JSON.stringify(out.needsYou)).not.toContain("abc123");
+  });
+
+  it.each([
+    ["an existing named target with exactly that identity", "side-project", "git@github.com:friend/side-project.git", "side-project"],
+    ["no matching named target", "other", "git@github.com:o/other.git", { repos: "github.com/o/other" }],
+  ])("a repo-scope add gives to %s", async (_label, name, remote, to) => {
+    const dir = repo(name, remote);
+    write(join(dir, ".pi/mcp-adapter.json"), `{"mcpServers": {"notion": {"command": "npx"}}}`);
+    const out = await run(BASE);
+    expect(out.policy.rules).toEqual([expect.objectContaining({ verb: "give", items: ["mcp:notion"], to })]);
+  });
+
+  it("a user-scope removal denies only that agent everywhere", async () => {
+    const text = BASE + rule("give", ["ctx"], "everywhere");
+    await render(text);
+    write(piUser(), `{"mcpServers": {}}`);
+    const out = await run(text);
+    expect(out.policy.rules).toContainEqual(expect.objectContaining({ verb: "deny", items: ["mcp:ctx"], to: { agents: ["pi"] } }));
+    expect(AGENTS.map((a) => visible(out.policy, "mcp:ctx", a, DECK))).toEqual([true, false, true]);
   });
 
   it("entries agentcfg rendered itself are ignored, formatting-only edits included", async () => {

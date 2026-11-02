@@ -293,19 +293,24 @@ describe("MCP rendering", () => {
   });
 
   it.each([
-    ["equal", '"-y", "ctx"', true, []],
-    ["different", '"-y", "ctx@2"', true, ["definition_conflict"]],
-    ["no longer given", '"-y", "ctx"', false, ["outside_region"]],
-  ])("an adopted Codex table outside the region is never rewritten through it (%s)", async (_label, args, given, codes) => {
-    const outside = `[mcp_servers.ctx]\ncommand = "npx"\nargs = [${args}]\n`;
+    ["equal", '"-y", "ctx"', true, false, []],
+    ["different", '"-y", "ctx@2"', true, false, ["definition_conflict"]],
+    ["no longer given", '"-y", "ctx"', false, false, ["outside_region"]],
+    ["no longer given, then edited by hand", '"-y", "ctx"', false, true, ["outside_region"]],
+  ])("an adopted Codex table outside the region is never rewritten through it (%s)", async (_label, args, given, edited, codes) => {
+    let outside = `[mcp_servers.ctx]\ncommand = "npx"\nargs = [${args}]\n`;
     write(codexUser(), outside);
     const loc = mcpLocation("codex", codexUser());
     const hash = serverHash((parse(outside) as { mcp_servers: Record<string, Record<string, unknown>> }).mcp_servers.ctx!);
     const state = loadState();
     setOwned(state, loc, { ctx: hash });
     saveState(state);
-    const { needsYou } = await run(DEFS + (given ? rule("give", ["ctx"], "everywhere") : "") + `[[rule]]\nonly = ["mcp:ctx"]\nto = { agents = ["codex"] }\n`);
-    expect(read(codexUser())).toBe(outside);
+    if (edited) write(codexUser(), (outside = outside.replace("\"ctx\"]", "\"ctx@3\"]")));
+    const extra = `[mcp.extra]\ncommand = "x"\n` + rule("give", ["extra"], "everywhere");
+    const { needsYou } = await run(DEFS + extra + (given ? rule("give", ["ctx"], "everywhere") : "") + `[[rule]]\nonly = ["mcp:ctx", "mcp:extra"]\nto = { agents = ["codex"] }\n`);
+    const text = read(codexUser());
+    expect(text.startsWith(outside)).toBe(true);
+    expect(parse(text.slice(outside.length))).toEqual({ mcp_servers: { extra: { command: "x" } } });
     expect(needsYou.map((n) => n.reason_code)).toEqual(codes);
     expect(loadState().hashes[`mcp:${loc}#ctx`]).toBe(hash);
   });
