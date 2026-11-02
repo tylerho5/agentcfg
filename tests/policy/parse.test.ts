@@ -115,8 +115,11 @@ scoped = { repos = "github.com/o/*" }
   });
 
   it("flags UNC and multi-segment slash paths", () => {
-    expect(parse('[mcp.a]\ncommand = "\\\\host\\share\\node.exe"').errors).toHaveLength(1);
-    expect(parse('[mcp.a]\ncommand = "/usr/bin/node"').errors).toHaveLength(1);
+    for (const value of ["'\\\\host\\share\\node.exe'", '"/usr/bin/node"']) {
+      const { errors } = parse(`[mcp.a]\ncommand = ${value}`);
+      expect(errors, value).toHaveLength(1);
+      expect(errors[0]?.message, value).toMatch(/^absolute path/);
+    }
   });
 
   it("allows {home} placeholders, URLs and windows cmd flags", () => {
@@ -187,6 +190,25 @@ to = { agents = ["pi"] }
 `);
     expect(errors.map((e) => e.location)).toEqual(["rule 2 (a)"]);
     expect(policy.rules).toHaveLength(1);
+  });
+
+  it("a rule that fails validation does not reserve its id", () => {
+    const { policy, errors } = parse(`
+[[rule]]
+id = "a"
+give = ["skill:nope"]
+to = { repos = "*" }
+[[rule]]
+id = "a"
+give = ["skill:pr"]
+to = { repos = "*" }
+[[rule]]
+id = 5
+give = ["skill:pr"]
+to = { repos = "*" }
+`);
+    expect(errors.map((e) => e.location)).toEqual(["rule 1 (a)", "rule 3"]);
+    expect(policy.rules.map((r) => r.id)).toEqual(["a"]);
   });
 
   it("invalid TOML yields one error and an empty policy", () => {

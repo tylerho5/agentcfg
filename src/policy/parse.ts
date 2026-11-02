@@ -172,11 +172,8 @@ function readRule(
   if (!isTable(raw)) { err(`rule ${index + 1}`, "expected a table"); return undefined; }
   const id = typeof raw.id === "string" ? raw.id : undefined;
   const loc = `rule ${index + 1}${id ? ` (${id})` : ""}`;
-  if (raw.id !== undefined && id === undefined) err(loc, "id must be a string");
-  if (id !== undefined) {
-    if (seenIds.has(id)) { err(loc, `duplicate rule id "${id}"`); return undefined; }
-    seenIds.add(id);
-  }
+  if (raw.id !== undefined && id === undefined) { err(loc, "id must be a string"); return undefined; }
+  if (id !== undefined && seenIds.has(id)) { err(loc, `duplicate rule id "${id}"`); return undefined; }
 
   const verbs = VERBS.filter((v) => raw[v] !== undefined);
   if (verbs.length !== 1) { err(loc, `needs exactly one of ${VERBS.join(", ")}`); return undefined; }
@@ -222,7 +219,10 @@ function readRule(
 
   if (!ok) return undefined;
   const rule: Rule = { verb, items, to };
-  if (id) rule.id = id;
+  if (id !== undefined) {
+    rule.id = id;
+    seenIds.add(id);
+  }
   return rule;
 }
 
