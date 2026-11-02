@@ -208,7 +208,7 @@ describe("item commands", () => {
   });
 
   it("an offline push keeps the local commit and notes it as pending", async () => {
-    git(fx.clone, "remote", "set-url", "origin", join(fx.home, "gone.git"));
+    git(fx.clone, "remote", "set-url", "origin", "http://127.0.0.1:9/x.git");
     const r = await cmd("give", "skill:humanizer", "--to", "billing", "--json");
     const json = JSON.parse(r.stdout);
     expect(r.code).toBe(0);

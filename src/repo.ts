@@ -69,12 +69,14 @@ export type PushFailure = "non_fast_forward" | "push_rejected" | "push_auth" | "
 
 const NON_FF = /non-fast-forward|fetch first|rebase (conflict|failed)/i;
 const REFUSED_REF = /\[(remote )?rejected\]|declined/i;
-const AUTH_HINT = /permission denied|authentication failed|could not read username|invalid username or password|publickey|\b40[13]\b/i;
-const NETWORK = /could not resolve host|connection (refused|timed out)|timed out|unable to access|network is unreachable|could not read from remote repository/i;
+const NOT_FOUND = /repository not found/i;
+const AUTH_HINT = /permission denied|permission to .* denied|host key verification failed|authentication failed|could not read username|invalid username or password|publickey|\b40[13]\b/i;
+const NETWORK = /could not resolve (host|hostname)|failed to connect to|couldn't connect to server|connection refused|connection timed out|timed out|network is unreachable|no route to host/i;
 
 export function classifyPush(reason = ""): PushFailure {
   if (NON_FF.test(reason)) return "non_fast_forward";
   if (REFUSED_REF.test(reason)) return "push_rejected";
+  if (NOT_FOUND.test(reason)) return "push_rejected";
   if (AUTH_HINT.test(reason)) return "push_auth";
   if (NETWORK.test(reason)) return "offline";
   return "push_rejected";
