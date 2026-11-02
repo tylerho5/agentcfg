@@ -25,6 +25,7 @@ export const hashes = (servers: Servers): Hashes => Object.fromEntries(Object.en
 export interface McpView {
   current: Hashes;
   owned: Hashes;
+  fixed?: string[];
   edited?: boolean;
 }
 
@@ -37,6 +38,7 @@ export interface McpWrite {
 
 // One native file format. view() reads what is there; write() returns the new text (undefined keeps, null deletes).
 // A codec with stamp() owns a block: edited = the block differs from the stamp of what agentcfg last wrote.
+// fixed: names present outside that block, which write() cannot set or remove.
 export interface McpFileCodec {
   view(text: string | null, owned: Hashes, stamp?: string): McpView;
   write(text: string | null, w: McpWrite): string | null | undefined;
