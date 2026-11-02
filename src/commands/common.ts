@@ -1,0 +1,307 @@
+import { readFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { safeMessage } from "../agents/mcpserver.js";
+import { activeAgents, loadRegistry, type AgentDef } from "../agents/registry.js";
+import { discoverCheckouts, listLibrary, type Checkout, type Device } from "../device.js";
+import { normalizeRemote, repoMatches } from "../identity.js";
+import { NAME, POLICY_FILE } from "../name.js";
+import { agentLabel, type Effect, type NeedsYou, type Result, type Status, type Unchanged } from "../output.js";
+import { ruleId } from "../policy/edit.js";
+import { explain, type Explanation, type RuleRef } from "../policy/resolve.js";
+import { parsePolicy } from "../policy/parse.js";
+import { parseItemId, type Policy, type Rule, type Target } from "../policy/types.js";
+import { readDevice, type SyncDeps } from "../sync.js";
+import { findSecret, secretRefusal } from "./secret.js";
+
+export interface Flags {
+  json: boolean;
+  dryRun: boolean;
+  yes: boolean;
+}
+
+export interface Invocation {
+  argv: string[];
+  flags: Flags;
+  deps: SyncDeps;
+}
+
+export interface Workspace {
+  device: Device;
+  repo: string;
+  text: string;
+  policy: Policy;
+  library: Map<string, string>;
+  checkouts: Checkout[];
+  registry: Record<string, AgentDef>;
+  agents: string[];
+  repos: KnownRepo[];
+}
+
+export interface KnownRepo {
+  identity: string;
+  names: string[];
+}
+
+export const policyPath = (ws: { repo: string }) => join(ws.repo, POLICY_FILE);
+
+export const result = (status: Status, p: Partial<Result> = {}): Result => ({
+  status, changed: [], effect: [], unchanged: [], needsYou: [], next: [], ...p,
+});
+
+const dot = (s: string) => (s.endsWith(".") ? s : `${s}.`);
+
+export const note = (reason_code: string, text: string, items: string[] = []): Unchanged =>
+  ({ items, reason_code, reason: text.replace(/\.$/, ""), text: dot(text) });
+
+export const needs = (reason_code: string, action: string, extra: Partial<NeedsYou> = {}): NeedsYou =>
+  ({ reason_code, action: dot(action), ...extra });
+
+export function refused(reason_code: string, p: { effect?: Effect[]; effectNote?: string; unchanged: string; needs: string; next: string }): Result {
+  return result("refused", {
+    effect: p.effect ?? [], ...(p.effectNote ? { effectNote: p.effectNote } : {}),
+    unchanged: [note(reason_code, p.unchanged)], needsYou: [needs(reason_code, p.needs)], next: [dot(p.next)],
+  });
+}
+
+export const usage = (message: string) =>
+  refused("usage", { effectNote: "The request is incomplete. No target was resolved.", unchanged: `${POLICY_FILE} and harness files. ${message}`, needs: "Fix the command", next: `Run ${NAME} --help` });
+
+export function unknown(kind: string, input: string, suggestion: string | null, where = `the ${kind} definitions in ${POLICY_FILE}`): Result {
+  return refused(`unknown_${kind}`, {
+    effectNote: `The request has an unknown ${kind}. No target was resolved.`,
+    unchanged: `${POLICY_FILE} and harness files. Unknown ${kind}: ${input}. ${suggestion ? `Closest match: ${suggestion}.` : "No close match."}`,
+    needs: `Confirm the intended ${kind}`,
+    next: suggestion ? `Use ${suggestion} and retry` : `Check ${where}`,
+  });
+}
+
+export function distance(a: string, b: string): number {
+  const row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0]!;
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cur = row[j]!;
+      row[j] = Math.min(row[j]! + 1, row[j - 1]! + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+  }
+  return row[b.length]!;
+}
+
+export function closest(input: string, candidates: string[]): string | null {
+  const limit = Math.max(2, Math.floor(input.length / 4));
+  let best: [number, string] | null = null;
+  for (const c of new Set(candidates)) {
+    const d = distance(input.toLowerCase(), c.toLowerCase());
+    if (d <= limit && (!best || d < best[0])) best = [d, c];
+  }
+  return best?.[1] ?? null;
+}
+
+export const listText = (xs: string[]) =>
+  xs.length <= 1 ? (xs[0] ?? "") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
+
+export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+function knownRepos(policy: Policy, checkouts: Checkout[]): KnownRepo[] {
+  const byId = new Map<string, Set<string>>();
+  const add = (id: string, name?: string) => {
+    const key = normalizeRemote(id);
+    const set = byId.get(key) ?? new Set<string>();
+    if (name) set.add(name);
+    byId.set(key, set);
+  };
+  const literal = (r: string) => !r.includes("*");
+  for (const [name, t] of Object.entries(policy.targets)) {
+    const repos = t.repos === undefined ? [] : [t.repos].flat().filter(literal);
+    repos.forEach((r) => add(r, repos.length === 1 ? name : undefined));
+  }
+  for (const r of policy.rules) if (typeof r.to !== "string" && r.to.repos !== undefined) [r.to.repos].flat().filter(literal).forEach((x) => add(x));
+  for (const c of checkouts) if (c.identity) add(c.identity, basename(c.path));
+  return [...byId].map(([identity, names]) => ({ identity, names: [...names].sort() })).sort((a, b) => a.identity.localeCompare(b.identity));
+}
+
+export async function loadWorkspace(deps: SyncDeps): Promise<Workspace | Result> {
+  const loaded = readDevice();
+  if (!("device" in loaded)) {
+    const why = "reason" in loaded.result ? loaded.result.reason : loaded.result.action;
+    return refused(loaded.missing ? "device_missing" : "device_invalid", {
+      effectNote: "None. This device is not set up.", unchanged: `${POLICY_FILE} and harness files. ${why}`,
+      needs: "Set up this device", next: `Run ${NAME} install-device`,
+    });
+  }
+  const device = loaded.device;
+  let text: string;
+  try {
+    text = readFileSync(join(device.repo, POLICY_FILE), "utf8");
+  } catch (e) {
+    return refused("policy_unreadable", { effectNote: "None.", unchanged: `Could not read ${POLICY_FILE} (${safeMessage(e)})`, needs: `Fix ${join(device.repo, POLICY_FILE)}`, next: "Fix the file, then retry" });
+  }
+  const library = listLibrary(device.repo);
+  const parsed = parsePolicy(text, [...library.keys()]);
+  if (parsed.errors.length) {
+    const secret = findSecret(text);
+    return secret ? secretRefusal(secret, ["all"], "everywhere") : invalid(parsed.errors[0]!.message, parsed.errors[0]!.location);
+  }
+  const checkouts = await discoverCheckouts(device).catch(() => []);
+  const registry = loadRegistry(parsed.policy, deps.env ?? process.env);
+  return {
+    device, repo: device.repo, text, policy: parsed.policy, library, checkouts, registry,
+    agents: activeAgents(parsed.policy).filter((a) => registry[a]),
+    repos: knownRepos(parsed.policy, checkouts),
+  };
+}
+
+export const invalid = (message: string, location: string) =>
+  refused("policy_invalid", {
+    effectNote: "None. The policy did not parse.", unchanged: `${POLICY_FILE} has an error at ${location}: ${message}`,
+    needs: `Fix ${POLICY_FILE}`, next: "Fix the file, then retry",
+  });
+
+export const repoName = (ws: Workspace, identity: string) => ws.repos.find((r) => r.identity === identity)?.names[0] ?? identity;
+
+export function scopeLabel(ws: Workspace, scope: string): string {
+  return scope.startsWith("repo:") ? repoName(ws, scope.slice(5)) : scope;
+}
+
+export function targetLabel(ws: Workspace, to: string | Target): string {
+  if (typeof to === "string") return to;
+  const agents = to.agents?.length ? listText(to.agents.map(agentLabel)) : "";
+  const repos = to.repos === undefined ? ["*"] : [to.repos].flat();
+  const where = repos.includes("*") ? "everywhere" : listText(repos.map((r) => (r.includes("*") ? r : repoName(ws, normalizeRemote(r)))));
+  if (!agents) return where;
+  return where === "everywhere" ? `${agents} everywhere` : `${agents} in ${where}`;
+}
+
+export const targetDef = (p: Policy, to: string | Target): Target | undefined => (typeof to === "string" ? p.targets[to] : to);
+
+export function canonicalDef(t: Target): string {
+  const repos = (t.repos === undefined ? ["*"] : [t.repos].flat()).map((r) => (r.includes("*") ? r : normalizeRemote(r).toLowerCase())).sort();
+  return JSON.stringify([repos.includes("*") ? ["*"] : repos, t.agents ? [...t.agents].sort() : null]);
+}
+
+export function ruleLine(ws: { text: string; policy: Policy }, id: string): number | null {
+  const index = ws.policy.rules.findIndex((r) => (r.id ?? ruleId(r)) === id);
+  if (index < 0) return null;
+  let seen = -1;
+  const lines = ws.text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*\[\[\s*rule\s*\]\]/.test(lines[i]!) && ++seen === index) return i + 1;
+  }
+  return null;
+}
+
+export function ruleText(ws: Workspace, r: RuleRef | Rule): string {
+  const verb = "verb" in r ? r.verb : "";
+  return `${verb} ${r.items.join(", ")} to ${typeof r.to === "string" ? r.to : targetLabel(ws, r.to)}`;
+}
+
+export function ruleLocation(ws: Workspace, r: RuleRef): string {
+  const line = ruleLine(ws, r.id);
+  return line ? `${POLICY_FILE}:${line}` : `${POLICY_FILE} rule ${r.id}`;
+}
+
+export const ruleName = (ws: Workspace, r: RuleRef) => `${ruleLocation(ws, r)} (${ruleText(ws, r)})`;
+
+export function resolvedState(e: Explanation): string {
+  if (e.retired) return "retired";
+  if (e.visible) return "given";
+  if (e.decidedBy.some((r) => r.verb === "deny")) return "denied";
+  if (e.decidedBy.some((r) => r.verb === "only")) return "excluded";
+  return "unselected";
+}
+
+export function knownItems(ws: Workspace): string[] {
+  const p = ws.policy;
+  return [
+    ...[...ws.library.keys(), ...Object.keys(p.skills)].map((s) => `skill:${s}`),
+    ...Object.keys(p.mcp).map((m) => `mcp:${m}`),
+    ...Object.keys(p.bundles).map((b) => `bundle:${b}`),
+    ...p.rules.flatMap((r) => r.items),
+    ...Object.values(p.external).flatMap((e) => e.provides),
+  ];
+}
+
+export function checkItem(ws: Workspace, item: string): Result | null {
+  const known = knownItems(ws);
+  if (parseItemId(item) && known.includes(item)) return null;
+  const bare = known.map((k) => k.replace(/^[a-z]+:/, ""));
+  const bareHit = closest(item.replace(/^[a-z]+:/, ""), bare);
+  const hit = closest(item, known) ?? (bareHit ? known[bare.indexOf(bareHit)]! : null);
+  return unknown("item", item, hit, `the item definitions in ${POLICY_FILE}`);
+}
+
+export function knownAgents(ws: Workspace): string[] {
+  return [...new Set([...ws.agents, ...Object.keys(ws.policy.agents)])];
+}
+
+export function checkAgents(ws: Workspace, agents: string[]): Result | null {
+  const known = knownAgents(ws);
+  for (const a of agents) {
+    if (known.includes(a)) continue;
+    const hit = closest(a, known);
+    return unknown("agent", a, hit ? agentLabel(hit) : null);
+  }
+  return null;
+}
+
+export function resolveRepo(ws: Workspace, input: string, lenient = false): string | Result {
+  if (input === "*" || input.includes("*")) return input;
+  const byName = ws.repos.find((r) => r.names.includes(input));
+  if (byName) return byName.identity;
+  const id = normalizeRemote(input).toLowerCase();
+  const byId = ws.repos.find((r) => r.identity.toLowerCase() === id);
+  if (byId) return byId.identity;
+  if (lenient && input.includes("/")) return normalizeRemote(input);
+  const pool = input.includes("/") ? ws.repos.map((r) => r.identity) : ws.repos.flatMap((r) => [...r.names, r.identity]);
+  return unknown("repo", input, closest(input, pool));
+}
+
+export interface Scope {
+  id: string;
+  repo: string | null;
+}
+
+export function scopesFor(ws: Workspace, targets: Target[]): Scope[] {
+  const out = new Map<string, Scope>();
+  const add = (s: Scope) => out.set(s.id, s);
+  for (const t of targets) {
+    const repos = t.repos === undefined ? ["*"] : [t.repos].flat();
+    for (const pat of repos) {
+      if (pat === "*") {
+        add({ id: "user", repo: null });
+        ws.repos.forEach((r) => add({ id: `repo:${r.identity}`, repo: r.identity }));
+      } else if (pat.includes("*")) {
+        const hits = ws.repos.filter((r) => repoMatches(pat, r.identity));
+        if (hits.length) hits.forEach((r) => add({ id: `repo:${r.identity}`, repo: r.identity }));
+        else add({ id: `repo:${pat}`, repo: pat });
+      } else {
+        const id = normalizeRemote(pat);
+        add({ id: `repo:${id}`, repo: id });
+      }
+    }
+  }
+  return [...out.values()];
+}
+
+export const isWide = (t: Target) => {
+  const repos = t.repos === undefined ? ["*"] : [t.repos].flat();
+  return repos.length > 1 || repos.some((r) => r.includes("*"));
+};
+
+export const explainAt = (p: Policy, item: string, agent: string, s: Scope) => explain(p, item, agent, s.repo);
+
+export function expandItems(p: Policy, items: string[]): string[] {
+  return [...new Set(items.flatMap((i) => {
+    const parsed = parseItemId(i);
+    if (parsed?.kind !== "bundle") return [i];
+    return (p.bundles[parsed.name] ?? []).map((s) => (parseItemId(s) ? s : `skill:${s}`));
+  }))];
+}
+
+export function quoteArg(a: string): string {
+  return /^[\w@%+=:,./-]+$/.test(a) ? a : `"${a.replace(/(["\\$`])/g, "\\$1")}"`;
+}
+
+export const commandLine = (argv: string[]) => [NAME, ...argv.map(quoteArg)].join(" ");
