@@ -8,7 +8,7 @@ import { POLICY_FILE } from "./name.js";
 import type { Change, NeedsYou } from "./output.js";
 import { addRule, upsertTarget } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
-import { createDirLink, trackedPaths, yamlGet, type LinkOptions } from "./render/links.js";
+import { createDirLink, linkKey, trackedPaths, yamlGet, type LinkOptions } from "./render/links.js";
 import { loadState, saveState, type State } from "./state.js";
 
 export const SETTLE_MS = 10 * 60_000;
@@ -135,7 +135,7 @@ export async function scanIntake(
     for (const path of await realSkillDirs(root)) {
       try {
         const key = realpathSync(path);
-        if (seen.has(key) || state.links[path] !== undefined) continue;
+        if (seen.has(key) || state.links[path] !== undefined || state.links[linkKey(path)] !== undefined) continue;
         seen.add(key);
         const name = basename(path);
         const base = { name, path, agents: ids };
@@ -187,7 +187,7 @@ export async function scanIntake(
       }
       for (const [path, ids] of found) {
         const key = realpathSync(path);
-        if (tracked.has(path) || seen.has(key) || state.links[path] !== undefined) continue;
+        if (tracked.has(path) || seen.has(key) || state.links[path] !== undefined || state.links[linkKey(path)] !== undefined) continue;
         seen.add(key);
         out.push({
           kind: "personal_or_team", name: basename(path), path, agents: [...new Set(ids)],
@@ -331,7 +331,7 @@ export async function adopt(
   if (link.kind === "failed") {
     needsYou.push({ reason_code: "link_back_failed", action: `${name} is now in the library at ${dest}, but ${path} could not be linked back; fix it, then sync again.` });
   } else {
-    state.links[path] = dest;
+    state.links[linkKey(path)] = dest;
     try {
       saveState(state);
     } catch (e) {

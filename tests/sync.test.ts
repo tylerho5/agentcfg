@@ -114,6 +114,19 @@ describe("sync", () => {
     expect(rb.effect.some((e) => e.item === "skill:trace-search" && e.agent === "pi" && e.after === "linked")).toBe(true);
   });
 
+  it("adopts a skill from a symlinked ~/.claude and keeps its link-back", async () => {
+    const bare = remote();
+    const a = device("a", bare);
+    a.use();
+    mkdirSync(join(root, "dotfiles/claude/skills"), { recursive: true });
+    symlinkSync(join(root, "dotfiles/claude"), join(a.home, ".claude"));
+    skillFolder(join(a.home, ".claude/skills"), "fresh");
+    const r = await sync({ scope: "all", quiet: false }, a.deps());
+    expect(r.changed.map((c) => c.operation)).not.toContain("unlink");
+    expect(linkTarget(join(a.home, ".claude/skills/fresh"))).toBe(realpathSync(join(a.clone, "fresh")));
+    expect((await sync({ scope: "all", quiet: false }, a.deps())).status).toBe("no_change");
+  });
+
   it("second sync reports no change", async () => {
     const bare = remote();
     const a = device("a", bare);
