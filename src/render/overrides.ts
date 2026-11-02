@@ -1,6 +1,7 @@
 import { lstatSync, readdirSync, existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { CodexRegionError, codexPartHash, readCodexRegion, replaceCodexPart, skillsConfigBody } from "../agents/codex.js";
+import { CodexRegionError, codexPartHash, disabledOutsideRegion, readCodexRegion, replaceCodexPart, SKILLS_PART, skillsConfigBody } from "../agents/codex.js";
 import { activeAgents, loadRegistry, type Env } from "../agents/registry.js";
 import { expandHome, listLibrary, type Checkout, type Device } from "../device.js";
 import { editFile, TrackedPathError } from "../fsedit.js";
@@ -15,7 +16,7 @@ import { inside, trackedPaths, writeExclude, type ExcludeAction } from "./links.
 
 export * from "./exports.js";
 
-const PART = "skills-config";
+const PART = SKILLS_PART;
 
 export interface JsonOverride {
   kind: "json";
@@ -171,6 +172,39 @@ export async function planOverrides(
   return plan;
 }
 
+async function readText(path: string): Promise<string | null> {
+  try {
+    return await readFile(path, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw e;
+  }
+}
+
+// Records entries already present by hand as owned, so the first render writes no second copy.
+export async function adoptOverrides(actions: OverrideAction[], state: State): Promise<Change[]> {
+  const out: Change[] = [];
+  for (const a of actions) {
+    if (a.kind === "exclude") continue;
+    const text = await readText(a.file);
+    if (text === null) continue;
+    let present: string[];
+    if (a.kind === "codex") present = disabledOutsideRegion(text);
+    else {
+      const v = (JSON.parse(text) as Record<string, unknown>)[a.key];
+      present = Array.isArray(v) ? v.filter((x): x is string => typeof x === "string")
+        : typeof v === "object" && v !== null ? Object.keys(v).filter((k) => (v as Record<string, unknown>)[k] === "off") : [];
+    }
+    const key = a.kind === "codex" ? PART : a.key;
+    const owned = readOwned(state, a.file, key);
+    const adopt = a.entries.filter((e) => present.includes(e) && !owned.includes(e));
+    if (!adopt.length) continue;
+    writeOwned(state, a.file, key, [...owned, ...adopt]);
+    for (const e of adopt) out.push({ operation: "own", item: `skill:${folderOf(e)}`, summary: `Take ownership of ${e} in ${a.file}` });
+  }
+  return out;
+}
+
 const errCode = (e: unknown) => (e as NodeJS.ErrnoException).code ?? (e as Error).message;
 const folderOf = (entry: string) => (entry.endsWith("SKILL.md") ? basename(dirname(entry)) : entry.replace(/^!/, ""));
 
@@ -279,14 +313,17 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
         const next = [...before.filter((p) => !a.scope.some((w) => inside(w, p))), ...a.entries].sort();
         const hashKey = `codex:${a.file}:${PART}`;
         let handEdited = false;
+        let written: string[] = next;
         await editFile(a.file, (cur) => {
+          const outside = new Set(disabledOutsideRegion(cur ?? ""));
+          written = next.filter((p) => !outside.has(p));
           const body = readCodexRegion(cur ?? "")[PART];
           if (body !== undefined && codexPartHash(body) !== state.hashes[hashKey]) {
-            if (body === skillsConfigBody(next)) return undefined;
+            if (body === skillsConfigBody(written)) return undefined;
             handEdited = true;
             return undefined;
           }
-          return replaceCodexPart(cur ?? "", PART, skillsConfigBody(next));
+          return replaceCodexPart(cur ?? "", PART, skillsConfigBody(written));
         });
         if (handEdited) {
           out.needsYou.push({
@@ -296,7 +333,7 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
           continue;
         }
         writeOwned(state, a.file, PART, next);
-        if (next.length) state.hashes[hashKey] = codexPartHash(skillsConfigBody(next));
+        if (written.length) state.hashes[hashKey] = codexPartHash(skillsConfigBody(written));
         else delete state.hashes[hashKey];
         report(a.file, before, next);
       } catch (e) {
