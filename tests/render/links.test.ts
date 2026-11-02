@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { symlink } from "node:fs/promises";
+import { rename, symlink, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Device } from "../../src/device.js";
@@ -153,6 +153,34 @@ describe("skill links", () => {
     expect(unchanged.map((u) => u.reason_code)).toEqual(["tracked_path"]);
   });
 
+  it("a failing link mid-run keeps earlier links owned and excluded", async () => {
+    library(["a"]);
+    const repo = checkout("code/alpha", "git@github.com:o/alpha.git");
+    mkdirSync(join(repo, ".claude"));
+    symlinkSync("../missing", join(repo, ".claude/skills"));
+    const { result, needsYou } = await sync(`[[rule]]\ngive = ["skill:a"]\nto = { repos = "github.com/o/alpha" }\n`);
+    const made = join(repo, ".agents/skills/a");
+    expect(result.changed).toHaveLength(1);
+    expect(needsYou.map((n) => n.reason_code)).toEqual(["link_failed"]);
+    expect(loadState().links).toEqual({ [made]: join(lib, "a") });
+    expect(readFileSync(join(repo, ".git/info/exclude"), "utf8")).toContain("/.agents/skills/a\n");
+    expect(readFileSync(join(repo, ".git/info/exclude"), "utf8")).not.toContain("/.claude/skills/a");
+  });
+
+  it("a failing tracked check holds the checkout's links instead of writing or removing them", async () => {
+    library(["a"]);
+    const repo = checkout("code/alpha", "git@github.com:o/alpha.git");
+    const text = `[[rule]]\ngive = ["skill:a"]\nto = { repos = "github.com/o/alpha" }\n`;
+    await sync(text);
+    rmSync(join(repo, ".agents/skills/a"));
+    writeFileSync(join(repo, ".git/index"), "not an index");
+    const { result, needsYou } = await sync(text);
+    expect(result.changed).toEqual([]);
+    expect(existsSync(join(repo, ".agents/skills/a"))).toBe(false);
+    expect(lstatSync(join(repo, ".claude/skills/a")).isSymbolicLink()).toBe(true);
+    expect(needsYou.map((n) => n.reason_code)).toEqual(["tracked_check_failed"]);
+  });
+
   it("generic agent needs no code: an [agents.opencode] entry receives .agents/skills links", async () => {
     library(["pr"]);
     const { plan } = await sync(`[agents.opencode]\nextends = "generic"\n` + everywhere(["pr"]));
@@ -242,9 +270,46 @@ describe("createDirLink", () => {
       if (failing.includes(type)) throw Object.assign(new Error("EPERM"), { code: "EPERM" });
       await symlink(target, path);
     };
-    expect(await createDirLink(newT, link, { platform: platform as NodeJS.Platform, creator })).toBe(kind);
+    expect(await createDirLink(newT, link, { platform: platform as NodeJS.Platform, creator })).toEqual({ kind, leftovers: [] });
     expect(seen).toEqual(calls);
     expect(readlinkSync(link)).toBe(kind === "failed" ? oldT : newT);
     expect(readdirSync(dirname(link))).toEqual(["x"]);
+  });
+
+  it.each([
+    ["first rename fails → move aside → success", [1], [], "symlink", "new", ["x"]],
+    ["second rename fails → old link restored", [1, 3], [], "failed", "old", ["x"]],
+    ["removing the moved-aside link fails → reported", [1], ["old"], "symlink", "new", ["bak", "x"]],
+  ])("replace on Windows: %s", async (_l, failingRenames, failingUnlinks, kind, now, listing) => {
+    const base = join(tempDir(), "Tyler Ho");
+    const [oldT, newT, link] = [join(base, "old"), join(base, "new"), join(base, "skills", "x")];
+    for (const d of [oldT, newT, dirname(link)]) mkdirSync(d, { recursive: true });
+    symlinkSync(oldT, link);
+    let n = 0;
+    const fakeRename = async (from: string, to: string) => {
+      if ((failingRenames as number[]).includes(++n)) throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+      await rename(from, to);
+    };
+    const fakeUnlink = async (p: string) => {
+      if ((failingUnlinks as string[]).length && p.endsWith(".old")) throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+      await unlink(p);
+    };
+    const out = await createDirLink(newT, link, { platform: "win32", rename: fakeRename, unlink: fakeUnlink });
+    expect(out.kind).toBe(kind);
+    expect(readlinkSync(link)).toBe(now === "new" ? newT : oldT);
+    const names = readdirSync(dirname(link)).map((f) => (f.endsWith(".old") ? "bak" : f)).sort();
+    expect(names).toEqual(listing);
+    expect(out.leftovers.map((p) => (p.endsWith(".old") ? "bak" : p))).toEqual(listing.filter((f) => f === "bak"));
+  });
+
+  it("never moves a real folder aside", async () => {
+    const base = tempDir();
+    const [newT, link] = [join(base, "new"), join(base, "x")];
+    mkdirSync(newT);
+    write(join(link, "SKILL.md"), "mine");
+    const out = await createDirLink(newT, link, { platform: "win32", rename: async () => { throw Object.assign(new Error("EPERM"), { code: "EPERM" }); } });
+    expect(out.kind).toBe("failed");
+    expect(readFileSync(join(link, "SKILL.md"), "utf8")).toBe("mine");
+    expect(readdirSync(base).sort()).toEqual(["new", "x"]);
   });
 });

@@ -34,6 +34,7 @@ export interface ExcludeAction {
   kind: "exclude";
   file: string;
   worktrees: string[];
+  paths: string[];
 }
 
 export type Action = LinkAction | UnlinkAction | ExcludeAction;
@@ -55,7 +56,14 @@ export type LinkCreator = (target: string, path: string, type: "dir" | "junction
 export interface LinkOptions {
   platform?: NodeJS.Platform;
   creator?: LinkCreator;
+  rename?: (from: string, to: string) => Promise<void>;
+  unlink?: (path: string) => Promise<void>;
   prefer?: "symlink" | "junction";
+}
+
+export interface LinkOutcome {
+  kind: "symlink" | "junction" | "failed";
+  leftovers: string[];
 }
 
 function realish(p: string): string {
@@ -106,11 +114,12 @@ const markerAction = (dir: string, m: ManualOnlyMarker) =>
     ? `Set ${m.key}: ${m.value} in ${join(dir, m.file)}.`
     : `Add "${m.key}: ${m.value}" to the frontmatter of ${join(dir, "SKILL.md")}.`;
 
-async function trackedPaths(worktree: string, paths: string[]): Promise<Set<string>> {
+async function trackedPaths(worktree: string, paths: string[]): Promise<Set<string> | null> {
   if (paths.length === 0) return new Set();
   const rels = paths.map((p) => posixRel(worktree, p));
-  const r = await runGit(worktree, ["ls-files", "-z", "--", ...rels]);
-  const files = r.status === 0 ? r.stdout.split("\0").filter(Boolean) : [];
+  const r = await runGit(worktree, ["--literal-pathspecs", "ls-files", "-z", "--", ...rels]).catch(() => null);
+  if (r?.status !== 0) return null;
+  const files = r.stdout.split("\0").filter(Boolean);
   return new Set(paths.filter((_, i) => files.some((f) => f === rels[i] || f.startsWith(`${rels[i]}/`))));
 }
 
@@ -174,6 +183,7 @@ export async function planLinks(
   };
 
   const covered: string[] = [];
+  const held = new Set<string>();
   if (scope === "all") place("user", null, userSkills);
   const checkouts: Checkout[] = scope === "all" ? await discoverCheckouts(device) : [await checkoutAt(scope)];
   for (const co of checkouts) {
@@ -182,11 +192,14 @@ export async function planLinks(
       const user = new Set(userSkills[a]);
       return [a, effective(policy, a, co.identity).skills.filter((s) => !user.has(s))];
     }));
+    let checked = true;
     for (const wt of co.worktrees) {
       covered.push(wt);
       place(scopeId, wt, sets);
       const here = [...desired.keys()].filter((p) => inside(wt, p));
-      for (const p of await trackedPaths(wt, here)) {
+      const tracked = await trackedPaths(wt, here);
+      if (!tracked) checked = false;
+      for (const p of tracked ?? []) {
         desired.delete(p);
         plan.unchanged.push({
           items: [`skill:${basename(p)}`], reason_code: "tracked_path",
@@ -194,7 +207,21 @@ export async function planLinks(
         });
       }
     }
-    if (co.worktrees.length) plan.actions.push({ kind: "exclude", file: await gitPath(co.path, "info/exclude"), worktrees: co.worktrees });
+    if (!checked) {
+      for (const p of [...desired.keys(), ...Object.keys(state.links)]) {
+        if (!co.worktrees.some((w) => inside(w, p))) continue;
+        desired.delete(p);
+        held.add(p);
+      }
+      plan.needsYou.push({
+        reason_code: "tracked_check_failed", scope: scopeId,
+        action: `git ls-files failed in ${co.path}; fix the checkout, then sync again.`,
+      });
+      continue;
+    }
+    if (co.worktrees.length) {
+      plan.actions.push({ kind: "exclude", file: await gitPath(co.path, "info/exclude"), worktrees: co.worktrees, paths: [] });
+    }
   }
 
   for (const link of desired.values()) {
@@ -206,9 +233,12 @@ export async function planLinks(
   }
 
   const unlinks: UnlinkAction[] = Object.entries(state.links)
-    .filter(([p]) => !desired.has(p) && (scope === "all" || covered.some((w) => inside(w, p))))
+    .filter(([p]) => !desired.has(p) && !held.has(p) && (scope === "all" || covered.some((w) => inside(w, p))))
     .map(([path, target]) => ({ kind: "unlink", skill: basename(path), path, target }));
   const links = [...desired.values()].sort((a, b) => a.path.localeCompare(b.path));
+  for (const a of plan.actions) {
+    if (a.kind === "exclude") a.paths = links.map((l) => l.path).filter((p) => a.worktrees.some((w) => inside(w, p)));
+  }
   plan.actions = [...links, ...unlinks, ...plan.actions];
   return plan;
 }
@@ -220,19 +250,35 @@ const sameTarget = (link: string, current: string, expected: string) =>
 async function lstatOrNull(p: string) {
   try {
     return await lstat(p);
-  } catch {
-    return null;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw e;
   }
 }
 
+const errCode = (e: unknown) => (e as NodeJS.ErrnoException).code ?? (e as Error).message;
 const defaultCreator: LinkCreator = (target, path, type) => symlink(target, path, type);
 
-export async function createDirLink(
-  target: string, link: string, opts: LinkOptions = {},
-): Promise<"symlink" | "junction" | "failed"> {
+export async function createDirLink(target: string, link: string, opts: LinkOptions = {}): Promise<LinkOutcome> {
   const platform = opts.platform ?? process.platform;
   const create = opts.creator ?? defaultCreator;
+  const mv = opts.rename ?? rename;
+  const rmLink = opts.unlink ?? unlink;
   const tmp = `${link}.${NAME}-${process.pid}-${Date.now()}`;
+  const bak = `${tmp}.old`;
+  const leftovers: string[] = [];
+  const drop = async (p: string) => {
+    try {
+      await rmLink(p);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") leftovers.push(p);
+    }
+  };
+  const fail = async (...paths: string[]): Promise<LinkOutcome> => {
+    for (const p of paths) await drop(p);
+    return { kind: "failed", leftovers };
+  };
+
   const attempts: ("dir" | "junction")[] =
     platform !== "win32" ? ["dir"] : opts.prefer === "junction" ? ["junction", "dir"] : ["dir", "junction"];
   let made: "symlink" | "junction" | null = null;
@@ -242,35 +288,38 @@ export async function createDirLink(
       made = type === "dir" ? "symlink" : "junction";
       break;
     } catch {
-      await rm(tmp, { force: true }).catch(() => {});
+      await rm(tmp, { force: true }).catch(() => leftovers.push(tmp));
     }
   }
-  if (!made) return "failed";
+  if (!made) return { kind: "failed", leftovers };
   try {
-    await rename(tmp, link);
-    return made;
+    await mv(tmp, link);
+    return { kind: made, leftovers };
   } catch {
-    const bak = `${tmp}.old`;
+    const st = await lstat(link).catch(() => null);
+    if (!st?.isSymbolicLink()) return fail(tmp);
     try {
-      await rename(link, bak);
+      await mv(link, bak);
     } catch {
-      await unlink(tmp).catch(() => {});
-      return "failed";
+      return fail(tmp);
     }
     try {
-      await rename(tmp, link);
+      await mv(tmp, link);
     } catch {
-      await rename(bak, link).catch(() => {});
-      await unlink(tmp).catch(() => {});
-      return "failed";
+      try {
+        await mv(bak, link);
+      } catch {
+        leftovers.push(bak);
+      }
+      return fail(tmp);
     }
-    await unlink(bak).catch(() => {});
-    return made;
+    await drop(bak);
+    return { kind: made, leftovers };
   }
 }
 
-async function writeExclude(a: ExcludeAction, state: State) {
-  const lines = Object.keys(state.links).flatMap((p) =>
+async function writeExclude(a: ExcludeAction, state: State, extra: string[] = []) {
+  const lines = [...Object.keys(state.links), ...extra].flatMap((p) =>
     a.worktrees.filter((w) => inside(w, p)).map((w) => `/${posixRel(w, p)}`),
   );
   let current = "";
@@ -289,22 +338,23 @@ async function writeExclude(a: ExcludeAction, state: State) {
 
 export async function applyLinks(actions: Action[], state: State, opts: LinkOptions = {}): Promise<LinkResult> {
   const out: LinkResult = { changed: [], needsYou: [], unchanged: [] };
+  const failed = (path: string, why: string) =>
+    out.needsYou.push({ reason_code: "link_failed", action: `Could not update ${path} (${why}); fix it, then sync again.` });
   const collision = (path: string) =>
     out.needsYou.push({ reason_code: "collision", action: `Move or remove ${path}; ${NAME} does not replace what it did not create.` });
 
   const make = async (a: LinkAction, verb: string) => {
     await mkdir(dirname(a.path), { recursive: true });
-    const kind = await createDirLink(a.target, a.path, opts);
-    if (kind === "failed") {
-      out.needsYou.push({ reason_code: "link_failed", action: `Allow symlinks or junctions at ${dirname(a.path)}, then sync again.` });
-      return;
+    const { kind, leftovers } = await createDirLink(a.target, a.path, opts);
+    for (const p of leftovers) {
+      out.needsYou.push({ reason_code: "stray_link", action: `Remove ${p}; an agent may load it as an extra skill.` });
     }
+    if (kind === "failed") return failed(a.path, "no symlink or junction could be created");
     state.links[a.path] = a.target;
     out.changed.push({ operation: "link", item: `skill:${a.skill}`, summary: `${verb} skill:${a.skill} in ${dirname(a.path)}` });
   };
 
-  for (const a of actions) {
-    if (a.kind === "exclude") continue;
+  const step = async (a: LinkAction | UnlinkAction) => {
     const st = await lstatOrNull(a.path);
     const owned = state.links[a.path];
     const current = st?.isSymbolicLink() ? await readlink(a.path) : null;
@@ -319,18 +369,45 @@ export async function applyLinks(actions: Action[], state: State, opts: LinkOpti
       } else if (st) {
         out.unchanged.push({ items: [`skill:${a.skill}`], reason_code: "modified_link", reason: `${a.path} was changed by hand; ${NAME} left it` });
       }
-      continue;
+      return;
     }
-
     if (!st) await make(a, "Linked");
     else if (ownedIntact) {
       if (!sameTarget(a.path, current!, a.target)) await make(a, "Relinked");
     } else if (current !== null && owned === undefined && sameTarget(a.path, current, a.target)) {
       out.unchanged.push({ items: [`skill:${a.skill}`], reason_code: "unowned_link", reason: `${a.path} already links to the library but was not made by ${NAME}` });
     } else collision(a.path);
-  }
+  };
 
-  for (const a of actions) if (a.kind === "exclude") await writeExclude(a, state);
-  saveState(state);
+  const excludes = actions.filter((a): a is ExcludeAction => a.kind === "exclude");
+  const blocked: string[] = [];
+  for (const x of excludes) {
+    try {
+      await writeExclude(x, state, x.paths);
+    } catch (e) {
+      blocked.push(...x.worktrees);
+      out.needsYou.push({ reason_code: "exclude_failed", action: `Could not update ${x.file} (${errCode(e)}); fix it, then sync again.` });
+    }
+  }
+  try {
+    for (const a of actions) {
+      if (a.kind === "exclude" || (a.kind === "link" && blocked.some((w) => inside(w, a.path)))) continue;
+      try {
+        await step(a);
+      } catch (e) {
+        failed(a.path, errCode(e));
+      }
+    }
+  } finally {
+    for (const x of excludes) {
+      if (blocked.some((w) => x.worktrees.includes(w))) continue;
+      try {
+        await writeExclude(x, state);
+      } catch (e) {
+        out.needsYou.push({ reason_code: "exclude_failed", action: `Could not update ${x.file} (${errCode(e)}); fix it, then sync again.` });
+      }
+    }
+    saveState(state);
+  }
   return out;
 }
