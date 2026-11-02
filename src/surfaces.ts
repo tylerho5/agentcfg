@@ -1,0 +1,93 @@
+import { join } from "node:path";
+import { readClaudeMcp } from "./agents/claude.js";
+import { codexRegionStamp, readCodexMcp } from "./agents/codex.js";
+import type { Hashes, Servers } from "./agents/mcpserver.js";
+import { readMcpJson } from "./agents/pi.js";
+import { envDir, type AgentDef, type Env } from "./agents/registry.js";
+import { expandHome, type Checkout } from "./device.js";
+import type { State } from "./state.js";
+
+export type FileKind = "json" | "codex";
+export type McpKind = FileKind | "claude";
+
+export interface McpFormat {
+  kind: McpKind;
+  project: "worktree" | "checkout";
+  keyPath: (project: string | null) => string[];
+  read: (text: string, project: string | null) => Servers | null;
+  restamp?: (text: string, owned: string[]) => string | undefined;
+}
+
+const json: McpFormat = { kind: "json", project: "worktree", keyPath: () => ["mcpServers"], read: (t) => readMcpJson(t) };
+
+export const MCP_FORMATS: Record<string, McpFormat> = {
+  "pi-adapter": json,
+  "mcp-json": json,
+  "codex-toml": { kind: "codex", project: "checkout", keyPath: () => ["mcp_servers"], read: (t) => readCodexMcp(t), restamp: codexRegionStamp },
+  claude: {
+    kind: "claude",
+    project: "checkout",
+    keyPath: (p) => (p === null ? ["mcpServers"] : ["projects", p, "mcpServers"]),
+    read: (t, p) => readClaudeMcp(t, p),
+  },
+};
+
+export const mcpLocation = (kind: McpKind, path: string | null): string =>
+  kind === "claude" ? (path === null ? "claude:user" : `claude:local:${path}`) : `${kind}:${path}`;
+
+const ownedPrefix = (loc: string) => `mcp:${loc}#`;
+export const stampKey = (loc: string) => `mcpstamp:${loc}`;
+
+export function ownedAt(state: State, loc: string): Hashes {
+  const p = ownedPrefix(loc);
+  return Object.fromEntries(Object.entries(state.hashes).filter(([k]) => k.startsWith(p)).map(([k, v]) => [k.slice(p.length), v]));
+}
+
+export function setOwned(state: State, loc: string, own: Hashes): void {
+  for (const k of Object.keys(state.hashes)) if (k.startsWith(ownedPrefix(loc))) delete state.hashes[k];
+  for (const [n, h] of Object.entries(own)) state.hashes[ownedPrefix(loc) + n] = h;
+}
+
+export const ownedLocations = (state: State): string[] =>
+  [...new Set(Object.keys(state.hashes).filter((k) => k.startsWith("mcp:")).map((k) => k.slice(4, k.lastIndexOf("#"))))];
+
+export interface Surface {
+  agent: string;
+  scope: string;
+  repo: string | null;
+  checkout: Checkout | null;
+  base: string | null;
+  project: string | null;
+  file: string;
+  keyPath: string[];
+  location: string;
+  format: McpFormat;
+}
+
+export const claudeConfigFile = (def: AgentDef, env: Env) =>
+  expandHome(def.mcp.user ?? `${envDir(env, "CLAUDE_CONFIG_DIR", "~")}/.claude.json`);
+
+export function surfaces(registry: Record<string, AgentDef>, agents: string[], checkouts: Checkout[], env: Env = process.env): Surface[] {
+  const out: Surface[] = [];
+  for (const agent of agents) {
+    const def = registry[agent];
+    const fmt = def && MCP_FORMATS[def.mcp.format];
+    if (!def || !fmt) continue;
+    const row = (co: Checkout | null, base: string | null, file: string, project: string | null) => out.push({
+      agent, scope: co ? `repo:${co.identity ?? co.path}` : "user", repo: co?.identity ?? null, checkout: co, base, project, file,
+      keyPath: fmt.keyPath(project), location: mcpLocation(fmt.kind, fmt.kind === "claude" ? project : file), format: fmt,
+    });
+    if (fmt.kind === "claude") {
+      const file = claudeConfigFile(def, env);
+      row(null, null, file, null);
+      for (const co of checkouts) row(co, null, file, co.path);
+      continue;
+    }
+    if (def.mcp.user) row(null, null, expandHome(def.mcp.user), null);
+    if (!def.mcp.project) continue;
+    for (const co of checkouts) {
+      for (const b of fmt.project === "checkout" ? [co.path] : co.worktrees) row(co, b, join(b, def.mcp.project), null);
+    }
+  }
+  return out.sort((a, b) => a.location.localeCompare(b.location) || a.agent.localeCompare(b.agent));
+}

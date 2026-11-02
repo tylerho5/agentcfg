@@ -16,6 +16,7 @@ import { effective } from "../policy/resolve.js";
 import type { McpDef, Policy } from "../policy/types.js";
 import { getSecret } from "../secrets.js";
 import { saveState, type State } from "../state.js";
+import { claudeConfigFile, MCP_FORMATS, mcpLocation, ownedAt, ownedLocations, setOwned, stampKey as stampOf, type FileKind } from "../surfaces.js";
 import { gitPath } from "../worktrees.js";
 import { applyConnectors, planConnectors, type ConnectorsAction } from "./connectors.js";
 import { inside, trackedPaths, writeExclude, type ExcludeAction, type LinkScope } from "./links.js";
@@ -23,14 +24,7 @@ import { inside, trackedPaths, writeExclude, type ExcludeAction, type LinkScope 
 export { normalizeServer, serverHash, type NativeServer } from "../agents/mcpserver.js";
 export type { ConnectorsAction } from "./connectors.js";
 
-type FileKind = "json" | "codex";
 const CODECS: Record<FileKind, McpFileCodec> = { json: jsonMcpCodec, codex: codexMcpCodec };
-const FORMATS: Record<string, { kind: FileKind | "claude"; project: "worktree" | "checkout" }> = {
-  "pi-adapter": { kind: "json", project: "worktree" },
-  "mcp-json": { kind: "json", project: "worktree" },
-  "codex-toml": { kind: "codex", project: "checkout" },
-  claude: { kind: "claude", project: "checkout" },
-};
 
 // desired holds resolved secret values: never serialize or log an action.
 export interface McpFileAction {
@@ -78,11 +72,12 @@ export interface Reconcile {
   remove: string[];
   hand: string[];
   collide: string[];
+  stuck: string[];
   own: Hashes;
 }
 
-export function reconcile(current: Hashes, desired: Servers, owned: Hashes): Reconcile {
-  const r: Reconcile = { set: [], remove: [], hand: [], collide: [], own: {} };
+export function reconcile(current: Hashes, desired: Servers, owned: Hashes, fixed: string[] = []): Reconcile {
+  const r: Reconcile = { set: [], remove: [], hand: [], collide: [], stuck: [], own: {} };
   for (const n of [...new Set([...Object.keys(desired), ...Object.keys(owned)])].sort()) {
     const c = current[n];
     const h = owned[n];
@@ -90,6 +85,9 @@ export function reconcile(current: Hashes, desired: Servers, owned: Hashes): Rec
       const d = serverHash(desired[n]);
       if (c === d) {
         if (h !== undefined) r.own[n] = d;
+      } else if (c !== undefined && fixed.includes(n)) {
+        r.collide.push(n);
+        if (h !== undefined) r.own[n] = h;
       } else if (c === undefined || c === h) {
         r.set.push(n);
         r.own[n] = d;
@@ -98,6 +96,9 @@ export function reconcile(current: Hashes, desired: Servers, owned: Hashes): Rec
         r.hand.push(n);
         r.own[n] = h;
       }
+    } else if (c !== undefined && c === h && fixed.includes(n)) {
+      r.stuck.push(n);
+      r.own[n] = h;
     } else if (c !== undefined && c === h) r.remove.push(n);
     else if (c !== undefined) {
       r.hand.push(n);
@@ -108,19 +109,8 @@ export function reconcile(current: Hashes, desired: Servers, owned: Hashes): Rec
 }
 
 type Located = McpFileAction | ClaudeMcpAction;
-const prefix = (loc: string) => `mcp:${loc}#`;
-function ownedAt(state: State, loc: string): Hashes {
-  const p = prefix(loc);
-  return Object.fromEntries(Object.entries(state.hashes).filter(([k]) => k.startsWith(p)).map(([k, v]) => [k.slice(p.length), v]));
-}
-function setOwned(state: State, loc: string, own: Hashes) {
-  for (const k of Object.keys(state.hashes)) if (k.startsWith(prefix(loc))) delete state.hashes[k];
-  for (const [n, h] of Object.entries(own)) state.hashes[prefix(loc) + n] = h;
-}
-const ownedLocations = (state: State) =>
-  [...new Set(Object.keys(state.hashes).filter((k) => k.startsWith("mcp:")).map((k) => k.slice(4, k.lastIndexOf("#"))))];
-const locOf = (a: Located) => (a.kind === "claude" ? (a.cwd === null ? "claude:user" : `claude:local:${a.cwd}`) : `${a.kind}:${a.file}`);
-const stampKey = (a: Located) => `mcpstamp:${locOf(a)}`;
+const locOf = (a: Located) => mcpLocation(a.kind, a.kind === "claude" ? a.cwd : a.file);
+const stampKey = (a: Located) => stampOf(locOf(a));
 const where = (a: Located) => (a.kind === "claude" ? `Claude ${a.claudeScope} scope${a.cwd ? ` in ${a.cwd}` : ""}` : a.file);
 
 async function readOrNull(path: string): Promise<string | null> {
@@ -148,7 +138,7 @@ async function preview(a: Located, state: State): Promise<Reconcile> {
   const owned = ownedAt(state, locOf(a));
   if (a.kind === "claude") return reconcile(await claudeCurrent(a.config, a.cwd, owned), a.desired, owned);
   const v = CODECS[a.kind].view(await readOrNull(a.file), owned, state.hashes[stampKey(a)]);
-  return reconcile(v.current, a.desired, v.owned);
+  return reconcile(v.current, a.desired, v.owned, v.fixed);
 }
 
 export async function planMcp(
@@ -189,14 +179,14 @@ export async function planMcp(
     if (!targets.has(key)) targets.set(key, t);
     return targets.get(key)!;
   };
-  const claudeConfig = (a: string) => expandHome(registry[a]!.mcp.user ?? `${envDir(env, "CLAUDE_CONFIG_DIR", "~")}/.claude.json`);
+  const claudeConfig = (a: string) => claudeConfigFile(registry[a]!, env);
   const claudeAction = (agent: string, cwd: string | null, scopeId: string): ClaudeMcpAction =>
     ({ kind: "claude", claudeScope: cwd ? "local" : "user", cwd, config: claudeConfig(agent), scope: scopeId, desired: {} });
   const scopeOf = (co: Checkout | null | undefined) => (co ? `repo:${co.identity ?? co.path}` : "user");
 
   const place = async (agent: string, names: string[], co: Checkout | null) => {
     const def = registry[agent]!;
-    const fmt = FORMATS[def.mcp.format];
+    const fmt = MCP_FORMATS[def.mcp.format];
     for (const n of names.filter((x) => !policy.mcp[x])) {
       need(`undefined\0${n}`, { reason_code: "dependency_missing", action: `mcp:${n} is given by a rule, but ${NAME}.toml has no [mcp.${n}] definition. Define it or drop the rule.` });
     }
@@ -278,7 +268,7 @@ export async function planMcp(
       }
     }
     const owned = ownedAt(state, locOf(a));
-    const quiet = !r.set.length && !r.remove.length && !r.hand.length && !r.collide.length &&
+    const quiet = !r.set.length && !r.remove.length && !r.hand.length && !r.collide.length && !r.stuck.length &&
       JSON.stringify(r.own) === JSON.stringify(Object.fromEntries(Object.entries(owned).sort()));
     if (quiet) {
       if (items.length) plan.unchanged.push({ items, reason_code: "in_sync", reason: `${where(a)} already matches ${NAME}.toml` });
@@ -318,6 +308,9 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
     for (const n of r.remove) out.changed.push({ operation: "mcp_remove", item: `mcp:${n}`, summary: `Removed mcp:${n} from ${where(a)}` });
     for (const n of r.hand) {
       out.needsYou.push({ reason_code: "managed_field_changed", scope: a.scope, action: `${where(a)}: mcp:${n} changed outside ${NAME}. Choose which value to keep, then sync again.` });
+    }
+    for (const n of r.stuck) {
+      out.needsYou.push({ reason_code: "outside_region", scope: a.scope, action: `${where(a)} defines mcp:${n} outside the ${NAME} region. Remove it there by hand.` });
     }
     for (const n of r.collide) {
       out.needsYou.push({ reason_code: "definition_conflict", scope: a.scope, action: `${where(a)} already defines mcp:${n} differently. Choose which definition to keep for mcp:${n}.` });
@@ -393,7 +386,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
         await editFile(a.file, (cur) => {
           const v = codec.view(cur, owned, state.hashes[stampKey(a)]);
           current = v.current;
-          r = reconcile(v.current, a.desired, v.owned);
+          r = reconcile(v.current, a.desired, v.owned, v.fixed);
           const writes = r.set.length > 0 || r.remove.length > 0;
           blocked = (writes && !!v.edited) || (r.hand.length > 0 && !!codec.blockOnHand);
           written = blocked || !writes ? undefined : codec.write(cur, { desired: a.desired, set: r.set, remove: r.remove, own: r.own });

@@ -8,7 +8,9 @@ import type { Runner } from "../../src/exec.js";
 import { NAME } from "../../src/name.js";
 import { parsePolicy } from "../../src/policy/parse.js";
 import { applyMcp, planMcp, type McpApplyOptions } from "../../src/render/mcp.js";
-import { loadState, stateFile } from "../../src/state.js";
+import { serverHash } from "../../src/agents/mcpserver.js";
+import { loadState, saveState, stateFile } from "../../src/state.js";
+import { mcpLocation, setOwned } from "../../src/surfaces.js";
 import { git, tempDir } from "../helpers/git.js";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
@@ -288,6 +290,24 @@ describe("MCP rendering", () => {
     const { needsYou } = await run(text.replace('"-y", "ctx"', '"-y", "ctx@2"'));
     expect(needsYou.map((n) => n.reason_code)).toEqual(["hand_edited"]);
     expect(read(codexUser())).toBe(edited);
+  });
+
+  it.each([
+    ["equal", '"-y", "ctx"', true, []],
+    ["different", '"-y", "ctx@2"', true, ["definition_conflict"]],
+    ["no longer given", '"-y", "ctx"', false, ["outside_region"]],
+  ])("an adopted Codex table outside the region is never rewritten through it (%s)", async (_label, args, given, codes) => {
+    const outside = `[mcp_servers.ctx]\ncommand = "npx"\nargs = [${args}]\n`;
+    write(codexUser(), outside);
+    const loc = mcpLocation("codex", codexUser());
+    const hash = serverHash((parse(outside) as { mcp_servers: Record<string, Record<string, unknown>> }).mcp_servers.ctx!);
+    const state = loadState();
+    setOwned(state, loc, { ctx: hash });
+    saveState(state);
+    const { needsYou } = await run(DEFS + (given ? rule("give", ["ctx"], "everywhere") : "") + `[[rule]]\nonly = ["mcp:ctx"]\nto = { agents = ["codex"] }\n`);
+    expect(read(codexUser())).toBe(outside);
+    expect(needsYou.map((n) => n.reason_code)).toEqual(codes);
+    expect(loadState().hashes[`mcp:${loc}#ctx`]).toBe(hash);
   });
 
   it.each([

@@ -122,16 +122,27 @@ export function codexTrusted(configText: string, project: string): boolean {
 
 const MCP_PART = "mcp";
 
+const outsideRegion = (text: string): string[] => {
+  const part = readCodexRegion(text)[MCP_PART];
+  const mine = part ? readCodexMcp(part) : {};
+  return Object.keys(readCodexMcp(text)).filter((n) => !(n in mine));
+};
+
+// Stamp for a region whose every table is owned (adopted by capture), so render may rewrite it.
+export function codexRegionStamp(text: string, owned: string[]): string | undefined {
+  const part = readCodexRegion(text)[MCP_PART];
+  if (part === undefined || !Object.keys(readCodexMcp(part)).every((n) => owned.includes(n))) return undefined;
+  return codexPartHash(part);
+}
+
 export const codexMcpCodec: McpFileCodec = {
   blockOnHand: true,
   view(text, owned, stamp) {
-    const all = readCodexMcp(text ?? "");
     const part = readCodexRegion(text ?? "")[MCP_PART];
-    const mine = part ? readCodexMcp(part) : {};
-    const outside = Object.keys(all).filter((n) => !(n in mine));
     return {
-      current: hashes(all),
-      owned: Object.fromEntries(Object.entries(owned).filter(([n]) => !outside.includes(n))),
+      current: hashes(readCodexMcp(text ?? "")),
+      owned,
+      fixed: outsideRegion(text ?? ""),
       edited: part !== undefined && codexPartHash(part) !== stamp,
     };
   },
@@ -140,7 +151,8 @@ export const codexMcpCodec: McpFileCodec = {
     return part === undefined ? undefined : codexPartHash(part);
   },
   write(text, w) {
-    const mine = Object.fromEntries(Object.keys(w.own).filter((n) => w.desired[n]).map((n) => [n, w.desired[n]!]));
+    const outside = outsideRegion(text ?? "");
+    const mine = Object.fromEntries(Object.keys(w.own).filter((n) => w.desired[n] && !outside.includes(n)).map((n) => [n, w.desired[n]!]));
     const next = replaceCodexPart(text ?? "", MCP_PART, mcpServersBody(mine));
     return next.trim() === "" && text !== null ? null : next;
   },
