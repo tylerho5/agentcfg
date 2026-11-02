@@ -1,0 +1,296 @@
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import type { Hashes, NativeServer, Servers } from "./agents/mcpserver.js";
+import { safeMessage, serverHash } from "./agents/mcpserver.js";
+import { activeAgents, loadRegistry, type Env } from "./agents/registry.js";
+import { discoverCheckouts, listLibrary, type Checkout, type Device } from "./device.js";
+import { normalizeRemote } from "./identity.js";
+import { NAME, POLICY_FILE } from "./name.js";
+import { agentLabel, type Change, type Effect, type NeedsYou } from "./output.js";
+import { addRule, defineItem, upsertTarget } from "./policy/edit.js";
+import { isAbsolutePath, parsePolicy } from "./policy/parse.js";
+import { explain, visible } from "./policy/resolve.js";
+import type { McpDef, Policy, Target } from "./policy/types.js";
+import { trackedPaths } from "./render/links.js";
+import { setSecret as storeSecret } from "./secrets.js";
+import type { State } from "./state.js";
+import { ownedAt, setOwned, stampKey, surfaces, type Surface } from "./surfaces.js";
+
+export interface Conflict {
+  reason_code: "definition_conflict" | "managed_field_changed";
+  item: string;
+  agent: string;
+  scope: string;
+  field: string;
+  policy_source: string;
+  harness_source: string;
+  policy_value: string;
+  harness_value: string;
+  action: string;
+}
+
+export interface CaptureOptions {
+  state: State;
+  env?: Env;
+  checkouts?: Checkout[];
+  libraryNames?: string[];
+  setSecret?: (name: string, value: string) => Promise<unknown>;
+}
+
+export interface CaptureResult {
+  text: string;
+  changes: Change[];
+  effects: Effect[];
+  conflicts: Conflict[];
+  needsYou: NeedsYou[];
+  refused: boolean;
+}
+
+const KNOWN = new Set(["type", "command", "args", "url", "env"]);
+const SECRET_WORD = /token|key|secret|password|auth/i;
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const FIELDS = ["command", "args", "url", "env"] as const;
+const EVERYWHERE = "everywhere";
+
+type Mapped = { def: McpDef; secrets: [string, string][] } | { code: string; why: string };
+
+const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+
+function toHome(v: string, home: string): string {
+  if (/^~([\\/]|$)/.test(v)) return `{home}${v.slice(1)}`;
+  if (v === home || v.startsWith(`${home}/`) || v.startsWith(`${home}\\`)) return `{home}${v.slice(home.length)}`;
+  return v;
+}
+
+function inlineSecret(url: string | undefined, args: string[]): boolean {
+  if (url) {
+    try {
+      const u = new URL(url);
+      if (u.username || u.password || [...u.searchParams].some(([k, v]) => SECRET_WORD.test(k) && v)) return true;
+    } catch {
+      return false;
+    }
+  }
+  return args.some((a, i) => {
+    const m = /^--?([\w.-]+)(?:=(.*))?$/.exec(a);
+    if (!m || !SECRET_WORD.test(m[1]!)) return false;
+    return m[2] !== undefined ? m[2] !== "" : i + 1 < args.length && !args[i + 1]!.startsWith("-");
+  });
+}
+
+function toDef(n: NativeServer, home: string): Mapped {
+  const extra = Object.keys(n).filter((k) => !KNOWN.has(k));
+  const { type, command, args = [], url, env = {} } = n as Record<string, unknown>;
+  const envOk = typeof env === "object" && env !== null && !Array.isArray(env) &&
+    Object.entries(env).every(([k, v]) => ENV_NAME.test(k) && typeof v === "string");
+  if (extra.length || (type !== undefined && type !== "stdio" && type !== "http") || !isStrings(args) || !envOk ||
+    (command !== undefined && typeof command !== "string") || (url !== undefined && typeof url !== "string") || (!command && !url)) {
+    const why = extra.length ? `fields ${NAME} cannot store (${extra.sort().join(", ")})` : "a shape other than command/args/url/env";
+    return { code: "capture_unsupported", why };
+  }
+  if (inlineSecret(url as string | undefined, args)) return { code: "capture_secret_inline", why: "a credential in its url or args" };
+  const def: McpDef = {};
+  if (command) def.command = toHome(command as string, home);
+  if (args.length) def.args = args.map((a) => toHome(a, home));
+  if (url) def.url = url as string;
+  const values = Object.entries(env as Record<string, string>).sort(([a], [b]) => a.localeCompare(b));
+  if (values.length) def.env = values.map(([k]) => k);
+  if ([def.command ?? "", ...(def.args ?? [])].some(isAbsolutePath)) return { code: "capture_absolute_path", why: "an absolute path outside the home folder" };
+  return { def, secrets: values };
+}
+
+const comparable = (d: McpDef) => ({ command: d.command, args: d.args ?? [], url: d.url, env: [...(d.env ?? [])].sort() });
+const differs = (a: McpDef, b: McpDef) => FIELDS.filter((f) => JSON.stringify(comparable(a)[f]) !== JSON.stringify(comparable(b)[f]));
+
+function safeValue(d: McpDef, f: (typeof FIELDS)[number]): string {
+  if (f === "command") return d.command ?? "";
+  if (f === "args") return JSON.stringify(d.args ?? []);
+  if (f === "env") return (d.env ?? []).join(", ");
+  if (!d.url) return "";
+  try {
+    const u = new URL(d.url);
+    return u.search || u.username ? "[redacted]" : d.url;
+  } catch {
+    return "[redacted]";
+  }
+}
+
+const sameRepos = (t: Target, repos: string) => {
+  const list = t.repos === undefined ? ["*"] : [t.repos].flat();
+  return list.length === 1 && (repos === "*" ? list[0] === "*" : list[0] !== "*" && normalizeRemote(list[0]!).toLowerCase() === repos.toLowerCase());
+};
+
+function targetFor(policy: Policy, text: string, s: Surface, verb: "give" | "deny"): { text: string; to: string | Target } {
+  if (verb === "deny" && s.repo === null) return { text, to: { agents: [s.agent] } };
+  const repos = s.repo ?? "*";
+  const agents = verb === "deny" ? [s.agent] : undefined;
+  const named = Object.entries(policy.targets).find(([, t]) =>
+    sameRepos(t, repos) && JSON.stringify(t.agents ?? null) === JSON.stringify(agents ?? null));
+  if (named) return { text, to: named[0] };
+  if (repos === "*" && !policy.targets[EVERYWHERE]) return { text: upsertTarget(text, EVERYWHERE, { repos: "*" }), to: EVERYWHERE };
+  return { text, to: agents ? { repos, agents } : { repos } };
+}
+
+async function readSurface(s: Surface, needsYou: NeedsYou[]): Promise<{ servers: Servers; raw: string } | null> {
+  if (s.base) {
+    const tracked = await trackedPaths(s.base, [s.file]);
+    if (!tracked) {
+      needsYou.push({ reason_code: "tracked_check_failed", scope: s.scope, action: `git ls-files failed in ${s.base}; fix the checkout, then sync again.` });
+      return null;
+    }
+    if (tracked.size) return null;
+  }
+  try {
+    const raw = await readFile(s.file, "utf8");
+    const servers = s.format.read(raw, s.project);
+    return servers && { servers, raw };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    needsYou.push({ reason_code: "capture_read_failed", agent: s.agent, scope: s.scope, action: `Could not read ${s.file} (${safeMessage(e)}); fix it, then sync again.` });
+    return null;
+  }
+}
+
+export async function capture(device: Device, policyText: string, opts: CaptureOptions): Promise<CaptureResult> {
+  const out: CaptureResult = { text: policyText, changes: [], effects: [], conflicts: [], needsYou: [], refused: false };
+  const library = opts.libraryNames ?? [...listLibrary(device.repo).keys()];
+  const parse = (t: string) => parsePolicy(t, library);
+  const first = parse(policyText);
+  if (first.errors.length) {
+    out.refused = true;
+    out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${first.errors[0]!.message}); fix it, then sync again.` });
+    return out;
+  }
+  let policy = first.policy;
+  let text = policyText;
+  const env = opts.env ?? process.env;
+  const registry = loadRegistry(policy, env);
+  const agents = activeAgents(policy).filter((a) => registry[a]);
+  const checkouts = opts.checkouts ?? await discoverCheckouts(device);
+  const save = opts.setSecret ?? storeSecret;
+  const home = homedir();
+  const owned = new Map<string, Hashes>();
+  const stamps = new Map<string, string>();
+
+  const check = (next: string, item: string, s: Surface): Policy | null => {
+    const r = parse(next);
+    if (!r.errors.length) return r.policy;
+    out.needsYou.push({ reason_code: "policy_invalid", agent: s.agent, scope: s.scope, action: `Could not capture ${item} from ${s.file} (${r.errors[0]!.message}); edit ${POLICY_FILE} by hand.` });
+    return null;
+  };
+  const addRuleText = (base: string, item: string, s: Surface, verb: "give" | "deny"): string | null => {
+    try {
+      const t = targetFor(policy, base, s, verb);
+      return addRule(t.text, { verb, items: [item], to: t.to }).text;
+    } catch (e) {
+      out.needsYou.push({ reason_code: "policy_invalid", agent: s.agent, scope: s.scope, action: `Could not add a ${verb} rule for ${item} (${(e as Error).message}); edit ${POLICY_FILE} by hand.` });
+      return null;
+    }
+  };
+
+  for (const s of surfaces(registry, agents, checkouts, env)) {
+    if (owned.has(s.location)) continue;
+    const read = await readSurface(s, out.needsYou);
+    const own = { ...ownedAt(opts.state, s.location) };
+    owned.set(s.location, own);
+    if (!read) continue;
+    const { servers, raw } = read;
+    if (s.checkout && s.repo === null) {
+      if (Object.keys(servers).some((n) => own[n] !== serverHash(servers[n]!)) || Object.keys(own).some((n) => !(n in servers))) {
+        out.needsYou.push({ reason_code: "capture_no_identity", agent: s.agent, scope: s.scope, action: `${s.checkout.path} has no origin remote, so ${NAME} cannot write a rule for MCP changes in ${s.file}. Add an origin remote or make the change in ${POLICY_FILE}.` });
+      }
+      continue;
+    }
+    const label = agentLabel(s.agent);
+    const source = `${s.file}:${s.keyPath.join(".")}`;
+    let adopted = false;
+
+    for (const name of Object.keys(servers).sort()) {
+      const native = servers[name]!;
+      const hash = serverHash(native);
+      const item = `mcp:${name}`;
+      if (own[name] === hash) continue;
+      const mapped = toDef(native, home);
+      const pdef = policy.mcp[name];
+      const conflict = (reason_code: Conflict["reason_code"], field: string, policy_value: string, harness_value: string, action: string) =>
+        out.conflicts.push({ reason_code, item, agent: s.agent, scope: s.scope, field, policy_source: POLICY_FILE, harness_source: source, policy_value, harness_value, action });
+      if (own[name] !== undefined) {
+        const f = "def" in mapped && pdef ? differs(pdef, mapped.def)[0] : undefined;
+        conflict("managed_field_changed", f ?? "definition", f ? safeValue(pdef!, f) : "[redacted]", f && "def" in mapped ? safeValue(mapped.def, f) : "[redacted]",
+          `${source}:${name}.${f ?? "definition"} changed outside ${NAME}. Choose which value to keep.`);
+        continue;
+      }
+      if (!("def" in mapped)) {
+        out.needsYou.push({ reason_code: mapped.code, agent: s.agent, scope: s.scope, action: `${label}’s ${item} in ${s.file} has ${mapped.why}; ${NAME} did not capture it. Define it in ${POLICY_FILE} by hand.` });
+        continue;
+      }
+      const diff = pdef ? differs(pdef, mapped.def) : [];
+      if (pdef && diff.length) {
+        const f = diff[0]!;
+        conflict("definition_conflict", f, safeValue(pdef, f), safeValue(mapped.def, f), `Choose which definition to keep for ${item}: ${POLICY_FILE} and ${s.file} differ in ${f}.`);
+        continue;
+      }
+
+      let next = text;
+      const changes: Change[] = [];
+      if (!pdef) {
+        next = defineItem(next, item, mapped.def);
+        changes.push({ operation: "capture", item, summary: `Defined ${item} in ${POLICY_FILE} from ${label}’s config` });
+      }
+      const e = explain(policy, item, s.agent, s.repo);
+      const give = !e.visible && e.blockedGrants.length === 0;
+      if (give) {
+        const t = addRuleText(next, item, s, "give");
+        if (t === null) continue;
+        next = t;
+        changes.push({ operation: "capture", item, summary: `Captured ${label}’s addition of ${item} as a give rule in ${POLICY_FILE}` });
+      }
+      const edited = next === text ? policy : check(next, item, s);
+      if (!edited) continue;
+      try {
+        for (const [k, v] of mapped.secrets) await save(k, v);
+      } catch (err) {
+        out.needsYou.push({ reason_code: "secret_store_failed", agent: s.agent, scope: s.scope, action: `Could not store the credentials of ${item} (${safeMessage(err)}); ${NAME} did not capture it. Sync again.` });
+        continue;
+      }
+      text = next;
+      policy = edited;
+      out.changes.push(...changes);
+      const on = visible(policy, item, s.agent, s.repo);
+      if (give) out.effects.push({ item, agent: s.agent, scope: s.scope, layer: "policy", before: "unselected", after: on ? "given" : "blocked", state: "applied" });
+      if (!on) {
+        const by = explain(policy, item, s.agent, s.repo).decidedBy.map((r) => r.id).join(", ");
+        out.needsYou.push({
+          reason_code: "capture_blocked", agent: s.agent, scope: s.scope,
+          action: `${label} added ${item}, but rule ${by} keeps it off for ${label} in ${s.scope}; ${NAME} will remove it from ${s.file}. Change that rule to keep it.`,
+        });
+      }
+      own[name] = hash;
+      adopted = true;
+    }
+
+    for (const name of Object.keys(own).sort()) {
+      if (name in servers) continue;
+      const item = `mcp:${name}`;
+      delete own[name];
+      if (!visible(policy, item, s.agent, s.repo)) continue;
+      const next = addRuleText(text, item, s, "deny");
+      const edited = next === null ? null : check(next, item, s);
+      if (!edited) continue;
+      text = next!;
+      policy = edited;
+      out.changes.push({ operation: "capture", item, summary: `Captured ${label}’s removal of ${item} as a deny rule in ${POLICY_FILE}` });
+      out.effects.push({ item, agent: s.agent, scope: s.scope, layer: "policy", before: "given", after: "denied", state: "applied" });
+    }
+
+    if (adopted && s.format.restamp) {
+      const st = s.format.restamp(raw, Object.keys(own).filter((n) => servers[n] && serverHash(servers[n]!) === own[n]));
+      if (st !== undefined) stamps.set(stampKey(s.location), st);
+    }
+  }
+
+  for (const [loc, own] of owned) setOwned(opts.state, loc, own);
+  for (const [k, st] of stamps) opts.state.hashes[k] = st;
+  out.text = text;
+  return out;
+}
