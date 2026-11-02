@@ -1,25 +1,32 @@
 export function mergeExclude(current: string, block: string[], marker: string): string {
-  const begin = `# ${marker} managed begin\n`;
-  const end = `# ${marker} managed end\n`;
-  const sep = `# ${marker} separator inserted\n`;
-  const start = current.indexOf(begin);
-  const stop = current.indexOf(end);
-  const count = (s: string) => current.split(s).length - 1;
-  if ((start < 0) !== (stop < 0) || (start >= 0 && (stop < start || count(begin) !== 1 || count(end) !== 1))) {
+  const esc = marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const line = (word: string) => new RegExp(`# ${esc} ${word}(\\r?\\n)`, "g");
+  const begins = [...current.matchAll(line("managed begin"))];
+  const ends = [...current.matchAll(line("managed end"))];
+  const b = begins[0];
+  const e = ends[0];
+  if (begins.length !== ends.length || begins.length > 1 || (b && e && e.index! < b.index!)) {
     throw new Error(`malformed ${marker} exclude block`);
   }
-  const lines = [...new Set(block)].sort().map((l) => `${l}\n`).join("");
-  if (start < 0) {
+  const sorted = [...new Set(block)].sort();
+  const render = (eol: string, withSep: boolean) =>
+    `# ${marker} managed begin${eol}` +
+    (withSep ? `# ${marker} separator inserted${eol}` : "") +
+    sorted.map((l) => `${l}${eol}`).join("") +
+    `# ${marker} managed end${eol}`;
+  if (!b || !e) {
     if (block.length === 0) return current;
     const needsSep = current !== "" && !current.endsWith("\n");
-    return current + (needsSep ? "\n" : "") + begin + (needsSep ? sep : "") + lines + end;
+    return current + (needsSep ? "\n" : "") + render("\n", needsSep);
   }
-  let prefix = current.slice(0, start);
-  const suffix = current.slice(stop + end.length);
-  const hasSep = current.slice(start + begin.length).startsWith(sep);
+  const eol = b[1]!;
+  let prefix = current.slice(0, b.index);
+  const suffix = current.slice(e.index! + e[0].length);
+  const inner = current.slice(b.index! + b[0].length, e.index);
+  const hasSep = inner.startsWith(`# ${marker} separator inserted${eol}`);
   if (block.length === 0) {
     if (hasSep && prefix.endsWith("\n")) prefix = prefix.slice(0, -1);
     return prefix + suffix;
   }
-  return prefix + begin + (hasSep ? sep : "") + lines + end + suffix;
+  return prefix + render(eol, hasSep) + suffix;
 }

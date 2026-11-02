@@ -1,4 +1,4 @@
-import { runGit } from "./worktrees.js";
+import { failure, isNotRepo, runGit, type GitOptions } from "./git.js";
 
 export function normalizeRemote(value: string): string {
   const text = value.trim();
@@ -17,16 +17,23 @@ export function normalizeRemote(value: string): string {
     }
     if (!url.hostname) return text.replace(/\/+$/, "");
     host = url.port ? `${url.hostname}:${url.port}` : url.hostname;
-    path = decodeURIComponent(url.pathname);
+    try {
+      path = decodeURIComponent(url.pathname);
+    } catch {
+      return text.replace(/\/+$/, "");
+    }
   }
   let repoPath = path.split("/").filter(Boolean).join("/");
   if (repoPath.endsWith(".git")) repoPath = repoPath.slice(0, -4);
   return `${host.toLowerCase()}/${repoPath}`;
 }
 
-export async function repoIdentity(dir: string): Promise<string | null> {
-  const url = await runGit(dir, ["config", "--get", "remote.origin.url"]);
-  return url ? normalizeRemote(url) : null;
+export async function repoIdentity(dir: string, opts?: GitOptions): Promise<string | null> {
+  const args = ["config", "--get", "remote.origin.url"];
+  const r = await runGit(dir, args, opts);
+  if (r.status === 0) return r.stdout ? normalizeRemote(r.stdout) : null;
+  if (r.status === 1 || isNotRepo(r)) return null;
+  throw failure(args, r);
 }
 
 export function repoMatches(pattern: string, identity: string | null): boolean {
