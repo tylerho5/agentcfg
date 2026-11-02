@@ -11,7 +11,7 @@ import { agentLabel, type Change, type NeedsYou } from "./output.js";
 import { addRule, defineItem, setExport, upsertTarget } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
 import { visible } from "./policy/resolve.js";
-import { emptyPolicy, type McpDef, type Target, type Verb } from "./policy/types.js";
+import { emptyPolicy, type McpDef, type Target } from "./policy/types.js";
 import { EXPORT_ROOTS, stampOf } from "./render/exports.js";
 import { planLinks, trackedPaths, yamlGet } from "./render/links.js";
 import { adoptOverrides, planOverrides } from "./render/overrides.js";
@@ -35,7 +35,7 @@ export interface ImportResult {
 
 type Scope = string | null;
 type Coverage = Map<string, Map<Scope, Set<string>>>;
-interface Spec { repos?: "*" | string[]; agents?: string[] }
+interface Spec { repos: "*" | string[]; agents?: string[] }
 
 const EVERYWHERE = "everywhere";
 const key = (xs: string[]) => [...xs].sort().join(",");
@@ -48,29 +48,20 @@ function cover(cov: Coverage, item: string, scope: Scope, agents: string[]) {
   cov.set(item, scopes);
 }
 
-// Rules that make the item visible to exactly the agents and scopes where it is found today.
-export function rulesFor(scopes: Map<Scope, Set<string>>, all: string[]): { verb: Verb; spec: Spec }[] {
+// Agent-scoped gives that make the item visible where it is found today without blocking later grants.
+export function rulesFor(scopes: Map<Scope, Set<string>>, all: string[]): Spec[] {
   const user = [...(scopes.get(null) ?? [])].sort();
-  const repos = new Map<string, string[]>();
-  for (const [scope, set] of scopes) {
-    const rest = [...set].filter((a) => !user.includes(a)).sort();
-    if (scope !== null && rest.length) repos.set(scope, rest);
-  }
-  const union = [...new Set([...user, ...[...repos.values()].flat()])].sort();
   const isAll = (xs: string[]) => key(xs) === key(all);
-  if ((user.length === 0 || key(user) === key(union)) && [...repos.values()].every((s) => key(s) === key(union))) {
-    const out: { verb: Verb; spec: Spec }[] = [];
-    if (!isAll(union)) out.push({ verb: "only", spec: { agents: union } });
-    out.push({ verb: "give", spec: { repos: user.length ? "*" : [...repos.keys()].sort() } });
-    return out;
-  }
-  const out: { verb: Verb; spec: Spec }[] = [];
-  if (user.length) out.push({ verb: "give", spec: isAll(user) ? { repos: "*" } : { repos: "*", agents: user } });
+  const out: Spec[] = [];
+  if (user.length) out.push(isAll(user) ? { repos: "*" } : { repos: "*", agents: user });
   const groups = new Map<string, string[]>();
-  for (const [r, set] of [...repos].sort(([a], [b]) => a.localeCompare(b))) groups.set(key(set), [...(groups.get(key(set)) ?? []), r]);
+  for (const [scope, set] of [...scopes].filter(([s]) => s !== null).sort(([a], [b]) => a!.localeCompare(b!))) {
+    const rest = [...set].filter((a) => !user.includes(a)).sort();
+    if (rest.length) groups.set(key(rest), [...(groups.get(key(rest)) ?? []), scope!]);
+  }
   for (const [agents, rs] of groups) {
     const list = agents.split(",");
-    out.push({ verb: "give", spec: isAll(list) ? { repos: rs } : { repos: rs, agents: list } });
+    out.push(isAll(list) ? { repos: rs } : { repos: rs, agents: list });
   }
   return out;
 }
@@ -216,7 +207,6 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
     return n;
   };
   const resolve = (spec: Spec): string | Target => {
-    if (spec.repos === undefined) return { agents: spec.agents! };
     if (spec.repos === "*") return spec.agents ? { agents: spec.agents } : named(EVERYWHERE, { repos: "*" });
     const rs = spec.repos;
     let repos: string | string[] = rs.length === 1 ? rs[0]! : rs;
@@ -230,20 +220,20 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
     return spec.agents ? { repos, agents: spec.agents } : { repos };
   };
 
-  const grouped = new Map<string, { verb: Verb; to: string | Target; items: string[] }>();
+  const grouped = new Map<string, { to: string | Target; items: string[] }>();
   for (const item of [...cov.keys()].sort()) {
-    for (const r of rulesFor(cov.get(item)!, agents)) {
-      const to = resolve(r.spec);
-      const k = `${r.verb}\0${JSON.stringify(to)}`;
-      const g = grouped.get(k) ?? { verb: r.verb, to, items: [] };
+    for (const spec of rulesFor(cov.get(item)!, agents)) {
+      const to = resolve(spec);
+      const k = JSON.stringify(to);
+      const g = grouped.get(k) ?? { to, items: [] };
       g.items.push(item);
       grouped.set(k, g);
     }
   }
   for (const g of grouped.values()) {
-    text = addRule(text, { verb: g.verb, items: g.items, to: g.to }).text;
+    text = addRule(text, { verb: "give", items: g.items, to: g.to }).text;
     const where = typeof g.to === "string" ? g.to : [g.to.repos && `repos ${[g.to.repos].flat().join(", ")}`, g.to.agents && `agents ${g.to.agents.join(", ")}`].filter(Boolean).join(" and ");
-    plan.push({ operation: "rule", item: g.items.join(", "), summary: `${g.verb === "only" ? "Limit" : "Give"} ${g.items.join(", ")} to ${where}` });
+    plan.push({ operation: "rule", item: g.items.join(", "), summary: `Give ${g.items.join(", ")} to ${where}` });
   }
 
   const shortNames = identities.map(last);
@@ -295,13 +285,19 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
   for (const co of checkouts) {
     const ov = await planOverrides(policy, device, co, state, env);
     needsYou.push(...ov.needsYou);
-    plan.push(...await adoptOverrides(ov.actions, state));
+    const adopted = await adoptOverrides(ov.actions, state);
+    plan.push(...adopted.changed);
+    needsYou.push(...adopted.needsYou);
   }
 
   const own = new Map<string, { s: Surface; raw: string; names: Record<string, string> }>();
   for (const f of found) {
     const item = `mcp:${f.name}`;
-    if (!visible(policy, item, f.s.agent, f.s.repo) || (f.s.repo !== null && visible(policy, item, f.s.agent, null))) continue;
+    if (!visible(policy, item, f.s.agent, f.s.repo)) continue;
+    if (f.s.repo !== null && visible(policy, item, f.s.agent, null)) {
+      needsYou.push({ reason_code: "mcp_duplicate_removed", agent: f.s.agent, scope: f.s.scope, action: `The first sync removes the project copy of ${item} from ${f.s.file} (${f.s.scope}); it stays at user scope for ${agentLabel(f.s.agent)}. Keep a copy elsewhere if you need it.` });
+      continue;
+    }
     const o = own.get(f.s.location) ?? { s: f.s, raw: f.raw, names: {} };
     o.names[f.name] = f.hash;
     own.set(f.s.location, o);

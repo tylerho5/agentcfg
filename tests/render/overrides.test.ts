@@ -105,6 +105,22 @@ describe("personal copy wins", () => {
     expect(Object.keys(state.hashes).some((k) => k.includes("config.toml"))).toBe(true);
   });
 
+  it("a Codex entry disabled by hand outside the region is never owned: present on add, a hand edit on removal", async () => {
+    library(["pr"]);
+    repoCopy("pr");
+    commitAll();
+    const hand = `[[skills.config]]\npath = "${join(repo, ".agents/skills/pr/SKILL.md")}"\nenabled = false\n`;
+    write(codexFile, hand);
+    const codex = (cs: { summary: string }[]) => cs.filter((c) => c.summary.includes(codexFile));
+    const added = await run(everywhere(["pr"]));
+    expect(codex(added.result.changed)).toEqual([]);
+    expect(added.result.unchanged.map((u) => u.reason_code)).toEqual(["hand_override"]);
+    const removed = await run(`[targets]\neverywhere = { repos = "*" }\n`);
+    expect(codex(removed.result.changed)).toEqual([]);
+    expect(removed.needsYou.map((n) => n.reason_code)).toEqual(["hand_override_left"]);
+    expect(readFileSync(codexFile, "utf8")).toBe(hand);
+  });
+
   it("a hand-edited region is reported, not overwritten", async () => {
     library(["pr", "gh"]);
     repoCopy("pr");
