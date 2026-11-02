@@ -1,0 +1,197 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { parse } from "smol-toml";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readCodexRegion } from "../../src/agents/codex.js";
+import { checkoutAt, type Device } from "../../src/device.js";
+import { parsePolicy } from "../../src/policy/parse.js";
+import { applyLinks, planLinks } from "../../src/render/links.js";
+import { applyOverrides, planOverrides } from "../../src/render/overrides.js";
+import { loadState } from "../../src/state.js";
+import { git, tempDir } from "../helpers/git.js";
+
+const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
+let saved: Record<string, string | undefined>;
+let home: string;
+let lib: string;
+let repo: string;
+let codexFile: string;
+
+beforeEach(() => {
+  saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+  home = tempDir();
+  for (const k of ["CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"]) delete process.env[k];
+  Object.assign(process.env, {
+    HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex"),
+    GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, "gitconfig"),
+  });
+  codexFile = join(home, ".codex/config.toml");
+  lib = join(home, "lib");
+  repo = join(home, "code/app");
+  mkdirSync(repo, { recursive: true });
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "remote", "add", "origin", "git@github.com:o/app.git");
+});
+
+afterEach(() => {
+  for (const [k, v] of Object.entries(saved)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+function write(path: string, text: string) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+}
+
+const skillMd = (n: string) => `---\nname: ${n}\n---\n`;
+const library = (names: string[]) => names.forEach((n) => write(join(lib, n, "SKILL.md"), skillMd(n)));
+const repoCopy = (folder: string, name = folder, root = ".agents/skills") => write(join(repo, root, folder, "SKILL.md"), skillMd(name));
+const commitAll = () => {
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "--allow-empty", "-m", "x");
+};
+const device = (): Device => ({ device: "t", repo: lib, searchRoots: [join(home, "code")], linkKind: "symlink" });
+const everywhere = (items: string[], verb = "give") =>
+  `[targets]\neverywhere = { repos = "*" }\n` + `[[rule]]\n${verb} = [${items.map((s) => `"skill:${s}"`).join(",")}]\nto = "everywhere"\n`;
+
+async function run(text: string, at = repo) {
+  const { policy, errors } = parsePolicy(text, readdirSync(lib));
+  expect(errors).toEqual([]);
+  const state = loadState();
+  const plan = await planOverrides(policy, device(), await checkoutAt(at), state);
+  const result = await applyOverrides(plan.actions, state);
+  return { plan, result, state, needsYou: [...plan.needsYou, ...result.needsYou] };
+}
+
+const json = (p: string) => JSON.parse(readFileSync(p, "utf8"));
+const piFile = (dir = repo) => join(dir, ".pi/settings.json");
+const exclude = () => readFileSync(join(repo, ".git/info/exclude"), "utf8");
+
+describe("personal copy wins", () => {
+  it("matches by repo folder name, not frontmatter name", async () => {
+    library(["pr", "other"]);
+    repoCopy("pr", "something-else");
+    repoCopy("other-copy", "other");
+    commitAll();
+    await run(everywhere(["pr", "other"]));
+    expect(json(piFile()).skills).toEqual(["!pr"]);
+  });
+
+  it("Pi gets a local filter and a git exclude; other keys and entries survive and removal is owned-only", async () => {
+    library(["pr"]);
+    repoCopy("pr");
+    commitAll();
+    write(piFile(), JSON.stringify({ theme: "x", skills: ["!mine", "extra"] }));
+    await run(everywhere(["pr"]));
+    expect(json(piFile())).toEqual({ theme: "x", skills: ["!mine", "extra", "!pr"] });
+    expect(exclude()).toContain("/.pi/settings.json");
+    await run(`[targets]\neverywhere = { repos = "*" }\n`);
+    expect(json(piFile())).toEqual({ theme: "x", skills: ["!mine", "extra"] });
+    expect(Object.keys(loadState().keys).filter((k) => k.startsWith("override:"))).toEqual([]);
+  });
+
+  it("Codex entry points at SKILL.md, not the folder, inside one managed region", async () => {
+    library(["pr"]);
+    repoCopy("pr");
+    commitAll();
+    write(codexFile, `model = "m"`);
+    const { state } = await run(everywhere(["pr"]));
+    const text = readFileSync(codexFile, "utf8");
+    expect(text.startsWith('model = "m"\n')).toBe(true);
+    expect(parse(text)).toMatchObject({ skills: { config: [{ path: join(repo, ".agents/skills/pr/SKILL.md"), enabled: false }] } });
+    expect(Object.keys(readCodexRegion(text))).toEqual(["skills-config"]);
+    expect(Object.keys(state.hashes).some((k) => k.includes("config.toml"))).toBe(true);
+  });
+
+  it("a hand-edited region is reported, not overwritten", async () => {
+    library(["pr", "gh"]);
+    repoCopy("pr");
+    commitAll();
+    await run(everywhere(["pr"]));
+    const edited = readFileSync(codexFile, "utf8").replace("enabled = false", "enabled = false # mine");
+    writeFileSync(codexFile, edited);
+    repoCopy("gh");
+    const { needsYou } = await run(everywhere(["pr", "gh"]));
+    expect(needsYou.map((n) => n.reason_code)).toEqual(["hand_edited"]);
+    expect(readFileSync(codexFile, "utf8")).toBe(edited);
+  });
+
+  it("refuses and reports when the repo tracks .pi/settings.json", async () => {
+    library(["pr"]);
+    repoCopy("pr");
+    write(piFile(), "{}\n");
+    commitAll();
+    const { needsYou } = await run(everywhere(["pr"]));
+    expect(needsYou).toEqual([expect.objectContaining({ reason_code: "no_local_lever" })]);
+    expect(readFileSync(piFile(), "utf8")).toBe("{}\n");
+    expect(existsSync(codexFile)).toBe(true);
+  });
+
+  it("the shared exclude block keeps link lines and override lines across both writers", async () => {
+    library(["pr", "gh"]);
+    repoCopy("pr");
+    commitAll();
+    const text = `[targets]\nhere = { repos = "github.com/o/app" }\n[[rule]]\ngive = ["skill:pr", "skill:gh"]\nto = "here"\n`;
+    await run(text);
+    const { policy } = parsePolicy(text, readdirSync(lib));
+    const state = loadState();
+    await applyLinks((await planLinks(policy, device(), repo, state)).actions, state);
+    expect(exclude()).toContain("/.pi/settings.json");
+    expect(exclude()).toContain("/.agents/skills/gh");
+    await run(text);
+    expect(exclude()).toContain("/.agents/skills/gh");
+  });
+
+  it("writes nothing for Claude when the personal copy already wins", async () => {
+    library(["pr"]);
+    repoCopy("pr", "pr", ".claude/skills");
+    commitAll();
+    await run(everywhere(["pr"]));
+    expect(existsSync(join(repo, ".claude/settings.local.json"))).toBe(false);
+    expect(existsSync(piFile())).toBe(false);
+    expect(existsSync(codexFile)).toBe(false);
+  });
+
+  it("writes Pi settings per worktree and Codex paths for each", async () => {
+    library(["pr"]);
+    repoCopy("pr");
+    commitAll();
+    const wt = join(home, "code/app-wt");
+    git(repo, "worktree", "add", "-q", "-b", "feat", wt);
+    await run(everywhere(["pr"]));
+    expect(json(piFile(wt)).skills).toEqual(["!pr"]);
+    expect(json(piFile()).skills).toEqual(["!pr"]);
+    const paths = (parse(readFileSync(codexFile, "utf8")).skills as { config: { path: string }[] }).config.map((c) => c.path);
+    expect(paths.sort()).toEqual([join(wt, ".agents/skills/pr/SKILL.md"), join(repo, ".agents/skills/pr/SKILL.md")].sort());
+  });
+
+  it("removing the duplicate removes the override and nothing else", async () => {
+    library(["pr"]);
+    repoCopy("pr");
+    commitAll();
+    write(codexFile, `model = "m"\n`);
+    await run(everywhere(["pr"]));
+    git(repo, "rm", "-rq", ".agents");
+    await run(everywhere(["pr"]));
+    expect(existsSync(piFile())).toBe(false);
+    expect(readFileSync(codexFile, "utf8")).toBe(`model = "m"\n`);
+    expect(Object.keys(loadState().keys).filter((k) => k.startsWith("override:"))).toEqual([]);
+  });
+});
+
+describe("use_plugin", () => {
+  it("use_plugin executing-plans writes skillOverrides executing-plans:off only", async () => {
+    library(["executing-plans"]);
+    commitAll();
+    const file = join(repo, ".claude/settings.local.json");
+    write(file, JSON.stringify({ permissions: { allow: ["x"] }, skillOverrides: { mine: "on" } }));
+    await run(`[targets]\neverywhere = { repos = "*" }\n[[rule]]\nuse_plugin = ["skill:executing-plans"]\nto = "everywhere"\n`);
+    expect(json(file)).toEqual({ permissions: { allow: ["x"] }, skillOverrides: { mine: "on", "executing-plans": "off" } });
+    expect(existsSync(piFile())).toBe(false);
+    expect(exclude()).toContain("/.claude/settings.local.json");
+    await run(`[targets]\neverywhere = { repos = "*" }\n`);
+    expect(json(file)).toEqual({ permissions: { allow: ["x"] }, skillOverrides: { mine: "on" } });
+  });
+});
