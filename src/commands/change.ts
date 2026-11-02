@@ -194,7 +194,8 @@ function refusals(ws: Workspace, p: Proposal): Result | null {
   const mcpNames = rule.items.map(parseItemId).filter((x) => x?.kind === "mcp").map((x) => x!.name);
   const secret = mcpNames.length ? findSecret(ws.text, mcpNames) : null;
   if (secret) return secretRefusal(secret, target.agents?.length ? target.agents : ["all"], singleRepoScope(target));
-  const refusal = checkControl(rule, ws.policy.external);
+  const owned = new Set([...[...ws.library.keys()].map((n) => `skill:${n}`), ...Object.keys(ws.policy.mcp).map((n) => `mcp:${n}`)]);
+  const refusal = checkControl({ ...rule, items: expandItems(ws.policy, rule.items) }, ws.policy.external, owned);
   if (refusal) {
     const entry = ws.policy.external[refusal.entry]!;
     const [, state, next] = EXTERNAL_STATE.find(([prefix]) => refusal.entry.startsWith(prefix)) ?? ["", "external", `Change it at its source, then run ${NAME} sync`];
