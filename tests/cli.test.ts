@@ -144,6 +144,19 @@ describe("item commands", () => {
     expect(policyText()).toBe(POLICY);
   });
 
+  it.each([
+    [["deny", "skill:pr", "--agent", "codex", "--yes"], 'deny = ["skill:pr"]'],
+    [["give", "mcp:datadog", "--repo", "billing-worker"], "acme/billing-worker"],
+  ])("%j applies to an item the policy owns although a team repo also commits it", async (argv, written) => {
+    const team = `\n[external."repo-skills:github.com/friend/side-project"]\nowner    = "repo team"\nagents   = ["codex", "pi"]\nscope    = "repo:github.com/friend/side-project"\nprovides = ["skill:pr", "mcp:datadog"]\ncontrol  = "personal copy wins a name clash; otherwise none"\n`;
+    writeFileSync(join(fx.clone, "agentcfg.toml"), POLICY + team);
+    git(fx.clone, "commit", "-qam", "team entry");
+    git(fx.clone, "push", "-q");
+    const r = await cmd(...argv);
+    expect(r.code).not.toBe(2);
+    expect(remotePolicy()).toContain(written);
+  });
+
   it("a wide give prints a plan, then applies with --yes", async () => {
     const plan = await cmd("give", "skill:grill-with-docs", "--to", "everywhere");
     expect(plan.code).toBe(2);
