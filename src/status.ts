@@ -14,7 +14,7 @@ import { planExports, type ExportState } from "./render/exports.js";
 import { planMcp } from "./render/mcp.js";
 import { planOverrides, type OverrideAction } from "./render/overrides.js";
 import { loadState, type State } from "./state.js";
-import { context, countRange, git, note, plural, readDevice, realOr, type Ctx, type SyncDeps } from "./sync.js";
+import { context, countRange, git, note, pendingOwnEdits, plural, readDevice, realOr, uncommitted, type Ctx, type SyncDeps } from "./sync.js";
 
 const EXPORT_ACTIONS: Record<Exclude<ExportState, "in_sync">, (skill: string, repo: string) => string> = {
   library_ahead: (k, r) => `The library copy of ${k} is newer than the copy in ${r}; open a PR in ${r} with the export patch.`,
@@ -75,7 +75,15 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
 
   const porcelain = await git(repo, ["status", "--porcelain"]);
   if (porcelain === null) out.needsYou.push({ reason_code: "repo_unreadable", action: `${repo} is not a readable git checkout; fix it, then sync again.` });
-  else if (porcelain) out.needsYou.push({ reason_code: "dirty_clone", action: `Commit or move your local changes in ${repo}.` });
+  else if (porcelain) {
+    let own: string[] | null = null;
+    try {
+      own = await pendingOwnEdits(repo, loadState());
+    } catch {
+      own = null;
+    }
+    out.needsYou.push(own ? uncommitted(repo, own) : { reason_code: "dirty_clone", action: `Commit or move your local changes in ${repo}.` });
+  }
   const ahead = await countRange(repo, ["HEAD", "--not", "--remotes"]);
   if (ahead) drift.push(`${plural(ahead, "local commit")} not pushed`);
   const last = readJournal().filter((e) => e.event === "sync").at(-1);
