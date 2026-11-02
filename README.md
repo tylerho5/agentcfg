@@ -1,0 +1,113 @@
+# agentcfg
+
+agentcfg keeps one policy file, `agentcfg.toml`, in a git repo of your skills and writes each coding agent's own skill and MCP server settings from it. It supports Claude Code, Pi and Codex, plus any agent that reads `.agents/skills` and `.mcp.json`. Changes an agent makes on its own are pulled back into the file, and git carries the file between devices.
+
+## Install
+
+```sh
+npm i -g agentcfg && agentcfg install <repo-url>
+```
+
+`<repo-url>` is the git repo that holds your skills and `agentcfg.toml`. `install` clones it, writes the device file, installs the agent and git hooks, schedules the sync timer and starts the watcher. `agentcfg import` writes a first policy file from the skills and MCP servers already on the machine. Node 20 or later is required.
+
+## The policy file
+
+`agentcfg.toml` sits in the repo root. Skills are folders in the same repo. A trimmed example:
+
+```toml
+[mcp.discord]
+command = "{home}/.local/bin/node"
+args    = ["{home}/code/discord-mcp/index.js"]
+env     = ["DISCORD_TOKEN"]            # names only; values stay in the device's credential store
+
+[bundles]
+core = ["pr", "humanizer", "committing-changes"]
+
+[targets]
+everywhere  = { repos = "*" }
+side-project = { repos = "github.com/friend/side-project" }
+pi-only     = { agents = ["pi"] }
+
+[[rule]]
+give = ["bundle:core"]
+to   = "everywhere"
+
+[[rule]]
+give = ["mcp:discord"]
+to   = "side-project"
+
+[[rule]]
+only = ["mcp:discord"]
+to   = "pi-only"
+```
+
+An agent sees an item in a repo when any `give` matches, every `only` matches and no `deny` matches. Rule order does not matter. Items are `skill:<name>`, `mcp:<name>` or `bundle:<name>`. Repos are identified by their `origin` remote. The `[external]` part is written by agentcfg and lists org plugins and team-committed skills, read-only.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `give <item>` | Give an item to agents in a scope |
+| `only <item>` | Limit an item to the named target |
+| `deny <item>` | Deny an item for the named target |
+| `revoke [item]` | Remove an item from the rules at a target, or one rule by `--id` |
+| `use-plugin <item>` | Prefer the plugin copy of an item |
+| `new <skill>` | Create a skill in the library |
+| `adopt <path>` | Adopt a skill folder into the library |
+| `retire <skill>` | Retire a skill and remove its managed links |
+| `target add\|edit <name>` | Add or edit a target (`--repos`, `--agents`) |
+| `sync [--here]` | Pull, adopt, capture, render and push |
+| `status` | Check rendered config against the policy |
+| `explain <item>` | Explain why an item resolves the way it does |
+| `matrix` | Show every item by agent and scope (`--repo` or `--agent`) |
+| `log [--since <date>]` | Show recent events |
+| `import [--force]` | Write a first policy from this machine's current state |
+| `install <repo-url>` | Set up this device from your skills repo |
+| `install-device <repo-url>` | Same as `install` |
+| `watch` | Watch agent config and skill folders and sync on change |
+
+Commands that change policy take `--agent <id>`, `--repo <name>` and `--to <target>` to set the scope. Every command except `watch` accepts `--json`, `--dry-run` and `--yes`. A change that touches more than one repo, removes an item from every agent, or involves a `sensitive` server prints a plan and needs `--yes`.
+
+## How sync runs
+
+A sync pulls the repo, adopts new skill folders, captures native changes, commits and pushes, then renders links and settings for each agent. It runs from four triggers:
+
+- Claude and Codex session hooks and a Pi extension, which start a quiet sync in the background and return at once.
+- A `post-checkout` git hook, which puts skills in place for new worktrees.
+- A timer every 20 minutes (launchd on macOS, systemd user timer on Linux, Task Scheduler on Windows).
+- A file watcher that waits for a changed folder to settle.
+
+A lock keeps runs from overlapping. If the pull cannot proceed (dirty, ahead or diverged clone, or offline), the last good state stays and `status` reports why. Hooks print nothing and always exit 0, so a broken sync never stops an agent from starting. A new skill folder in an agent's user skills directory is moved into the library after it has been untouched for 10 minutes.
+
+## Output
+
+Every command prints five parts in this order:
+
+```text
+Changed: Gave skill:discord-search to Pi in side-project.
+Effect: skill:discord-search | Pi x repo:github.com/friend/side-project | config | absent -> enabled.
+Unchanged: Claude and Codex. Neither is a target of this rule.
+Needs you: Nothing.
+Next: Nothing.
+```
+
+Exit codes: 0 done, 1 done but needs you, 2 refused (including a plan waiting for `--yes`), 3 conflict.
+
+`--json` prints one object with the keys `status` (`applied`, `planned`, `no_change`, `refused` or `conflict`), `changed`, `effect`, `unchanged`, `needs_you`, `next`, `commit` and `pushed`.
+
+## What it never touches
+
+- Permissions, model choices, auth tokens and Pi approvals.
+- Agent settings other than skills and MCP servers.
+- Git-tracked files outside the policy repo. Repo-level overrides go in git-excluded local files, and when a repo tracks the file that would be needed, agentcfg reports it and writes nothing.
+- Anything in a native config file that agentcfg did not write. It records a hash of each key or block it owns.
+
+Secrets are referenced by environment variable name in the policy. A literal secret found in a native file is moved to the device's credential store and replaced by its name.
+
+## Platforms
+
+macOS, Linux and Windows. Links to skill folders are symlinks. On Windows agentcfg creates a directory symlink with the unprivileged-create flag, falls back to a junction, and keeps the previous state if both fail. Device-specific data lives in `~/.config/agentcfg/device.toml` and is never synced.
+
+## License
+
+MIT
