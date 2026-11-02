@@ -8,9 +8,27 @@ type Table = Record<string, unknown>;
 
 const isTable = (v: unknown): v is Table => typeof v === "object" && v !== null && !Array.isArray(v);
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+type Kind = "string" | "boolean" | "strings";
+const KIND_TEXT: Record<Kind, string> = { string: "a string", boolean: "a boolean", strings: "an array of strings" };
+const KIND_OK: Record<Kind, (v: unknown) => boolean> = {
+  string: (v) => typeof v === "string",
+  boolean: (v) => typeof v === "boolean",
+  strings: isStrings,
+};
+
+function field<K extends Kind>(
+  t: Table, key: string, kind: K, loc: string, err: (l: string, m: string) => void,
+): (K extends "string" ? string : K extends "boolean" ? boolean : string[]) | undefined {
+  const v = t[key];
+  if (v === undefined) return undefined;
+  if (KIND_OK[kind](v)) return v as never;
+  err(loc, `${key} must be ${KIND_TEXT[kind]}`);
+  return undefined;
+}
+
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const URL_LIKE = /^[a-z][a-z0-9+.-]*:\/\//i;
-const ABSOLUTE = /^(\/|[A-Za-z]:[\\/]|~([\\/]|$))/;
+const ABSOLUTE = /^(\/[^/\s]+\/|[A-Za-z]:[\\/]|~([\\/]|$)|\\\\[^\\]+\\)/;
 
 export function parsePolicy(text: string, libraryNames: string[]): { policy: Policy; errors: PolicyError[] } {
   const policy = emptyPolicy();
@@ -38,7 +56,10 @@ export function parsePolicy(text: string, libraryNames: string[]): { policy: Pol
   for (const [name, v] of Object.entries(tableOf("skills"))) {
     if (!isTable(v)) { err(`skills.${name}`, "expected an inline table"); continue; }
     const s: SkillSettings = {};
-    for (const k of ["invocation", "lifecycle", "since"] as const) if (typeof v[k] === "string") s[k] = v[k];
+    for (const k of ["invocation", "lifecycle", "since"] as const) {
+      const x = field(v, k, "string", `skills.${name}`, err);
+      if (x !== undefined) s[k] = x;
+    }
     policy.skills[name] = s;
   }
 
@@ -46,11 +67,16 @@ export function parsePolicy(text: string, libraryNames: string[]): { policy: Pol
     const loc = `mcp.${name}`;
     if (!isTable(v)) { err(loc, "expected a table"); continue; }
     const d: McpDef = {};
-    if (typeof v.command === "string") d.command = v.command;
-    if (typeof v.url === "string") d.url = v.url;
-    if (typeof v.sensitive === "boolean") d.sensitive = v.sensitive;
-    if (isStrings(v.args)) d.args = v.args;
-    if (isStrings(v.skills)) d.skills = v.skills;
+    const command = field(v, "command", "string", loc, err);
+    const url = field(v, "url", "string", loc, err);
+    const sensitive = field(v, "sensitive", "boolean", loc, err);
+    const args = field(v, "args", "strings", loc, err);
+    const skills = field(v, "skills", "strings", loc, err);
+    if (command !== undefined) d.command = command;
+    if (url !== undefined) d.url = url;
+    if (sensitive !== undefined) d.sensitive = sensitive;
+    if (args !== undefined) d.args = args;
+    if (skills !== undefined) d.skills = skills;
     if (v.env !== undefined) {
       if (isStrings(v.env) && v.env.every((n) => ENV_NAME.test(n))) d.env = v.env;
       else err(loc, "env must be an array of environment variable names, never values");
@@ -67,14 +93,20 @@ export function parsePolicy(text: string, libraryNames: string[]): { policy: Pol
   for (const [name, v] of Object.entries(tableOf("agents"))) {
     const loc = `agents.${name}`;
     if (!isTable(v)) { err(loc, "expected a table"); continue; }
-    const { extends: ext, connectors, mcp, ...extra } = v;
+    const { extends: _e, connectors: _c, mcp, ...extra } = v;
     const a: AgentDef = { extra };
-    if (typeof ext === "string") a.extends = ext;
-    if (typeof connectors === "string") a.connectors = connectors;
-    if (isTable(mcp)) {
-      a.mcp = {};
-      if (typeof mcp.file === "string") a.mcp.file = mcp.file;
-      if (typeof mcp.format === "string") a.mcp.format = mcp.format;
+    const ext = field(v, "extends", "string", loc, err);
+    const connectors = field(v, "connectors", "string", loc, err);
+    if (ext !== undefined) a.extends = ext;
+    if (connectors !== undefined) a.connectors = connectors;
+    if (mcp !== undefined) {
+      if (isTable(mcp)) {
+        a.mcp = {};
+        const file = field(mcp, "file", "string", `${loc}.mcp`, err);
+        const format = field(mcp, "format", "string", `${loc}.mcp`, err);
+        if (file !== undefined) a.mcp.file = file;
+        if (format !== undefined) a.mcp.format = format;
+      } else err(loc, "mcp must be a table");
     }
     if (!a.extends && !(BUILTIN_AGENT_IDS as readonly string[]).includes(name)) {
       err(loc, `unknown agent "${name}"; set extends = "generic" to define a new one`);
@@ -99,17 +131,21 @@ export function parsePolicy(text: string, libraryNames: string[]): { policy: Pol
     const loc = `external.${name}`;
     if (!isTable(v)) { err(loc, "expected a table"); continue; }
     const e: External = {
-      agents: isStrings(v.agents) ? v.agents : [],
-      provides: isStrings(v.provides) ? v.provides : [],
+      agents: field(v, "agents", "strings", loc, err) ?? [],
+      provides: field(v, "provides", "strings", loc, err) ?? [],
     };
-    for (const k of ["owner", "scope", "control"] as const) if (typeof v[k] === "string") e[k] = v[k];
+    for (const k of ["owner", "scope", "control"] as const) {
+      const x = field(v, k, "string", loc, err);
+      if (x !== undefined) e[k] = x;
+    }
     policy.external[name] = Object.freeze(e);
   }
 
+  const seenIds = new Set<string>();
   const rules = doc.rule;
   if (rules !== undefined && !Array.isArray(rules)) err("rule", "[[rule]] must be an array of tables");
   (Array.isArray(rules) ? rules : []).forEach((raw, i) => {
-    const rule = readRule(raw, i, policy, library, err);
+    const rule = readRule(raw, i, policy, library, seenIds, err);
     if (rule) policy.rules.push(rule);
   });
 
@@ -131,11 +167,16 @@ function readTarget(v: unknown, loc: string, err: (l: string, m: string) => void
 }
 
 function readRule(
-  raw: unknown, index: number, policy: Policy, library: Set<string>, err: (l: string, m: string) => void,
+  raw: unknown, index: number, policy: Policy, library: Set<string>, seenIds: Set<string>, err: (l: string, m: string) => void,
 ): Rule | undefined {
-  const id = isTable(raw) && typeof raw.id === "string" ? raw.id : undefined;
+  if (!isTable(raw)) { err(`rule ${index + 1}`, "expected a table"); return undefined; }
+  const id = typeof raw.id === "string" ? raw.id : undefined;
   const loc = `rule ${index + 1}${id ? ` (${id})` : ""}`;
-  if (!isTable(raw)) { err(loc, "expected a table"); return undefined; }
+  if (raw.id !== undefined && id === undefined) err(loc, "id must be a string");
+  if (id !== undefined) {
+    if (seenIds.has(id)) { err(loc, `duplicate rule id "${id}"`); return undefined; }
+    seenIds.add(id);
+  }
 
   const verbs = VERBS.filter((v) => raw[v] !== undefined);
   if (verbs.length !== 1) { err(loc, `needs exactly one of ${VERBS.join(", ")}`); return undefined; }
