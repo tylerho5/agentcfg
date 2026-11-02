@@ -1,4 +1,4 @@
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, symlinkSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Runner } from "../src/exec.js";
@@ -188,6 +188,9 @@ describe("sync", () => {
     expect(first.needsYou.map((n) => n.reason_code)).toContain("uncommitted_sync_edits");
     expect(first.needsYou.find((n) => n.reason_code === "uncommitted_sync_edits")!.action).toMatch(/user\.name/);
     expect(first.changedText).toMatch(/Push failed\.$/);
+    const pending = await status(a.deps());
+    expect(pending.needsYou.map((n) => n.reason_code)).toContain("uncommitted_sync_edits");
+    expect(pending.needsYou.map((n) => n.reason_code)).not.toContain("dirty_clone");
 
     git(a.clone, "config", "user.name", "a");
     git(a.clone, "config", "user.email", "a@example.com");
@@ -196,6 +199,27 @@ describe("sync", () => {
     expect(second.pushed).toBe(true);
     expect(git(bare, "ls-tree", "-r", "--name-only", "main")).toContain("trace-search/SKILL.md");
     expect(git(a.clone, "status", "--porcelain")).toBe("");
+  });
+
+  it.each(["file", "symlink"])("never commits a user-added %s inside an adopted folder", async (kind) => {
+    const bare = remote();
+    const a = device("a", bare);
+    a.use();
+    git(a.clone, "config", "--unset", "user.name");
+    git(a.clone, "config", "--unset", "user.email");
+    skillFolder(join(a.home, ".claude/skills"), "trace-search");
+    await sync({ scope: "all", quiet: false }, a.deps());
+    const extra = join(a.clone, "trace-search/__pycache__/notes");
+    mkdirSync(dirname(extra), { recursive: true });
+    if (kind === "file") writeFileSync(extra, "mine\n");
+    else symlinkSync(a.home, extra);
+
+    git(a.clone, "config", "user.name", "a");
+    git(a.clone, "config", "user.email", "a@example.com");
+    const r = await sync({ scope: "all", quiet: false }, a.deps());
+    expect(r.needsYou.map((n) => n.reason_code)).toContain("dirty_clone");
+    expect(r.pushed).toBeUndefined();
+    expect(git(bare, "ls-tree", "-r", "--name-only", "main")).not.toContain("trace-search");
   });
 
   it("keeps a just-captured server when the policy write fails", async () => {

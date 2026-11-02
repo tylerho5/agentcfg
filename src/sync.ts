@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize, relative, sep } from "node:path";
 import { safeMessage } from "./agents/mcpserver.js";
 import { activeAgents, loadRegistry, type AgentDef, type Env } from "./agents/registry.js";
@@ -20,7 +20,6 @@ import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
 import { applyOverrides, planOverrides, type OverrideAction } from "./render/overrides.js";
 import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js";
-import { treeHash } from "./render/exports.js";
 import { getSecret, setSecret } from "./secrets.js";
 import { loadState, saveState, type State } from "./state.js";
 
@@ -265,6 +264,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     }
   }
   const pullState = pulled?.state;
+  if (pullState && pullState !== "dirty") clearOwnEdits(state);
   if (pullState === "ok" || pullState === "ahead") {
     out.counts.pulled_commits = headBefore ? await countRange(repo, [`${headBefore}..HEAD`]) : 0;
   } else if (pullState) {
@@ -367,7 +367,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     });
 
     if (text !== original || adopted.length) {
-      recordOwnEdits(repo, state, adopted);
+      recordOwnEdits(repo, state, text !== original, adopted);
       saveState(state);
     }
     if (parsePolicy(text, libraryNames()).errors.length) {
@@ -472,14 +472,10 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
 }
 
 const OWN_EDITS = "sync:uncommitted";
-const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const mentions = (text: string, item: string) => new RegExp(`(^|[\\s(])${escapeRe(item)}(?=$|[\\s.,;:)])`).test(text);
 
-interface OwnEdits {
-  policy: string;
-  folders: Record<string, string>;
-}
+type OwnEdits = Record<string, string>;
 
 function readOwnEdits(state: State): OwnEdits | null {
   try {
@@ -489,11 +485,32 @@ function readOwnEdits(state: State): OwnEdits | null {
   }
 }
 
-function recordOwnEdits(repo: string, state: State, adopted: string[]) {
-  const prev = readOwnEdits(state);
-  const folders = { ...prev?.folders };
-  for (const f of adopted) folders[f] = treeHash(join(repo, f));
-  state.keys[OWN_EDITS] = JSON.stringify({ policy: sha(readFileSync(join(repo, POLICY_FILE))), folders } satisfies OwnEdits);
+const blob = (body: Buffer) => createHash("sha1").update(`blob ${body.length}\0`).update(body).digest("hex");
+
+// Mode and git blob id of what is at rel now: what git would stage for it.
+function entryId(repo: string, rel: string): string {
+  const p = join(repo, ...rel.split("/"));
+  const st = lstatSync(p);
+  if (st.isSymbolicLink()) return `120000:${blob(Buffer.from(readlinkSync(p)))}`;
+  if (!st.isFile()) throw new Error(`${rel} is not a file`);
+  return `${st.mode & 0o111 ? "100755" : "100644"}:${blob(readFileSync(p))}`;
+}
+
+function filesUnder(repo: string, rel: string): string[] {
+  const out: string[] = [];
+  for (const e of readdirSync(join(repo, ...rel.split("/")), { withFileTypes: true })) {
+    const child = `${rel}/${e.name}`;
+    if (e.isDirectory()) out.push(...filesUnder(repo, child));
+    else out.push(child);
+  }
+  return out;
+}
+
+function recordOwnEdits(repo: string, state: State, policyWritten: boolean, adopted: string[]) {
+  const rec: OwnEdits = { ...readOwnEdits(state) };
+  const paths = [...(policyWritten ? [POLICY_FILE] : []), ...adopted.flatMap((f) => filesUnder(repo, f))];
+  for (const rel of paths) rec[rel] = entryId(repo, rel);
+  state.keys[OWN_EDITS] = JSON.stringify(rec);
 }
 
 function clearOwnEdits(state: State) {
@@ -516,34 +533,25 @@ async function dirtyPaths(repo: string): Promise<string[]> {
   return out;
 }
 
-// The dirty paths when every one of them is an edit a previous sync wrote and the content is unchanged since.
-async function pendingOwnEdits(repo: string, state: State): Promise<string[] | null> {
+// The dirty paths, when each one is a file a previous sync wrote and is byte- and mode-identical to it.
+export async function pendingOwnEdits(repo: string, state: State): Promise<string[] | null> {
   const rec = readOwnEdits(state);
   if (!rec) return null;
   const paths = await dirtyPaths(repo);
   if (!paths.length) return null;
-  const folderOf = (p: string) => Object.keys(rec.folders).find((f) => p.startsWith(`${f}/`));
   try {
-    for (const p of paths) {
-      if (p === POLICY_FILE) {
-        if (sha(readFileSync(join(repo, POLICY_FILE))) !== rec.policy) return null;
-      } else if (!folderOf(p)) return null;
-    }
-    for (const f of new Set(paths.map(folderOf).filter((f): f is string => !!f))) {
-      if (treeHash(join(repo, f)) !== rec.folders[f]) return null;
-    }
+    return paths.every((p) => rec[p] !== undefined && entryId(repo, p) === rec[p]) ? paths : null;
   } catch {
     return null;
   }
-  return paths;
 }
 
-function uncommitted(repo: string, paths: string[], e: unknown): NeedsYou {
-  const why = e instanceof Error ? e.message : String(e);
-  const fix = /identity|user\.(name|email)/i.test(why) ? `set git user.name and user.email in ${repo}` : "fix that";
+export function uncommitted(repo: string, paths: string[], e?: unknown): NeedsYou {
+  const why = e === undefined ? "" : e instanceof Error ? e.message : String(e);
+  const fix = /identity|user\.(name|email)/i.test(why) ? `set git user.name and user.email in ${repo}, and the next sync commits them` : `the next ${NAME} sync commits them`;
   return {
     reason_code: "uncommitted_sync_edits",
-    action: `${NAME} wrote ${paths.join(", ") || POLICY_FILE} in ${repo} but could not commit (${why}); ${fix}, and the next sync commits them.`,
+    action: `${NAME} wrote ${paths.join(", ") || POLICY_FILE} in ${repo} and has not committed them${why ? ` (${why})` : ""}; ${fix}.`,
   };
 }
 
