@@ -461,6 +461,19 @@ describe("status and log", () => {
     expect(exitCode(after)).toBe(0);
   });
 
+  it.each([
+    [30 * 60_000, false],
+    [2 * 60 * 60_000, true],
+  ])("status %d ms after the last successful sync warns: %s", async (gap, warns) => {
+    const bare = remote();
+    const a = device("a", bare);
+    a.use();
+    const at = new Date("2026-11-01T12:00:00Z");
+    await sync({ scope: "all", quiet: true }, a.deps({ clock: () => at }));
+    const r = await status(a.deps({ clock: () => new Date(at.getTime() + gap) }));
+    expect(r.needsYou.map((n) => n.reason_code).includes("sync_stale")).toBe(warns);
+  });
+
   it("status reports export drift with its own action", async () => {
     const skillMd = "---\nname: pr\ndescription: d\n---\nbody\n";
     const bare = remote(`[exports]\nr = { pr = "mirror" }\n`, { "pr/SKILL.md": skillMd });

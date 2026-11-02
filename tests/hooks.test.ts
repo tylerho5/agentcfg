@@ -1,12 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Runner } from "../src/exec.js";
 import { installSessionHook } from "../src/hooks/claude.js";
 import { gitHook, installGitHooks } from "../src/hooks/git.js";
-import type { Launch } from "../src/hooks/launch.js";
+import { stableNode, type Launch } from "../src/hooks/launch.js";
 import { installPiExtension } from "../src/hooks/pi.js";
 import { installServices } from "../src/hooks/timer.js";
 import { startWatch } from "../src/hooks/watch.js";
@@ -206,6 +206,22 @@ describe("agent session hooks", () => {
     const r = spawnSync(process.execPath, ["--input-type=module", "-e", probe], { encoding: "utf8" });
     expect(r.stderr).toBe("");
     expect(r.stdout.trim()).toBe("ok");
+  });
+});
+
+describe("stable node path", () => {
+  it.each([
+    ["the PATH node when it is the running binary", true],
+    ["process.execPath when the PATH node is another binary", false],
+  ])("records %s", (_n, same) => {
+    const dir = tempDir();
+    const cellar = join(dir, "Cellar/node/22.1.0/bin/node");
+    mkdirSync(join(dir, "Cellar/node/22.1.0/bin"), { recursive: true });
+    writeFileSync(cellar, "");
+    mkdirSync(join(dir, "bin"));
+    if (same) symlinkSync(cellar, join(dir, "bin/node"));
+    else writeFileSync(join(dir, "bin/node"), "");
+    expect(stableNode(cellar, { PATH: join(dir, "bin") }, "darwin")).toBe(same ? join(dir, "bin/node") : cellar);
   });
 });
 
