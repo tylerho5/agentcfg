@@ -295,6 +295,25 @@ describe("sync", () => {
     expect(JSON.parse(readFileSync(piFile, "utf8")).mcpServers).toEqual({});
   });
 
+  it("after capturing a removal from the Codex region, a later give still reaches Codex", async () => {
+    const policy = `[mcp.datadog]\ncommand = "datadog-mcp"\n\n[mcp.exa]\ncommand = "exa-mcp"\n\n[targets]\neverywhere = { repos = "*" }\n\n[[rule]]\ngive = ["mcp:datadog", "mcp:exa"]\nto = "everywhere"\n`;
+    const bare = remote(policy);
+    const a = device("a", bare);
+    a.use();
+    await sync({ scope: "all", quiet: false }, a.deps());
+    const cfg = join(a.home, ".codex/config.toml");
+    writeFileSync(cfg, readFileSync(cfg, "utf8").replace(/\[mcp_servers\.exa\]\ncommand = "exa-mcp"\n\n?/, ""));
+    await sync({ scope: "all", quiet: false }, a.deps());
+    const next = readFileSync(join(a.clone, "agentcfg.toml"), "utf8")
+      .replace('give = ["mcp:datadog", "mcp:exa"]', 'give = ["mcp:datadog", "mcp:exa", "mcp:ctx"]')
+      .replace("[targets]", '[mcp.ctx]\ncommand = "ctx-mcp"\n\n[targets]');
+    writeFileSync(join(a.clone, "agentcfg.toml"), next);
+    git(a.clone, "commit", "-qam", "ctx");
+    const r = await sync({ scope: "all", quiet: false }, a.deps());
+    expect(r.needsYou.map((n) => n.reason_code)).not.toContain("hand_edited");
+    expect(readFileSync(cfg, "utf8")).toContain("[mcp_servers.ctx]");
+  });
+
   it("keeps a just-captured server when the policy write fails", async () => {
     const bare = remote(`[targets]\neverywhere = { repos = "*" }\n`);
     const a = device("a", bare);
