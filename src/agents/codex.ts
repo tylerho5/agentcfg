@@ -20,7 +20,7 @@ export const codex = (env: Env): AgentDef => {
     manualOnly: { kind: "yaml", file: "agents/openai.yaml", key: "policy.allow_implicit_invocation", value: "false" },
     loadsSkillsBeforeSessionHook: true,
     requiresProjectTrust: false,
-    hook: { kind: "codex-hook" },
+    hook: { kind: "codex-hook", file: `${dir}/hooks.json` },
   };
 };
 

@@ -24,7 +24,7 @@ export interface AgentDef {
   pluginOverride?: { file: string; key: string };
   loadsSkillsBeforeSessionHook: boolean;
   requiresProjectTrust: boolean;
-  hook?: { kind: string; guarded?: boolean };
+  hook?: { kind: string; guarded?: boolean; file?: string };
   connectors?: string;
 }
 

@@ -14,7 +14,7 @@ export const claude = (env: Env): AgentDef => ({
   pluginOverride: { file: ".claude/settings.local.json", key: "skillOverrides" },
   loadsSkillsBeforeSessionHook: true,
   requiresProjectTrust: false,
-  hook: { kind: "claude-session-start" },
+  hook: { kind: "claude-session-start", file: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/settings.json` },
 });
 
 // Read-only: Claude rewrites ~/.claude.json while it runs, so writes go through `claude mcp`.

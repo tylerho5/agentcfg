@@ -1,4 +1,5 @@
 import { setPath } from "../jsonedit.js";
+import { NAME } from "../name.js";
 import { FormatError, hashes, parseJson, type McpFileCodec, type Servers } from "./mcpserver.js";
 import { envDir, type AgentDef, type Env } from "./registry.js";
 
@@ -21,7 +22,7 @@ export const pi = (env: Env): AgentDef => {
     manualOnly: { kind: "frontmatter", key: "disable-model-invocation", value: "true" },
     loadsSkillsBeforeSessionHook: true,
     requiresProjectTrust: true,
-    hook: { kind: "pi-extension", guarded: true },
+    hook: { kind: "pi-extension", guarded: true, file: `${dir}/extensions/${NAME}.js` },
   };
 };
 
