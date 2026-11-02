@@ -106,10 +106,23 @@ function canonicalExternal(e: Record<string, Readonly<External>>): string {
   }));
 }
 
+const SCOPE_RANK: Record<string, number> = { everywhere: 3, user: 2, project: 1 };
+const union = (a: readonly string[], b: readonly string[]) => [...new Set([...a, ...b])].sort();
+
+// R24/R42: entries merge by key across devices; connector entries are replaced by a successful query.
 export function mergeExternal(previous: Record<string, Readonly<External>>, found: Record<string, External>): Record<string, Readonly<External>> {
   const out: Record<string, Readonly<External>> = {};
   for (const [k, v] of Object.entries(previous)) if (!k.startsWith("connector:")) out[k] = v;
-  return Object.assign(out, found);
+  for (const [k, v] of Object.entries(found)) {
+    const p = out[k];
+    if (!p || k.startsWith("connector:")) {
+      out[k] = v;
+      continue;
+    }
+    const wider = (SCOPE_RANK[v.scope ?? ""] ?? 0) > (SCOPE_RANK[p.scope ?? ""] ?? 0) ? v : p;
+    out[k] = { ...wider, agents: union(p.agents, v.agents), provides: union(p.provides, v.provides) };
+  }
+  return out;
 }
 
 export function realOr(p: string): string {

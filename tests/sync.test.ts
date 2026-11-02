@@ -245,6 +245,28 @@ describe("sync", () => {
     if (committed) expect(r.stages.intake).toBe("done");
   });
 
+  it("[external] converges when two devices see the same plugin differently", async () => {
+    const bare = remote();
+    const devs = [["a", "s1", "user"], ["b", "s2", "project"]].map(([name, skill, scope]) => {
+      const d = device(name!, bare);
+      const plug = join(d.home, "plug");
+      skillFolder(join(plug, "skills"), skill!);
+      mkdirSync(join(d.home, ".claude/plugins"), { recursive: true });
+      writeFileSync(join(d.home, ".claude/plugins/installed_plugins.json"), JSON.stringify({ plugins: { "x@m": [{ scope, installPath: plug }] } }));
+      return d;
+    });
+    for (let i = 0; i < 2; i++) for (const d of devs) d.use(), await sync({ scope: "all", quiet: false }, d.deps());
+    for (const d of devs) {
+      d.use();
+      const head = git(d.clone, "rev-parse", "HEAD");
+      expect((await sync({ scope: "all", quiet: false }, d.deps())).status).toBe("no_change");
+      expect(git(d.clone, "rev-parse", "HEAD")).toBe(head);
+    }
+    const text = readFileSync(join(devs[0]!.clone, "agentcfg.toml"), "utf8");
+    expect(text).toMatch(/provides = \["skill:x:s1", "skill:x:s2"\]/);
+    expect(text).toMatch(/scope += "user"/);
+  });
+
   it("Finder and Python droppings in the library neither park sync nor get committed", async () => {
     const bare = remote("# policy\n", { "pr/SKILL.md": "---\nname: pr\ndescription: test\n---\n" }, false);
     const a = device("a", bare);
