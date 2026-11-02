@@ -96,9 +96,9 @@ export function reconcile(current: Hashes, desired: Servers, owned: Hashes, fixe
         r.hand.push(n);
         r.own[n] = h;
       }
-    } else if (c !== undefined && c === h && fixed.includes(n)) {
+    } else if (c !== undefined && fixed.includes(n)) {
       r.stuck.push(n);
-      r.own[n] = h;
+      r.own[n] = h!;
     } else if (c !== undefined && c === h) r.remove.push(n);
     else if (c !== undefined) {
       r.hand.push(n);

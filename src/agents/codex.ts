@@ -122,7 +122,7 @@ export function codexTrusted(configText: string, project: string): boolean {
 
 const MCP_PART = "mcp";
 
-const outsideRegion = (text: string): string[] => {
+export const outsideRegion = (text: string): string[] => {
   const part = readCodexRegion(text)[MCP_PART];
   const mine = part ? readCodexMcp(part) : {};
   return Object.keys(readCodexMcp(text)).filter((n) => !(n in mine));

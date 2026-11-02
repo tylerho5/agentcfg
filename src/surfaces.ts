@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { readClaudeMcp } from "./agents/claude.js";
-import { codexRegionStamp, readCodexMcp } from "./agents/codex.js";
+import { codexRegionStamp, outsideRegion, readCodexMcp } from "./agents/codex.js";
 import type { Hashes, Servers } from "./agents/mcpserver.js";
 import { readMcpJson } from "./agents/pi.js";
 import { envDir, type AgentDef, type Env } from "./agents/registry.js";
@@ -16,6 +16,7 @@ export interface McpFormat {
   keyPath: (project: string | null) => string[];
   read: (text: string, project: string | null) => Servers | null;
   restamp?: (text: string, owned: string[]) => string | undefined;
+  fixed?: (text: string) => string[];
 }
 
 const json: McpFormat = { kind: "json", project: "worktree", keyPath: () => ["mcpServers"], read: (t) => readMcpJson(t) };
@@ -23,7 +24,7 @@ const json: McpFormat = { kind: "json", project: "worktree", keyPath: () => ["mc
 export const MCP_FORMATS: Record<string, McpFormat> = {
   "pi-adapter": json,
   "mcp-json": json,
-  "codex-toml": { kind: "codex", project: "checkout", keyPath: () => ["mcp_servers"], read: (t) => readCodexMcp(t), restamp: codexRegionStamp },
+  "codex-toml": { kind: "codex", project: "checkout", keyPath: () => ["mcp_servers"], read: (t) => readCodexMcp(t), restamp: codexRegionStamp, fixed: outsideRegion },
   claude: {
     kind: "claude",
     project: "checkout",

@@ -12,7 +12,7 @@ import { isAbsolutePath, parsePolicy } from "./policy/parse.js";
 import { explain, visible } from "./policy/resolve.js";
 import type { McpDef, Policy, Target } from "./policy/types.js";
 import { trackedPaths } from "./render/links.js";
-import { setSecret as storeSecret } from "./secrets.js";
+import { getSecret as readSecret, setSecret as storeSecret } from "./secrets.js";
 import type { State } from "./state.js";
 import { ownedAt, setOwned, stampKey, surfaces, type Surface } from "./surfaces.js";
 
@@ -34,6 +34,7 @@ export interface CaptureOptions {
   env?: Env;
   checkouts?: Checkout[];
   libraryNames?: string[];
+  getSecret?: (name: string) => Promise<string | null>;
   setSecret?: (name: string, value: string) => Promise<unknown>;
 }
 
@@ -62,13 +63,15 @@ function toHome(v: string, home: string): string {
   return v;
 }
 
+const opaque = (seg: string) => seg.length >= 20 && /[A-Za-z]/.test(seg) && /\d/.test(seg);
+
 function inlineSecret(url: string | undefined, args: string[]): boolean {
   if (url) {
     try {
       const u = new URL(url);
-      if (u.username || u.password || [...u.searchParams].some(([k, v]) => SECRET_WORD.test(k) && v)) return true;
+      if (u.username || u.password || u.search.length > 1 || u.pathname.split("/").some(opaque)) return true;
     } catch {
-      return false;
+      // not a URL; the args check still applies
     }
   }
   return args.some((a, i) => {
@@ -168,6 +171,7 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
   const agents = activeAgents(policy).filter((a) => registry[a]);
   const checkouts = opts.checkouts ?? await discoverCheckouts(device);
   const save = opts.setSecret ?? storeSecret;
+  const stored = opts.getSecret ?? readSecret;
   const home = homedir();
   const owned = new Map<string, Hashes>();
   const stamps = new Map<string, string>();
@@ -248,7 +252,16 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
       const edited = next === text ? policy : check(next, item, s);
       if (!edited) continue;
       try {
-        for (const [k, v] of mapped.secrets) await save(k, v);
+        for (const [k, v] of mapped.secrets) {
+          const have = await stored(k);
+          if (have === null) await save(k, v);
+          else if (have !== v) {
+            out.needsYou.push({
+              reason_code: "secret_conflict", agent: s.agent, scope: s.scope,
+              action: `${s.file} sets ${k} for ${item} to a value that differs from the stored ${k}; ${NAME} kept the stored value. Store the one you want under ${k}, then sync again.`,
+            });
+          }
+        }
       } catch (err) {
         out.needsYou.push({ reason_code: "secret_store_failed", agent: s.agent, scope: s.scope, action: `Could not store the credentials of ${item} (${safeMessage(err)}); ${NAME} did not capture it. Sync again.` });
         continue;
@@ -260,9 +273,12 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
       if (give) out.effects.push({ item, agent: s.agent, scope: s.scope, layer: "policy", before: "unselected", after: on ? "given" : "blocked", state: "applied" });
       if (!on) {
         const by = explain(policy, item, s.agent, s.repo).decidedBy.map((r) => r.id).join(", ");
+        const then = s.format.fixed?.(raw).includes(name)
+          ? `remove it from ${s.file} by hand, or change that rule to keep it`
+          : `${NAME} will remove it from ${s.file}. Change that rule to keep it`;
         out.needsYou.push({
           reason_code: "capture_blocked", agent: s.agent, scope: s.scope,
-          action: `${label} added ${item}, but rule ${by} keeps it off for ${label} in ${s.scope}; ${NAME} will remove it from ${s.file}. Change that rule to keep it.`,
+          action: `${label} added ${item}, but rule ${by} keeps it off for ${label} in ${s.scope}; ${then}.`,
         });
       }
       own[name] = hash;
