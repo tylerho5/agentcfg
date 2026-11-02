@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync } from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -32,4 +32,13 @@ export function initRepo(remotes: Record<string, string> = {}): string {
   git(dir, "commit", "-q", "--allow-empty", "-m", "init");
   for (const [name, url] of Object.entries(remotes)) git(dir, "remote", "add", name, url);
   return dir;
+}
+
+// Points origin at an ssh remote whose ssh command fails the way a refused deploy key does.
+export function denyPublickey(scriptDir: string, clone: string): void {
+  const ssh = join(scriptDir, "deny-ssh.sh");
+  writeFileSync(ssh, "#!/bin/sh\necho 'git@github.com: Permission denied (publickey).' >&2\nexit 255\n");
+  chmodSync(ssh, 0o755);
+  git(clone, "config", "core.sshCommand", ssh);
+  git(clone, "remote", "set-url", "origin", "git@github.com:o/r.git");
 }

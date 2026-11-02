@@ -7,7 +7,7 @@ import { log } from "../src/journal.js";
 import { treeHash, withStamp } from "../src/render/exports.js";
 import { status } from "../src/status.js";
 import { sync, type SyncDeps } from "../src/sync.js";
-import { git, tempDir } from "./helpers/git.js";
+import { denyPublickey, git, tempDir } from "./helpers/git.js";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
 let saved: Record<string, string | undefined>;
@@ -150,13 +150,36 @@ describe("sync", () => {
       extra.cwd = join(root, "plain");
       mkdirSync(extra.cwd);
     }
-    if (situation === "offline") git(a.clone, "remote", "set-url", "origin", join(root, "gone.git"));
+    if (situation === "offline") git(a.clone, "remote", "set-url", "origin", "http://127.0.0.1:9/x.git");
     if (situation === "lock held") writeFileSync(join(cfg, "sync.lock"), JSON.stringify({ pid: 1, host: "x", at: Date.now(), owner: "other" }));
     if (situation === "missing device.toml") rmSync(join(cfg, "device.toml"));
 
     const r = await sync({ scope: situation === "not a repo" ? "here" : "all", quiet: true }, a.deps(extra));
     expect(exitCode(r)).toBe(0);
     expect(r.unchanged.map((u) => u.reason_code)).toContain(code);
+  });
+
+  it.each([
+    ["a local commit to push", "push_auth", true],
+    ["nothing to push", "fetch_failed", false],
+  ])("a denied ssh key with %s is %s under Needs you, not offline", async (_n, code, ahead) => {
+    const bare = remote();
+    const a = device("a", bare);
+    a.use();
+    if (ahead) {
+      writeFileSync(join(a.clone, "agentcfg.toml"), "# edited\n");
+      git(a.clone, "commit", "-qam", "edit");
+    }
+    denyPublickey(root, a.clone);
+    const r = await sync({ scope: "all", quiet: true }, a.deps());
+    expect(exitCode(r)).toBe(1);
+    expect(r.stages.pull).toBe("failed");
+    expect(r.needsYou.map((n) => n.reason_code)).toEqual([code]);
+    expect(r.needsYou[0]!.action).toMatch(/fix git access to origin/);
+    expect(r.unchanged.map((u) => u.reason_code)).not.toContain("push_pending");
+    expect(r.unchanged.map((u) => u.reason_code)).not.toContain("pull_offline");
+    const after = await status(a.deps());
+    expect(after.needsYou.map((n) => n.reason_code)).toContain("fetch_failed");
   });
 
   it("a thrown adapter error leaves last good state and is reported, other agents still render", async () => {
