@@ -87,7 +87,8 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
   const ahead = await countRange(repo, ["HEAD", "--not", "--remotes"]);
   if (ahead) drift.push(`${plural(ahead, "local commit")} not pushed`);
   const last = readJournal().filter((e) => e.event === "sync").at(-1);
-  if (last && last.before !== "ok" && last.before !== "ahead") out.unchanged.push(note(`last_pull_${last.before}`, `The last sync at ${last.timestamp} did not pull (${last.before})`));
+  if (last?.before === "fetch_failed") out.needsYou.push({ reason_code: "fetch_failed", action: `The last sync at ${last.timestamp} could not fetch origin for ${repo}; fix git access to origin, then sync again.` });
+  else if (last && last.before !== "ok" && last.before !== "ahead") out.unchanged.push(note(`last_pull_${last.before}`, `The last sync at ${last.timestamp} did not pull (${last.before})`));
 
   let text: string;
   let state: State;

@@ -1,8 +1,8 @@
 import { mkdirSync, utimesSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { classifyPush, commitAndPush, pull, pushReasonLine, withLock } from "../src/repo.js";
-import { git, tempDir } from "./helpers/git.js";
+import { classifyRemote, commitAndPush, pull, remoteReasonLine, withLock } from "../src/repo.js";
+import { denyPublickey, git, tempDir } from "./helpers/git.js";
 
 function setup() {
   const root = tempDir();
@@ -74,13 +74,16 @@ describe("pull", () => {
   });
 
   it.each([
-    ["a nonexistent path", (root: string) => join(root, "missing.git")],
-    ["a refused connection", () => "http://127.0.0.1:9/x.git"],
-  ])("offline returns offline without throwing (%s)", async (_n, url) => {
+    ["a refused connection", "offline"],
+    ["a nonexistent path", "fetch_failed"],
+    ["an ssh key denial", "fetch_failed"],
+  ])("a failed fetch over %s is %s, without throwing", async (n, state) => {
     const { root, a } = setup();
-    git(a, "remote", "set-url", "origin", url(root));
+    if (n === "a refused connection") git(a, "remote", "set-url", "origin", "http://127.0.0.1:9/x.git");
+    if (n === "a nonexistent path") git(a, "remote", "set-url", "origin", join(root, "missing.git"));
+    if (n === "an ssh key denial") denyPublickey(root, a);
     const r = await pull(a, { timeoutMs: 3000 });
-    expect(r.state).toBe("offline");
+    expect(r.state).toBe(state);
     expect(r.detail).toBeTruthy();
   });
 });
@@ -229,7 +232,7 @@ describe("withLock", () => {
   });
 });
 
-describe("classifyPush", () => {
+describe("classifyRemote", () => {
   it.each([
     ["non-fast-forward", " ! [rejected]        main -> main (non-fast-forward)\nerror: failed to push some refs to 'o'", "non_fast_forward"],
     ["rebase conflict on retry", "rebase conflict while retrying push: CONFLICT (content)", "non_fast_forward"],
@@ -251,7 +254,7 @@ describe("classifyPush", () => {
     ["git timeout", "timed out", "offline"],
     ["unrecognized", "error: failed to push some refs to 'o'", "push_rejected"],
   ])("%s", (_name, reason, kind) => {
-    expect(classifyPush(reason)).toBe(kind);
-    expect(pushReasonLine(reason)).not.toContain("\n");
+    expect(classifyRemote(reason)).toBe(kind);
+    expect(remoteReasonLine(reason)).not.toContain("\n");
   });
 });

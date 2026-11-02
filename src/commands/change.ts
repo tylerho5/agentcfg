@@ -3,11 +3,11 @@ import { safeMessage } from "../agents/mcpserver.js";
 import { checkControl } from "../external.js";
 import { appendJournal, utc } from "../journal.js";
 import { NAME, POLICY_FILE } from "../name.js";
-import { agentLabel, type Effect, type Result, type Unchanged } from "../output.js";
+import { agentLabel, type Effect, type NeedsYou, type Result, type Unchanged } from "../output.js";
 import { parsePolicy } from "../policy/parse.js";
 import { visible } from "../policy/resolve.js";
 import { parseItemId, type Policy, type Rule, type Target } from "../policy/types.js";
-import { classifyPush, commitAndPush, pull, pushFailureAction, pushReasonLine, withLock } from "../repo.js";
+import { classifyRemote, commitAndPush, fetchFailureAction, pull, pushFailureAction, remoteReasonLine, withLock } from "../repo.js";
 import { loadState, saveState } from "../state.js";
 import { commitPendingEdits, countRange, git, readDevice, recordOwnEdits, syncLocked, uncommitted } from "../sync.js";
 import {
@@ -45,7 +45,7 @@ export const busy = () =>
 export const failed = (e: unknown) =>
   refused("command_failed", { effectNote: "None.", unchanged: `${NAME} stopped before writing (${safeMessage(e)})`, needs: "Fix the cause", next: "Retry the command" });
 
-async function pullGuard(): Promise<Result | null> {
+async function pullGuard(): Promise<Result | NeedsYou | null> {
   const loaded = readDevice();
   if (!("device" in loaded)) return null;
   const { repo, device } = loaded.device;
@@ -80,18 +80,21 @@ async function pullGuard(): Promise<Result | null> {
       needs: "Reconcile the branches", next: `Resolve the Git history, then run ${NAME} sync`,
     });
   }
-  return null;
+  return r?.state === "fetch_failed" ? fetchFailureAction(r.detail, repo, `run ${NAME} sync`) : null;
 }
 
 export async function mutate(inv: Invocation, fn: (ws: Workspace) => Promise<Result> | Result): Promise<Result> {
   try {
     const r = await withLock(async () => {
-      if (!inv.flags.dryRun) {
-        const guard = await pullGuard();
-        if (guard) return guard;
-      }
+      const guard = inv.flags.dryRun ? null : await pullGuard();
+      if (guard && "status" in guard) return guard;
       const ws = await loadWorkspace(inv.deps);
-      return isWorkspace(ws) ? fn(ws) : ws;
+      const res = isWorkspace(ws) ? await fn(ws) : ws;
+      if (guard && res.status !== "refused" && res.status !== "planned" && !res.needsYou.some((n) => REMOTE_CODES.has(n.reason_code))) {
+        res.needsYou.push(guard);
+        if (!res.next.length) res.next = [`Fix the items under Needs you, then run ${NAME} sync.`];
+      }
+      return res;
     });
     return r === "busy" ? busy() : r;
   } catch (e) {
@@ -293,9 +296,10 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
   return commitAndRender(inv, ws, `${NAME}: ${p.summary}`, p.paths ?? [], base);
 }
 
+const REMOTE_CODES = new Set(["fetch_failed", "push_auth", "push_rejected"]);
 const SYNC_OWN_OPS = new Set(["adopt", "give", "capture"]);
 function pushFailed(inv: Invocation, ws: Workspace, res: Result, short: string, reason: string | undefined) {
-  const kind = classifyPush(reason);
+  const kind = classifyRemote(reason);
   try {
     appendJournal([{
       timestamp: utc((inv.deps.clock ?? (() => new Date()))()), event: "push_rejected", item: "library", agent: "all",
@@ -304,7 +308,7 @@ function pushFailed(inv: Invocation, ws: Workspace, res: Result, short: string, 
   } catch {
     // the journal is history only
   }
-  if (kind === "offline") res.unchanged.push(note("push_pending", `Commit ${short} waits for the remote (${pushReasonLine(reason)}); the next sync pushes it`));
+  if (kind === "offline") res.unchanged.push(note("push_pending", `Commit ${short} waits for the remote (${remoteReasonLine(reason)}); the next sync pushes it`));
   else res.needsYou.push(pushFailureAction(kind, short, reason, ws.repo, `run ${NAME} sync`));
 }
 
@@ -339,6 +343,7 @@ export async function commitAndRender(inv: Invocation, ws: Workspace, message: s
   const seen = new Set(res.needsYou.map((n) => `${n.reason_code}|${n.action}`));
   for (const n of rendered.needsYou) {
     if (n.reason_code === "uncommitted_sync_edits" && res.needsYou.some((x) => x.reason_code === n.reason_code)) continue;
+    if (REMOTE_CODES.has(n.reason_code) && res.needsYou.some((x) => REMOTE_CODES.has(x.reason_code))) continue;
     if (!seen.has(`${n.reason_code}|${n.action}`)) res.needsYou.push(n);
   }
   if (res.needsYou.length && !res.next.length) res.next = [`Fix the items under Needs you, then run ${NAME} sync.`];

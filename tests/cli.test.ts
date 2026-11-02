@@ -6,7 +6,7 @@ import { run } from "../src/cli.js";
 import type { Runner } from "../src/exec.js";
 import { NAME } from "../src/name.js";
 import type { SyncDeps } from "../src/sync.js";
-import { git, tempDir } from "./helpers/git.js";
+import { denyPublickey, git, tempDir } from "./helpers/git.js";
 
 const root = new URL("..", import.meta.url).pathname;
 const cli = new URL("../dist/cli.js", import.meta.url).pathname;
@@ -215,6 +215,15 @@ describe("item commands", () => {
     expect(json.pushed).toBe(false);
     expect(json.unchanged).toContainEqual(expect.objectContaining({ reason_code: "push_pending" }));
     expect(json.unchanged.find((u: { reason_code: string }) => u.reason_code === "push_pending").reason).not.toContain("\n");
+  });
+
+  it("a denied ssh key on fetch and push is one push_auth under Needs you, not pending", async () => {
+    denyPublickey(fx.home, fx.clone);
+    const r = await cmd("give", "skill:grill-with-docs", "--to", "billing", "--json");
+    const json = JSON.parse(r.stdout);
+    expect(r.code).toBe(1);
+    expect(json.needs_you.map((n: { reason_code: string }) => n.reason_code)).toEqual(["push_auth"]);
+    expect(json.unchanged.map((u: { reason_code: string }) => u.reason_code)).not.toContain("push_pending");
   });
 
   it("a push the remote declines is push_rejected under Needs you, with a one-line reason", async () => {

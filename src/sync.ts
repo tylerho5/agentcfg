@@ -15,7 +15,7 @@ import { exitCode, renderJson, renderText, type Change, type NeedsYou, type Resu
 import { writeExternal } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
 import type { External } from "./policy/types.js";
-import { classifyPush, commitAndPush, pull, pushFailureAction, withLock, type PullState, type PushResult } from "./repo.js";
+import { classifyRemote, commitAndPush, fetchFailureAction, pull, pushFailureAction, withLock, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
 import { applyOverrides, planOverrides, type OverrideAction } from "./render/overrides.js";
@@ -57,7 +57,7 @@ export interface SyncResult extends Result {
 
 
 const STAGES: Stage[] = ["pull", "intake", "capture", "external", "commit", "render", "journal"];
-const WRITABLE: PullState[] = ["ok", "ahead", "offline"];
+const WRITABLE: PullState[] = ["ok", "ahead", "offline", "fetch_failed"];
 const DEDUPED = new Set(["definition_conflict", "managed_field_changed"]);
 
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -274,8 +274,9 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   if (pullState === "ok" || pullState === "ahead") {
     out.counts.pulled_commits = headBefore ? await countRange(repo, [`${headBefore}..HEAD`]) : 0;
   } else if (pullState) {
-    out.stages.pull = pullState === "offline" ? "failed" : "not_run";
+    out.stages.pull = pullState === "offline" || pullState === "fetch_failed" ? "failed" : "not_run";
     if (pullState === "offline") notes.push(note("pull_offline", `Could not reach the remote; rendered from the local ${POLICY_FILE}`));
+    if (pullState === "fetch_failed") out.needsYou.push(fetchFailureAction(pulled?.detail, repo, "sync again"));
     if (pullState === "dirty" && !ownEdits) out.needsYou.push({ reason_code: "dirty_clone", action: `Commit or move your local changes in ${repo}; ${NAME} rendered from the local file and did not pull or push.` });
     if (pullState === "diverged") out.needsYou.push({ reason_code: "diverged_clone", action: `Reconcile the branches in ${repo}; ${NAME} rendered from the local file and did not merge or push.` });
   }
@@ -380,7 +381,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       out.stages.commit = "failed";
       out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} is invalid; nothing was committed. Fix the file, then sync again.` });
     } else {
-      await stage("commit", () => commitStage(ctx, device, out, notes, pullState!, state));
+      await stage("commit", () => commitStage(ctx, device, out, notes, state));
     }
   } else {
     for (const s of ["intake", "capture", "external", "commit"] as Stage[]) out.stages[s] = "not_run";
@@ -580,7 +581,7 @@ async function commitOwnEdits(device: Device, out: SyncResult, state: State, pat
   }
 }
 
-async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unchanged[], pullState: PullState, state: State) {
+async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unchanged[], state: State) {
   const repo = device.repo;
   const paths = [POLICY_FILE, ...new Set([...listLibrary(repo).values()].map((d) => relative(repo, d).split(sep)[0]!))];
   const dirty = !!(await git(repo, ["status", "--porcelain", "--", ...paths]));
@@ -603,10 +604,13 @@ async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unc
   }
   out.stages.commit = "failed";
   const short = res.commit.slice(0, 7);
-  const kind = pullState === "offline" ? "offline" : classifyPush(res.reason);
+  const kind = classifyRemote(res.reason);
   appendJournal([{ timestamp: utc(ctx.now()), event: "push_rejected", item: "library", agent: "all", scope: `device:${device.device}`, layer: "git", before: `local:${short}`, after: `local:${short}`, reason_code: kind }]);
   if (kind === "offline") notes.push(note("push_pending", `Commit ${short} waits for the remote; the next sync pushes it`));
-  else out.needsYou.push(pushFailureAction(kind, short, res.reason, repo, "sync again"));
+  else {
+    out.needsYou = out.needsYou.filter((n) => n.reason_code !== "fetch_failed");
+    out.needsYou.push(pushFailureAction(kind, short, res.reason, repo, "sync again"));
+  }
 }
 
 // Commits edits an earlier run wrote but could not commit, when they are the only dirty paths.

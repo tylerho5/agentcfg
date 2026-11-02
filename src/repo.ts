@@ -5,7 +5,7 @@ import { isAbsolute, join } from "node:path";
 import { configDir } from "./device.js";
 import { failure, GitError, runGit, type GitOptions, type GitResult } from "./git.js";
 
-export type PullState = "ok" | "dirty" | "ahead" | "diverged" | "offline";
+export type PullState = "ok" | "dirty" | "ahead" | "diverged" | "offline" | "fetch_failed";
 export interface PullResult {
   state: PullState;
   detail?: string;
@@ -43,11 +43,12 @@ export async function pull(repo: string, opts: GitOptions = {}): Promise<PullRes
   const status = await must(repo, ["status", "--porcelain"]);
   if (status.stdout.trim()) return { state: "dirty" };
 
+  const fetchFailed = (detail: string): PullResult => ({ state: classifyRemote(detail) === "offline" ? "offline" : "fetch_failed", detail });
   try {
     const fetch = await runGit(repo, ["fetch", "origin"], { timeoutMs: FETCH_TIMEOUT_MS, ...opts });
-    if (fetch.status !== 0) return { state: "offline", detail: fetch.stderr.trim() };
+    if (fetch.status !== 0) return fetchFailed(fetch.stderr.trim() || `fetch exited ${fetch.status}`);
   } catch (e) {
-    if (e instanceof GitError) return { state: "offline", detail: e.message };
+    if (e instanceof GitError) return fetchFailed(e.message);
     throw e;
   }
 
@@ -65,7 +66,7 @@ export async function pull(repo: string, opts: GitOptions = {}): Promise<PullRes
 
 const REJECTED = /rejected|non-fast-forward|fetch first|cannot lock ref|failed to update ref/i;
 
-export type PushFailure = "non_fast_forward" | "push_rejected" | "push_auth" | "offline";
+export type RemoteFailure = "non_fast_forward" | "push_rejected" | "push_auth" | "offline";
 
 const NON_FF = /non-fast-forward|fetch first|rebase (conflict|failed)/i;
 const REFUSED_REF = /\[(remote )?rejected\]|declined/i;
@@ -73,7 +74,7 @@ const NOT_FOUND = /repository not found/i;
 const AUTH_HINT = /permission denied|permission to .* denied|host key verification failed|authentication failed|could not read username|invalid username or password|publickey|\b40[13]\b/i;
 const NETWORK = /could not resolve (host|hostname)|failed to connect to|couldn't connect to server|connection refused|connection timed out|timed out|network is unreachable|no route to host/i;
 
-export function classifyPush(reason = ""): PushFailure {
+export function classifyRemote(reason = ""): RemoteFailure {
   if (NON_FF.test(reason)) return "non_fast_forward";
   if (REFUSED_REF.test(reason)) return "push_rejected";
   if (NOT_FOUND.test(reason)) return "push_rejected";
@@ -82,16 +83,22 @@ export function classifyPush(reason = ""): PushFailure {
   return "push_rejected";
 }
 
-export function pushReasonLine(reason = ""): string {
+export function remoteReasonLine(reason = ""): string {
   const lines = reason.split("\n").map((l) => l.trim()).filter(Boolean);
   const line = lines.find((l) => /\[(remote )?rejected\]/i.test(l)) ?? lines.find((l) => /^(fatal|error):/i.test(l)) ?? lines[0] ?? "unknown reason";
   return line.replace(/^(!\s*|fatal:\s*|error:\s*)/i, "");
 }
 
-export function pushFailureAction(kind: Exclude<PushFailure, "offline">, short: string, reason: string | undefined, repo: string, retry: string): { reason_code: string; action: string } {
-  const why = pushReasonLine(reason);
+export function pushFailureAction(kind: Exclude<RemoteFailure, "offline">, short: string, reason: string | undefined, repo: string, retry: string): { reason_code: string; action: string } {
+  const why = remoteReasonLine(reason);
   if (kind === "push_auth") return { reason_code: "push_auth", action: `The remote refused the credentials for ${short} (${why}); fix git access to origin, then ${retry}.` };
   return { reason_code: "push_rejected", action: `The remote did not accept ${short} (${why}); fetch the remote and reconcile ${repo}, then ${retry}.` };
+}
+
+export function fetchFailureAction(reason: string | undefined, repo: string, retry: string): { reason_code: string; action: string } {
+  const why = remoteReasonLine(reason);
+  if (classifyRemote(reason) === "push_auth") return { reason_code: "fetch_failed", action: `The remote refused the credentials for ${repo} (${why}); fix git access to origin, then ${retry}.` };
+  return { reason_code: "fetch_failed", action: `Could not fetch origin for ${repo} (${why}); check the origin URL and access, then ${retry}.` };
 }
 
 async function head(repo: string): Promise<string> {
