@@ -18,6 +18,22 @@ describe("git failures", () => {
     await expect(runGit(tempDir(), ["-e", "setTimeout(() => {}, 5000)"], opts)).rejects.toBeInstanceOf(GitError);
   });
 
+  it("passes non-interactive env to git", async () => {
+    const dump = ["-e", "console.log(JSON.stringify(process.env))"];
+    const saved = process.env.GIT_SSH_COMMAND;
+    delete process.env.GIT_SSH_COMMAND;
+    try {
+      const env = JSON.parse((await runGit(tempDir(), dump, { bin: process.execPath })).stdout);
+      expect(env).toMatchObject({ GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_SSH_COMMAND: "ssh -o BatchMode=yes" });
+      process.env.GIT_SSH_COMMAND = "ssh -i mine";
+      const own = JSON.parse((await runGit(tempDir(), dump, { bin: process.execPath })).stdout);
+      expect(own.GIT_SSH_COMMAND).toBe("ssh -i mine");
+    } finally {
+      if (saved === undefined) delete process.env.GIT_SSH_COMMAND;
+      else process.env.GIT_SSH_COMMAND = saved;
+    }
+  });
+
   it("strips repo-pinning env vars from the child", async () => {
     const a = initRepo({ origin: "https://github.com/o/a" });
     const b = initRepo({ origin: "https://github.com/o/b" });

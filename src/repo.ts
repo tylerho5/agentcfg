@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { configDir } from "./device.js";
 import { failure, GitError, runGit, type GitOptions, type GitResult } from "./git.js";
 
@@ -56,7 +56,8 @@ export async function pull(repo: string, opts: GitOptions = {}): Promise<PullRes
   const { ahead, behind } = await counts(repo, ref);
   if (ahead && behind) return { state: "diverged" };
   if (behind) {
-    await must(repo, ["merge", "--ff-only", ref]);
+    const merge = await runGit(repo, ["merge", "--ff-only", ref]);
+    if (merge.status !== 0) return { state: "diverged", detail: merge.stderr.trim() };
     return { state: "ok" };
   }
   return { state: ahead ? "ahead" : "ok" };
@@ -82,8 +83,12 @@ async function pushWithRetry(repo: string): Promise<{ pushed: boolean; reason?: 
 
     const rebase = await runGit(repo, ["pull", "--rebase", "--autostash"], { timeoutMs: FETCH_TIMEOUT_MS });
     if (rebase.status !== 0) {
+      const gitDir = (await runGit(repo, ["rev-parse", "--git-path", "rebase-merge"])).stdout;
+      const applyDir = (await runGit(repo, ["rev-parse", "--git-path", "rebase-apply"])).stdout;
+      const inRebase = [gitDir, applyDir].some((p) => existsSync(isAbsolute(p) ? p : join(repo, p)));
       await runGit(repo, ["rebase", "--abort"]).catch(() => undefined);
-      return { pushed: false, reason: `rebase conflict while retrying push: ${rebase.stderr.trim()}` };
+      const why = rebase.stderr.trim().split("\n").pop() ?? "";
+      return { pushed: false, reason: inRebase ? `rebase conflict while retrying push: ${why}` : `rebase failed: ${why}` };
     }
     r = await push(repo);
     if (r.status === 0) return { pushed: true };
@@ -167,15 +172,34 @@ export async function withLock<T>(fn: () => Promise<T> | T, opts: LockOptions = 
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
     if (lockAgeMs(file) < (opts.staleMs ?? STALE_LOCK_MS)) return "busy";
-    const tmp = `${file}.${owner}.tmp`;
-    writeFileSync(tmp, body, { flag: "wx" });
+    const claimed = `${file}.${owner}.stale`;
     try {
-      renameSync(tmp, file);
+      renameSync(file, claimed);
     } catch (err) {
-      unlinkSync(tmp);
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return "busy";
       throw err;
     }
-    if (readOwner(file) !== owner) return "busy";
+    try {
+      if (lockAgeMs(claimed) < (opts.staleMs ?? STALE_LOCK_MS)) {
+        // claimed a fresh lock another process had just taken over: put it back
+        try {
+          renameSync(claimed, file);
+        } catch {
+          // the lock was already re-created; stay out of the way
+        }
+        return "busy";
+      }
+      writeFileSync(file, body, { flag: "wx" });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") return "busy";
+      throw err;
+    } finally {
+      try {
+        unlinkSync(claimed);
+      } catch {
+        // already gone
+      }
+    }
   }
 
   try {

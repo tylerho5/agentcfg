@@ -109,6 +109,17 @@ describe("commitAndPush", () => {
     expect(git(a, "status", "--porcelain")).toBe("?? two.txt");
   });
 
+  it("rejected push is rebased onto the remote and retried", async () => {
+    const { a, b, remote } = setup();
+    write(a, "fa.txt", "a");
+    await commitAndPush(a, "from a");
+    write(b, "fb.txt", "b");
+    const r = await commitAndPush(b, "from b");
+    expect(r.pushed).toBe(true);
+    const files = git(remote, "ls-tree", "-r", "--name-only", "main").split("\n");
+    expect(files).toEqual(expect.arrayContaining(["fa.txt", "fb.txt"]));
+  });
+
   it("two clones pushing at once: second retries and succeeds", async () => {
     const { a, b, remote } = setup();
     write(a, "fa.txt", "a");
@@ -185,6 +196,17 @@ describe("withLock", () => {
     writeFileSync(file, JSON.stringify({ pid: 1, host: "x", at: Date.now() - 11 * 60_000, owner: "old" }));
     expect(await withLock(async () => readFileSync(file, "utf8"), { dir })).toContain('"pid"');
     expect(existsSync(file)).toBe(false);
+  });
+
+  it("two takers of the same stale lock: fn runs once", async () => {
+    const dir = lockDir();
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "sync.lock"), JSON.stringify({ pid: 1, host: "x", at: Date.now() - 11 * 60_000, owner: "old" }));
+    let calls = 0;
+    const run = () => withLock(async () => { calls++; await new Promise((r) => setTimeout(r, 50)); }, { dir });
+    const results = await Promise.all([run(), run()]);
+    expect(calls).toBe(1);
+    expect(results).toContain("busy");
   });
 
   it("treats an unreadable lock as stale by mtime", async () => {

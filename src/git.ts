@@ -20,27 +20,37 @@ export interface GitResult {
 
 const STRIPPED_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"];
 
-export function gitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+const NETWORK = new Set(["fetch", "pull", "push", "clone", "ls-remote"]);
+
+export function gitEnv(base: NodeJS.ProcessEnv = process.env, batchSsh = true): NodeJS.ProcessEnv {
   const env = { ...base };
   for (const key of STRIPPED_ENV) delete env[key];
+  env.GIT_TERMINAL_PROMPT = "0";
+  env.GCM_INTERACTIVE = "never";
+  if (batchSsh && !env.GIT_SSH_COMMAND) env.GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
   return env;
 }
 
-export function runGit(cwd: string, args: string[], opts: GitOptions = {}): Promise<GitResult> {
+function run(cwd: string, args: string[], bin: string, timeout: number, env: NodeJS.ProcessEnv): Promise<GitResult> {
   return new Promise((resolve, reject) => {
-    execFile(
-      opts.bin ?? "git",
-      args,
-      { cwd, encoding: "utf8", windowsHide: true, timeout: opts.timeoutMs ?? 10_000, env: gitEnv() },
-      (err, stdout, stderr) => {
-        if (!err) return resolve({ status: 0, stdout: stdout.trim(), stderr });
-        const e = err as NodeJS.ErrnoException & { killed?: boolean; signal?: string | null };
-        if (typeof e.code === "number") return resolve({ status: e.code, stdout: stdout.trim(), stderr });
-        const why = e.killed || e.signal ? "timed out" : (e.code ?? e.message);
-        reject(new GitError(`git ${args[0] ?? ""} failed: ${why}`, err));
-      },
-    );
+    execFile(bin, args, { cwd, encoding: "utf8", windowsHide: true, timeout, env }, (err, stdout, stderr) => {
+      if (!err) return resolve({ status: 0, stdout: stdout.trim(), stderr });
+      const e = err as NodeJS.ErrnoException & { killed?: boolean; signal?: string | null };
+      if (typeof e.code === "number") return resolve({ status: e.code, stdout: stdout.trim(), stderr });
+      const why = e.killed || e.signal ? "timed out" : (e.code ?? e.message);
+      reject(new GitError(`git ${args[0] ?? ""} failed: ${why}`, err));
+    });
   });
+}
+
+export async function runGit(cwd: string, args: string[], opts: GitOptions = {}): Promise<GitResult> {
+  const bin = opts.bin ?? "git";
+  let batchSsh = true;
+  if (NETWORK.has(args[0] ?? "") && !process.env.GIT_SSH_COMMAND) {
+    const cfg = await run(cwd, ["config", "--get", "core.sshCommand"], bin, 5_000, gitEnv(process.env, false)).catch(() => null);
+    if (cfg?.status === 0 && cfg.stdout) batchSsh = false;
+  }
+  return run(cwd, args, bin, opts.timeoutMs ?? 10_000, gitEnv(process.env, batchSsh));
 }
 
 export const isNotRepo = (r: GitResult) => r.status === 128 && /not a git repository/i.test(r.stderr);
