@@ -1,11 +1,11 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { builtinAgents } from "../src/agents/registry.js";
 import type { Device } from "../src/device.js";
 import { adopt, scanIntake, type IntakeCandidate } from "../src/intake.js";
 import { parsePolicy } from "../src/policy/parse.js";
-import { loadState } from "../src/state.js";
+import { loadState, stateFile } from "../src/state.js";
 import { git, tempDir } from "./helpers/git.js";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
@@ -123,8 +123,28 @@ describe("scanIntake", () => {
   });
 });
 
+describe("user-scope tracked check", () => {
+  it("a tracked skill folder in a dotfiles repo is not a candidate; untracked is", async () => {
+    git(home, "init", "-q", "-b", "main");
+    skill(userRoot(), "tracked");
+    git(home, "add", ".claude/skills/tracked");
+    git(home, "commit", "-q", "-m", "x");
+    skill(userRoot(), "loose");
+    expect((await scan()).map((c) => [c.name, c.kind])).toEqual([["loose", "adopt"]]);
+  });
+
+  it("a failed check skips the folder with a needsYou", async () => {
+    git(home, "init", "-q", "-b", "main");
+    skill(userRoot(), "loose");
+    writeFileSync(join(home, ".git/index"), "garbage");
+    const [c] = await scan();
+    expect(c).toMatchObject({ kind: "check_failed", name: "loose" });
+    expect(c!.needsYou).toMatchObject({ reason_code: "tracked_check_failed" });
+  });
+});
+
 describe("adopt", () => {
-  const run = async (c: IntakeCandidate, text = POLICY, opts = {}) => adopt(c, lib, text, opts);
+  const run = async (c: IntakeCandidate, text = POLICY, opts = {}) => adopt(c, lib, text, { now: NOW, ...opts });
 
   it("adopts after settle and links back in place", async () => {
     const dir = skill(userRoot(), "release", "");
@@ -205,5 +225,93 @@ describe("adopt", () => {
     const out = await run(candidateOf(await scan(), "pr"));
     expect(out.changed).toEqual([]);
     expect(out.needsYou[0]).toMatchObject({ reason_code: "intake_collision" });
+  });
+
+  it("names dest when the rollback move also fails", async () => {
+    const dir = skill(userRoot(), "stuck");
+    mkdirSync(join(lib, "agentcfg.toml"));
+    let n = 0;
+    const flaky = async (a: string, b: string) => {
+      if (++n === 2) throw new Error("EBUSY");
+      renameSync(a, b);
+    };
+    const out = await run(candidateOf(await scan(), "stuck"), POLICY, { rename: flaky });
+    expect(out.needsYou[0]!.action).toContain(join(lib, "stuck"));
+    expect(existsSync(join(lib, "stuck/SKILL.md"))).toBe(true);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it("cleans the partial copy when the EXDEV copy fails", async () => {
+    const dir = skill(userRoot(), "half");
+    const exdev = async () => {
+      throw Object.assign(new Error("x"), { code: "EXDEV" });
+    };
+    write(join(dir, "locked.txt"), "x");
+    utimesSync(dir, ago(60), ago(60));
+    const c = candidateOf(await scan(), "half");
+    chmodSync(join(dir, "locked.txt"), 0);
+    const out = await run(c, POLICY, { rename: exdev });
+    chmodSync(join(dir, "locked.txt"), 0o644);
+    expect(out.changed).toEqual([]);
+    expect(out.needsYou[0]).toMatchObject({ reason_code: "adopt_failed" });
+    expect(lstatSync(dir).isDirectory()).toBe(true);
+    expect(existsSync(join(lib, "half"))).toBe(false);
+  });
+
+  it("keeps the source and cleans up when the copy does not verify", async () => {
+    const dir = skill(userRoot(), "mismatch");
+    const exdev = async (a: string, b: string) => {
+      if (a === dir) {
+        mkdirSync(b, { recursive: true });
+        throw Object.assign(new Error("x"), { code: "EXDEV" });
+      }
+      renameSync(a, b);
+    };
+    const out = await run(candidateOf(await scan(), "mismatch"), POLICY, { rename: exdev });
+    expect(out.changed).toEqual([]);
+    expect(existsSync(join(lib, "mismatch"))).toBe(false);
+    expect(lstatSync(dir).isDirectory()).toBe(true);
+  });
+
+  it("treats a failed source removal after a verified copy as adopted with a leftover note", async () => {
+    const dir = skill(userRoot(), "leftover");
+    const exdev = async () => {
+      throw Object.assign(new Error("x"), { code: "EXDEV" });
+    };
+    const remove = async () => {
+      throw new Error("EBUSY");
+    };
+    const out = await run(candidateOf(await scan(), "leftover"), POLICY, { rename: exdev, remove });
+    expect(out.changed.map((x) => x.operation)).toEqual(["adopt", "give"]);
+    expect(out.needsYou[0]).toMatchObject({ reason_code: "source_cleanup_incomplete" });
+    expect(out.needsYou[0]!.action).toContain(dir);
+    expect(existsSync(join(lib, "leftover/SKILL.md"))).toBe(true);
+    expect(out.text).toContain("skill:leftover");
+  });
+
+  it("refuses with no move when the state file is corrupt", async () => {
+    const dir = skill(userRoot(), "st");
+    const c = candidateOf(await scan(), "st");
+    mkdirSync(dirname(stateFile()), { recursive: true });
+    writeFileSync(stateFile(), "{not json");
+    const out = await run(c);
+    expect(out.needsYou[0]).toMatchObject({ reason_code: "state_unreadable" });
+    expect(lstatSync(dir).isDirectory()).toBe(true);
+    expect(existsSync(join(lib, "st"))).toBe(false);
+  });
+
+  it("refuses when the path became a link or got a fresh write after the scan", async () => {
+    const a = skill(userRoot(), "swap");
+    const b = skill(userRoot(), "fresh");
+    const cs = await scan();
+    rmSync(a, { recursive: true });
+    symlinkSync(join(home, "elsewhere"), a);
+    write(join(b, "new.md"), "x", NOW);
+    for (const c of cs) {
+      const out = await run(c);
+      expect(out.changed).toEqual([]);
+      expect(out.needsYou[0]).toMatchObject({ reason_code: "adopt_changed" });
+    }
+    expect(existsSync(join(lib, "fresh"))).toBe(false);
   });
 });
