@@ -207,7 +207,7 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
     }
     const label = agentLabel(s.agent);
     const source = `${s.file}:${s.keyPath.join(".")}`;
-    let adopted = false;
+    let ownChanged = false;
 
     for (const name of Object.keys(servers).sort()) {
       const native = servers[name]!;
@@ -282,13 +282,14 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
         });
       }
       own[name] = hash;
-      adopted = true;
+      ownChanged = true;
     }
 
     for (const name of Object.keys(own).sort()) {
       if (name in servers) continue;
       const item = `mcp:${name}`;
       delete own[name];
+      ownChanged = true;
       if (!visible(policy, item, s.agent, s.repo)) continue;
       const next = addRuleText(text, item, s, "deny");
       const edited = next === null ? null : check(next, item, s);
@@ -299,7 +300,7 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
       out.effects.push({ item, agent: s.agent, scope: s.scope, layer: "policy", before: "given", after: "denied", state: "applied" });
     }
 
-    if (adopted && s.format.restamp) {
+    if (ownChanged && s.format.restamp) {
       const st = s.format.restamp(raw, Object.keys(own).filter((n) => servers[n] && serverHash(servers[n]!) === own[n]));
       if (st !== undefined) stamps.set(stampKey(s.location), st);
     }
