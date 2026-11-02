@@ -64,10 +64,13 @@ describe("addRule", () => {
     expect(parse(text).policy.rules[0]).toMatchObject({ verb: "deny", to: inline.to });
   });
 
-  it("keeps CRLF endings on inserted lines", () => {
-    const crlf = contract.replace(/\n/g, "\r\n");
-    const { text } = addRule(crlf, rule);
+  it("emits no bare LF when inserting into a CRLF file", () => {
+    const spaced = contract.replace("[[rule]]\nuse_plugin", "\n[[rule]]\nuse_plugin").replace(/\n/g, "\r\n");
+    const { text } = addRule(spaced, rule);
+    expect(text).toContain("\r\n\r\n[[rule]]\r\nid");
     expect(text.replace(/\r\n/g, "")).not.toContain("\n");
+    const ext = writeExternal(contract.replace(/\n/g, "\r\n"), { "plugin:a": { agents: ["pi"], provides: [] } });
+    expect(ext.replace(/\r\n/g, "")).not.toContain("\n");
     expect(parse(text).errors).toEqual([]);
   });
 
@@ -179,6 +182,21 @@ describe("writeExternal", () => {
     expect(once.endsWith(tail)).toBe(true);
     expect(parse(once).policy.rules).toHaveLength(8);
     expect(writeExternal(once, { ...entries })).toBe(once);
+  });
+
+  it("writes one copy when an external block sits below a hand-written table", () => {
+    const messy = contract + '\n[[rule]]\ngive = ["bundle:core"]\nto   = "billing"\n\n[external."plugin:z"]\nagents = ["pi"]\nprovides = []\n';
+    const once = edited(messy, () => writeExternal(messy, entries));
+    expect(once.match(/\[external\./g)).toHaveLength(2);
+    expect(Object.keys(parse(once).policy.external)).toEqual(["plugin:a", "plugin:b"]);
+    expect(parse(once).policy.rules).toHaveLength(8);
+    expect(writeExternal(once, { ...entries })).toBe(once);
+  });
+
+  it("keeps a blank line before the next table when only the comment exists", () => {
+    const commentOnly = "# 4 · External (x)\n\n[[rule]]\ngive = [\"bundle:core\"]\nto = \"t\"\n";
+    const text = writeExternal(commentOnly, { "plugin:a": { agents: ["pi"], provides: [] } });
+    expect(text).toMatch(/provides = \[\]\n\n\[\[rule\]\]/);
   });
 
   it("appends the section when missing and can empty it", () => {
