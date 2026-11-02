@@ -271,6 +271,16 @@ describe("item commands", () => {
   });
 });
 
+describe("import", () => {
+  it("--yes refuses while another run holds the lock", async () => {
+    writeFileSync(join(fx.home, ".config", NAME, "sync.lock"), JSON.stringify({ pid: 1, host: "x", at: Date.now(), owner: "other" }));
+    const r = await cmd("import", "--yes", "--force");
+    expect(r.code).toBe(2);
+    expect(r.stdout).toContain("holds the lock");
+    expect(policyText()).toBe(POLICY);
+  });
+});
+
 describe("skill commands", () => {
   it("new creates the skill in the library and gives it", async () => {
     const r = await cmd("new", "release-checklist", "--to", "billing");
