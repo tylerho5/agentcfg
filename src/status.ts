@@ -17,6 +17,8 @@ import { dirtyPaths } from "./repo.js";
 import { loadState, type State } from "./state.js";
 import { context, countRange, git, note, pendingOwnEdits, plural, readDevice, realOr, uncommitted, type Ctx, type SyncDeps } from "./sync.js";
 
+const STALE_SYNC_MS = 60 * 60_000;
+
 const EXPORT_ACTIONS: Record<Exclude<ExportState, "in_sync">, (skill: string, repo: string) => string> = {
   library_ahead: (k, r) => `The library copy of ${k} is newer than the copy in ${r}; open a PR in ${r} with the export patch.`,
   edited_in_repo: (k, r) => `The copy of ${k} in ${r} was edited there; update the library from it, or open a PR in ${r} to restore it.`,
@@ -88,7 +90,12 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
   }
   const ahead = await countRange(repo, ["HEAD", "--not", "--remotes"]);
   if (ahead) drift.push(`${plural(ahead, "local commit")} not pushed`);
-  const last = readJournal().filter((e) => e.event === "sync").at(-1);
+  const syncs = readJournal().filter((e) => e.event === "sync");
+  const good = syncs.filter((e) => e.before === "ok" || e.before === "ahead").at(-1);
+  if (good && ctx.now().getTime() - Date.parse(good.timestamp) > STALE_SYNC_MS) {
+    out.needsYou.push({ reason_code: "sync_stale", action: `The last successful sync was at ${good.timestamp}, over an hour ago; the hooks or timer may have stopped. Run ${NAME} install-device again, then ${NAME} sync.` });
+  }
+  const last = syncs.at(-1);
   if (last?.before === "fetch_failed") out.needsYou.push({ reason_code: "fetch_failed", action: `The last sync at ${last.timestamp} could not fetch origin for ${repo}; fix git access to origin, then sync again.` });
   else if (last && last.before !== "ok" && last.before !== "ahead") out.unchanged.push(note(`last_pull_${last.before}`, `The last sync at ${last.timestamp} did not pull (${last.before})`));
 
