@@ -62,6 +62,7 @@ const ruleMatches = (p: Policy, r: Rule, agent: string, repo: string | null) =>
   targetMatches(typeof r.to === "string" ? p.targets[r.to] : r.to, agent, repo);
 
 const refOf = (r: Rule): RuleRef => ({ id: r.id ?? ruleId(r), verb: r.verb, items: r.items, to: r.to });
+const refs = (rules: Rule[]): RuleRef[] => rules.map(refOf).sort((a, b) => a.id.localeCompare(b.id));
 
 export function explain(p: Policy, item: string, agent: string, repo: string | null): Explanation {
   const naming = (verb: Verb) => p.rules.filter((r) => r.verb === verb && expand(p, r.items).includes(item));
@@ -84,10 +85,10 @@ export function explain(p: Policy, item: string, agent: string, repo: string | n
 
   if (grants.length > 0 && failing.length === 0 && denies.length === 0) {
     out.visible = true;
-    out.decidedBy = [...grants, ...onlys].map(refOf);
+    out.decidedBy = refs([...grants, ...onlys]);
   } else {
-    out.decidedBy = [...failing, ...denies].map(refOf);
-    if (out.decidedBy.length > 0) out.blockedGrants = grants.map(refOf);
+    out.decidedBy = refs([...failing, ...denies]);
+    if (out.decidedBy.length > 0) out.blockedGrants = refs(grants);
   }
   return out;
 }
@@ -128,7 +129,7 @@ function literalRepos(p: Policy): string[] {
 }
 
 export function matrix(p: Policy, axis: { repo: string | null } | { agent: string }): Matrix {
-  const items = candidates(p).filter((i) => parseItemId(i)!.kind !== "bundle");
+  const items = candidates(p);
   const cell = (item: string, agent: string, repo: string | null): Cell => {
     const e = explain(p, item, agent, repo);
     return { on: e.visible, decidedBy: e.decidedBy };
