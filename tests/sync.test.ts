@@ -1,9 +1,10 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Runner } from "../src/exec.js";
 import { exitCode } from "../src/output.js";
 import { log } from "../src/journal.js";
+import { treeHash, withStamp } from "../src/render/exports.js";
 import { status } from "../src/status.js";
 import { sync, type SyncDeps } from "../src/sync.js";
 import { git, tempDir } from "./helpers/git.js";
@@ -27,13 +28,17 @@ afterEach(() => {
 const later = () => new Date(Date.now() + 11 * 60_000);
 const okRunner: Runner = async () => ({ status: 0, stdout: "", stderr: "" });
 
-function remote(policy = "# policy\n"): string {
+function remote(policy = "# policy\n", files: Record<string, string> = {}): string {
   const bare = join(root, "remote.git");
   git(root, "init", "-q", "--bare", "-b", "main", bare);
   const seed = join(root, "seed");
   git(root, "clone", "-q", bare, seed);
   git(seed, "checkout", "-q", "-B", "main");
   writeFileSync(join(seed, "agentcfg.toml"), policy);
+  for (const [rel, body] of Object.entries(files)) {
+    mkdirSync(dirname(join(seed, rel)), { recursive: true });
+    writeFileSync(join(seed, rel), body);
+  }
   git(seed, "add", "-A");
   git(seed, "-c", "user.name=s", "-c", "user.email=s@example.com", "commit", "-q", "-m", "seed");
   git(seed, "push", "-q", "-u", "origin", "main");
@@ -172,6 +177,44 @@ describe("sync", () => {
     expect(JSON.stringify(state)).not.toContain("claude:user");
   });
 
+  it("commits its own earlier edits once the git identity is set, and calls a failed stage failed", async () => {
+    const bare = remote();
+    const a = device("a", bare);
+    a.use();
+    git(a.clone, "config", "--unset", "user.name");
+    git(a.clone, "config", "--unset", "user.email");
+    skillFolder(join(a.home, ".claude/skills"), "mcp-builder");
+    const first = await sync({ scope: "all", quiet: false }, a.deps());
+    expect(first.needsYou.map((n) => n.reason_code)).toContain("uncommitted_sync_edits");
+    expect(first.needsYou.find((n) => n.reason_code === "uncommitted_sync_edits")!.action).toMatch(/user\.name/);
+    expect(first.changedText).toMatch(/Push failed\.$/);
+
+    git(a.clone, "config", "user.name", "a");
+    git(a.clone, "config", "user.email", "a@example.com");
+    const second = await sync({ scope: "all", quiet: false }, a.deps());
+    expect(second.needsYou).toEqual([]);
+    expect(second.pushed).toBe(true);
+    expect(git(bare, "ls-tree", "-r", "--name-only", "main")).toContain("mcp-builder/SKILL.md");
+    expect(git(a.clone, "status", "--porcelain")).toBe("");
+  });
+
+  it("keeps a just-captured server when the policy write fails", async () => {
+    const bare = remote(`[targets]\neverywhere = { repos = "*" }\n`);
+    const a = device("a", bare);
+    a.use();
+    const piFile = join(a.home, ".pi/agent/mcp-adapter.json");
+    mkdirSync(dirname(piFile), { recursive: true });
+    writeFileSync(piFile, JSON.stringify({ mcpServers: { fresh: { command: "fresh" } } }));
+    chmodSync(a.clone, 0o555);
+    try {
+      const r = await sync({ scope: "all", quiet: false }, a.deps());
+      expect(r.stages.capture).toBe("failed");
+    } finally {
+      chmodSync(a.clone, 0o755);
+    }
+    expect(JSON.parse(readFileSync(piFile, "utf8")).mcpServers.fresh.command).toBe("fresh");
+  });
+
   it("reports a harness definition that differs from the policy once", async () => {
     const bare = remote(DEMO_EVERYWHERE);
     const a = device("a", bare);
@@ -216,6 +259,30 @@ describe("status and log", () => {
     const after = await status(a.deps());
     expect(after.needsYou).toEqual([]);
     expect(exitCode(after)).toBe(0);
+  });
+
+  it("status reports export drift with its own action", async () => {
+    const skillMd = "---\nname: pr\ndescription: d\n---\nbody\n";
+    const bare = remote(`[exports]\nr = { pr = "mirror" }\n`, { "pr/SKILL.md": skillMd });
+    const code = join(root, "code");
+    const a = device("a", bare, [code]);
+    a.use();
+    const repo = join(code, "r");
+    const copy = join(repo, ".agents/skills/pr");
+    mkdirSync(repo, { recursive: true });
+    git(repo, "init", "-q", "-b", "main");
+    git(repo, "remote", "add", "origin", "git@github.com:o/r.git");
+    cpSync(join(a.clone, "pr"), copy, { recursive: true });
+    const stamp = `${git(a.clone, "rev-parse", "HEAD")}:${treeHash(join(a.clone, "pr"))}`;
+    writeFileSync(join(copy, "SKILL.md"), withStamp(skillMd, stamp) + "edited here\n");
+    git(repo, "add", "-A");
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "copy");
+
+    const r = await status(a.deps());
+    expect(exitCode(r)).toBe(1);
+    expect(r.needsYou.map((n) => n.reason_code)).toContain("export_edited_in_repo");
+    expect(r.needsYou.some((n) => n.reason_code === "config_drift")).toBe(false);
+    expect(r.effect).toContainEqual(expect.objectContaining({ item: "skill:pr", before: "edited_in_repo" }));
   });
 
   it("log merges policy commits and journal events, newest first", async () => {
