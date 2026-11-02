@@ -1,0 +1,234 @@
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Runner } from "../src/exec.js";
+import { exitCode } from "../src/output.js";
+import { log, status, sync, type SyncDeps } from "../src/sync.js";
+import { git, tempDir } from "./helpers/git.js";
+
+const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
+let saved: Record<string, string | undefined>;
+let root: string;
+
+beforeEach(() => {
+  saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+  root = tempDir();
+});
+
+afterEach(() => {
+  for (const [k, v] of Object.entries(saved)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+const later = () => new Date(Date.now() + 11 * 60_000);
+const okRunner: Runner = async () => ({ status: 0, stdout: "", stderr: "" });
+
+function remote(policy = "# policy\n"): string {
+  const bare = join(root, "remote.git");
+  git(root, "init", "-q", "--bare", "-b", "main", bare);
+  const seed = join(root, "seed");
+  git(root, "clone", "-q", bare, seed);
+  git(seed, "checkout", "-q", "-B", "main");
+  writeFileSync(join(seed, "agentcfg.toml"), policy);
+  git(seed, "add", "-A");
+  git(seed, "-c", "user.name=s", "-c", "user.email=s@example.com", "commit", "-q", "-m", "seed");
+  git(seed, "push", "-q", "-u", "origin", "main");
+  return bare;
+}
+
+interface Dev {
+  name: string;
+  home: string;
+  clone: string;
+  use: () => void;
+  deps: (extra?: Partial<SyncDeps>) => SyncDeps;
+}
+
+function device(name: string, bare: string, searchRoots: string[] = []): Dev {
+  const home = join(root, `home-${name}`);
+  const clone = join(home, "skills");
+  mkdirSync(home, { recursive: true });
+  git(root, "clone", "-q", bare, clone);
+  git(clone, "config", "user.name", name);
+  git(clone, "config", "user.email", `${name}@example.com`);
+  const cfg = join(home, ".config/agentcfg");
+  mkdirSync(cfg, { recursive: true });
+  const roots = searchRoots.map((r) => JSON.stringify(r)).join(", ");
+  writeFileSync(join(cfg, "device.toml"), `device = "${name}"\nrepo = "${clone}"\nsearch_roots = [${roots}]\n`);
+  const use = () => {
+    delete process.env.CLAUDE_CONFIG_DIR;
+    Object.assign(process.env, {
+      HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex"), PI_CODING_AGENT_DIR: join(home, ".pi/agent"),
+      GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, "gitconfig"),
+    });
+  };
+  const deps = (extra: Partial<SyncDeps> = {}): SyncDeps => ({
+    run: okRunner, clock: later, cwd: home, env: process.env, getSecret: async () => null, setSecret: async () => undefined,
+    managedSettingsFile: join(home, "managed-settings.json"), ...extra,
+  });
+  return { name, home, clone, use, deps };
+}
+
+function skillFolder(dir: string, name: string) {
+  mkdirSync(join(dir, name), { recursive: true });
+  writeFileSync(join(dir, name, "SKILL.md"), `---\nname: ${name}\ndescription: test\n---\n`);
+}
+
+const DEMO_EVERYWHERE = `[mcp.demo]\ncommand = "demo"\n\n[targets]\neverywhere = { repos = "*" }\n\n[[rule]]\ngive = ["mcp:demo"]\nto = "everywhere"\n`;
+
+const linkTarget = (p: string) => (lstatSync(p).isSymbolicLink() ? realpathSync(p) : null);
+
+describe("sync", () => {
+  it("end-to-end: Mac clone adopts a skill, second clone renders it after pull", async () => {
+    const bare = remote();
+    const a = device("a", bare);
+    const b = device("b", bare);
+
+    a.use();
+    skillFolder(join(a.home, ".claude/skills"), "mcp-builder");
+    const ra = await sync({ scope: "all", quiet: false }, a.deps());
+    expect(ra.changed.map((c) => c.operation)).toContain("adopt");
+    expect(ra.pushed).toBe(true);
+    expect(ra.stages).toMatchObject({ pull: "done", intake: "done", commit: "done", render: "done" });
+    expect(git(bare, "ls-tree", "-r", "--name-only", "main")).toContain("mcp-builder/SKILL.md");
+    expect(linkTarget(join(a.home, ".agents/skills/mcp-builder"))).toBe(realpathSync(join(a.clone, "mcp-builder")));
+    expect(ra.changedText).toMatch(/^Pulled 0 commits\. Adopted 1 skill\. Captured 0 changes\. Rendered \d+ files?\. Pushed 1 commit\.$/);
+
+    b.use();
+    const rb = await sync({ scope: "all", quiet: false }, b.deps());
+    expect(rb.changedText).toMatch(/^Pulled 1 commit\./);
+    for (const dir of [".agents/skills", ".claude/skills"]) {
+      expect(linkTarget(join(b.home, dir, "mcp-builder"))).toBe(realpathSync(join(b.clone, "mcp-builder")));
+    }
+    expect(rb.effect.some((e) => e.item === "skill:mcp-builder" && e.agent === "pi" && e.after === "linked")).toBe(true);
+  });
+
+  it("second sync reports no change", async () => {
+    const bare = remote();
+    const a = device("a", bare);
+    const b = device("b", bare);
+    a.use();
+    skillFolder(join(a.home, ".claude/skills"), "mcp-builder");
+    await sync({ scope: "all", quiet: false }, a.deps());
+    b.use();
+    await sync({ scope: "all", quiet: false }, b.deps());
+
+    for (const d of [a, b]) {
+      d.use();
+      const head = git(d.clone, "rev-parse", "HEAD");
+      const r = await sync({ scope: "all", quiet: true }, d.deps());
+      expect(r.status).toBe("no_change");
+      expect(r.changed).toEqual([]);
+      expect(r.needsYou).toEqual([]);
+      expect(exitCode(r)).toBe(0);
+      expect(r.changedText).toBe("Pulled 0 commits. Adopted 0 skills. Captured 0 changes. Rendered 0 files. Pushed 0 commits.");
+      expect(git(d.clone, "rev-parse", "HEAD")).toBe(head);
+    }
+  });
+
+  it.each([
+    ["not a repo", "cwd_not_repo"],
+    ["offline", "pull_offline"],
+    ["lock held", "sync_busy"],
+    ["missing device.toml", "device_missing"],
+  ])("%s → exit 0 and a status note", async (situation, code) => {
+    const bare = remote();
+    const a = device("a", bare);
+    a.use();
+    const extra: Partial<SyncDeps> = {};
+    const cfg = join(a.home, ".config/agentcfg");
+    if (situation === "not a repo") {
+      extra.cwd = join(root, "plain");
+      mkdirSync(extra.cwd);
+    }
+    if (situation === "offline") git(a.clone, "remote", "set-url", "origin", join(root, "gone.git"));
+    if (situation === "lock held") writeFileSync(join(cfg, "sync.lock"), JSON.stringify({ pid: 1, host: "x", at: Date.now(), owner: "other" }));
+    if (situation === "missing device.toml") rmSync(join(cfg, "device.toml"));
+
+    const r = await sync({ scope: situation === "not a repo" ? "here" : "all", quiet: true }, a.deps(extra));
+    expect(exitCode(r)).toBe(0);
+    expect(r.unchanged.map((u) => u.reason_code)).toContain(code);
+  });
+
+  it("a thrown adapter error leaves last good state and is reported, other agents still render", async () => {
+    const bare = remote(DEMO_EVERYWHERE);
+    const a = device("a", bare);
+    a.use();
+    const run: Runner = async (cmd, args) => {
+      if (cmd === "claude" && args[1] === "add-json") throw new Error("adapter exploded");
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const r = await sync({ scope: "all", quiet: false }, a.deps({ run }));
+    expect(r.stages.render).toBe("failed");
+    expect(r.needsYou.some((n) => n.reason_code === "render_failed" && n.agent === "claude")).toBe(true);
+    expect(JSON.parse(readFileSync(join(a.home, ".pi/agent/mcp-adapter.json"), "utf8")).mcpServers.demo.command).toBe("demo");
+    expect(readFileSync(join(a.home, ".codex/config.toml"), "utf8")).toContain("[mcp_servers.demo]");
+    expect(existsSync(join(a.home, ".claude.json"))).toBe(false);
+    const state = JSON.parse(readFileSync(join(a.home, ".config/agentcfg/owned.json"), "utf8"));
+    expect(JSON.stringify(state)).not.toContain("claude:user");
+  });
+
+  it("reports a harness definition that differs from the policy once", async () => {
+    const bare = remote(DEMO_EVERYWHERE);
+    const a = device("a", bare);
+    a.use();
+    const piFile = join(a.home, ".pi/agent/mcp-adapter.json");
+    mkdirSync(join(a.home, ".pi/agent"), { recursive: true });
+    writeFileSync(piFile, JSON.stringify({ mcpServers: { demo: { command: "other" } } }));
+    const r = await sync({ scope: "all", quiet: false }, a.deps());
+    expect(r.needsYou.filter((n) => n.reason_code === "definition_conflict" && n.action.includes("demo"))).toHaveLength(1);
+    expect(JSON.parse(readFileSync(piFile, "utf8")).mcpServers.demo.command).toBe("other");
+  });
+
+  it.each(["all", "here"] as const)("asks for a Pi approval the first time a project-scope Pi server is written (scope %s)", async (scope) => {
+    const bare = remote(`[mcp.demo]\ncommand = "demo"\n\n[targets]\nr = { repos = "github.com/o/r" }\n\n[[rule]]\ngive = ["mcp:demo"]\nto = "r"\n`);
+    const code = join(root, "code");
+    const a = device("a", bare, [code]);
+    const repo = join(code, "r");
+    mkdirSync(repo, { recursive: true });
+    git(repo, "init", "-q", "-b", "main");
+    git(repo, "remote", "add", "origin", "git@github.com:o/r.git");
+    a.use();
+    const first = await sync({ scope, quiet: false }, a.deps({ cwd: repo }));
+    expect(existsSync(join(repo, ".pi/mcp-adapter.json"))).toBe(true);
+    expect(first.needsYou.filter((n) => n.reason_code === "pi_approval")).toHaveLength(1);
+    const second = await sync({ scope, quiet: false }, a.deps({ cwd: repo }));
+    expect(second.needsYou.some((n) => n.reason_code === "pi_approval")).toBe(false);
+  });
+});
+
+describe("status and log", () => {
+  it("status reports pending work with exit 1, then healthy after sync", async () => {
+    const bare = remote(`[targets]\neverywhere = { repos = "*" }\n`);
+    const a = device("a", bare);
+    a.use();
+    skillFolder(join(a.home, ".claude/skills"), "mcp-builder");
+    const before = await status(a.deps());
+    expect(exitCode(before)).toBe(1);
+    expect(before.changed).toEqual([]);
+    expect(existsSync(join(a.clone, "mcp-builder"))).toBe(false);
+
+    await sync({ scope: "all", quiet: true }, a.deps());
+    const after = await status(a.deps());
+    expect(after.needsYou).toEqual([]);
+    expect(exitCode(after)).toBe(0);
+  });
+
+  it("log merges policy commits and journal events, newest first", async () => {
+    const bare = remote();
+    const a = device("a", bare);
+    a.use();
+    skillFolder(join(a.home, ".claude/skills"), "mcp-builder");
+    const since = new Date(Date.now() - 60_000);
+    await sync({ scope: "all", quiet: true }, a.deps());
+    const lines = await log({ since }, a.deps());
+    expect(lines.some((l) => l.event === "commit" && /sync/.test(l.subject ?? ""))).toBe(true);
+    expect(lines.some((l) => l.event === "applied" && l.item === "skill:mcp-builder")).toBe(true);
+    const times = lines.map((l) => l.timestamp);
+    expect([...times].sort().reverse()).toEqual(times);
+    const journal = readFileSync(join(a.home, ".config/agentcfg/journal.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(Object.keys(journal[0]).sort()).toEqual(["after", "agent", "before", "event", "item", "layer", "reason_code", "scope", "timestamp"]);
+  });
+});
