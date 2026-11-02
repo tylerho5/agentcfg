@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { parse as parseToml } from "smol-toml";
 import { NAME } from "../name.js";
+import { hashes, type McpFileCodec, type Servers } from "./mcpserver.js";
 import { envDir, type AgentDef, type Env } from "./registry.js";
 
 export const codex = (env: Env): AgentDef => {
@@ -95,8 +96,6 @@ export function replaceCodexPart(text: string, part: string, body: string): stri
 export const skillsConfigBody = (skillMdPaths: string[]): string =>
   [...new Set(skillMdPaths)].sort().map((p) => `[[skills.config]]\npath = ${JSON.stringify(p)}\nenabled = false`).join("\n\n");
 
-export type McpServers = Record<string, Record<string, unknown>>;
-
 const tomlKey = (k: string) => (/^[A-Za-z0-9_-]+$/.test(k) ? k : JSON.stringify(k));
 const tomlValue = (v: unknown): string => {
   if (Array.isArray(v)) return `[${v.map(tomlValue).join(", ")}]`;
@@ -104,13 +103,13 @@ const tomlValue = (v: unknown): string => {
   return typeof v === "string" ? JSON.stringify(v) : String(v);
 };
 
-export const mcpServersBody = (servers: McpServers): string =>
+export const mcpServersBody = (servers: Servers): string =>
   Object.keys(servers).sort().map((n) =>
     [`[mcp_servers.${tomlKey(n)}]`, ...Object.entries(servers[n]!).map(([k, v]) => `${tomlKey(k)} = ${tomlValue(v)}`)].join("\n"),
   ).join("\n\n");
 
-export const readCodexMcp = (text: string): McpServers =>
-  ((parseToml(text) as { mcp_servers?: McpServers }).mcp_servers ?? {});
+export const readCodexMcp = (text: string): Servers =>
+  ((parseToml(text) as { mcp_servers?: Servers }).mcp_servers ?? {});
 
 export function codexTrusted(configText: string, project: string): boolean {
   try {
@@ -120,3 +119,21 @@ export function codexTrusted(configText: string, project: string): boolean {
     return false;
   }
 }
+
+const MCP_PART = "mcp";
+
+export const codexMcpCodec: McpFileCodec = {
+  blockOnHand: true,
+  view(text, owned) {
+    const all = readCodexMcp(text ?? "");
+    const part = readCodexRegion(text ?? "")[MCP_PART];
+    const mine = part ? readCodexMcp(part) : {};
+    const outside = Object.keys(all).filter((n) => !(n in mine));
+    return { current: hashes(all), owned: Object.fromEntries(Object.entries(owned).filter(([n]) => !outside.includes(n))) };
+  },
+  write(text, w) {
+    const mine = Object.fromEntries(Object.keys(w.own).filter((n) => w.desired[n]).map((n) => [n, w.desired[n]!]));
+    const next = replaceCodexPart(text ?? "", MCP_PART, mcpServersBody(mine));
+    return next.trim() === "" && text !== null ? null : next;
+  },
+};
