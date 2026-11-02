@@ -13,10 +13,12 @@ export interface SecretOptions {
 
 type Call = [string, string[], RunOptions?];
 
-const ENV_NAME = `${NAME.toUpperCase()}_SECRET_NAME`;
-const ENV_SERVICE = `${NAME.toUpperCase()}_SECRET_SERVICE`;
+const ENV_PREFIX = NAME.toUpperCase().replace(/[^A-Z0-9]/g, "_");
+const ENV_NAME = `${ENV_PREFIX}_SECRET_NAME`;
+const ENV_SERVICE = `${ENV_PREFIX}_SECRET_SERVICE`;
 const VAULT =
   "$ErrorActionPreference='Stop';" +
+  "$u=New-Object System.Text.UTF8Encoding $false;[Console]::InputEncoding=$u;[Console]::OutputEncoding=$u;" +
   "[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime];" +
   "$v=New-Object Windows.Security.Credentials.PasswordVault;";
 const ps = (script: string, name: string, input?: string): Call => [
@@ -28,7 +30,10 @@ const ps = (script: string, name: string, input?: string): Call => [
 const TOOLS: Partial<Record<NodeJS.Platform, { get: (n: string) => Call; set: (n: string, v: string) => Call }>> = {
   darwin: {
     get: (n) => ["security", ["find-generic-password", "-s", NAME, "-a", n, "-w"]],
-    set: (n, v) => ["security", ["add-generic-password", "-U", "-s", NAME, "-a", n, "-w", v]],
+    set: (n, v) => {
+      if (/[\r\n]/.test(v)) throw new Error(`${n} contains a line break; the macOS keychain tool cannot take it`);
+      return ["security", ["-i"], { input: `add-generic-password -U -s ${NAME} -a ${n} -w ${securityQuote(v)}\n` }];
+    },
   },
   linux: {
     get: (n) => ["secret-tool", ["lookup", "service", NAME, "account", n]],
@@ -39,6 +44,11 @@ const TOOLS: Partial<Record<NodeJS.Platform, { get: (n: string) => Call; set: (n
     set: (n, v) => ps(`$v.Add((New-Object Windows.Security.Credentials.PasswordCredential($env:${ENV_SERVICE},$env:${ENV_NAME},[Console]::In.ReadToEnd())))`, n, v),
   },
 };
+
+// `security -i` reads commands from stdin; double quotes group, backslash escapes the next character.
+export const securityQuote = (s: string) => `"${s.replace(/["\\]/g, "\\$&")}"`;
+
+const UNAVAILABLE = /d-?bus|secret service|org\.freedesktop|keychain.*(locked|not available)|User interaction is not allowed/i;
 
 const fallbackFile = (opts: SecretOptions) => opts.file ?? join(configDir(), "secrets.toml");
 
@@ -58,9 +68,8 @@ export async function getSecret(name: string, opts: SecretOptions = {}): Promise
     try {
       const [cmd, args, o] = tool.get(name);
       const r = await (opts.run ?? runCommand)(cmd, args, o);
-      if (r.status !== 0) return null;
       const v = r.stdout.replace(/\r?\n$/, "");
-      return v === "" ? null : v;
+      if (r.status === 0 && v !== "") return v;
     } catch (e) {
       if (!commandMissing(e)) throw e;
     }
@@ -68,14 +77,19 @@ export async function getSecret(name: string, opts: SecretOptions = {}): Promise
   return (await readFallback(fallbackFile(opts)))[name] ?? null;
 }
 
-export async function setSecret(name: string, value: string, opts: SecretOptions = {}): Promise<void> {
+export interface Stored {
+  store: "platform" | "file";
+  file?: string;
+}
+
+export async function setSecret(name: string, value: string, opts: SecretOptions = {}): Promise<Stored> {
   const tool = TOOLS[opts.platform ?? process.platform];
   if (tool) {
     try {
       const [cmd, args, o] = tool.set(name, value);
       const r = await (opts.run ?? runCommand)(cmd, args, o);
-      if (r.status !== 0) throw new Error(`${cmd} could not store ${name} (exit ${r.status})`);
-      return;
+      if (r.status === 0) return { store: "platform" };
+      if (!UNAVAILABLE.test(r.stderr)) throw new Error(`${cmd} could not store ${name} (exit ${r.status})`);
     } catch (e) {
       if (!commandMissing(e)) throw e;
     }
@@ -87,4 +101,5 @@ export async function setSecret(name: string, value: string, opts: SecretOptions
   await writeFile(tmp, `${stringifyToml(all)}\n`, { mode: 0o600 });
   await chmod(tmp, 0o600);
   await rename(tmp, file);
+  return { store: "file", file };
 }
