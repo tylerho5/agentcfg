@@ -252,10 +252,10 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
   }
   for (const rel of snap.paths) {
     const from = join(snap.root, ...rel.split("/"));
-    if (!existsSync(from)) continue;
     const to = join(repo, ...rel.split("/"));
-    mkdirSync(dirname(to), { recursive: true });
     rmSync(to, { recursive: true, force: true });
+    if (!existsSync(from)) continue;
+    mkdirSync(dirname(to), { recursive: true });
     cpSync(from, to, { recursive: true, dereference: false, verbatimSymlinks: true, force: true });
   }
   rmSync(snap.root, { recursive: true, force: true });
