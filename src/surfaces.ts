@@ -70,6 +70,7 @@ export const claudeConfigFile = (def: AgentDef, env: Env) =>
 
 export function surfaces(registry: Record<string, AgentDef>, agents: string[], checkouts: Checkout[], env: Env = process.env): Surface[] {
   const out: Surface[] = [];
+  const locations = () => new Set(out.map((s) => s.location));
   for (const agent of agents) {
     const def = registry[agent];
     const fmt = def && MCP_FORMATS[def.mcp.format];
@@ -88,6 +89,25 @@ export function surfaces(registry: Record<string, AgentDef>, agents: string[], c
     if (!def.mcp.project) continue;
     for (const co of checkouts) {
       for (const b of fmt.project === "checkout" ? [co.path] : co.worktrees) row(co, b, join(b, def.mcp.project), null);
+    }
+  }
+  // C8: Claude's project `.mcp.json` is a native surface too. Only when no other agent reads the same file,
+  // so the row does not change which agent a captured entry is attributed to.
+  const claude = registry["claude"];
+  const project = MCP_FORMATS["mcp-json"];
+  if (claude && project && agents.includes("claude")) {
+    const seen = locations();
+    for (const co of checkouts) {
+      for (const wt of co.worktrees) {
+        const file = join(wt, ".mcp.json");
+        const location = mcpLocation("json", file);
+        if (seen.has(location)) continue;
+        seen.add(location);
+        out.push({
+          agent: "claude", scope: `repo:${co.identity ?? co.path}`, repo: co.identity, checkout: co, base: wt, project: null,
+          file, keyPath: project.keyPath(null), location, format: project,
+        });
+      }
     }
   }
   return out.sort((a, b) => a.location.localeCompare(b.location) || a.agent.localeCompare(b.agent));
