@@ -152,9 +152,13 @@ export async function planLinks(
     if (registry[a]!.skillHide) continue;
     const user = new Set(userSkills[a]);
     const hidden = new Set<string>();
-    for (const co of checkouts) {
-      const here = new Set(effective(policy, a, co.identity).skills);
-      for (const s of user) if (!here.has(s)) hidden.add(s);
+    // Demotion is a user-scope change, so it needs every checkout this device knows: with --here, one repo's
+    // deny would otherwise pull the link out everywhere. A full sync settles it.
+    if (scope === "all") {
+      for (const co of checkouts) {
+        const here = new Set(effective(policy, a, co.identity).skills);
+        for (const s of user) if (!here.has(s)) hidden.add(s);
+      }
     }
     if (hidden.size && !registry[a]!.skillRoots.project.length) {
       plan.needsYou.push({
