@@ -1,0 +1,68 @@
+# Mutations for mutate.py. Each replaces a piece of Model/OutcomeAlgebra.lean with a
+# plausible bug. The `- ` lines must occur exactly once in the model; the `+ ` lines
+# replace them. mutate.py reports the theorems and #guard lines that fail.
+# The production sources are src/output.ts:120-134, src/sync.ts:498-600 and
+# src/commands/change.ts:300-320.
+
+mutation conflict exits 2 instead of 3
+detects exitCode_conflict
+-   | .conflict => 3
++   | .conflict => 2
+
+mutation refused exits 1 instead of 2
+detects exitCode_refused
+-   | .refused => 2
++   | .refused => 1
+
+mutation planned exits 2 ignoring plannedExit
+detects exitCode_planned
+-   | .planned => o.plannedExit
++   | .planned => 2
+
+mutation a non-empty Needs you still exits 0
+detects exitCode_done
+- def doneExit (needsYou : Nat) : Nat := if needsYou > 0 then 1 else 0
++ def doneExit (needsYou : Nat) : Nat := 0
+
+mutation a failed row keeps the wanted state as its native state
+detects render_failed_truthful
+-     { itemId := 0, nativeBefore := before, nativeAfter := before, wanted := wanted, attempted := true, ok := false, state := .failed }
++     { itemId := 0, nativeBefore := before, nativeAfter := wanted, wanted := wanted, attempted := true, ok := false, state := .failed }
+
+mutation an applied row reports ok = false
+detects render_applied
+-     { itemId := 0, nativeBefore := before, nativeAfter := wanted, wanted := wanted, attempted := true, ok := true, state := .applied }
++     { itemId := 0, nativeBefore := before, nativeAfter := wanted, wanted := wanted, attempted := true, ok := false, state := .applied }
+
+mutation the journal drops the first applied row
+detects journal_once
+- def journalOf (rows : List Row) : List Nat :=
+-   (rows.filter (fun r => r.state = .applied)).map (fun r => r.itemId)
++ def journalOf (rows : List Row) : List Nat :=
++   ((rows.filter (fun r => r.state = .applied)).drop 1).map (fun r => r.itemId)
+
+mutation the journal duplicates the first applied row
+detects journal_once
+- def journalOf (rows : List Row) : List Nat :=
+-   (rows.filter (fun r => r.state = .applied)).map (fun r => r.itemId)
++ def journalOf (rows : List Row) : List Nat :=
++   match (rows.filter (fun r => r.state = .applied)).map (fun r => r.itemId) with
++   | [] => []
++   | x :: xs => x :: x :: xs
+
+mutation merging drops the command's own applied rows
+detects merge_retains_applied
+-   mine ++ extra.filter (fun e => decide (e.state = .applied ∧ e.itemId ∉ appliedIds mine))
++   extra.filter (fun e => decide (e.state = .applied ∧ e.itemId ∉ appliedIds mine))
+
+mutation statusOf lets completed work override a conflict
+detects status_conflict_wins
+-   if conflict then .conflict
+-   else if anyApplied then .applied
++   if anyApplied then .applied
++   else if conflict then .conflict
+
+mutation exitOf ignores the conflict
+detects exit_conflict_agrees
+-   exitCode { status := statusOf conflict anyApplied, needsYou := needs, plannedExit := 2 }
++   exitCode { status := statusOf false anyApplied, needsYou := needs, plannedExit := 2 }
