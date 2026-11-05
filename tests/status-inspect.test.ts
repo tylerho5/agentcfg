@@ -6,7 +6,7 @@ let fx: Fixture;
 const cmd = (...argv: string[]) => run(argv, fx.deps);
 type Json = {
   status: string; effect: { item: string; agent: string; scope: string; layer: string; before: string; after: string }[];
-  unchanged: { items: string[]; reason_code: string }[]; needs_you: { reason_code: string; action: string }[];
+  unchanged: { items: string[]; reason_code: string; reason: string }[]; needs_you: { reason_code: string; action: string }[];
 };
 const json = (text: string) => JSON.parse(text) as Json;
 
