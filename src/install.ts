@@ -50,11 +50,13 @@ const HOOKS: Record<string, HookInstaller> = {
 
 export const repoDirName = (url: string) => normalizeRemote(url).split(/[\\/]/).filter(Boolean).pop()!.replace(/\.git$/, "");
 
-// Never echo a credential: the URL's userinfo carries a token as often as its password, and git errors quote the URL.
+// Never echo a credential: the URL's userinfo carries a token as often as its password, a query or
+// fragment parameter can carry one, and git errors quote the URL.
 export function redactUrl(url: string): string {
   return url
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s?#]*@/gi, "$1[redacted]@")
-    .replace(/([?&][^=&#\s]*(?:token|secret|password|passwd|key|auth|credential|sig)[^=&#\s]*=)[^&#\s]*/gi, "$1[redacted]");
+    .replace(/([?&#][^=&#\s]*(?:token|secret|password|passwd|key|auth|credential|sig)[^=&#\s]*=)[^&#\s]*/gi, "$1[redacted]")
+    .replace(/#(?=[A-Za-z0-9._~-]*[A-Za-z])(?=[A-Za-z0-9._~-]*[0-9])[A-Za-z0-9._~-]{20,}/g, "#[redacted]");
 }
 
 const deviceToml = (device: string, repo: string) =>

@@ -46,12 +46,30 @@ const AUTH_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie)$/i;
 
 const opaqueSegment = (seg: string) => seg.length >= 20 && /[A-Za-z]/.test(seg) && /\d/.test(seg);
 
-// A URL carries a credential when it has userinfo, a query string or an opaque path segment.
+const credentialName = (name: string) => SECRET_WORD.test(name) || AUTH_HEADER.test(name);
+
+// "name=value" pairs whose name is credential-marked, in a query string or a fragment.
+const credentialParams = (text: string): boolean =>
+  text.split(/[&;]/).some((p) => {
+    const eq = p.indexOf("=");
+    return eq > 0 && eq < p.length - 1 && credentialName(p.slice(0, eq));
+  });
+
+// A KEY=VALUE token: `--env API_KEY=...`, `-e GITHUB_TOKEN=...` or a positional assignment.
+const assignmentCredential = (value: string): boolean => {
+  const eq = value.indexOf("=");
+  return eq > 0 && eq < value.length - 1 && credentialName(value.slice(0, eq));
+};
+
+// A URL carries a credential when it has userinfo, a query string, an opaque path segment or a
+// credential-bearing fragment (OAuth puts its token there).
 export function urlCredential(value: string): boolean {
   if (!URL_LIKE.test(value)) return false;
   try {
     const u = new URL(value);
-    return Boolean(u.username || u.password) || u.search.length > 1 || u.pathname.split("/").some(opaqueSegment);
+    const fragment = u.hash.replace(/^#/, "");
+    return Boolean(u.username || u.password) || u.search.length > 1 || u.pathname.split("/").some(opaqueSegment) ||
+      credentialParams(fragment) || fragment.split("/").some(opaqueSegment);
   } catch {
     return false;
   }
@@ -59,14 +77,14 @@ export function urlCredential(value: string): boolean {
 
 const headerCredential = (value: string): boolean => {
   const m = /^([A-Za-z][A-Za-z0-9_-]*)\s*:\s*\S/.exec(value.trim());
-  return m !== null && (AUTH_HEADER.test(m[1]!) || SECRET_WORD.test(m[1]!));
+  return m !== null && credentialName(m[1]!);
 };
 
 const flagCredential = (name: string, value: string | undefined): boolean => {
   if (SECRET_WORD.test(name) && value !== undefined && value !== "") return true;
   if (value === undefined) return false;
-  if (/^headers?$/i.test(name)) return headerCredential(value) || urlCredential(value);
-  return urlCredential(value);
+  if (/^headers?$/i.test(name)) return headerCredential(value) || urlCredential(value) || assignmentCredential(value);
+  return urlCredential(value) || assignmentCredential(value);
 };
 
 // A credential a hand edit or another device could bring into the synced policy.
@@ -81,7 +99,7 @@ export function inlineCredential(def: { url?: string; args?: string[] }): boolea
       if (flagCredential(m[1]!, value)) return true;
       continue;
     }
-    if (headerCredential(a) || urlCredential(a)) return true;
+    if (headerCredential(a) || urlCredential(a) || assignmentCredential(a)) return true;
   }
   return false;
 }
