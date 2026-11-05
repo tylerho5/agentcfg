@@ -1,6 +1,8 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { configDir } from "./device.js";
+import { storeBlock } from "./fsedit.js";
+import type { NeedsYou } from "./output.js";
 
 export interface State {
   file: string;
@@ -21,10 +23,14 @@ export function loadState(file = stateFile()): State {
   return { file, links: raw.links ?? {}, keys: raw.keys ?? {}, hashes: raw.hashes ?? {} };
 }
 
-export function saveState(state: State): void {
+// Returns the block instead of writing when the store is tracked: device data never lands in git.
+export function saveState(state: State): NeedsYou | null {
+  const blocked = storeBlock(state.file);
+  if (blocked) return blocked;
   const { file, ...data } = state;
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify({ version: 1, ...data }, null, 2) + "\n");
   renameSync(tmp, file);
+  return null;
 }

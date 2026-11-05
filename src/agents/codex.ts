@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { parse as parseToml } from "smol-toml";
 import { NAME } from "../name.js";
-import { FormatError, hashes, parseTomlText, type McpFileCodec, type Servers } from "./mcpserver.js";
+import { FormatError, hashes, parseTomlText, type McpFileCodec, type NativeServer, type Servers } from "./mcpserver.js";
 import { envDir, type AgentDef, type Env } from "./registry.js";
 
 export const codex = (env: Env): AgentDef => {
@@ -17,7 +17,10 @@ export const codex = (env: Env): AgentDef => {
     },
     mcp: { user: `${dir}/config.toml`, project: ".codex/config.toml", format: "codex-toml" },
     hideRepoCopy: { kind: "codex-skills-config", file: `${dir}/config.toml`, key: "skills.config", match: "skill-md-path" },
+    // A trusted project's [mcp_servers.<name>] merges over the user entry; enabled = false switches it off there.
+    mcpHide: { kind: "codex-mcp-enabled", file: ".codex/config.toml" },
     manualOnly: { kind: "yaml", file: "agents/openai.yaml", key: "policy.allow_implicit_invocation", value: "false" },
+    reload: "session",
     loadsSkillsBeforeSessionHook: true,
     requiresProjectTrust: false,
     hook: { kind: "codex-hook", file: `${dir}/hooks.json` },
@@ -64,7 +67,71 @@ function findRegion(text: string): Region | null {
 export const readCodexRegion = (text: string): Record<string, string> =>
   Object.fromEntries(findRegion(text)?.parts ?? []);
 
-export const codexPartHash = (body: string): string => createHash("sha256").update(body.replace(/\s+$/, "")).digest("hex");
+// The stamp of a managed part is its normalized parse, so a reflow, a reordered key or a CRLF conversion
+// inside the part is the same part (spec: formatting-only changes are treated as unchanged).
+export const codexRawPartHash = (body: string): string => createHash("sha256").update(body.replace(/\s+$/, "")).digest("hex");
+
+const canonical = (v: unknown): unknown => {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (typeof v !== "object" || v === null) return v;
+  return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical((v as Record<string, unknown>)[k])]));
+};
+
+// Comments are content, not layout: a comment inside the part still counts as a hand edit.
+function comments(body: string): string[] {
+  const out: string[] = [];
+  for (const line of body.split(/\r?\n/)) {
+    let quote: string | null = null;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i]!;
+      if (quote) {
+        if (ch === "\\") i++;
+        else if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === "#") {
+        out.push(line.slice(i).trimEnd());
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+export function codexPartBody(body: string): string {
+  const trimmed = body.replace(/\s+$/, "");
+  try {
+    const parsed = parseTomlText(trimmed) as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    const servers = parsed.mcp_servers;
+    if (servers && typeof servers === "object") {
+      out.mcp_servers = Object.fromEntries(
+        Object.entries(servers as Record<string, NativeServer>).sort(([a], [b]) => a.localeCompare(b)).map(([n, s]) => [n, normalForm(s)]),
+      );
+    }
+    const skills = parsed.skills as { config?: unknown[] } | undefined;
+    if (skills && Array.isArray(skills.config)) {
+      const entries = skills.config.map((c) => canonical(c) as Record<string, unknown>);
+      out.skills = { config: entries.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) };
+    }
+    const shape = Object.keys(out).length === 0 ? canonical(parsed) : canonical(out);
+    return JSON.stringify([shape, comments(trimmed)]);
+  } catch {
+    return trimmed;
+  }
+}
+
+const normalForm = (s: NativeServer): NativeServer => {
+  const o = { ...s };
+  if (o.type === "stdio") delete o.type;
+  for (const k of ["args", "env"]) {
+    const v = o[k];
+    if (Array.isArray(v) && v.length === 0) delete o[k];
+    else if (typeof v === "object" && v !== null && Object.keys(v).length === 0) delete o[k];
+  }
+  return canonical(o) as NativeServer;
+};
+
+export const codexPartHash = (body: string): string => createHash("sha256").update(codexPartBody(body)).digest("hex");
 
 export function replaceCodexPart(text: string, part: string, body: string): string {
   const region = findRegion(text);
@@ -135,6 +202,16 @@ export function codexTrusted(configText: string, project: string): boolean {
 }
 
 const MCP_PART = "mcp";
+const MCP_DISABLED_PART = "mcp-disabled";
+
+// Per-checkout off switch for a server defined at user scope: a trusted project's table merges over it.
+export const disabledServersBody = (names: string[]): string =>
+  [...new Set(names)].sort().map((n) => `[mcp_servers.${tomlKey(n)}]\nenabled = false`).join("\n\n");
+
+export const readDisabledPart = (text: string): string[] => {
+  const part = readCodexRegion(text)[MCP_DISABLED_PART];
+  return part === undefined ? [] : Object.keys(readCodexMcp(part));
+};
 
 export const outsideRegion = (text: string): string[] => {
   const part = readCodexRegion(text)[MCP_PART];
@@ -151,13 +228,17 @@ export function codexRegionStamp(text: string, owned: string[]): string | undefi
 
 export const codexMcpCodec: McpFileCodec = {
   blockOnHand: true,
-  view(text, owned, stamp) {
-    const part = readCodexRegion(text ?? "")[MCP_PART];
+  view(text, owned, stamp, hidden = []) {
+    const raw = text ?? "";
+    const part = readCodexRegion(raw)[MCP_PART];
+    const current = hashes(readCodexMcp(raw));
+    for (const n of hidden) delete current[n];
+    const off = new Set(readDisabledPart(raw));
     return {
-      current: hashes(readCodexMcp(text ?? "")),
+      current,
       owned,
-      fixed: outsideRegion(text ?? ""),
-      edited: part !== undefined && codexPartHash(part) !== stamp,
+      fixed: outsideRegion(raw).filter((n) => !off.has(n)),
+      edited: part !== undefined && codexPartHash(part) !== stamp && codexRawPartHash(part) !== stamp,
     };
   },
   stamp(text) {
@@ -165,9 +246,19 @@ export const codexMcpCodec: McpFileCodec = {
     return part === undefined ? undefined : codexPartHash(part);
   },
   write(text, w) {
-    const outside = outsideRegion(text ?? "");
-    const mine = Object.fromEntries(Object.keys(w.own).filter((n) => w.desired[n] && !outside.includes(n)).map((n) => [n, w.desired[n]!]));
-    const next = replaceCodexPart(text ?? "", MCP_PART, mcpServersBody(mine));
+    const raw = text ?? "";
+    const off = new Set(readDisabledPart(raw));
+    for (const n of w.hide?.remove ?? []) off.delete(n);
+    for (const n of w.hide?.set ?? []) off.add(n);
+    const outside = outsideRegion(raw).filter((n) => !off.has(n));
+    // Write only what this run sets or what the region already holds: an owned server the user removed
+    // elsewhere (an adopted table outside the region) must not be resurrected by a rebuild of the region.
+    const inRegion = new Set(Object.keys(readCodexMcp(readCodexRegion(raw)[MCP_PART] ?? "")));
+    const mine = Object.fromEntries(Object.keys(w.own)
+      .filter((n) => w.desired[n] && !outside.includes(n) && (w.set.includes(n) || inRegion.has(n)))
+      .map((n) => [n, w.desired[n]!]));
+    const withMcp = replaceCodexPart(raw, MCP_PART, mcpServersBody(mine));
+    const next = replaceCodexPart(withMcp, MCP_DISABLED_PART, disabledServersBody([...off]));
     return next.trim() === "" && text !== null ? null : next;
   },
 };

@@ -2,7 +2,7 @@ import type { Policy } from "../policy/types.js";
 import { claude } from "./claude.js";
 import { codex } from "./codex.js";
 import { generic } from "./generic.js";
-import { pi } from "./pi.js";
+import { pi, piTrust } from "./pi.js";
 
 export type RootKind = "family" | "specific";
 
@@ -15,15 +15,27 @@ export type ManualOnlyMarker =
   | { kind: "frontmatter"; key: string; value: string }
   | { kind: "yaml"; file: string; key: string; value: string };
 
+// A verified per-checkout way to hide an item that is otherwise visible at user scope.
+// An agent without one for a kind is demoted to per-checkout rendering for that kind instead.
+export type SkillHideLever = { kind: "claude-skill-overrides"; file: string; key: string };
+export type McpHideLever =
+  | { kind: "codex-mcp-enabled"; file: string }
+  | { kind: "pi-mcp-disabled"; file: string };
+
 export interface AgentDef {
   id: string;
   skillRoots: { user: SkillRoot[]; project: SkillRoot[] };
   mcp: { user?: string; project?: string; format: string };
   hideRepoCopy?: { kind: string; file: string; key: string; match: string };
+  skillHide?: SkillHideLever;
+  mcpHide?: McpHideLever;
   manualOnly?: ManualOnlyMarker;
   pluginOverride?: { file: string; key: string };
+  reload?: "live" | "session";
   loadsSkillsBeforeSessionHook: boolean;
   requiresProjectTrust: boolean;
+  // how the agent records its own trust decision for a folder (data: dispatch key, not a closure)
+  trust?: { kind: "pi-trust" };
   hook?: { kind: string; guarded?: boolean; file?: string };
   connectors?: string;
 }
@@ -55,6 +67,12 @@ export function loadRegistry(policy: Policy, env: Env = process.env): Record<str
     reg[id] = def;
   }
   return reg;
+}
+
+// A folder the agent will not load project resources from, whatever agentcfg writes there.
+export function projectTrusted(def: AgentDef, dir: string, env: Env = process.env): boolean {
+  if (!def.trust) return true;
+  return def.trust.kind === "pi-trust" ? piTrust(dir, env) : true;
 }
 
 export const activeAgents = (policy: Policy): string[] =>

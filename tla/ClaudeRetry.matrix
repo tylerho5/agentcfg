@@ -1,0 +1,62 @@
+# Matrix for tlc-matrix.sh over ClaudeRetry.tla.
+#
+# Block 1 holds the safety properties the integrated pending-add protocol gives,
+# and the reach witnesses that make them non-vacuous. Block 2 holds liveness,
+# which TLC checks separately so a safety counter-example is not masked by a
+# lasso. Every run here is expected to pass; see ClaudeRetry.mutations for the
+# bugs each property must catch.
+#
+# Names is the server count, FailBudget the number of CLI calls that fail before
+# the environment stops failing, HoldBudget the number of runs that may skip
+# capture (hold = !captured), OwnedAtStart the names present and owned as v1.
+#
+# stale-remove is the trace of the second reproduced gap: one failed add spends
+# the first failure, claude puts the entry back, and the held run's remove then
+# fails, so the marker has to be dropped by the apply read alone.
+
+# ---- safety: a stranded add stays owned and marked, never denied ------------
+spec ClaudeRetry.tla
+check INVARIANTS TypeOK NoAddOverPresent NoDenyWhilePresent AbsenceAttributed
+check INVARIANTS PolicyStaysGiven MarkerClearedOnSight NoMarkedHold NoReAddUserRemoval
+# the failed add leaves an owned, absent, marked entry
+reach PendingMarker | one-failure
+# a held run still queues the marked absence
+reach HeldRetryQueued | held-sync
+# claude puts the marked entry back: the marker now covers a present entry
+reach StaleMarkerSeen | stale-remove
+# a held run keeps an unmarked user absence rather than writing over it
+reach HeldUserAbsence | held-sync
+# the user removes an entry it had put back after a strand
+reach RemovedAfterReappear | stale-remove
+# a later capture records that removal as a deny rule
+reach DeniedUserRemoval | stale-remove
+# the goal Restored asks for: every name given, every entry installed
+reach RestoredGoal | no-failures
+# no CLI call fails: the boundary where nothing is ever stranded
+run no-failures | Names={s1} FailBudget=0 HoldBudget=0 OwnedAtStart={s1}
+# one failed call: the remove succeeds and the add fails
+run one-failure | Names={s1} FailBudget=1 HoldBudget=0 OwnedAtStart={s1}
+# a fresh entry whose add fails: nothing was removed, so nothing is stranded
+run fresh-failure | Names={s1} FailBudget=2 HoldBudget=0 OwnedAtStart={}
+# one owned name and one held run: the retry is held, then runs
+run held-sync | Names={s1} FailBudget=1 HoldBudget=1 OwnedAtStart={s1}
+# the reappearance trace: a failed add, a stale marker, a failed remove
+run stale-remove | Names={s1} FailBudget=2 HoldBudget=1 OwnedAtStart={s1}
+# two names, one of them owned: the loops interleave
+run two-servers | Names={s1,s2} FailBudget=2 HoldBudget=0 OwnedAtStart={s1}
+# both names owned, with a held run available
+run two-held | Names={s1,s2} FailBudget=2 HoldBudget=1 OwnedAtStart={s1,s2}
+# three names, two owned: the marker set holds several entries at once
+run three-servers | Names={s1,s2,s3} FailBudget=3 HoldBudget=1 OwnedAtStart={s1,s2}
+
+# ---- liveness: runs finish, marked retries restore, removals are recorded --
+spec ClaudeRetry.tla
+check PROPERTIES RunsFinish Restored MarkedRestored GenuineRemovalRecorded
+run no-failures | Names={s1} FailBudget=0 HoldBudget=0 OwnedAtStart={s1}
+run one-failure | Names={s1} FailBudget=1 HoldBudget=0 OwnedAtStart={s1}
+run fresh-failure | Names={s1} FailBudget=2 HoldBudget=0 OwnedAtStart={}
+run held-sync | Names={s1} FailBudget=1 HoldBudget=1 OwnedAtStart={s1}
+run stale-remove | Names={s1} FailBudget=2 HoldBudget=1 OwnedAtStart={s1}
+run two-servers | Names={s1,s2} FailBudget=2 HoldBudget=0 OwnedAtStart={s1}
+run two-held | Names={s1,s2} FailBudget=2 HoldBudget=1 OwnedAtStart={s1,s2}
+run three-servers | Names={s1,s2,s3} FailBudget=3 HoldBudget=1 OwnedAtStart={s1,s2}

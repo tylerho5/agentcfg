@@ -260,7 +260,7 @@ describe("timer and watcher", () => {
     expect(all).toContain("/opt/a/cli.js");
     if (platform !== "win32") expect(all).toMatch(/1200|20min/);
     expect(calls.some((c) => c[0] === tool)).toBe(true);
-    if (platform === "win32") expect(calls.flat().join(" ")).toContain("/MO 20");
+    if (platform === "win32") expect(readFileSync(join(home, ".config/agentcfg/sync.task.xml"), "utf16le")).toContain("<Interval>PT20M</Interval>");
 
     calls.length = 0;
     const again = await installServices(launch("/opt/a/cli.js"), { run, platform, state, uid: 501 });

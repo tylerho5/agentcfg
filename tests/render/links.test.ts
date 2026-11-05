@@ -18,6 +18,8 @@ beforeEach(() => {
   home = tempDir();
   for (const k of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR"]) delete process.env[k];
   Object.assign(process.env, { HOME: home, USERPROFILE: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, "gitconfig") });
+  // Pi loads project resources only in trusted folders; the fixtures live under a trusted home.
+  write(join(home, ".pi/agent/trust.json"), JSON.stringify({ [home]: true }));
   lib = join(home, "lib");
 });
 
@@ -84,6 +86,29 @@ describe("skill links", () => {
       ".agents/skills/pr": join(lib, "pr"),
     });
     expect(result.changed.map((c) => [c.operation, c.item])).toEqual([["link", "skill:pr"], ["link", "skill:pr"]]);
+  });
+
+  it("releases an owned link that the repo starts tracking instead of deleting it", async () => {
+    library(["pr"]);
+    const repo = checkout("code/alpha", "git@github.com:o/alpha.git");
+    const text = `[[rule]]\ngive = ["skill:pr"]\nto = { repos = "github.com/o/alpha" }\n`;
+    await sync(text);
+    const link = join(repo, ".agents/skills/pr");
+    const claudeLink = join(repo, ".claude/skills/pr");
+    expect(readlinkSync(link)).toBe(join(lib, "pr"));
+    git(repo, "add", "-f", ".agents/skills/pr", ".claude/skills/pr");
+    git(repo, "commit", "-q", "-m", "track the skill links");
+
+    const state = loadState();
+    const plan = await planLinks(policyOf(`[targets]\n`), device(), "all", state);
+    expect(plan.release.sort()).toEqual([link, claudeLink].sort());
+    expect(plan.unchanged.map((u) => u.reason_code)).toEqual(["tracked_path", "tracked_path"]);
+    const result = await applyLinks(plan.actions, state);
+    expect(result.changed).toEqual([]);
+    expect(existsSync(link)).toBe(true);
+    expect(readlinkSync(link)).toBe(join(lib, "pr"));
+    expect(state.links[link]).toBeUndefined();
+    expect(git(repo, "status", "--porcelain")).toBe("");
   });
 
   it("writes once when .claude/skills → ../.agents/skills", async () => {

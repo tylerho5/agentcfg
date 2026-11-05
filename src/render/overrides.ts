@@ -1,10 +1,10 @@
 import { lstatSync, readdirSync, existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { CodexRegionError, codexPartHash, disabledOutsideRegion, readCodexRegion, replaceCodexPart, SKILLS_PART, skillsConfigBody } from "../agents/codex.js";
+import { CodexRegionError, codexPartHash, codexRawPartHash, disabledOutsideRegion, readCodexRegion, replaceCodexPart, SKILLS_PART, skillsConfigBody } from "../agents/codex.js";
 import { activeAgents, loadRegistry, type Env } from "../agents/registry.js";
 import { expandHome, listLibrary, type Checkout, type Device } from "../device.js";
-import { editFile, TrackedPathError } from "../fsedit.js";
+import { editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { setMember } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import type { Change, NeedsYou, Unchanged } from "../output.js";
@@ -12,7 +12,8 @@ import { effective } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
 import { saveState, type State } from "../state.js";
 import { gitPath } from "../worktrees.js";
-import { inside, trackedPaths, writeExclude, type ExcludeAction } from "./links.js";
+import { inside, realish, trackedPaths, writeExclude, type ExcludeAction } from "./links.js";
+import type { RenderOutcome } from "./outcome.js";
 
 export * from "./exports.js";
 
@@ -26,13 +27,17 @@ export interface JsonOverride {
   shape: "list" | "map";
   entries: string[];
   tracked: string;
+  scope: string;
+  agent: string;
 }
 
 export interface CodexOverride {
   kind: "codex";
   file: string;
   entries: string[];
+  // worktrees this file belongs to; scopeId is the repo scope reported in effects
   scope: string[];
+  scopeId: string;
 }
 
 export type OverrideAction = JsonOverride | CodexOverride | ExcludeAction;
@@ -47,6 +52,7 @@ export interface OverrideResult {
   changed: Change[];
   needsYou: NeedsYou[];
   unchanged: Unchanged[];
+  outcomes: RenderOutcome[];
 }
 
 const ownedKey = (file: string, key: string) => `override:${file}:${key}`;
@@ -112,31 +118,64 @@ export async function planOverrides(
   let sawJson = false;
   const jsonFiles: string[] = [];
 
+  // A repo-scoped deny of a skill linked at user scope: an agent with a skill lever turns the copy off there,
+  // and one without a lever has already been demoted to the checkout by planLinks.
+  const hidden = (a: string): string[] => {
+    const at = new Set(effective(policy, a, co.identity).skills);
+    return effective(policy, a, null).skills.filter((s) => !at.has(s) && library.has(s)).sort();
+  };
+  // A project copy that duplicates a link the agent really has at user scope is hidden by its own lever.
+  // Rule-level visibility is not enough: an agent demoted to the checkout has no user copy to prefer.
+  const ownedFolders = (a: string, root: string): string[] => {
+    const roots = registry[a]!.skillRoots.user.map((r) => realish(expandHome(r.path)));
+    const atUser = new Set(Object.keys(state.links).filter((p) => roots.includes(dirname(p))).map((p) => basename(p)));
+    return Object.keys(state.links)
+      .filter((p) => dirname(p) === realish(root) || dirname(p) === root)
+      .map((p) => basename(p))
+      .filter((n) => atUser.has(n) && existsSync(join(root, n)));
+  };
+
+  interface Want { file: string; key: string; shape: "list" | "map"; entries: Set<string>; hide: Set<string>; tracked: string; agent: string }
+  const wants = new Map<string, Want>();
+  const want = (file: string, key: string, shape: Want["shape"], tracked: string, agent: string): Want => {
+    const id = `${file}\0${key}`;
+    if (!wants.has(id)) wants.set(id, { file, key, shape, entries: new Set(), hide: new Set(), tracked, agent });
+    return wants.get(id)!;
+  };
+
   for (const wt of co.worktrees) {
-    const wants: { file: string; key: string; shape: "list" | "map"; entries: string[]; tracked: string }[] = [];
     for (const a of agents) {
       const def = registry[a]!;
       const hide = def.hideRepoCopy;
       if (hide?.kind === "pi-settings-filter") {
         const dups = def.skillRoots.project
           .filter((r) => r.kind === "family")
-          .flatMap((r) => duplicateFolders(join(wt, r.path), visible(a)));
-        const entries = hideable(a, wt, dups).map((f) => `!${f}`);
-        wants.push({ file: join(wt, hide.file), key: hide.key, shape: "list", entries, tracked: "no_local_lever" });
+          .flatMap((r) => [...duplicateFolders(join(wt, r.path), visible(a)), ...ownedFolders(a, join(wt, r.path))]);
+        const w = want(join(wt, hide.file), hide.key, "list", "no_local_lever", a);
+        for (const f of hideable(a, wt, [...new Set(dups)])) w.entries.add(`!${f}`);
       } else if (hide?.kind === "codex-skills-config") {
         for (const r of def.skillRoots.project.filter((x) => x.kind === "family")) {
           for (const f of hideable(a, wt, duplicateFolders(join(wt, r.path), visible(a)))) codexEntries.push(join(wt, r.path, f, "SKILL.md"));
         }
       }
       if (def.pluginOverride) {
-        const entries = effective(policy, a, co.identity).usePlugin
-          .filter((i) => i.startsWith("skill:"))
-          .map((i) => i.slice(6));
-        wants.push({ file: join(wt, def.pluginOverride.file), key: def.pluginOverride.key, shape: "map", entries, tracked: "tracked_settings" });
+        const w = want(join(wt, def.pluginOverride.file), def.pluginOverride.key, "map", "tracked_settings", a);
+        for (const i of effective(policy, a, co.identity).usePlugin.filter((x) => x.startsWith("skill:"))) w.entries.add(i.slice(6));
+      }
+      if (def.skillHide) {
+        const w = want(join(wt, def.skillHide.file), def.skillHide.key, "map", "cannot_enforce", a);
+        for (const n of hidden(a)) {
+          w.entries.add(n);
+          w.hide.add(n);
+        }
       }
     }
-    for (const w of wants) {
-      const entries = [...new Set(w.entries)].sort();
+  }
+
+  for (const wt of co.worktrees) {
+    for (const w of wants.values()) {
+      if (!inside(wt, w.file)) continue;
+      const entries = [...w.entries].sort();
       if (entries.length === 0 && readOwned(state, w.file, w.key).length === 0) continue;
       const tracked = await trackedPaths(wt, [w.file]);
       if (!tracked) {
@@ -147,24 +186,26 @@ export async function planOverrides(
         if (entries.length) {
           const names = entries.map((e) => e.replace(/^!/, "")).join(", ");
           plan.needsYou.push({
-            reason_code: w.tracked, scope: scopeId,
+            reason_code: w.hide.size ? "cannot_enforce" : w.tracked, scope: scopeId,
             action: w.tracked === "no_local_lever"
               ? `${w.file} is tracked by git, so Pi has no local way to hide the repo copy of ${names}. ${NAME} does not edit tracked files; remove the repo copy through repo review.`
-              : `${w.file} is tracked by git; ${NAME} does not edit it. Turn off ${names} there through repo review.`,
+              : w.hide.size
+                ? `${w.file} is tracked by git, so ${NAME} cannot hide ${names} in this repo. ${names} stays visible there until the file stops being tracked or the rules change.`
+                : `${w.file} is tracked by git; ${NAME} does not edit it. Turn off ${names} there through repo review.`,
           });
         }
         continue;
       }
       sawJson = true;
       jsonFiles.push(w.file);
-      plan.actions.push({ kind: "json", file: w.file, key: w.key, shape: w.shape, entries, tracked: w.tracked });
+      plan.actions.push({ kind: "json", file: w.file, key: w.key, shape: w.shape, entries, tracked: w.tracked, scope: scopeId, agent: w.agent });
     }
   }
 
   if (codexFile) {
     const entries = [...new Set(codexEntries)].sort();
     const ownedHere = [...readOwned(state, codexFile, PART), ...readOwned(state, codexFile, HAND)].filter((p) => co.worktrees.some((w) => inside(w, p)));
-    if (entries.length || ownedHere.length) plan.actions.push({ kind: "codex", file: codexFile, entries, scope: co.worktrees });
+    if (entries.length || ownedHere.length) plan.actions.push({ kind: "codex", file: codexFile, entries, scope: co.worktrees, scopeId });
   }
 
   if (sawJson && co.worktrees.length) {
@@ -272,20 +313,26 @@ function editJson(a: JsonOverride, owned: string[]): JsonEdit {
 }
 
 export async function applyOverrides(actions: OverrideAction[], state: State): Promise<OverrideResult> {
-  const out: OverrideResult = { changed: [], needsYou: [], unchanged: [] };
-  const fail = (path: string, e: unknown) => {
-    if (e instanceof TrackedPathError) {
+  const out: OverrideResult = { changed: [], needsYou: [], unchanged: [], outcomes: [] };
+  const fail = (path: string, e: unknown, agent = "all", scope = "user") => {
+    if (e instanceof TrackedCheckError) {
+      out.needsYou.push({ reason_code: "tracked_check_failed", action: `${path}: git could not check tracked status; nothing was written. Fix the checkout, then sync again.` });
+    } else if (e instanceof TrackedPathError) {
       out.needsYou.push({ reason_code: "tracked_path", action: `${path} is tracked by git; ${NAME} never writes tracked paths.` });
+      out.outcomes.push({ item: "", agent, scope, layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: "tracked_path", file: path });
     } else {
       out.needsYou.push({ reason_code: "override_failed", action: `Could not update ${path} (${errCode(e)}); fix it, then sync again.` });
+      out.outcomes.push({ item: "", agent, scope, layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: "override_failed", file: path });
     }
   };
-  const report = (file: string, before: string[], after: string[]) => {
+  const report = (file: string, agent: string, before: string[], after: string[], scope: string) => {
     for (const e of after.filter((x) => !before.includes(x))) {
       out.changed.push({ operation: "override", item: `skill:${folderOf(e)}`, summary: `Set ${e} in ${file}` });
+      out.outcomes.push({ item: `skill:${folderOf(e)}`, agent, scope, layer: "config", before: "shown", after: "hidden", state: "applied", file });
     }
     for (const e of before.filter((x) => !after.includes(x))) {
       out.changed.push({ operation: "unoverride", item: `skill:${folderOf(e)}`, summary: `Removed ${e} from ${file}` });
+      out.outcomes.push({ item: `skill:${folderOf(e)}`, agent, scope, layer: "config", before: "hidden", after: "shown", state: "applied", file });
     }
   };
 
@@ -313,7 +360,7 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
           await editFile(a.file, edit.transform);
           writeOwned(state, a.file, a.key, edit.owned);
           if (edit.owned.length === 0) delete state.keys[`exclude:${a.file}`];
-          report(a.file, owned, edit.owned);
+          report(a.file, a.agent, owned, edit.owned, a.scope);
           if (edit.hand.length) {
             out.needsYou.push({
               reason_code: "hand_edited",
@@ -338,7 +385,8 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
           outside = new Set(disabledOutsideRegion(cur ?? ""));
           written = wanted.filter((p) => !outside.has(p));
           const body = readCodexRegion(cur ?? "")[PART];
-          if (body !== undefined && codexPartHash(body) !== state.hashes[hashKey]) {
+          const stamp = state.hashes[hashKey];
+          if (body !== undefined && codexPartHash(body) !== stamp && codexRawPartHash(body) !== stamp) {
             if (body === skillsConfigBody(written)) return undefined;
             handEdited = true;
             return undefined;
@@ -356,7 +404,7 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
         writeOwned(state, a.file, HAND, [...handBefore.filter((p) => !inScope(p)), ...a.entries.filter((p) => outside.has(p))]);
         if (written.length) state.hashes[hashKey] = codexPartHash(skillsConfigBody(written));
         else delete state.hashes[hashKey];
-        report(a.file, before, written);
+        report(a.file, "codex", before, written, a.scopeId);
         for (const p of a.entries.filter((x) => outside.has(x) && !handBefore.includes(x))) {
           out.unchanged.push({ items: [`skill:${folderOf(p)}`], reason_code: "hand_override", reason: `${p} is already disabled by hand in ${a.file}` });
         }
@@ -369,7 +417,7 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
       } catch (e) {
         if (e instanceof CodexRegionError) {
           out.needsYou.push({ reason_code: "hand_edited", action: `${a.file}: ${e.message}. Fix the ${NAME} region by hand or delete it, then sync again.` });
-        } else fail(a.file, e);
+        } else fail(a.file, e, "codex", a.scopeId);
       }
     }
   } finally {
@@ -381,7 +429,8 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
         out.needsYou.push({ reason_code: "exclude_failed", action: `Could not update ${x.file} (${errCode(e)}); fix it, then sync again.` });
       }
     }
-    saveState(state);
+    const blockedStore = saveState(state);
+    if (blockedStore) out.needsYou.push(blockedStore);
   }
   return out;
 }

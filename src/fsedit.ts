@@ -1,7 +1,10 @@
+import { spawnSync } from "node:child_process";
 import { chmod, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { existsSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { gitEnv, runGit } from "./git.js";
 import { NAME } from "./name.js";
-import { runGit } from "./git.js";
+import type { NeedsYou } from "./output.js";
 
 export class TrackedPathError extends Error {
   constructor(readonly path: string) {
@@ -10,9 +13,94 @@ export class TrackedPathError extends Error {
   }
 }
 
-async function isTracked(path: string): Promise<boolean> {
-  const r = await runGit(dirname(path), ["ls-files", "--error-unmatch", "--", basename(path)]).catch(() => null);
-  return r?.status === 0;
+// The tracked check could not run (no git, a timeout, a permission error): refuse rather than write blind.
+export class TrackedCheckError extends Error {
+  constructor(readonly path: string, readonly why: string) {
+    super(`${path}: could not check whether git tracks it (${why})`);
+    this.name = "TrackedCheckError";
+  }
+}
+
+export type TrackedStatus = "tracked" | "untracked" | "unknown";
+
+// The nearest ancestor that exists, so a deleted folder does not hide the repo that tracks the path.
+function anchorDir(path: string): string {
+  let dir = dirname(path);
+  for (;;) {
+    if (existsSync(dir)) return dir;
+    const up = dirname(dir);
+    if (up === dir) return dir;
+    dir = up;
+  }
+}
+
+// A path with no .git above it cannot be tracked, so the common device store costs no git process.
+function insideRepo(path: string): boolean {
+  let dir = dirname(path);
+  for (;;) {
+    if (existsSync(join(dir, ".git"))) return true;
+    const up = dirname(dir);
+    if (up === dir) return false;
+    dir = up;
+  }
+}
+
+// Pathspec relative to the anchor, or null when the two are on unrelated roots (a different Windows drive).
+function pathspec(anchor: string, path: string): string | null {
+  const rel = relative(anchor, path);
+  if (isAbsolute(rel) || rel.split(/[\\/]/).includes("..")) return null;
+  return rel;
+}
+
+function classify(status: number | null, stderr: string, error: Error | undefined): TrackedStatus {
+  if (error) return "unknown";
+  if (status === 0) return "tracked";
+  if (status === 1) return "untracked";
+  if (status === 128 && /not a git repository/i.test(stderr)) return "untracked";
+  return "unknown";
+}
+
+export async function trackedStatus(path: string, bin = "git"): Promise<TrackedStatus> {
+  if (!insideRepo(path)) return "untracked";
+  const anchor = anchorDir(path);
+  const rel = pathspec(anchor, path);
+  if (rel === null) return "untracked";
+  const r = await runGit(anchor, ["ls-files", "--error-unmatch", "--", rel], { bin }).catch((e: unknown) => ({
+    status: null, stdout: "", stderr: "", error: e as Error,
+  }));
+  return classify(r.status, r.stderr, (r as { error?: Error }).error);
+}
+
+// The synchronous twin, for device stores whose writers are synchronous by design.
+export function trackedStatusSync(path: string, bin = "git"): TrackedStatus {
+  if (!insideRepo(path)) return "untracked";
+  const anchor = anchorDir(path);
+  const rel = pathspec(anchor, path);
+  if (rel === null) return "untracked";
+  const r = spawnSync(bin, ["ls-files", "--error-unmatch", "--", rel], { cwd: anchor, encoding: "utf8", env: gitEnv(), windowsHide: true, timeout: 10_000 });
+  return classify(r.status, r.stderr ?? "", r.error);
+}
+
+export const trackedNeedsYou = (path: string, why?: string): NeedsYou => ({
+  reason_code: "tracked_config",
+  action: why
+    ? `${path} is tracked by git and ${NAME} could not check it again (${why}); it did not write there. Fix the checkout, then sync again.`
+    : `${path} is tracked by git; ${NAME} did not write device data there. Untrack it, then sync again.`,
+});
+
+// Device data (ownership state, journal, credential fallback) must never land in a tracked file.
+export function storeBlock(path: string): NeedsYou | null {
+  const status = trackedStatusSync(path);
+  if (status === "untracked") return null;
+  if (status === "tracked") return trackedNeedsYou(path);
+  return trackedNeedsYou(path, "git is unavailable or failed");
+}
+
+// A credential store must refuse rather than write into a tracked file.
+export async function assertWritableStore(path: string): Promise<void> {
+  const status = await trackedStatus(path);
+  if (status === "tracked") throw new TrackedPathError(path);
+  if (status === "unknown") throw new TrackedCheckError(path, "git is unavailable or failed");
 }
 
 async function realTarget(path: string): Promise<string> {
@@ -27,9 +115,9 @@ async function realTarget(path: string): Promise<string> {
   }
 }
 
-async function readOrNull(path: string): Promise<string | null> {
+async function readOrNull(path: string, encoding: BufferEncoding): Promise<string | null> {
   try {
-    return await readFile(path, "utf8");
+    return await readFile(path, encoding);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
@@ -47,29 +135,36 @@ export type Transform = (current: string | null) => string | null | undefined;
 
 export interface EditOptions {
   beforeReplace?: (path: string) => void | Promise<void>;
+  // Windows Task Scheduler XML must be UTF-16LE with a BOM; every other file is UTF-8.
+  encoding?: BufferEncoding;
+  // For tests and callers that resolve git themselves.
+  gitBin?: string;
 }
 
 // undefined keeps the file, null deletes it. Re-reads before replacing and retries once if the file moved underneath.
 export async function editFile(given: string, transform: Transform, opts: EditOptions = {}): Promise<boolean> {
   const path = await realTarget(given);
-  if (await isTracked(path)) throw new TrackedPathError(given);
+  const status = await trackedStatus(path, opts.gitBin);
+  if (status === "tracked") throw new TrackedPathError(given);
+  if (status === "unknown") throw new TrackedCheckError(given, "git is unavailable or failed");
+  const encoding = opts.encoding ?? "utf8";
   for (let attempt = 0; attempt < 2; attempt++) {
-    const current = await readOrNull(path);
+    const current = await readOrNull(path, encoding);
     const next = transform(current);
     if (next === undefined || next === current) return false;
     if (next === null) {
       await opts.beforeReplace?.(path);
-      if ((await readOrNull(path)) !== current) continue;
+      if ((await readOrNull(path, encoding)) !== current) continue;
       await rm(path, { force: true });
       return true;
     }
     await mkdir(dirname(path), { recursive: true });
     const tmp = `${path}.${NAME}-${process.pid}`;
     const mode = (await stat(path).catch(() => null))?.mode;
-    await writeFile(tmp, next);
+    await writeFile(tmp, next, { encoding });
     if (mode !== undefined) await chmod(tmp, mode & 0o7777);
     await opts.beforeReplace?.(path);
-    if ((await readOrNull(path)) !== current) {
+    if ((await readOrNull(path, encoding)) !== current) {
       await rm(tmp, { force: true });
       continue;
     }

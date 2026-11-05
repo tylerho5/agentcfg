@@ -138,7 +138,7 @@ describe("capture", () => {
       { item: "mcp:exa", agent: "claude", scope: `repo:${DECK}`, layer: "policy", before: "given", after: "denied", state: "applied" },
     ]);
     expect(Object.keys(out.state.hashes).filter((k) => k.includes("claude:local"))).toEqual([]);
-    expect((await render(out.text)).filter((n) => n.reason_code !== "codex_untrusted")).toEqual([]);
+    expect((await render(out.text)).filter((n) => !["codex_untrusted", "pi_untrusted"].includes(n.reason_code))).toEqual([]);
     expect(JSON.parse(read(claudeJson())).projects[deck].mcpServers).toEqual({});
   });
 

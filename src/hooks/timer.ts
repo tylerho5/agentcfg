@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Env } from "../agents/registry.js";
 import { configDir } from "../device.js";
 import type { Runner } from "../exec.js";
-import { EditConflictError, editFile, TrackedPathError } from "../fsedit.js";
+import { EditConflictError, editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { NAME } from "../name.js";
 import { saveState, type State } from "../state.js";
 import { emptyStep, type Launch, type Step } from "./launch.js";
@@ -22,7 +23,7 @@ export interface ServiceDeps {
 
 interface Service {
   name: string;
-  files: { path: string; text: string }[];
+  files: { path: string; text: string; encoding?: BufferEncoding }[];
   load: { cmd: string; args: string[]; optional?: boolean; tries?: number }[];
 }
 
@@ -31,7 +32,6 @@ const BOOTSTRAP_TRIES = 5;
 const RETRY_MS = 200;
 
 const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-
 function plist(label: string, args: string[], path: string | undefined, extra: string): string {
   const env = path ? `  <key>EnvironmentVariables</key>\n  <dict>\n    <key>PATH</key>\n    <string>${xml(path)}</string>\n  </dict>\n` : "";
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -53,8 +53,73 @@ ${extra}</dict>
 `;
 }
 
-const unitQuote = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%")}"`;
+// systemd expands $ in ExecStart, so a literal dollar has to be doubled (D8).
+const unitQuote = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%").replace(/\$/g, () => "$$")}"`;
 const vbsQuote = (s: string) => `""${s.replace(/"/g, '""""')}""`;
+
+// Task Scheduler's defaults only start a task on AC power and stop it when the laptop unplugs. A task created from
+// these flags-free XML definitions keeps running on battery (D7).
+const TASK_START = "2000-01-01T00:00:00";
+
+function taskXml(vbsPath: string, trigger: "every" | "logon"): string {
+  const triggers = trigger === "every"
+    ? `    <TimeTrigger>\n      <StartBoundary>${TASK_START}</StartBoundary>\n      <Enabled>true</Enabled>\n      <Repetition>\n        <Interval>PT${SYNC_INTERVAL_MIN}M</Interval>\n        <StopAtDurationEnd>false</StopAtDurationEnd>\n      </Repetition>\n    </TimeTrigger>\n`
+    : `    <LogonTrigger>\n      <Enabled>true</Enabled>\n    </LogonTrigger>\n`;
+  return `<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>${xml(`${NAME} ${trigger === "every" ? "sync" : "watcher"}`)}</Description>
+  </RegistrationInfo>
+  <Triggers>
+${triggers}  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>wscript.exe</Command>
+      <Arguments>//B //Nologo "${xml(vbsPath)}"</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+`;
+}
+
+// The watcher runs detached behind wscript, so schtasks /End cannot stop it: a new watcher stops the old pid (D7).
+export function claimWatcher(pidFile: string, pid = process.pid, kill: (pid: number) => void = (p) => process.kill(p, "SIGTERM")): { replaced: number | null } {
+  let replaced: number | null = null;
+  try {
+    const old = Number(readFileSync(pidFile, "utf8").trim());
+    if (Number.isInteger(old) && old > 0 && old !== pid) {
+      try {
+        kill(old);
+        replaced = old;
+      } catch {
+        // already gone, or not ours to stop
+      }
+    }
+  } catch {
+    // no pidfile yet
+  }
+  try {
+    mkdirSync(dirname(pidFile), { recursive: true });
+    writeFileSync(pidFile, `${pid}\n`);
+  } catch {
+    // the watcher still runs; the next start takes the file
+  }
+  return { replaced };
+}
 
 function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): Service[] {
   const home = homedir();
@@ -84,15 +149,23 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
       text: `CreateObject("WScript.Shell").Run "${args.map(vbsQuote).join(" ")}", 0, False\r\n`,
     });
     const task = (name: string) => `${NAME}-${name}`;
-    const tr = (file: string) => `wscript.exe //B //Nologo "${file}"`;
+    const spec = (name: string, vbsPath: string) => ({
+      path: join(configDir(), `${name}.task.xml`),
+      // schtasks only reads a task definition as UTF-16LE with a BOM.
+      text: `\uFEFF${taskXml(vbsPath, name === "sync" ? "every" : "logon")}`,
+      encoding: "utf16le" as BufferEncoding,
+    });
     const s = vbs("sync", sync);
     const w = vbs("watch", watch);
+    const sx = spec("sync", s.path);
+    const wx = spec("watch", w.path);
     return [
-      { name: "sync", files: [s], load: [{ cmd: "schtasks", args: ["/Create", "/F", "/TN", task("sync"), "/SC", "MINUTE", "/MO", String(SYNC_INTERVAL_MIN), "/TR", tr(s.path)] }] },
+      { name: "sync", files: [s, sx], load: [{ cmd: "schtasks", args: ["/Create", "/F", "/TN", task("sync"), "/XML", sx.path] }] },
       {
-        name: "watch", files: [w],
+        name: "watch",
+        files: [w, wx],
         load: [
-          { cmd: "schtasks", args: ["/Create", "/F", "/TN", task("watch"), "/SC", "ONLOGON", "/TR", tr(w.path)] },
+          { cmd: "schtasks", args: ["/Create", "/F", "/TN", task("watch"), "/XML", wx.path] },
           { cmd: "schtasks", args: ["/End", "/TN", task("watch")], optional: true },
           { cmd: "schtasks", args: ["/Run", "/TN", task("watch")] },
         ],
@@ -132,9 +205,9 @@ export async function installServices(l: Launch, deps: ServiceDeps): Promise<Ste
     const key = `service:${platform}:${s.name}`;
     let wrote = false;
     try {
-      for (const f of s.files) wrote = (await editFile(f.path, () => f.text)) || wrote;
+      for (const f of s.files) wrote = (await editFile(f.path, () => f.text, { ...(f.encoding ? { encoding: f.encoding } : {}) })) || wrote;
     } catch (e) {
-      if (!(e instanceof TrackedPathError || e instanceof EditConflictError || (e as NodeJS.ErrnoException).code)) throw e;
+      if (!(e instanceof TrackedPathError || e instanceof TrackedCheckError || e instanceof EditConflictError || (e as NodeJS.ErrnoException).code)) throw e;
       step.needsYou.push({ reason_code: "service_failed", action: `Could not write the ${NAME} ${s.name} service (${(e as Error).message}); fix it, then run ${NAME} install-device again.` });
       continue;
     }
@@ -160,7 +233,8 @@ export async function installServices(l: Launch, deps: ServiceDeps): Promise<Ste
       deps.state.keys[key] = digest(s);
       step.changed.push({ operation: "service", item: `service:${s.name}`, summary: s.name === "sync" ? `Scheduled ${NAME} sync every ${SYNC_INTERVAL_MIN} minutes` : `Started the ${NAME} watcher` });
     }
-    saveState(deps.state);
+    const blocked = saveState(deps.state);
+    if (blocked) step.needsYou.push(blocked);
   }
   return step;
 }

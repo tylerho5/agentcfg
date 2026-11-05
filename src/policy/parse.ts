@@ -8,6 +8,18 @@ import {
 type Table = Record<string, unknown>;
 
 const isTable = (v: unknown): v is Table => typeof v === "object" && v !== null && !Array.isArray(v);
+
+// A2: the external plugin entry that provides a plugin skill, by plain or qualified id.
+export function pluginProvider(policy: Policy, item: string): string | null {
+  const parsed = parseItemId(item);
+  if (parsed?.kind !== "skill") return null;
+  for (const [id, entry] of Object.entries(policy.external)) {
+    if (!id.startsWith("plugin:")) continue;
+    const plugin = id.slice("plugin:".length);
+    if (entry.provides.includes(item) || entry.provides.includes(`skill:${plugin}:${parsed.name}`)) return id;
+  }
+  return null;
+}
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
 type Kind = "string" | "boolean" | "strings";
 const KIND_TEXT: Record<Kind, string> = { string: "a string", boolean: "a boolean", strings: "an array of strings" };
@@ -29,6 +41,50 @@ function field<K extends Kind>(
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const URL_LIKE = /^[a-z][a-z0-9+.-]*:\/\//i;
+const SECRET_WORD = /token|key|secret|password|auth|credential|cookie/i;
+const AUTH_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie)$/i;
+
+const opaqueSegment = (seg: string) => seg.length >= 20 && /[A-Za-z]/.test(seg) && /\d/.test(seg);
+
+// A URL carries a credential when it has userinfo, a query string or an opaque path segment.
+export function urlCredential(value: string): boolean {
+  if (!URL_LIKE.test(value)) return false;
+  try {
+    const u = new URL(value);
+    return Boolean(u.username || u.password) || u.search.length > 1 || u.pathname.split("/").some(opaqueSegment);
+  } catch {
+    return false;
+  }
+}
+
+const headerCredential = (value: string): boolean => {
+  const m = /^([A-Za-z][A-Za-z0-9_-]*)\s*:\s*\S/.exec(value.trim());
+  return m !== null && (AUTH_HEADER.test(m[1]!) || SECRET_WORD.test(m[1]!));
+};
+
+const flagCredential = (name: string, value: string | undefined): boolean => {
+  if (SECRET_WORD.test(name) && value !== undefined && value !== "") return true;
+  if (value === undefined) return false;
+  if (/^headers?$/i.test(name)) return headerCredential(value) || urlCredential(value);
+  return urlCredential(value);
+};
+
+// A credential a hand edit or another device could bring into the synced policy.
+export function inlineCredential(def: { url?: string; args?: string[] }): boolean {
+  if (def.url && urlCredential(def.url)) return true;
+  const args = def.args ?? [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    const m = /^--?([\w.-]+)(?:=(.*))?$/.exec(a);
+    if (m) {
+      const value = m[2] !== undefined ? m[2] : i + 1 < args.length && !args[i + 1]!.startsWith("-") ? args[i + 1] : undefined;
+      if (flagCredential(m[1]!, value)) return true;
+      continue;
+    }
+    if (headerCredential(a) || urlCredential(a)) return true;
+  }
+  return false;
+}
 const ABSOLUTE = /^(\/[^/\s]+\/|[A-Za-z]:[\\/]|~([\\/]|$)|\\\\[^\\]+\\)/;
 export const isAbsolutePath = (v: string): boolean => {
   if (URL_LIKE.test(v)) return false;
@@ -88,6 +144,7 @@ export function parsePolicy(text: string, libraryNames: string[]): { policy: Pol
       if (isStrings(v.env) && v.env.every((n) => ENV_NAME.test(n))) d.env = v.env;
       else err(loc, "env must be an array of environment variable names, never values");
     }
+    if (inlineCredential(d)) err(loc, "contains a credential value; reference it through an env var name instead");
     policy.mcp[name] = d;
   }
 
@@ -193,8 +250,11 @@ function readRule(
     const parsed = parseItemId(item);
     if (!parsed) { err(loc, `bad item id "${item}"; use skill:, mcp: or bundle:`); ok = false; continue; }
     if (parsed.kind === "skill" && !parsed.name.includes(":") && !library.has(parsed.name)) {
-      err(loc, `unknown skill ${item}`);
-      ok = false;
+      // A2: a use_plugin skill may live only in an external plugin; the plugin provides it.
+      if (!(verb === "use_plugin" && pluginProvider(policy, item))) {
+        err(loc, `unknown skill ${item}`);
+        ok = false;
+      }
     }
     if (parsed.kind === "bundle" && !(parsed.name in policy.bundles)) {
       err(loc, `unknown bundle ${item}`);

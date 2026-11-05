@@ -1,6 +1,6 @@
 import { parse } from "smol-toml";
 import { describe, expect, it } from "vitest";
-import { codexPartHash, readCodexRegion, replaceCodexPart } from "../../src/agents/codex.js";
+import { codexMcpCodec, codexPartHash, codexRawPartHash, readCodexRegion, replaceCodexPart } from "../../src/agents/codex.js";
 
 const skills = `[[skills.config]]\npath = "/a b/SKILL.md"\nenabled = false\n`;
 
@@ -34,5 +34,27 @@ describe("codex managed region", () => {
 
   it("refuses a result that is not valid TOML", () => {
     expect(() => replaceCodexPart(`[skills]\nconfig = []\n`, "skills-config", skills)).toThrow(/TOML/);
+  });
+});
+
+describe("codex managed part stamp", () => {
+  const body = `[mcp_servers.ctx]\ncommand = "npx"\nargs = ["-y", "ctx"]`;
+  const text = replaceCodexPart("", "mcp", body);
+
+  it.each([
+    ["reformatted args", () => text.replace('args = ["-y", "ctx"]', 'args = [ "-y","ctx" ]')],
+    ["reordered keys", () => text.replace('[mcp_servers.ctx]\ncommand = "npx"\nargs', '[mcp_servers.ctx]\nargs').replace('args = ["-y", "ctx"]\n', 'args = ["-y", "ctx"]\ncommand = "npx"\n')],
+    ["CRLF line endings", () => text.replace(/\n/g, "\r\n")],
+  ])("a formatting-only change inside the part is not a hand edit (%s)", (_label, edit) => {
+    const stamp = codexMcpCodec.stamp!(text);
+    expect(stamp).toBeDefined();
+    expect(codexMcpCodec.view(edit(), {}, stamp).edited).toBe(false);
+    expect(codexMcpCodec.view(text.replace('"-y", "ctx"', '"-y", "ctx@2"'), {}, stamp).edited).toBe(true);
+  });
+
+  it("still recognises the raw stamp written before normalization", () => {
+    const legacy = codexRawPartHash(readCodexRegion(text)["mcp"]!);
+    expect(legacy).not.toBe(codexMcpCodec.stamp!(text));
+    expect(codexMcpCodec.view(text, {}, legacy).edited).toBe(false);
   });
 });

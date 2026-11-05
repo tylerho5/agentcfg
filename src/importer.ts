@@ -157,7 +157,10 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
       const item = `mcp:${name}`;
       const mapped = toDef(native, home);
       if (!("def" in mapped)) {
-        needsYou.push({ reason_code: mapped.code, agent: s.agent, scope: s.scope, action: `${agentLabel(s.agent)}’s ${item} in ${s.file} has ${mapped.why}; ${NAME} did not import it. Define it in ${POLICY_FILE} by hand.` });
+        const action = mapped.code === "capture_secret_inline"
+          ? `${agentLabel(s.agent)}’s ${item} in ${s.file} has ${mapped.why}. Move the value into an environment variable, reference the variable name under [mcp.${name}] env in ${POLICY_FILE}, then import again.`
+          : `${agentLabel(s.agent)}’s ${item} in ${s.file} has ${mapped.why}; ${NAME} did not import it. Define it in ${POLICY_FILE} by hand.`;
+        needsYou.push({ reason_code: mapped.code, agent: s.agent, scope: s.scope, action });
         continue;
       }
       const kept = defs.get(name);
@@ -353,6 +356,7 @@ export async function applyImport(device: Device, r: ImportResult, deps: ApplyIm
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, r.policyText);
   renameSync(tmp, file);
-  saveState(r.state);
+  const blocked = saveState(r.state);
+  if (blocked) out.push(blocked);
   return out;
 }

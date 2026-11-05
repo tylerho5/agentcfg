@@ -1,0 +1,120 @@
+# Mutations for mutate.py. Each one plants a plausible bug in ClaudeRetry.tla
+# and names the one property that must fail on it. The unmutated spec passes
+# every property, so a mutation that goes undetected is a gap in the property,
+# not a pre-existing bug. Every one is a single edit to one operator or action,
+# and every checked property has one. The last one targets a reach witness, to
+# show the witnesses are not vacuous: without the marker it records, no stranded
+# absence exists to be found.
+
+mutation ownership records a marker instead of a hash
+# A successful add writes a non-hash value into the ownership map, as a marker
+# kept in state.hashes instead of state.keys would.
+detects TypeOK
+only no-failures
+-         /\ nextOwn' = [nextOwn EXCEPT ![cur] = "v2"]
++         /\ nextOwn' = [nextOwn EXCEPT ![cur] = "added"]
+
+mutation add-json runs over an entry that is already present
+# runClaudeMcp's present-check remove (claude.ts:82-94) is skipped, so add-json
+# is called for a name the surface still defines and reports "already exists".
+detects NoAddOverPresent
+only one-failure
+-        /\ \/ native[n] # "none" /\ pc' = "cliRemove" /\ cur' = n
+-           \/ native[n] = "none" /\ pc' = "cliAdd" /\ cur' = n
++        /\ pc' = "cliAdd" /\ cur' = n
+
+mutation deny a removal without checking the entry is absent
+# capture's deny loop loses its "name in servers" guard (capture.ts:291), so an
+# entry still on the surface is captured as the user's removal.
+detects NoDenyWhilePresent
+only one-failure
+- DenyTarget(n) == Desired(n) /\ owned[n] # "none" /\ Absent(n) /\ pending[n] = FALSE
++ DenyTarget(n) == Desired(n) /\ owned[n] # "none" /\ pending[n] = FALSE
+
+mutation an add failure after a remove records no marker
+# claude.ts:101/106 push res.pendingAdd, which mcp.ts:559 merges into the marker
+# set. Dropping that leaves an owned absence with nothing to protect it.
+detects AbsenceAttributed
+only one-failure
+-         /\ nextPending' = [nextPending EXCEPT
+-                               ![cur] = cur \in removed \/ nextPending[cur]]
++         /\ nextPending' = nextPending
+
+mutation capture ignores the pending marker
+# capture.ts:291 drops the pending guard, the pre-fix behaviour: our own failed
+# add is captured as the user's removal and a deny rule is written.
+detects PolicyStaysGiven
+only one-failure
+- DenyTarget(n) == Desired(n) /\ owned[n] # "none" /\ Absent(n) /\ pending[n] = FALSE
++ DenyTarget(n) == Desired(n) /\ owned[n] # "none" /\ Absent(n)
+
+mutation apply keeps a marker for an entry it saw on the surface
+# mcp.ts:559 keeps a state marker only while current[name] is undefined. Keeping
+# it for a present entry lets a stale marker outlive the run that read it.
+detects MarkerClearedOnSight
+only stale-remove
+-   /\ nextPending' = [n \in Names |-> pending[n] /\ Absent(n)]
++   /\ nextPending' = pending
+
+mutation reconcile holds an owned absence that carries a marker
+# mcp.ts:118-120 keeps an owned absence out of r.set only while it is missing
+# from the retry list. Dropping that test holds our own failed add forever.
+detects NoMarkedHold
+only held-sync
+- Held(n) == HoldCandidate(n) /\ pending[n] = FALSE
++ Held(n) == HoldCandidate(n)
+
+mutation a held run re-adds an absent entry
+# reconcile's hold branch (mcp.ts:118-120) is skipped, so a run without capture
+# writes over an absence it never saw, including the user's removal.
+detects NoReAddUserRemoval
+only held-sync
+- Queued(n) == Desired(n) /\ native[n] # "v2" /\ ~Held(n) /\
++ Queued(n) == Desired(n) /\ native[n] # "v2" /\
+
+mutation a successful add leaves the name in the set list
+# The CLI loop never advances past a name it just added, so the run never
+# returns to idle.
+detects RunsFinish
+only fresh-failure
+-         /\ nextPending' = [nextPending EXCEPT ![cur] = FALSE]
+-         /\ todo' = todo \ {cur}
++         /\ nextPending' = [nextPending EXCEPT ![cur] = FALSE]
++         /\ todo' = todo
+
+mutation reconcile only rewrites an entry it can see
+# The set branch (mcp.ts:121-123) also covers an absent owned entry, the retry.
+# Requiring the native entry makes a failed add permanent.
+detects Restored
+only one-failure
+-              (Absent(n) \/ native[n] = owned[n])
++              native[n] = owned[n]
+
+mutation the hold branch ignores both the hold flag and the retry list
+# reconcile holds every wanted owned absence: a marked one is never queued, so
+# no later run restores it and its marker stands forever.
+detects MarkedRestored
+only one-failure
+- HoldCandidate(n) == hold /\ Desired(n) /\ OwnedAbsent(n)
+- \* ... and is skipped while the name is in the retry list (pendingAddAt, 118)
+- Held(n) == HoldCandidate(n) /\ pending[n] = FALSE
++ HoldCandidate(n) == Desired(n) /\ OwnedAbsent(n)
++ \* ... and is skipped while the name is in the retry list (pendingAddAt, 118)
++ Held(n) == HoldCandidate(n)
+
+mutation capture records a user removal as a policy drop
+# capture.ts:296-302 writes a deny rule. Recording only the ownership deletion
+# leaves the removal unrecorded: the policy keeps giving a name nobody wants.
+detects GenuineRemovalRecorded
+only held-sync
+-   /\ policy' = [n \in Names |-> IF DenyTarget(n) THEN "denied" ELSE policy[n]]
++   /\ policy' = [n \in Names |-> IF DenyTarget(n) THEN "dropped" ELSE policy[n]]
+
+mutation an add failure after a remove records no marker (reach witness)
+# The same missing marker as above, checked against the reach witness: with no
+# marker recorded no stranded absence exists for the retry to restore.
+detects reach:PendingMarker
+only one-failure
+-         /\ nextPending' = [nextPending EXCEPT
+-                               ![cur] = cur \in removed \/ nextPending[cur]]
++         /\ nextPending' = nextPending

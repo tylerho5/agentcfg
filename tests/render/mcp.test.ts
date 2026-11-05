@@ -29,6 +29,8 @@ beforeEach(() => {
   });
   claudeCalls = [];
   secrets = { DATADOG_TOKEN: "tok-1234-secret" };
+  // Pi loads project resources only in trusted folders; the fixtures live under a trusted home.
+  write(join(home, ".pi/agent/trust.json"), JSON.stringify({ [home]: true }));
 });
 
 afterEach(() => {
@@ -202,6 +204,18 @@ describe("MCP rendering", () => {
     expect(read(join(a, ".codex/config.toml"))).toBe("x = 1\n");
   });
 
+  it("does not report a hide that a hand-edited Codex region blocked", async () => {
+    await run(DEFS + rule("give", ["ctx"], "everywhere"));
+    const file = codexUser();
+    const edited = read(file).replace("[mcp_servers.ctx]", "# user note\n[mcp_servers.ctx]");
+    write(file, edited);
+    const result = await applyMcp([{ kind: "codex", file, scope: "user", desired: {}, hide: ["another"] }], loadState());
+    expect(result.needsYou.map((n) => n.reason_code)).toContain("hand_edited");
+    expect(read(file)).toBe(edited);
+    expect(result.changed).toEqual([]);
+    expect(result.outcomes.filter((o) => o.state === "applied")).toEqual([]);
+  });
+
   it("formatting-only differences are unchanged (normalized compare, protects Pi approval hashes)", async () => {
     const text = DEFS + rule("give", ["datadog"], "everywhere");
     await run(text);
@@ -324,6 +338,67 @@ describe("MCP rendering", () => {
     const text = JSON.stringify(needsYou);
     expect(text).toMatch(/not valid (JSON|TOML)/);
     expect(text).not.toContain("tok-1234");
+  });
+
+  it.each([
+    ["claude", () => claudeJson(), "claude"],
+    ["pi", () => piUser(), "pi"],
+    ["codex", () => codexUser(), "codex"],
+  ])("a credential that cannot be read keeps the working %s entry", async (agentId, fileOf, only) => {
+    const sole = `[[rule]]\nonly = ["mcp:datadog"]\nto = { agents = ["${only}"] }\n`;
+    const first = DEFS.replace('args    = ["{home}/code/datadog-mcp/index.js"]', 'args    = ["one"]') + rule("give", ["datadog"], "everywhere") + sole;
+    await run(first);
+    const before = read(fileOf());
+    expect(before).toContain("tok-1234-secret");
+
+    secrets = {};
+    claudeCalls = [];
+    const changed = DEFS.replace('args    = ["{home}/code/datadog-mcp/index.js"]', 'args    = ["two"]') + rule("give", ["datadog"], "everywhere") + sole;
+    const { needsYou } = await run(changed);
+    expect(needsYou.map((n) => n.reason_code)).toEqual(["credential_missing"]);
+    expect(read(fileOf())).toBe(before);
+    // Rewriting a project-scope Pi or Codex server would also change its approval hash.
+    expect(claudeCalls).toEqual([]);
+  });
+
+  it("drops a Claude local location whose checkout is gone instead of reporting a missing command", async () => {
+    const gone = join(home, "code/deleted");
+    write(claudeJson(), JSON.stringify({ projects: { [gone]: { mcpServers: { atlas: { command: "npx" } } } } }));
+    const loc = mcpLocation("claude", gone);
+    const state = loadState();
+    setOwned(state, loc, { atlas: "abc" });
+    saveState(state);
+    claudeCalls = [];
+    const { needsYou, plan } = await run(DEFS + rule("give", ["ctx"], "everywhere"));
+    expect(needsYou).toEqual([]);
+    expect(plan.drop).toEqual([loc]);
+    expect(claudeCalls.filter((c) => c.cwd !== undefined)).toEqual([]);
+    expect(Object.keys(loadState().hashes).filter((k) => k.startsWith(`mcp:${loc}#`))).toEqual([]);
+    expect(json(claudeJson()).projects[gone].mcpServers).toEqual({ atlas: { command: "npx" } });
+
+    const again = await run(DEFS + rule("give", ["ctx"], "everywhere"));
+    expect(again.needsYou).toEqual([]);
+    expect(again.plan.drop).toEqual([]);
+  });
+
+  it("does not re-add a server the user removed from outside the Codex region during a held render", async () => {
+    const outside = `[mcp_servers.ctx]\ncommand = "npx"\nargs = ["-y", "ctx"]\n`;
+    write(codexUser(), outside);
+    const loc = mcpLocation("codex", codexUser());
+    const hash = serverHash((parse(outside) as { mcp_servers: Record<string, Record<string, unknown>> }).mcp_servers.ctx!);
+    const state = loadState();
+    setOwned(state, loc, { ctx: hash });
+    saveState(state);
+    // The user removes it with `codex mcp remove`; the clone is dirty, so the sync holds removals.
+    write(codexUser(), "");
+    const { policy, errors } = parsePolicy(DEFS + rule("give", ["ctx", "datadog"], "everywhere"), []);
+    expect(errors).toEqual([]);
+    const plan = await planMcp(policy, device(), "all", state, { getSecret: async (n) => secrets[n] ?? null, hold: true });
+    await applyMcp(plan.actions, state, { run: fakeClaude, hold: true });
+    const region = readCodexRegion(read(codexUser()));
+    expect(region.mcp ?? "").not.toContain("[mcp_servers.ctx]");
+    expect(region.mcp ?? "").toContain("[mcp_servers.datadog]");
+    expect(plan.unchanged.filter((u) => u.reason_code === "removal_pending").map((u) => u.items)).toEqual([["mcp:ctx"]]);
   });
 
   it("a Claude project entry keyed differently keeps owned servers instead of re-adding them", async () => {
