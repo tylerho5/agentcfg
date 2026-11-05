@@ -1,8 +1,8 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SYNC_INTERVAL_MIN } from "./hooks/timer.js";
 import { activeAgents, builtinAgents, DEFAULT_ACTIVE, loadRegistry, type AgentDef } from "./agents/registry.js";
 import { adoptPath } from "./commands/skills.js";
 import { configDir, discoverCheckouts, expandHome, listLibrary, loadDevice, type Device } from "./device.js";
@@ -14,21 +14,30 @@ import { installCodexHook } from "./hooks/codex.js";
 import { installGitHooks, POST_CHECKOUT } from "./hooks/git.js";
 import { addStep, emptyStep, installedLaunch, type Launch, type Step } from "./hooks/launch.js";
 import { installPiExtension } from "./hooks/pi.js";
-import { installServices } from "./hooks/timer.js";
+import { installServices, SYNC_INTERVAL_MIN } from "./hooks/timer.js";
 import { normalizeRemote } from "./identity.js";
+import { adopt, type IntakeCandidate } from "./intake.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
-import type { Effect, Result } from "./output.js";
+import type { Change, Effect, NeedsYou, Result } from "./output.js";
 import { parsePolicy } from "./policy/parse.js";
+import { commitAndPush } from "./repo.js";
 import { loadState, saveState, type State } from "./state.js";
 import { sync, type SyncDeps } from "./sync.js";
 
 export const BUNDLED_SKILL = "managing-agent-config";
+export const BUNDLED_STAMP = ".agentcfg.json";
 
 export interface InstallDeps extends SyncDeps {
   platform?: NodeJS.Platform;
   hostname?: string;
   uid?: number;
   bundledSkill?: string;
+  version?: string;
+}
+
+export interface InstallRequest {
+  repoUrl: string;
+  dryRun?: boolean;
 }
 
 type HookInstaller = (def: AgentDef, file: string, l: Launch, state: State, platform: NodeJS.Platform) => Promise<Step>;
@@ -39,14 +48,9 @@ const HOOKS: Record<string, HookInstaller> = {
   "pi-extension": (_def, file, l) => installPiExtension(file, l),
 };
 
-export interface InstallRequest {
-  repoUrl: string;
-  dryRun?: boolean;
-}
-
 export const repoDirName = (url: string) => normalizeRemote(url).split(/[\\/]/).filter(Boolean).pop()!.replace(/\.git$/, "");
 
-// Never echo a credential: a URL's userinfo carries a token as often as a password, and git errors quote the URL.
+// Never echo a credential: the URL's userinfo carries a token as often as its password, and git errors quote the URL.
 export function redactUrl(url: string): string {
   return url
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s?#]*@/gi, "$1[redacted]@")
@@ -100,23 +104,140 @@ function agentsOf(repo: string, env: NodeJS.ProcessEnv | Record<string, string |
   return { registry: builtinAgents(env), agents: DEFAULT_ACTIVE };
 }
 
-async function placeBundledSkill(repo: string, deps: InstallDeps, step: Step) {
-  if (listLibrary(repo).has(BUNDLED_SKILL)) return;
-  const source = deps.bundledSkill ?? fileURLToPath(new URL(`../skills/${BUNDLED_SKILL}`, import.meta.url));
-  const stageRoot = join(configDir(), "bundled");
+// ---- bundled skill ------------------------------------------------------------------------------------------
+
+const IGNORED = (rel: string) => rel.split("/").some((s) => s === ".DS_Store" || s === "__pycache__") || rel.endsWith(".pyc");
+
+function readTree(dir: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const walk = (rel: string) => {
+    for (const e of readdirSync(rel ? join(dir, rel) : dir, { withFileTypes: true })) {
+      const path = rel ? `${rel}/${e.name}` : e.name;
+      if (path === BUNDLED_STAMP || IGNORED(path)) continue;
+      if (e.isDirectory()) walk(path);
+      else if (e.isFile()) out.set(path, readFileSync(join(dir, path), "utf8"));
+    }
+  };
+  walk("");
+  return out;
+}
+
+export function treeHash(files: Map<string, string>): string {
+  const h = createHash("sha256");
+  for (const key of [...files.keys()].sort()) h.update(`${key}\0${files.get(key)}\0`);
+  return h.digest("hex");
+}
+
+interface Stamp {
+  version: string;
+  hash: string;
+}
+
+const stampText = (version: string, hash: string) => `${JSON.stringify({ version, hash }, null, 2)}\n`;
+
+function readStamp(dir: string): Stamp | null {
+  try {
+    const s = JSON.parse(readFileSync(join(dir, BUNDLED_STAMP), "utf8")) as Partial<Stamp>;
+    return typeof s.version === "string" && typeof s.hash === "string" ? { version: s.version, hash: s.hash } : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeTree(dest: string, files: Map<string, string>): void {
+  for (const rel of readTree(dest).keys()) if (!files.has(rel)) unlinkSync(join(dest, rel));
+  for (const [rel, body] of files) {
+    const abs = join(dest, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, body);
+  }
+}
+
+function packageVersion(): string {
+  try {
+    return (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version?: string }).version ?? "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
+
+const bundledSource = () => fileURLToPath(new URL(`../skills/${BUNDLED_SKILL}`, import.meta.url));
+
+// The files a first install would copy, stamp included, so sync can place the skill when the library lacks it.
+function stageBundled(deps: InstallDeps, stageRoot: string): { staged: string; cleanup: () => void } {
+  const version = deps.version ?? packageVersion();
+  const source = deps.bundledSkill ?? bundledSource();
   const staged = join(stageRoot, BUNDLED_SKILL);
   rmSync(stageRoot, { recursive: true, force: true });
   cpSync(source, staged, { recursive: true });
+  writeFileSync(join(staged, BUNDLED_STAMP), stampText(version, treeHash(readTree(source))));
+  return { staged, cleanup: () => rmSync(stageRoot, { recursive: true, force: true }) };
+}
+
+const stageRoot = () => join(configDir(), "bundled");
+
+async function refreshBundled(repo: string, dest: string, files: Map<string, string>, version: string, from: string, step: Step): Promise<void> {
   try {
-    const r = await adoptPath({ argv: ["adopt", staged], flags: { json: false, dryRun: false, yes: true }, deps }, staged);
+    writeTree(dest, files);
+    writeFileSync(join(dest, BUNDLED_STAMP), stampText(version, treeHash(files)));
+    const r = await commitAndPush(repo, `${NAME}: refresh skill:${BUNDLED_SKILL}`, [relative(repo, dest).split(sep).join("/")]);
+    step.changed.push({ operation: "refresh", item: `skill:${BUNDLED_SKILL}`, summary: `Updated ${dest} from ${NAME} ${from} to ${version}` });
+    if (!r.pushed) {
+      step.unchanged.push({ items: [], reason_code: "push_pending", reason: `The refresh commit waits for the remote; the next sync pushes it` });
+    }
+  } catch (e) {
+    step.needsYou.push({ reason_code: "bundled_skill_refresh_failed", action: `Could not update ${dest} (${(e as Error).message}); update it by hand, then run ${NAME} install-device again.` });
+  }
+}
+
+async function placeBundledSkill(repo: string, deps: InstallDeps, step: Step): Promise<void> {
+  const version = deps.version ?? packageVersion();
+  const source = deps.bundledSkill ?? bundledSource();
+  const files = readTree(source);
+  const dest = listLibrary(repo).get(BUNDLED_SKILL);
+  if (dest) {
+    const stamp = readStamp(dest);
+    if (!stamp || stamp.version === version) return;
+    if (treeHash(readTree(dest)) !== stamp.hash) {
+      step.needsYou.push({
+        reason_code: "bundled_skill_outdated",
+        action: `${dest} came from ${NAME} ${stamp.version} and has local edits; update it by hand or delete it, then run ${NAME} install-device again.`,
+      });
+      return;
+    }
+    await refreshBundled(repo, dest, files, version, stamp.version, step);
+    return;
+  }
+  const staged = stageBundled(deps, stageRoot());
+  try {
+    const r = await adoptPath({ argv: ["adopt", staged.staged], flags: { json: false, dryRun: false, yes: true }, deps }, staged.staged);
     if (r.status === "refused") {
       step.needsYou.push(...(r.needsYou.length ? r.needsYou : [{ reason_code: "bundled_skill_failed", action: `Could not add skill:${BUNDLED_SKILL} to the library (${r.unchanged[0]?.reason ?? r.status}); run ${NAME} install-device again after fixing it.` }]));
       return;
     }
-    step.changed.push(...r.changed.filter((c) => !c.summary.includes(stageRoot)));
+    step.changed.push(...r.changed.filter((c) => !c.summary.includes(stageRoot())));
     step.needsYou.push(...r.needsYou);
   } finally {
-    rmSync(stageRoot, { recursive: true, force: true });
+    staged.cleanup();
+  }
+}
+
+// Sync places the bundled skill itself when the library lacks it, so a device first installed against an empty
+// repo gets it after `import`, and a skipped install-time placement repairs itself. Lock-free: sync holds the lock.
+export async function ensureBundledSkill(
+  repo: string, policyText: string, deps: InstallDeps = {},
+): Promise<{ changed: Change[]; needsYou: NeedsYou[]; text: string }> {
+  const none = { changed: [], needsYou: [], text: policyText };
+  if (listLibrary(repo).has(BUNDLED_SKILL)) return none;
+  const staged = stageBundled(deps, stageRoot());
+  try {
+    const candidate: IntakeCandidate = { kind: "adopt", name: BUNDLED_SKILL, path: staged.staged, agents: [] };
+    const r = await adopt(candidate, repo, policyText, { settle: false });
+    return { changed: r.changed, needsYou: r.needsYou, text: r.text };
+  } catch (e) {
+    return { changed: [], needsYou: [{ reason_code: "bundled_skill_failed", action: `Could not add skill:${BUNDLED_SKILL} to the library (${(e as Error).message}); run ${NAME} install-device again after fixing it.` }], text: policyText };
+  } finally {
+    staged.cleanup();
   }
 }
 
@@ -172,6 +293,8 @@ async function planInstall(p: PlanContext): Promise<Result> {
   };
 }
 
+// ---- install ------------------------------------------------------------------------------------------------
+
 export async function installDevice(req: InstallRequest, deps: InstallDeps = {}): Promise<Result> {
   const step = emptyStep();
   const env = deps.env ?? process.env;
@@ -189,17 +312,17 @@ export async function installDevice(req: InstallRequest, deps: InstallDeps = {})
     }
   }
   const repo = existing?.repo ?? join(homedir(), repoDirName(req.repoUrl));
-  const deviceName = existing?.device ?? (deps.hostname ?? hostname()).split(".")[0]!;
-  if (req.dryRun) return planInstall({ repo, repoUrl: req.repoUrl, existing, deviceFile, device: deviceName, env });
+  const device = existing?.device ?? (deps.hostname ?? hostname()).split(".")[0]!;
+  if (req.dryRun) return planInstall({ repo, repoUrl: req.repoUrl, existing, deviceFile, device, env });
 
   const cloned = await ensureClone(req.repoUrl, safeUrl, repo, step);
   if (cloned) return cloned;
 
   if (!existing) {
-    await editFile(deviceFile, () => deviceToml(deviceName, repo));
-    step.changed.push({ operation: "device", item: "device", summary: `Wrote ${deviceFile} for device ${deviceName}` });
+    await editFile(deviceFile, () => deviceToml(device, repo));
+    step.changed.push({ operation: "device", item: "device", summary: `Wrote ${deviceFile} for device ${device}` });
   }
-  const device = loadDevice(deviceFile);
+  const loaded = loadDevice(deviceFile);
 
   const state = loadState();
   const { registry, agents } = agentsOf(repo, env);
@@ -213,16 +336,24 @@ export async function installDevice(req: InstallRequest, deps: InstallDeps = {})
     done.add(file);
     addStep(step, await install(def, file, launch, state, platform));
   }
-  const checkouts = await discoverCheckouts(device).catch(() => []);
+  const checkouts = await discoverCheckouts(loaded).catch(() => []);
   addStep(step, await installGitHooks(checkouts.map((c) => c.path), launch, platform));
-  addStep(step, await installServices(launch, { run: deps.run ?? runCommand, state, platform, uid: deps.uid, env }));
-  saveState(state);
+  // The hook installers record owned hashes; save them before the first sync loads its own copy (D3).
+  const hookState = saveState(state);
+  if (hookState) step.needsYou.push(hookState);
 
+  // Place the skill and run the first sync before any service starts: a RunAtLoad sync would hold the lock (D3).
   await placeBundledSkill(repo, deps, step);
-
   const first = await sync({ scope: "all", quiet: false }, deps);
   step.changed.push(...first.changed);
   step.needsYou.push(...first.needsYou);
+
+  // The first sync wrote its own ownership state; reload before the services record their digests.
+  const after = loadState();
+  addStep(step, await installServices(launch, { run: deps.run ?? runCommand, state: after, platform, uid: deps.uid, env }));
+  const serviceState = saveState(after);
+  if (serviceState) step.needsYou.push(serviceState);
+
   return {
     status: step.changed.length ? "applied" : "no_change",
     changed: step.changed,
