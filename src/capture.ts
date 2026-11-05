@@ -8,7 +8,7 @@ import { normalizeRemote } from "./identity.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, type Change, type Effect, type NeedsYou } from "./output.js";
 import { addRule, defineItem, upsertTarget } from "./policy/edit.js";
-import { isAbsolutePath, parsePolicy } from "./policy/parse.js";
+import { isAbsolutePath, inlineCredential, parsePolicy } from "./policy/parse.js";
 import { explain, visible } from "./policy/resolve.js";
 import type { McpDef, Policy, Target } from "./policy/types.js";
 import { trackedPaths } from "./render/links.js";
@@ -48,7 +48,6 @@ export interface CaptureResult {
 }
 
 const KNOWN = new Set(["type", "command", "args", "url", "env"]);
-const SECRET_WORD = /token|key|secret|password|auth/i;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const FIELDS = ["command", "args", "url", "env"] as const;
 const EVERYWHERE = "everywhere";
@@ -64,22 +63,8 @@ function toHome(v: string, home: string): string {
   return eq > 0 && !/^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v.slice(0, eq + 1) + toHome(v.slice(eq + 1), home) : v;
 }
 
-const opaque = (seg: string) => seg.length >= 20 && /[A-Za-z]/.test(seg) && /\d/.test(seg);
-
 export function inlineSecret(url: string | undefined, args: string[]): boolean {
-  if (url) {
-    try {
-      const u = new URL(url);
-      if (u.username || u.password || u.search.length > 1 || u.pathname.split("/").some(opaque)) return true;
-    } catch {
-      // not a URL; the args check still applies
-    }
-  }
-  return args.some((a, i) => {
-    const m = /^--?([\w.-]+)(?:=(.*))?$/.exec(a);
-    if (!m || !SECRET_WORD.test(m[1]!)) return false;
-    return m[2] !== undefined ? m[2] !== "" : i + 1 < args.length && !args[i + 1]!.startsWith("-");
-  });
+  return inlineCredential({ url, args });
 }
 
 export function toDef(n: NativeServer, home: string): Mapped {
@@ -92,7 +77,7 @@ export function toDef(n: NativeServer, home: string): Mapped {
     const why = extra.length ? `fields ${NAME} cannot store (${extra.sort().join(", ")})` : "a shape other than command/args/url/env";
     return { code: "capture_unsupported", why };
   }
-  if (inlineSecret(url as string | undefined, args)) return { code: "capture_secret_inline", why: "a credential in its url or args" };
+  if (inlineCredential({ url: url as string | undefined, args })) return { code: "capture_secret_inline", why: "a credential in its url or args" };
   const def: McpDef = {};
   if (command) def.command = toHome(command as string, home);
   if (args.length) def.args = args.map((a) => toHome(a, home));
@@ -226,7 +211,10 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
         continue;
       }
       if (!("def" in mapped)) {
-        out.needsYou.push({ reason_code: mapped.code, agent: s.agent, scope: s.scope, action: `${label}’s ${item} in ${s.file} has ${mapped.why}; ${NAME} did not capture it. Define it in ${POLICY_FILE} by hand.` });
+        const action = mapped.code === "capture_secret_inline"
+          ? `${label}’s ${item} in ${s.file} has ${mapped.why}. Move the value into an environment variable, reference the variable name under [mcp.${name}] env in ${POLICY_FILE}, then sync again.`
+          : `${label}’s ${item} in ${s.file} has ${mapped.why}; ${NAME} did not capture it. Define it in ${POLICY_FILE} by hand.`;
+        out.needsYou.push({ reason_code: mapped.code, agent: s.agent, scope: s.scope, action });
         continue;
       }
       const diff = pdef ? differs(pdef, mapped.def) : [];
