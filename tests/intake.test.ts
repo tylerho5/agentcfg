@@ -206,6 +206,7 @@ describe("adopt", () => {
     const out = await run(candidateOf(await scan(), "keep"), POLICY, { link: { creator: failing } });
     expect(existsSync(join(lib, "keep/SKILL.md"))).toBe(true);
     expect(existsSync(dir)).toBe(false);
+    expect(loadState().links[dir]).toBeUndefined();
     expect(out.needsYou[0]!.action).toContain(dir);
     expect(out.text).toContain(`skill:keep`);
   });
@@ -217,6 +218,22 @@ describe("adopt", () => {
     expect(lstatSync(dir).isDirectory()).toBe(true);
     expect(existsSync(join(lib, "back"))).toBe(false);
     expect(out.needsYou[0]).toMatchObject({ reason_code: "adopt_failed" });
+  });
+
+  it("restores the source across filesystems when the policy cannot be written", async () => {
+    const dir = skill(userRoot(), "xdev");
+    write(join(dir, "sub/a.txt"), "hello");
+    for (const d of [join(dir, "sub"), dir]) utimesSync(d, ago(60), ago(60));
+    mkdirSync(join(lib, "agentcfg.toml"));
+    const exdev = async () => {
+      throw Object.assign(new Error("x"), { code: "EXDEV" });
+    };
+    const out = await run(candidateOf(await scan(), "xdev"), POLICY, { rename: exdev });
+    expect(out.changed).toEqual([]);
+    expect(out.needsYou[0]).toMatchObject({ reason_code: "adopt_failed" });
+    expect(lstatSync(dir).isDirectory()).toBe(true);
+    expect(readFileSync(join(dir, "sub/a.txt"), "utf8")).toBe("hello");
+    expect(existsSync(join(lib, "xdev"))).toBe(false);
   });
 
   it("refuses non-adopt candidates", async () => {
@@ -258,18 +275,18 @@ describe("adopt", () => {
     expect(existsSync(join(lib, "half"))).toBe(false);
   });
 
-  it("keeps the source and cleans up when the copy does not verify", async () => {
-    const dir = skill(userRoot(), "mismatch");
-    const exdev = async (a: string, b: string) => {
-      if (a === dir) {
-        mkdirSync(b, { recursive: true });
-        throw Object.assign(new Error("x"), { code: "EXDEV" });
-      }
-      renameSync(a, b);
+  it("leaves a library folder that appeared after the guard alone", async () => {
+    const dir = skill(userRoot(), "raced");
+    const dest = join(lib, "raced");
+    const exdev = async () => {
+      mkdirSync(dest, { recursive: true });
+      writeFileSync(join(dest, "SKILL.md"), "---\nname: raced\n---\n");
+      throw Object.assign(new Error("x"), { code: "EXDEV" });
     };
-    const out = await run(candidateOf(await scan(), "mismatch"), POLICY, { rename: exdev });
+    const out = await run(candidateOf(await scan(), "raced"), POLICY, { rename: exdev });
+    expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toContain("name: raced");
     expect(out.changed).toEqual([]);
-    expect(existsSync(join(lib, "mismatch"))).toBe(false);
+    expect(out.needsYou[0]).toMatchObject({ reason_code: "adopt_failed" });
     expect(lstatSync(dir).isDirectory()).toBe(true);
   });
 
