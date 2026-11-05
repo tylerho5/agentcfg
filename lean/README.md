@@ -39,6 +39,12 @@ Limits:
 - Redaction splits parameters on `&`, `?` and `#` only, while the classifier also splits on `;`, so
   `#x=1;access_token=T` is refused for the policy but printed unmasked by `install`. The model pins that
   output rather than hiding it.
+- Redaction leaves an opaque **path** segment alone, while the classifier marks one as a credential, because
+  `redactUrl` cannot distinguish a token-shaped path from a legitimate repository name such as
+  `https://github.com/acme/skills-2026-release.git`. An `install` message can therefore still print a URL the
+  classifier calls credential-bearing; that is an open decision, recorded rather than proved.
+- The modelled `redactUrl` describes a URL. Production runs the same passes over free text, which is how a git
+  diagnostic is redacted in `src/repo.ts`; the model does not cover that use.
 - The model renders a query from parsed pairs, so `?a=1&&b=2` renders as `?a=1&=&b=2`; production rewrites the
   raw text.
 - Two pre-existing classifier boundaries are outside the model: a credential passed as a separate token that
