@@ -208,13 +208,9 @@ export function spawnWait(l: Launch, args: string[], opts: { cwd?: string; env?:
   });
 }
 
-// The hook parent: bounded wait, then let the child finish on its own. Falls back to rendering in-process when the
-// recorded launch is unusable, which is what a machine without an installed node/cli pair gets today.
+// An unavailable launch leaves the last good config in place rather than blocking git.
 export async function gitHookBounded(
-  args: string[], cwd: string, env: Env = process.env, opts: { launch: Launch; waitMs?: number; spawner?: Spawner; lockWaitMs?: number },
-): Promise<"waited" | "detached" | "inline"> {
-  const outcome = await spawnWait(opts.launch, ["hook", "git-render", ...args], { cwd, env, waitMs: opts.waitMs, spawner: opts.spawner });
-  if (outcome !== "failed") return outcome;
-  await gitHook(args, cwd, env, opts.lockWaitMs);
-  return "inline";
+  args: string[], cwd: string, env: Env = process.env, opts: { launch: Launch; waitMs?: number; spawner?: Spawner },
+): Promise<SpawnOutcome> {
+  return spawnWait(opts.launch, ["hook", "git-render", ...args], { cwd, env, waitMs: opts.waitMs, spawner: opts.spawner });
 }
