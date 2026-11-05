@@ -141,9 +141,7 @@ const locOf = (a: Located) => mcpLocation(a.kind, a.kind === "claude" ? a.cwd : 
 const stampKey = (a: Located) => stampOf(locOf(a));
 const where = (a: Located) => (a.kind === "claude" ? `Claude ${a.claudeScope} scope${a.cwd ? ` in ${a.cwd}` : ""}` : a.file);
 
-// A file on disk can serve more than one agent; the surface format decides which wrote it.
-const AGENT_OF: Record<FileKind | "claude", string> = { json: "pi", codex: "codex", claude: "claude" };
-const agentOf = (t: { action: Located }) => AGENT_OF[t.action.kind];
+
 
 async function readOrNull(path: string): Promise<string | null> {
   try {
@@ -264,7 +262,8 @@ export async function planMcp(
     if (registry[a]!.mcpHide) continue;
     const user = new Set(userNames[a]);
     const hidden = new Set<string>();
-    for (const co of checkouts) for (const n of user) if (!repoNames[co.path]![a]!.includes(n)) hidden.add(n);
+    // Demotion is a user-scope change: only a full sync knows every checkout that would lose the entry.
+    if (scope === "all") for (const co of checkouts) for (const n of user) if (!repoNames[co.path]![a]!.includes(n)) hidden.add(n);
     if (!hidden.size) continue;
     const fmt = MCP_FORMATS[registry[a]!.mcp.format];
     if (!fmt?.project || !registry[a]!.mcp.project) {
@@ -363,6 +362,10 @@ export async function planMcp(
     const hideOwned = hiddenAt(state, loc);
     const hideSet = wantHide.filter((n) => !hideOwned.includes(n));
     const hideRemove = hideOwned.filter((n) => !wantHide.includes(n));
+    const base: string | null = t.base;
+    const leverAgent = a.kind !== "claude" && base !== null
+      ? agents.find((x) => registry[x]!.mcpHide && join(base, registry[x]!.mcp.project ?? "") === a.file)
+      : undefined;
     if (a.kind !== "claude" && t.checkout && t.base) {
       const tracked = await trackedPaths(t.base, [a.file]);
       if (!tracked) {
@@ -373,7 +376,7 @@ export async function planMcp(
         if (items.length) need(`tracked\0${a.file}`, { reason_code: "tracked_config", scope: a.scope, action: `${a.file} is tracked. ${NAME} will not write ${items.join(", ")} there; add them through repo review.` });
         if (wantHide.length) {
           need(`tracked-hide\0${a.file}`, {
-            reason_code: "cannot_enforce", agent: agentOf(t), scope: a.scope,
+            reason_code: "cannot_enforce", agent: leverAgent, scope: a.scope,
             action: `${a.file} is tracked by git, so ${NAME} cannot hide ${wantHide.map((n) => `mcp:${n}`).join(", ")} in ${a.scope}. ${NAME} does not edit tracked files; the server stays visible in that repo until the rules or the file change.`,
           });
         }

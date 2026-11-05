@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { expandHome } from "../device.js";
@@ -72,11 +72,12 @@ export const jsonMcpCodec: McpFileCodec = {
 // Project resources Pi loads only after the folder is trusted (docs/security.md, docs/trust-manager).
 const TRUST_ENTRIES = ["settings.json", "mcp.json", "extensions", "skills", "prompts", "themes", "SYSTEM.md", "APPEND_SYSTEM.md"];
 
+// Pi stores canonical directories: resolve symlinks where the path exists, as its own trust store does.
 const canon = (p: string) => {
   try {
-    return resolve(p);
+    return realpathSync(p);
   } catch {
-    return p;
+    return resolve(p);
   }
 };
 
@@ -86,10 +87,9 @@ const samePath = (a: string, b: string) =>
 export function hasTrustRequiringResources(dir: string): boolean {
   const configDir = join(dir, ".pi");
   if (TRUST_ENTRIES.some((e) => existsSync(join(configDir, e)))) return true;
-  const userAgents = join(homedir(), ".agents", "skills");
   for (let current = canon(dir); ; current = dirname(current)) {
     const agents = join(current, ".agents", "skills");
-    if (!samePath(agents, userAgents) && !samePath(agents, join(canon(homedir()), ".agents", "skills")) && existsSync(agents)) return true;
+    if (!samePath(agents, join(homedir(), ".agents", "skills")) && existsSync(agents)) return true;
     const parent = dirname(current);
     if (parent === current) return false;
   }
