@@ -53,7 +53,8 @@ ${extra}</dict>
 `;
 }
 
-const unitQuote = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%")}"`;
+// systemd expands $ in ExecStart, so a literal dollar has to be doubled.
+const unitQuote = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%").replace(/\$/g, () => "$$")}"`;
 const vbsQuote = (s: string) => `""${s.replace(/"/g, '""""')}""`;
 
 function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): Service[] {
