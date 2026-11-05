@@ -124,12 +124,16 @@ export async function planOverrides(
     const at = new Set(effective(policy, a, co.identity).skills);
     return effective(policy, a, null).skills.filter((s) => !at.has(s)).sort();
   };
-  // A project copy that duplicates a user-scope copy for a family-sharing agent is hidden by its own lever.
-  const ownedFolders = (a: string, root: string): string[] =>
-    Object.keys(state.links)
+  // A project copy that duplicates a link the agent really has at user scope is hidden by its own lever.
+  // Rule-level visibility is not enough: an agent demoted to the checkout has no user copy to prefer.
+  const ownedFolders = (a: string, root: string): string[] => {
+    const roots = registry[a]!.skillRoots.user.map((r) => realish(expandHome(r.path)));
+    const atUser = new Set(Object.keys(state.links).filter((p) => roots.includes(dirname(p))).map((p) => basename(p)));
+    return Object.keys(state.links)
       .filter((p) => dirname(p) === realish(root) || dirname(p) === root)
       .map((p) => basename(p))
-      .filter((n) => userVisible(a).has(n) && existsSync(join(root, n)));
+      .filter((n) => atUser.has(n) && existsSync(join(root, n)));
+  };
 
   interface Want { file: string; key: string; shape: "list" | "map"; entries: Set<string>; hide: Set<string>; tracked: string; agent: string }
   const wants = new Map<string, Want>();
