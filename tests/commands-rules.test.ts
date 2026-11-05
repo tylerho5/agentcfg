@@ -89,6 +89,23 @@ describe("A1: a grant an existing rule already covers", () => {
   });
 });
 
+describe("A1: commands whose edit changes no selection still write", () => {
+  beforeEach(() => start(BASE_POLICY));
+
+  it("adds a target no rule uses yet", async () => {
+    const r = await cmd("target", "add", "contoso", "--repos", "github.com/acme/billing-worker");
+    expect(r.code).toBe(0);
+    expect(fx.remotePolicy()).toContain("contoso = { repos =");
+  });
+
+  it("retires a skill that is not given anywhere", async () => {
+    await cmd("revoke", "skill:to-spec", "--to", "billing", "--yes");
+    const r = await cmd("retire", "to-spec", "--yes");
+    expect(r.code).toBe(0);
+    expect(fx.remotePolicy()).toMatch(/to-spec = \{ lifecycle = "retired"/);
+  });
+});
+
 describe("A2: use-plugin names the plugin copy", () => {
   beforeEach(() => start(BASE_POLICY + PLUGIN));
 
