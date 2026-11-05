@@ -201,9 +201,9 @@ export async function planOverrides(
       if (tracked.size) {
         // An entry agentcfg wrote stays in a tracked file until someone edits that file, so a rule that no
         // longer wants it is an enforcement gap, not a change the next sync can make.
-        const stale = entries.length === 0 ? readOwned(state, w.file, w.key) : [];
+        const stale = readOwned(state, w.file, w.key).filter((entry) => !entries.includes(entry));
         if (entries.length || stale.length) {
-          const names = [...new Set([...entries, ...stale])].map((e) => e.replace(/^!/, "")).join(", ");
+          const names = (stale.length ? stale : entries).map((e) => e.replace(/^!/, "")).join(", ");
           plan.needsYou.push({
             reason_code: w.hide.size || stale.length ? "cannot_enforce" : w.tracked, scope: scopeId,
             action: stale.length
@@ -213,6 +213,13 @@ export async function planOverrides(
                 : w.hide.size
                   ? `${w.file} is tracked by git, so ${NAME} cannot hide ${names} in this repo. ${names} stays visible there until the file stops being tracked or the rules change.`
                   : `${w.file} is tracked by git; ${NAME} does not edit it. Turn off ${names} there through repo review.`,
+          });
+        }
+        if (stale.length && entries.length) {
+          const names = entries.map((e) => e.replace(/^!/, "")).join(", ");
+          plan.needsYou.push({
+            reason_code: w.hide.size ? "cannot_enforce" : w.tracked, scope: scopeId,
+            action: `${w.file} is tracked by git; ${NAME} cannot update ${names} there. Review the entries in the repo.`,
           });
         }
         continue;
