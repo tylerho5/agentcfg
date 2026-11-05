@@ -1,0 +1,116 @@
+# Mutations for mutate.py. Each plants one plausible bug in PolicyPlacement.tla
+# and names the one property that must fail on it.
+#
+# `only` narrows each mutation to runs whose shape exercises it, so a detection
+# names the run it broke instead of depending on an unrelated one.
+#
+# Every property the matrix asserts has a mutation here. Reach checks have none:
+# a reach has no truth value to plant a bug against.
+
+mutation the release bookkeeping keeps (checkout, item) instead of the path
+# state.links is keyed by the path, and the release list reuses that key so the
+# agent dimension comes along. Dropping it makes one agent's release apply to
+# every agent's link in the same checkout folder.
+detects TypeOK
+only plain-
+- /\ cRel' = {x \in Paths : x[3] \in RelAfter(x[1], x[2])}
++ /\ cRel' = {<<x[1], x[3]>> : x \in {y \in Paths : y[3] \in RelAfter(y[1], y[2])}}
+
+mutation the demotion loop keeps every user link
+# links.ts:158-186 computes hidden and filters placed[a] down to it. Without the
+# filter an item a checkout's rules exclude stays linked and loaded there.
+detects Sound
+only plain-
+- Placed(a) == IF Unenforceable(a) THEN UserVisible(a) ELSE UserVisible(a) \ Demoted(a)
++ Placed(a) == UserVisible(a)
+
+mutation an agent with no per-checkout destination says nothing
+# links.ts:172-180 pushes cannot_enforce and leaves placed[a] alone, so the
+# native state stays wrong and this report is the only record of it.
+detects Reported
+only plain-no-slot
+- /\ repA' = repA \cup {a \in Agents : Unenforceable(a)}
++ /\ repA' = repA
+
+mutation a hide entry is added and never cleared
+# overrides.ts:191-214 and mcp.ts:299-330 rebuild the entry list each run, so
+# an entry whose rule went away is dropped. Keeping it leaves the item
+# invisible in that checkout for good.
+detects NoStaleHide
+only plain-
+-   /\ hide' = {x \in Paths :
+-                 IF Rewrites(x[1])
+-                 THEN x[3] \in (IF CanHide(x[1], x[2]) THEN HideSets(x[1], x[2]) ELSE {})
+-                 ELSE x \in hide}
++   /\ hide' = {x \in Paths :
++                 IF Rewrites(x[1])
++                 THEN x[3] \in (IF CanHide(x[1], x[2]) THEN HideSets(x[1], x[2]) ELSE {}) \/ x \in hide
++                 ELSE x \in hide}
+
+mutation the plugin override is written with no provider
+# overrides.ts:186-196 skips an item pluginProvider does not resolve and reports
+# dependency_missing. Writing it anyway hides the personal copy with no plugin
+# copy to load, so the item disappears.
+detects NoPluginWithoutProvider
+only plain-plugin
+- OvWant(co, a) == IF a \in PluginAgents THEN PluginItems \cap provided ELSE {}
++ OvWant(co, a) == IF a \in PluginAgents THEN PluginItems ELSE {}
+
+mutation a --here sync rewrites user-scope placement too
+# links.ts:157 places at user scope only when scope is "all" (R51). Removing
+# the guard lets one checkout's rules move the user links of every checkout.
+detects PartialSafe
+only plain-
+- /\ uLink' = IF mode = "full"
++ /\ uLink' = IF mode # "none"
+
+mutation a released tracked path keeps its ownership
+# links.ts:246 deletes state.links[p] so a tracked path is never rewritten or
+# removed again. Keeping ownership means the next sync rewrites it, and a later
+# one removes it, inside the user's repository.
+detects NoTrackedWrite
+only track-
+- RelAfter(co, a) ==
+-   IF co \notin Scope THEN At(co, a, cRel)
+-   ELSE At(co, a, cRel) \cup HeldAt(co, a)
++ RelAfter(co, a) ==
++   IF co \notin Scope THEN At(co, a, cRel)
++   ELSE At(co, a, cRel)
+
+mutation the released set is rebuilt from current ownership
+# The release is remembered in state.json (links.ts:351). Recomputing it each
+# run from what is currently owned drops the memory: the path is owned again,
+# then released again, and the native state alternates instead of settling.
+detects Converges
+only conv-
+- RelAfter(co, a) ==
+-   IF co \notin Scope THEN At(co, a, cRel)
+-   ELSE At(co, a, cRel) \cup HeldAt(co, a)
++ RelAfter(co, a) ==
++   IF co \notin Scope THEN At(co, a, cRel)
++   ELSE HeldAt(co, a)
+
+mutation a released tracked copy is reported only once
+# links.ts:250-262 rechecks remembered released paths on every sync and reports while the rules exclude
+# the item. Reporting only in the sync that releases it leaves the exclusion silent afterwards.
+detects Reported
+only release-
+-       \cup {p \in InScope : At(p[2], p[1], cRel) # {} /\ (At(p[2], p[1], cRel) \ RepoVisible(p[2], p[1])) # {}}
++       \cup {p \in InScope : p[2] \notin Checkouts}
+
+mutation a --here sync unlinks what the checkout still resolves
+# links.ts:293-297 keeps a link whose item the checkout resolves visible. Without the guard the --here
+# sync removes the link demotion created, so the item vanishes there until the next full sync, and the
+# next full sync puts it back.
+detects Converges
+only conv-here
+-  IF mode = "full" THEN base ELSE base \ RepoVisible(co, a)
++  base
+
+mutation a tracked hide file reports only the entries it still wants
+# overrides.ts:201-221 and mcp.ts:376-398 report the difference between the file and the rules, so an
+# entry that must be cleared is named. Reporting only wanted entries leaves a stale off entry unmentioned.
+detects Reported
+only stale-tracked-hide
+-              \/ (p[2] \in blocked /\ (HideDiff(p[2], p[1]) \cup OvMissing(p[2], p[1])) # {})
++              \/ (p[2] \in blocked /\ (HideSets(p[2], p[1]) \cup OvWant(p[2], p[1]) \cup OvMissing(p[2], p[1])) # {})
