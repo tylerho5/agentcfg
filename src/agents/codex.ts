@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { parse as parseToml } from "smol-toml";
 import { NAME } from "../name.js";
-import { FormatError, hashes, parseTomlText, type McpFileCodec, type Servers } from "./mcpserver.js";
+import { FormatError, hashes, parseTomlText, type McpFileCodec, type NativeServer, type Servers } from "./mcpserver.js";
 import { envDir, type AgentDef, type Env } from "./registry.js";
 
 export const codex = (env: Env): AgentDef => {
@@ -66,7 +66,71 @@ function findRegion(text: string): Region | null {
 export const readCodexRegion = (text: string): Record<string, string> =>
   Object.fromEntries(findRegion(text)?.parts ?? []);
 
-export const codexPartHash = (body: string): string => createHash("sha256").update(body.replace(/\s+$/, "")).digest("hex");
+// The stamp of a managed part is its normalized parse, so a reflow, a reordered key or a CRLF conversion
+// inside the part is the same part (spec: formatting-only changes are treated as unchanged).
+export const codexRawPartHash = (body: string): string => createHash("sha256").update(body.replace(/\s+$/, "")).digest("hex");
+
+const canonical = (v: unknown): unknown => {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (typeof v !== "object" || v === null) return v;
+  return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical((v as Record<string, unknown>)[k])]));
+};
+
+// Comments are content, not layout: a comment inside the part still counts as a hand edit.
+function comments(body: string): string[] {
+  const out: string[] = [];
+  for (const line of body.split(/\r?\n/)) {
+    let quote: string | null = null;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i]!;
+      if (quote) {
+        if (ch === "\\") i++;
+        else if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === "#") {
+        out.push(line.slice(i).trimEnd());
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+export function codexPartBody(body: string): string {
+  const trimmed = body.replace(/\s+$/, "");
+  try {
+    const parsed = parseTomlText(trimmed) as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    const servers = parsed.mcp_servers;
+    if (servers && typeof servers === "object") {
+      out.mcp_servers = Object.fromEntries(
+        Object.entries(servers as Record<string, NativeServer>).sort(([a], [b]) => a.localeCompare(b)).map(([n, s]) => [n, normalForm(s)]),
+      );
+    }
+    const skills = parsed.skills as { config?: unknown[] } | undefined;
+    if (skills && Array.isArray(skills.config)) {
+      const entries = skills.config.map((c) => canonical(c) as Record<string, unknown>);
+      out.skills = { config: entries.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) };
+    }
+    const shape = Object.keys(out).length === 0 ? canonical(parsed) : canonical(out);
+    return JSON.stringify([shape, comments(trimmed)]);
+  } catch {
+    return trimmed;
+  }
+}
+
+const normalForm = (s: NativeServer): NativeServer => {
+  const o = { ...s };
+  if (o.type === "stdio") delete o.type;
+  for (const k of ["args", "env"]) {
+    const v = o[k];
+    if (Array.isArray(v) && v.length === 0) delete o[k];
+    else if (typeof v === "object" && v !== null && Object.keys(v).length === 0) delete o[k];
+  }
+  return canonical(o) as NativeServer;
+};
+
+export const codexPartHash = (body: string): string => createHash("sha256").update(codexPartBody(body)).digest("hex");
 
 export function replaceCodexPart(text: string, part: string, body: string): string {
   const region = findRegion(text);
@@ -173,7 +237,7 @@ export const codexMcpCodec: McpFileCodec = {
       current,
       owned,
       fixed: outsideRegion(raw).filter((n) => !off.has(n)),
-      edited: part !== undefined && codexPartHash(part) !== stamp,
+      edited: part !== undefined && codexPartHash(part) !== stamp && codexRawPartHash(part) !== stamp,
     };
   },
   stamp(text) {
