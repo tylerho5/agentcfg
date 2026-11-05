@@ -91,6 +91,39 @@ describe("device stores refuse a tracked destination", () => {
   });
 });
 
+describe("device stores resolve a symlinked folder before the tracked check", () => {
+  const FILE = { state: "owned.json", journal: "journal.jsonl", secrets: "secrets.toml" } as const;
+  it.each(["state", "journal", "secrets"] as const)("%s", async (which) => {
+    // The shape stow and chezmoi create: the store folder is a link into a tracked dotfiles repo, and the
+    // home above it is not itself a checkout.
+    const userHome = tempDir();
+    Object.assign(process.env, { HOME: userHome, USERPROFILE: userHome });
+    const dots = tempDir();
+    git(dots, "init", "-q", "-b", "main");
+    mkdirSync(join(dots, "agentcfg"));
+    const real = join(dots, "agentcfg", FILE[which]);
+    writeFileSync(real, INITIAL[which]);
+    git(dots, "add", "-f", "-A");
+    git(dots, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "dotfiles");
+    mkdirSync(join(userHome, ".config"));
+    symlinkSync(join(dots, "agentcfg"), join(userHome, ".config", "agentcfg"));
+    const file = join(userHome, ".config", "agentcfg", FILE[which]);
+
+    if (which === "state") {
+      const r = saveState({ file, links: {}, keys: { k: "v" }, hashes: {} });
+      expect(r?.reason_code).toBe("tracked_config");
+      expect(r?.action).toContain(file);
+    } else if (which === "journal") {
+      expect(appendJournal([event])?.reason_code).toBe("tracked_config");
+    } else {
+      await expect(setSecret("TOKEN", "s3cret", { platform: "linux", run: missing, file }))
+        .rejects.toBeInstanceOf(TrackedPathError);
+    }
+    expect(readFileSync(real, "utf8")).toBe(INITIAL[which]);
+    expect(git(dots, "status", "--porcelain")).toBe("");
+  });
+});
+
 describe("editFile tracked check", () => {
   it("finds the repo from the nearest existing ancestor", async () => {
     const file = join(home, ".codex/config.toml");

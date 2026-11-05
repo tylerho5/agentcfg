@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { chmod, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { gitEnv, runGit } from "./git.js";
 import { NAME } from "./name.js";
@@ -60,7 +60,34 @@ function classify(status: number | null, stderr: string, error: Error | undefine
   return "unknown";
 }
 
-export async function trackedStatus(path: string, bin = "git"): Promise<TrackedStatus> {
+// The path a write lands on: the file's real target, else its real parent plus the name it will get.
+// A guard must see the physical location, or a store reached through a symlinked folder hides the repo
+// that tracks it.
+async function resolveWritePath(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch {
+    try {
+      return join(await realpath(dirname(path)), basename(path));
+    } catch {
+      return path;
+    }
+  }
+}
+
+function resolveWritePathSync(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    try {
+      return join(realpathSync(dirname(path)), basename(path));
+    } catch {
+      return path;
+    }
+  }
+}
+
+async function statusOf(path: string, bin: string): Promise<TrackedStatus> {
   if (!insideRepo(path)) return "untracked";
   const anchor = anchorDir(path);
   const rel = pathspec(anchor, path);
@@ -71,14 +98,22 @@ export async function trackedStatus(path: string, bin = "git"): Promise<TrackedS
   return classify(r.status, r.stderr, (r as { error?: Error }).error);
 }
 
-// The synchronous twin, for device stores whose writers are synchronous by design.
-export function trackedStatusSync(path: string, bin = "git"): TrackedStatus {
+function statusOfSync(path: string, bin: string): TrackedStatus {
   if (!insideRepo(path)) return "untracked";
   const anchor = anchorDir(path);
   const rel = pathspec(anchor, path);
   if (rel === null) return "untracked";
   const r = spawnSync(bin, ["ls-files", "--error-unmatch", "--", rel], { cwd: anchor, encoding: "utf8", env: gitEnv(), windowsHide: true, timeout: 10_000 });
   return classify(r.status, r.stderr ?? "", r.error);
+}
+
+export async function trackedStatus(path: string, bin = "git"): Promise<TrackedStatus> {
+  return statusOf(await resolveWritePath(path), bin);
+}
+
+// The synchronous twin, for device stores whose writers are synchronous by design.
+export function trackedStatusSync(path: string, bin = "git"): TrackedStatus {
+  return statusOfSync(resolveWritePathSync(path), bin);
 }
 
 export const trackedNeedsYou = (path: string, why?: string): NeedsYou => ({
@@ -101,18 +136,6 @@ export async function assertWritableStore(path: string): Promise<void> {
   const status = await trackedStatus(path);
   if (status === "tracked") throw new TrackedPathError(path);
   if (status === "unknown") throw new TrackedCheckError(path, "git is unavailable or failed");
-}
-
-async function realTarget(path: string): Promise<string> {
-  try {
-    return await realpath(path);
-  } catch {
-    try {
-      return join(await realpath(dirname(path)), basename(path));
-    } catch {
-      return path;
-    }
-  }
 }
 
 async function readOrNull(path: string, encoding: BufferEncoding): Promise<string | null> {
@@ -142,9 +165,10 @@ export interface EditOptions {
 }
 
 // undefined keeps the file, null deletes it. Re-reads before replacing and retries once if the file moved underneath.
+// The tracked check is a snapshot: git can start tracking the path before the rename lands.
 export async function editFile(given: string, transform: Transform, opts: EditOptions = {}): Promise<boolean> {
-  const path = await realTarget(given);
-  const status = await trackedStatus(path, opts.gitBin);
+  const path = await resolveWritePath(given);
+  const status = await statusOf(path, opts.gitBin ?? "git");
   if (status === "tracked") throw new TrackedPathError(given);
   if (status === "unknown") throw new TrackedCheckError(given, "git is unavailable or failed");
   const encoding = opts.encoding ?? "utf8";
