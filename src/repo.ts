@@ -119,6 +119,7 @@ async function rebaseOwnCommits(repo: string, ref: string): Promise<boolean> {
 type ReplayOp =
   | { kind: "rule"; rule: Rule }
   | { kind: "unrule"; id: string }
+  | { kind: "rule_items"; rule: Rule; added: string[]; removed: string[] }
   | { kind: "target"; name: string; target: Target }
   | { kind: "mcp"; name: string; def: McpDef }
   | { kind: "skill"; name: string; def: SkillSettings }
@@ -132,10 +133,18 @@ const ruleKey = (r: Rule) => canon({ verb: r.verb, items: [...r.items].sort(), t
 
 function opsBetween(before: Policy, after: Policy): ReplayOp[] {
   const ops: ReplayOp[] = [];
-  const had = new Set(before.rules.map(ruleKey));
-  const has = new Set(after.rules.map(ruleKey));
-  for (const r of after.rules) if (!had.has(ruleKey(r))) ops.push({ kind: "rule", rule: { verb: r.verb, items: r.items, to: r.to } });
-  for (const r of before.rules) if (!has.has(ruleKey(r))) ops.push({ kind: "unrule", id: r.id ?? ruleId(r) });
+  const idOf = (r: Rule) => r.id ?? ruleId(r);
+  const beforeIds = new Map(before.rules.map((r) => [idOf(r), r]));
+  const afterIds = new Set(after.rules.map(idOf));
+  for (const r of after.rules) {
+    const old = beforeIds.get(idOf(r));
+    if (!old) ops.push({ kind: "rule", rule: r });
+    else if (ruleKey(old) !== ruleKey(r)) {
+      if (old.verb !== r.verb || canon(old.to) !== canon(r.to)) throw new Error("cannot replay a changed rule target");
+      ops.push({ kind: "rule_items", rule: { ...r, id: idOf(r) }, added: r.items.filter((i) => !old.items.includes(i)), removed: old.items.filter((i) => !r.items.includes(i)) });
+    }
+  }
+  for (const r of before.rules) if (!afterIds.has(idOf(r))) ops.push({ kind: "unrule", id: idOf(r) });
   for (const [name, target] of Object.entries(after.targets)) {
     if (canon(before.targets[name]) !== canon(target)) ops.push({ kind: "target", name, target });
   }
@@ -156,10 +165,17 @@ function opsBetween(before: Policy, after: Policy): ReplayOp[] {
   return ops;
 }
 
-function applyOp(text: string, op: ReplayOp): string {
+function applyOp(text: string, op: ReplayOp, library: string[]): string {
   switch (op.kind) {
     case "rule": return addRule(text, op.rule).text;
-    case "unrule": return removeRule(text, op.id);
+    case "unrule": return parsePolicy(text, library).policy.rules.some((r) => (r.id ?? ruleId(r)) === op.id) ? removeRule(text, op.id) : text;
+    case "rule_items": {
+      const current = parsePolicy(text, library).policy.rules.find((r) => (r.id ?? ruleId(r)) === op.rule.id);
+      if (!current && !op.added.length) return text;
+      const items = [...new Set([...(current?.items ?? []).filter((i) => !op.removed.includes(i)), ...op.added])];
+      const base = current ? removeRule(text, op.rule.id!) : text;
+      return items.length ? addRule(base, { ...op.rule, items }).text : base;
+    }
     case "target": return upsertTarget(text, op.name, op.target);
     case "mcp": return defineItem(text, `mcp:${op.name}`, op.def);
     case "skill": return defineItem(text, `skill:${op.name}`, op.def);
@@ -233,9 +249,15 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
     if (pa.errors.length) return false;
     const pb = parsePolicy(before, library);
     if (pb.errors.length) continue;
-    for (const op of opsBetween(pb.policy, pa.policy)) {
+    let ops: ReplayOp[];
+    try {
+      ops = opsBetween(pb.policy, pa.policy);
+    } catch {
+      return false;
+    }
+    for (const op of ops) {
       try {
-        text = applyOp(text, op);
+        text = applyOp(text, op, library);
       } catch {
         return false;
       }
@@ -245,26 +267,36 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
 
   const snap = snapshot(repo, local.filter((p) => p !== POLICY_FILE));
   if (!snap) return false;
-  const reset = await runGit(repo, ["reset", "--hard", "-q", ref]);
-  if (reset.status !== 0) {
-    rmSync(snap.root, { recursive: true, force: true });
+  const original = (await must(repo, ["rev-parse", "HEAD"])).stdout;
+  const backup = `${NAME}-replay-backup-${randomBytes(6).toString("hex")}`;
+  let checkpoint = false;
+  let settled = false;
+  try {
+    await must(repo, ["tag", backup, original]);
+    checkpoint = true;
+    await must(repo, ["reset", "--hard", "-q", ref]);
+    for (const rel of snap.paths) {
+      const from = join(snap.root, ...rel.split("/"));
+      const to = join(repo, ...rel.split("/"));
+      rmSync(to, { recursive: true, force: true });
+      if (!existsSync(from)) continue;
+      mkdirSync(dirname(to), { recursive: true });
+      cpSync(from, to, { recursive: true, dereference: false, verbatimSymlinks: true, force: true });
+    }
+    writeFileSync(join(repo, POLICY_FILE), text);
+    await must(repo, ["add", "-A"]);
+    if ((await runGit(repo, ["diff", "--cached", "--quiet"])).status !== 0) {
+      await must(repo, ["-c", "user.useConfigOnly=true", "commit", "-q", "-m", `${OWN_COMMIT_PREFIX}sync: replay local commits onto the remote`]);
+    }
+    settled = true;
+    return true;
+  } catch {
+    if (checkpoint) settled = (await runGit(repo, ["reset", "--hard", "-q", backup]).catch(() => null))?.status === 0;
     return false;
+  } finally {
+    rmSync(snap.root, { recursive: true, force: true });
+    if (checkpoint && settled) await runGit(repo, ["tag", "-d", backup]).catch(() => undefined);
   }
-  for (const rel of snap.paths) {
-    const from = join(snap.root, ...rel.split("/"));
-    const to = join(repo, ...rel.split("/"));
-    rmSync(to, { recursive: true, force: true });
-    if (!existsSync(from)) continue;
-    mkdirSync(dirname(to), { recursive: true });
-    cpSync(from, to, { recursive: true, dereference: false, verbatimSymlinks: true, force: true });
-  }
-  rmSync(snap.root, { recursive: true, force: true });
-  writeFileSync(join(repo, POLICY_FILE), text);
-  await must(repo, ["add", "-A"]);
-  // Everything local may already be on the remote; then the replay is a no-op rather than a failure.
-  if ((await runGit(repo, ["diff", "--cached", "--quiet"])).status === 0) return true;
-  const commit = await runGit(repo, ["-c", "user.useConfigOnly=true", "commit", "-q", "-m", `${OWN_COMMIT_PREFIX}sync: replay local commits onto the remote`]);
-  return commit.status === 0;
 }
 
 const REJECTED = /rejected|non-fast-forward|fetch first|cannot lock ref|failed to update ref/i;
