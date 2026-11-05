@@ -56,8 +56,21 @@ export interface SyncResult extends Result {
   stages: Record<Stage, StageState>;
   counts: SyncCounts;
   quiet: boolean;
+  render: RenderOutcome[];
 }
 
+// A3: what a render actually did per destination, so commands report rendered effects, not projected ones.
+export interface RenderOutcome {
+  destination: string;
+  agent: string;
+  scope: string;
+  item?: string;
+  layer: "config";
+  before: string;
+  after: string;
+  state: "applied" | "unchanged" | "failed";
+  reason_code?: string;
+}
 
 const STAGES: Stage[] = ["pull", "intake", "capture", "external", "commit", "render", "journal"];
 const WRITABLE: PullState[] = ["ok", "ahead", "offline", "fetch_failed"];
@@ -71,7 +84,7 @@ export function note(reason_code: string, reason: string): Unchanged {
 
 function emptyResult(quiet: boolean): SyncResult {
   return {
-    status: "no_change", changed: [], effect: [], unchanged: [], needsYou: [], next: [], quiet,
+    status: "no_change", changed: [], effect: [], unchanged: [], needsYou: [], next: [], quiet, render: [],
     stages: Object.fromEntries(STAGES.map((s) => [s, "not_run"])) as Record<Stage, StageState>,
     counts: { pulled_commits: 0, adopted_skills: 0, captured_changes: 0, rendered_files: 0, pushed_commits: 0 },
   };
@@ -194,11 +207,12 @@ export interface Ctx {
   env: Env;
   managedSettingsFile?: string;
   launch: Launch;
+  deps: SyncDeps;
 }
 
 export function context(opts: SyncOptions, deps: SyncDeps): Ctx {
   return {
-    opts, run: deps.run ?? runCommand,
+    opts, deps, run: deps.run ?? runCommand,
     getSecret: deps.getSecret ?? ((n) => getSecret(n)),
     setSecret: deps.setSecret ?? ((n, v) => setSecret(n, v)),
     now: deps.clock ?? (() => new Date()), cwd: deps.cwd ?? process.cwd(), env: deps.env ?? process.env,
@@ -470,12 +484,13 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
 
   out.stages.render = "done";
   const keep = hereFilter(registry, agents, ctx.opts.scope, here);
-  const unit = async (agent: string, fn: () => Promise<void>) => {
+  const unit = async (agent: string, fn: () => Promise<void>, destination = `agent:${agent}`) => {
     try {
       await fn();
     } catch (e) {
       out.stages.render = "failed";
       renderNeeds.push({ reason_code: "render_failed", agent, action: `Rendering for ${agent} failed (${safeMessage(e)}); its last good state was kept. Fix it, then sync again.` });
+      out.render.push({ destination, agent, scope: "unknown", layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: "render_failed" });
     }
   };
 
@@ -487,14 +502,28 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     renderNeeds.push(...plan.needsYou, ...res.needsYou);
     notes.push(...plan.unchanged, ...res.unchanged);
     for (const a of actions) {
+      if (a.kind === "exclude") continue;
+      const item = `skill:${a.skill}`;
+      const co = checkouts.find((c) => c.worktrees.some((w) => inside(w, a.path)));
+      const scope = a.kind === "link" ? a.scope : co ? `repo:${co.identity ?? co.path}` : "user";
+      const agentsAt = a.kind === "link" ? a.agents : readersOf(registry, agents, dirname(a.path));
+      const failed = res.needsYou.find((n) => n.action.includes(a.path));
       if (a.kind === "link" && state.links[a.path] === a.target && before[a.path] !== a.target) {
         touched.add(a.path);
-        for (const agent of a.agents) out.effect.push({ item: `skill:${a.skill}`, agent, scope: a.scope, layer: "config", before: "absent", after: "linked", state: "applied" });
-      } else if (a.kind === "unlink" && before[a.path] !== undefined && state.links[a.path] === undefined && res.changed.some((c) => c.operation === "unlink" && c.item === `skill:${a.skill}`)) {
+        for (const agent of a.agents) {
+          out.effect.push({ item, agent, scope: a.scope, layer: "config", before: "absent", after: "linked", state: "applied" });
+          out.render.push({ destination: a.path, agent, scope: a.scope, item, layer: "config", before: "absent", after: "linked", state: "applied" });
+        }
+      } else if (a.kind === "unlink" && before[a.path] !== undefined && state.links[a.path] === undefined && res.changed.some((c) => c.operation === "unlink" && c.item === item)) {
         touched.add(a.path);
-        const co = checkouts.find((c) => c.worktrees.some((w) => inside(w, a.path)));
-        for (const agent of readersOf(registry, agents, dirname(a.path))) {
-          out.effect.push({ item: `skill:${a.skill}`, agent, scope: co ? `repo:${co.identity ?? co.path}` : "user", layer: "config", before: "linked", after: "absent", state: "applied" });
+        for (const agent of agentsAt) {
+          out.effect.push({ item, agent, scope, layer: "config", before: "linked", after: "absent", state: "applied" });
+          out.render.push({ destination: a.path, agent, scope, item, layer: "config", before: "linked", after: "absent", state: "applied" });
+        }
+      } else {
+        const at = a.kind === "link" ? (before[a.path] !== undefined ? "linked" : "absent") : "linked";
+        for (const agent of agentsAt.length ? agentsAt : ["all"]) {
+          out.render.push({ destination: a.path, agent, scope, item, layer: "config", before: at, after: at, state: failed ? "failed" : "unchanged", ...(failed ? { reason_code: failed.reason_code } : {}) });
         }
       }
     }
@@ -515,11 +544,22 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
           notes.push(...res.unchanged);
           out.changed.push(...res.changed);
           if (res.changed.length) touched.add(a.file);
+          const scope = `repo:${co.identity ?? co.path}`;
+          const failed = res.needsYou.find((n) => n.action.includes(a.file));
+          if (failed) {
+            out.render.push({ destination: a.file, agent, scope, layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: failed.reason_code });
+            return;
+          }
+          if (!res.changed.length) {
+            out.render.push({ destination: a.file, agent, scope, layer: "config", before: "unchanged", after: "unchanged", state: "unchanged" });
+            return;
+          }
           for (const c of res.changed) {
             const on = c.operation === "override";
-            out.effect.push({ item: c.item, agent, scope: `repo:${co.identity ?? co.path}`, layer: "config", before: on ? "shown" : "hidden", after: on ? "hidden" : "shown", state: "applied" });
+            out.effect.push({ item: c.item, agent, scope, layer: "config", before: on ? "shown" : "hidden", after: on ? "hidden" : "shown", state: "applied" });
+            out.render.push({ destination: a.file, agent, scope, item: c.item, layer: "config", before: on ? "shown" : "hidden", after: on ? "hidden" : "shown", state: "applied" });
           }
-        });
+        }, a.file);
       }
     });
   }
@@ -539,16 +579,24 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
         renderNeeds.push(...res.needsYou);
         notes.push(...res.unchanged);
         out.changed.push(...res.changed);
-        if (res.changed.length) touched.add(a.kind === "claude" ? `claude:${a.cwd ?? "user"}` : a.file);
+        const destination = a.kind === "connectors" ? "claude:connectors" : a.kind === "claude" ? `claude:${a.cwd ?? "user"}` : a.file;
+        if (res.changed.length) touched.add(destination);
         const scope = a.kind === "connectors" ? "user" : a.scope;
+        const failed = res.needsYou.find((n) => n.action.includes(destination) || (a.kind === "claude" && n.reason_code !== "pi_approval" && n.scope === a.scope));
+        if (failed) {
+          out.render.push({ destination, agent, scope, layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: failed.reason_code });
+        } else if (!res.changed.length) {
+          out.render.push({ destination, agent, scope, layer: "config", before: "unchanged", after: "unchanged", state: "unchanged" });
+        }
         for (const c of res.changed) {
           const [before, after] = a.kind === "connectors" ? (c.operation === "connectors_off" ? ["on", "off"] : ["off", "on"]) : mcpEffect(c.operation);
           out.effect.push({ item: c.item, agent, scope, layer: "config", before, after, state: "applied" });
+          if (!failed) out.render.push({ destination, agent, scope, item: c.item, layer: "config", before, after, state: "applied" });
           if (agent === "pi" && scope.startsWith("repo:") && c.operation === "mcp_add" && a.kind !== "connectors" && a.kind !== "claude") {
             renderNeeds.push({ reason_code: "pi_approval", agent: "pi", scope, action: `Pi asks once before it starts ${c.item} from ${a.file}; approve it once in Pi in that repo.` });
           }
         }
-      });
+      }, a.kind === "connectors" ? "claude:connectors" : a.kind === "claude" ? `claude:${a.cwd ?? "user"}` : a.file);
     }
   });
 
@@ -648,6 +696,20 @@ async function commitOwnEdits(device: Device, out: SyncResult, state: State, pat
   }
 }
 
+// R40: dirty paths confined to library skill folders untouched for the settle time are the user's skill edits.
+export interface SkillCommitTarget {
+  changed: Change[];
+  needsYou: NeedsYou[];
+  commit?: string;
+  pushed?: boolean;
+  counts?: SyncCounts;
+}
+
+export interface SkillCommitOptions {
+  // A4: a command run with the user present commits library edits without R40's settle wait.
+  settle?: boolean;
+}
+
 // Library folders that are themselves git clones: staging them would record a bare gitlink.
 function nestedLibraryFolders(repo: string): string[] {
   return [...listLibrary(repo).values()]
@@ -660,12 +722,15 @@ const nestedNeedsYou = (rel: string): NeedsYou => ({
   action: `${join(rel, ".git")} is inside the library, so ${NAME} left ${rel} out of the commit. Remove ${join(rel, ".git")} and sync again; a nested clone is pushed as an empty folder.`,
 });
 
-// R40: dirty paths confined to library skill folders untouched for the settle time are the user's skill edits.
-async function commitSkillEdits(device: Device, out: SyncResult, now: Date): Promise<boolean> {
+export async function commitSkillEdits(
+  device: Device, out: SkillCommitTarget, now: Date, opts: SkillCommitOptions = {},
+): Promise<boolean> {
   const repo = device.repo;
   const folders = [...listLibrary(repo)].map(([name, dir]) => [name, relative(repo, dir).split(sep).join("/")] as const);
   const nested = nestedLibraryFolders(repo);
-  if (nested.length) out.needsYou.push(...nested.map(nestedNeedsYou));
+  if (nested.length) {
+    out.needsYou.push(...nested.map(nestedNeedsYou));
+  }
   const paths = await dirtyPaths(repo).catch(() => []);
   const hit = new Map<string, string>();
   for (const p of paths) {
@@ -680,18 +745,29 @@ async function commitSkillEdits(device: Device, out: SyncResult, now: Date): Pro
     hit.set(f[0], f[1]);
   }
   if (!hit.size) return false;
-  for (const rel of hit.values()) if (!(await settled(join(repo, ...rel.split("/")), now))) return false;
+  if (opts.settle !== false) {
+    for (const rel of hit.values()) if (!(await settled(join(repo, ...rel.split("/")), now))) return false;
+  }
   const items = [...hit.keys()].sort().map((n) => `skill:${n}`);
   try {
     const res = await commitAndPush(repo, `${NAME}: sync from ${device.device}: commit edits to ${items.join(", ")}`, paths);
     out.commit = res.commit;
     out.pushed = res.pushed;
-    if (res.pushed) out.counts.pushed_commits += 1;
+    if (res.pushed && out.counts) out.counts.pushed_commits += 1;
     out.changed.push(...items.map((item) => ({ operation: "commit", item, summary: `Committed your edits to ${item}` })));
     return true;
-  } catch {
+  } catch (e) {
+    out.needsYou.push(uncommitted(repo, paths, e));
     return false;
   }
+}
+
+// A4: the command-side form of commitSkillEdits. A present user means no settle wait.
+export async function commitSkillEditsNow(device: Device): Promise<"none" | "committed" | NeedsYou> {
+  const out: SkillCommitTarget = { changed: [], needsYou: [] };
+  const committed = await commitSkillEdits(device, out, new Date(), { settle: false });
+  if (committed) return "committed";
+  return out.needsYou[0] ?? "none";
 }
 
 async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unchanged[], state: State) {
