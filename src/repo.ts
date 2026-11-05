@@ -1,11 +1,14 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { hostname } from "node:os";
-import { isAbsolute, join } from "node:path";
-import { configDir } from "./device.js";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
+import { configDir, listLibrary } from "./device.js";
 import { failure, GitError, runGit, type GitOptions, type GitResult } from "./git.js";
 import { mergeExclude } from "./gitexclude.js";
-import { NAME } from "./name.js";
+import { NAME, POLICY_FILE } from "./name.js";
+import { addRule, defineItem, removeRule, ruleId, setExport, upsertTarget } from "./policy/edit.js";
+import { parsePolicy } from "./policy/parse.js";
+import type { McpDef, Policy, Rule, SkillSettings, Target } from "./policy/types.js";
 
 export type PullState = "ok" | "dirty" | "ahead" | "diverged" | "offline" | "fetch_failed";
 export interface PullResult {
@@ -107,7 +110,159 @@ async function rebaseOwnCommits(repo: string, ref: string): Promise<boolean> {
   const r = await runGit(repo, ["rebase", "-q", ref]);
   if (r.status === 0) return true;
   await runGit(repo, ["rebase", "--abort"]).catch(() => undefined);
-  return false;
+  return replayOwnCommits(repo, ref);
+}
+
+// R41/R45: agentcfg's own commits replay their policy edits on the remote file instead of parking the device.
+type ReplayOp =
+  | { kind: "rule"; rule: Rule }
+  | { kind: "unrule"; id: string }
+  | { kind: "target"; name: string; target: Target }
+  | { kind: "mcp"; name: string; def: McpDef }
+  | { kind: "skill"; name: string; def: SkillSettings }
+  | { kind: "bundle"; name: string; items: string[] }
+  | { kind: "export"; repo: string; skills: Record<string, string> };
+
+const sortKeys = (v: unknown): unknown =>
+  Array.isArray(v) ? v.map(sortKeys) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, sortKeys((v as Record<string, unknown>)[k])])) : v;
+const canon = (v: unknown) => JSON.stringify(sortKeys(v));
+const ruleKey = (r: Rule) => canon({ verb: r.verb, items: [...r.items].sort(), to: r.to });
+
+function opsBetween(before: Policy, after: Policy): ReplayOp[] {
+  const ops: ReplayOp[] = [];
+  const had = new Set(before.rules.map(ruleKey));
+  const has = new Set(after.rules.map(ruleKey));
+  for (const r of after.rules) if (!had.has(ruleKey(r))) ops.push({ kind: "rule", rule: { verb: r.verb, items: r.items, to: r.to } });
+  for (const r of before.rules) if (!has.has(ruleKey(r))) ops.push({ kind: "unrule", id: r.id ?? ruleId(r) });
+  for (const [name, target] of Object.entries(after.targets)) {
+    if (canon(before.targets[name]) !== canon(target)) ops.push({ kind: "target", name, target });
+  }
+  for (const [name, def] of Object.entries(after.mcp)) {
+    if (canon(before.mcp[name]) !== canon(def)) ops.push({ kind: "mcp", name, def });
+  }
+  for (const [name, def] of Object.entries(after.skills)) {
+    if (canon(before.skills[name]) !== canon(def)) ops.push({ kind: "skill", name, def });
+  }
+  for (const [name, items] of Object.entries(after.bundles)) {
+    if (canon(before.bundles[name]) !== canon(items)) ops.push({ kind: "bundle", name, items });
+  }
+  for (const [repo, skills] of Object.entries(after.exports)) {
+    const was = before.exports[repo] ?? {};
+    const changed = Object.fromEntries(Object.entries(skills).filter(([k, v]) => was[k] !== v));
+    if (Object.keys(changed).length) ops.push({ kind: "export", repo, skills: changed });
+  }
+  return ops;
+}
+
+function applyOp(text: string, op: ReplayOp): string {
+  switch (op.kind) {
+    case "rule": return addRule(text, op.rule).text;
+    case "unrule": return removeRule(text, op.id);
+    case "target": return upsertTarget(text, op.name, op.target);
+    case "mcp": return defineItem(text, `mcp:${op.name}`, op.def);
+    case "skill": return defineItem(text, `skill:${op.name}`, op.def);
+    case "bundle": return defineItem(text, `bundle:${op.name}`, op.items);
+    case "export": return setExport(text, op.repo, op.skills);
+  }
+}
+
+const show = async (repo: string, spec: string): Promise<string | null> => {
+  const r = await runGit(repo, ["show", spec]).catch(() => null);
+  return r?.status === 0 ? r.stdout : null;
+};
+
+const changedIn = async (repo: string, range: string): Promise<string[]> =>
+  (await must(repo, ["diff", "--name-only", "-z", "--no-renames", range])).stdout.split("\0").filter(Boolean);
+
+// Skill folders present at ref, so a rule naming a skill only the remote has still parses.
+async function libraryAt(repo: string, ref: string): Promise<string[]> {
+  const files = (await must(repo, ["ls-tree", "-r", "--name-only", ref])).stdout.split("\n").filter((p) => p.endsWith("/SKILL.md"));
+  const names = files.map((p) => {
+    const segs = p.split("/");
+    return segs.length === 4 && segs[0] === "installed" ? segs[2]! : segs.length === 2 ? segs[0]! : null;
+  }).filter((n): n is string => n !== null);
+  return [...new Set(names)];
+}
+
+interface Snapshot {
+  root: string;
+  paths: string[];
+}
+
+function snapshot(repo: string, paths: string[]): Snapshot | null {
+  const root = mkdtempSync(join(tmpdir(), `${NAME}-replay-`));
+  try {
+    for (const rel of paths) {
+      const from = join(repo, ...rel.split("/"));
+      if (!existsSync(from)) continue;
+      const to = join(root, ...rel.split("/"));
+      mkdirSync(dirname(to), { recursive: true });
+      cpSync(from, to, { recursive: true, dereference: false, verbatimSymlinks: true, force: true });
+    }
+    return { root, paths };
+  } catch {
+    rmSync(root, { recursive: true, force: true });
+    return null;
+  }
+}
+
+// Replays the local commits' policy edits on the remote file, keeping the library folders from both sides.
+async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
+  const mb = (await runGit(repo, ["merge-base", "HEAD", ref])).stdout.trim();
+  if (!mb) return false;
+  const [local, remote] = await Promise.all([changedIn(repo, `${mb}..HEAD`), changedIn(repo, `${mb}..${ref}`)]);
+  for (const p of local) {
+    if (p === POLICY_FILE || !remote.includes(p)) continue;
+    const [mine, theirs] = await Promise.all([show(repo, `HEAD:${p}`), show(repo, `${ref}:${p}`)]);
+    if (mine !== theirs) return false;
+  }
+  const commits = (await must(repo, ["rev-list", "--reverse", `${ref}..HEAD`])).stdout.split("\n").filter(Boolean);
+  if (!commits.length) return false;
+  const remoteText = await show(repo, `${ref}:${POLICY_FILE}`);
+  if (remoteText === null) return false;
+
+  const library = [...new Set([...listLibrary(repo).keys(), ...(await libraryAt(repo, ref))])];
+  let text = remoteText;
+  for (const c of commits) {
+    const before = (await show(repo, `${c}^:${POLICY_FILE}`)) ?? "# policy\n";
+    const after = await show(repo, `${c}:${POLICY_FILE}`);
+    if (after === null) return false;
+    const pa = parsePolicy(after, library);
+    if (pa.errors.length) return false;
+    const pb = parsePolicy(before, library);
+    if (pb.errors.length) continue;
+    for (const op of opsBetween(pb.policy, pa.policy)) {
+      try {
+        text = applyOp(text, op);
+      } catch {
+        return false;
+      }
+      if (parsePolicy(text, library).errors.length) return false;
+    }
+  }
+
+  const snap = snapshot(repo, local.filter((p) => p !== POLICY_FILE));
+  if (!snap) return false;
+  const reset = await runGit(repo, ["reset", "--hard", "-q", ref]);
+  if (reset.status !== 0) {
+    rmSync(snap.root, { recursive: true, force: true });
+    return false;
+  }
+  for (const rel of snap.paths) {
+    const from = join(snap.root, ...rel.split("/"));
+    if (!existsSync(from)) continue;
+    const to = join(repo, ...rel.split("/"));
+    mkdirSync(dirname(to), { recursive: true });
+    rmSync(to, { recursive: true, force: true });
+    cpSync(from, to, { recursive: true, dereference: false, verbatimSymlinks: true, force: true });
+  }
+  rmSync(snap.root, { recursive: true, force: true });
+  writeFileSync(join(repo, POLICY_FILE), text);
+  await must(repo, ["add", "-A"]);
+  // Everything local may already be on the remote; then the replay is a no-op rather than a failure.
+  if ((await runGit(repo, ["diff", "--cached", "--quiet"])).status === 0) return true;
+  const commit = await runGit(repo, ["-c", "user.useConfigOnly=true", "commit", "-q", "-m", `${OWN_COMMIT_PREFIX}sync: replay local commits onto the remote`]);
+  return commit.status === 0;
 }
 
 const REJECTED = /rejected|non-fast-forward|fetch first|cannot lock ref|failed to update ref/i;
@@ -169,6 +324,12 @@ async function pushWithRetry(repo: string): Promise<{ pushed: boolean; reason?: 
       const applyDir = (await runGit(repo, ["rev-parse", "--git-path", "rebase-apply"])).stdout;
       const inRebase = [gitDir, applyDir].some((p) => existsSync(isAbsolute(p) ? p : join(repo, p)));
       await runGit(repo, ["rebase", "--abort"]).catch(() => undefined);
+      const up = await upstreamRef(repo);
+      if (up && (await replayOwnCommits(repo, up))) {
+        r = await push(repo);
+        if (r.status === 0) return { pushed: true };
+        return { pushed: false, reason: r.stderr.trim() || `push exited ${r.status}` };
+      }
       const why = rebase.stderr.trim().split("\n").pop() ?? "";
       return { pushed: false, reason: inRebase ? `rebase conflict while retrying push: ${why}` : `rebase failed: ${why}` };
     }
