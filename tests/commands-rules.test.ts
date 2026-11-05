@@ -1,0 +1,122 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { run } from "../src/cli.js";
+import { git } from "./helpers/git.js";
+import { BASE_POLICY, setupCli, writeRemote, type Fixture } from "./helpers/cli-fixture.js";
+
+const PLUGIN = `
+# 4 · External (written by agentcfg; read-only)
+[external."plugin:org-skills"]
+owner    = "Acme org, managed settings"
+agents   = ["claude"]
+scope    = "everywhere"
+provides = ["skill:org-skills:gh-stack", "skill:org-skills:rpr"]
+control  = "none"
+`;
+
+let fx: Fixture;
+
+const cmd = (...argv: string[]) => run(argv, fx.deps);
+const json = (text: string) => JSON.parse(text) as {
+  status: string; effect: { item: string; agent: string; layer: string; before: string; after: string }[];
+  unchanged: { reason_code: string; reason: string }[]; needs_you: { reason_code: string; action: string }[];
+};
+
+function start(policy = BASE_POLICY) {
+  fx = setupCli(policy);
+}
+
+afterEach(() => fx?.restore());
+
+describe("A1: a change that resolves nothing is refused or reported as no change", () => {
+  beforeEach(() => start(`${BASE_POLICY}\n[[rule]]\ndeny = ["mcp:discord"]\nto   = "billing"\n`));
+
+  it("names the deny rule and writes nothing", async () => {
+    const head = git(fx.bare, "rev-parse", "main");
+    const r = await cmd("give", "mcp:discord", "--agent", "codex", "--repo", "billing-worker", "--yes", "--json");
+    expect(r.code).toBe(2);
+    const out = json(r.stdout);
+    expect(out.status).toBe("refused");
+    expect(out.needs_you[0]!.reason_code).toBe("rule_denied");
+    expect(out.effect).toContainEqual(expect.objectContaining({ item: "mcp:discord", agent: "codex", layer: "policy", before: "denied", after: "denied" }));
+    expect(out.unchanged[0]!.reason).toMatch(/agentcfg\.toml:\d+ denies mcp:discord for this target/);
+    expect(fx.policy()).not.toContain('give = ["mcp:discord"]\nto   = {');
+    expect(git(fx.bare, "rev-parse", "main")).toBe(head);
+  });
+});
+
+describe("A1: an only rule that excludes the target", () => {
+  beforeEach(() => start(BASE_POLICY));
+
+  it("names the only rule and writes nothing", async () => {
+    const head = git(fx.bare, "rev-parse", "main");
+    const r = await cmd("give", "mcp:discord", "--agent", "codex", "--repo", "billing-worker", "--yes", "--json");
+    expect(r.code).toBe(2);
+    const out = json(r.stdout);
+    expect(out.needs_you[0]!.reason_code).toBe("rule_denied");
+    expect(out.unchanged[0]!.reason).toMatch(/only mcp:discord/);
+    expect(git(fx.bare, "rev-parse", "main")).toBe(head);
+  });
+});
+
+describe("A1: a retired skill", () => {
+  beforeEach(() => start(`${BASE_POLICY}\n[skills]\nrpr = { lifecycle = "retired", since = "2026-11-01" }\n`));
+
+  it("is refused without writing a dead rule", async () => {
+    const head = git(fx.bare, "rev-parse", "main");
+    const r = await cmd("give", "skill:rpr", "--agent", "claude", "--json");
+    expect(r.code).toBe(2);
+    const out = json(r.stdout);
+    expect(out.needs_you[0]!.reason_code).toBe("item_retired");
+    expect(out.unchanged[0]!.reason).toContain("retires skill:rpr");
+    expect(git(fx.bare, "rev-parse", "main")).toBe(head);
+  });
+});
+
+describe("A1: a grant an existing rule already covers", () => {
+  beforeEach(() => start(BASE_POLICY));
+
+  it("is no change, not a redundant write", async () => {
+    const head = git(fx.bare, "rev-parse", "main");
+    const r = await cmd("give", "skill:pr", "--repo", "billing-worker", "--json");
+    expect(r.code).toBe(0);
+    const out = json(r.stdout);
+    expect(out.status).toBe("no_change");
+    expect(out.unchanged[0]!.reason_code).toBe("already_matches");
+    expect(out.unchanged[0]!.reason).toContain("already keeps skill:pr on");
+    expect(git(fx.bare, "rev-parse", "main")).toBe(head);
+  });
+});
+
+describe("A2: use-plugin names the plugin copy", () => {
+  beforeEach(() => start(BASE_POLICY + PLUGIN));
+
+  it("normalizes a qualified id and writes the bare skill", async () => {
+    const r = await cmd("use-plugin", "skill:org-skills:rpr", "--agent", "claude", "--repo", "billing-worker", "--yes", "--json");
+    expect(r.code).toBe(0);
+    expect(fx.remotePolicy()).toContain('use_plugin = ["skill:rpr"]');
+    expect(fx.remotePolicy()).not.toContain('use_plugin = ["skill:org-skills:rpr"]');
+    const out = json(r.stdout);
+    expect(out.effect).toContainEqual(expect.objectContaining({ item: "skill:rpr", agent: "claude", layer: "config", before: "personal", after: "plugin:org-skills", state: "applied" }));
+    const settings = JSON.parse(readFileSync(join(fx.billing, ".claude/settings.local.json"), "utf8")) as { skillOverrides?: Record<string, string> };
+    expect(settings.skillOverrides).toEqual({ rpr: "off" });
+  });
+
+  it("refuses a skill no plugin provides", async () => {
+    const head = git(fx.bare, "rev-parse", "main");
+    const r = await cmd("use-plugin", "skill:humanizer", "--agent", "claude", "--repo", "billing-worker", "--json");
+    expect(r.code).toBe(2);
+    const out = json(r.stdout);
+    expect(out.needs_you[0]!.reason_code).toBe("plugin_missing");
+    expect(out.unchanged[0]!.reason).toContain("No [external] plugin entry provides skill:humanizer");
+    expect(git(fx.bare, "rev-parse", "main")).toBe(head);
+  });
+
+  it("takes the spec form with the bare skill name", async () => {
+    const r = await cmd("use-plugin", "skill:rpr", "--agent", "claude", "--repo", "billing-worker", "--yes");
+    expect(r.code).toBe(0);
+    expect(fx.remotePolicy()).toContain('use_plugin = ["skill:rpr"]');
+    expect(r.stdout).toContain("plugin:org-skills");
+  });
+});

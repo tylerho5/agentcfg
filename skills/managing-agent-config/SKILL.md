@@ -17,7 +17,7 @@ Do not edit `~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`, `~/.codex/
 | "Give Pi the Discord server in side-project" | `agentcfg give mcp:discord --agent pi --repo side-project` |
 | "Discord is for Pi only" | `agentcfg only mcp:discord --agent pi` |
 | "Undo the rule that hides pr from Claude" | `agentcfg revoke skill:pr --agent claude` (or `--id <rule-id>`) |
-| "Use the org plugin's gh-stack in Claude" | `agentcfg use-plugin skill:org-skills:gh-stack --agent claude` |
+| "Use the org plugin's gh-stack in Claude" | `agentcfg use-plugin skill:gh-stack --agent claude` |
 | "Make a skill for release checklists" | `agentcfg new release-checklist` |
 | "Keep this skill folder I wrote" | `agentcfg adopt <path-to-folder>` |
 | "Get rid of the old-deploy skill" | `agentcfg retire old-deploy` |
