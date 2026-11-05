@@ -1,0 +1,102 @@
+# Mutations for mutate.py. Each one swaps a piece of ResultAggregation.tla for a
+# plausible production bug and names the one property that must fail on it. The
+# text after `- ` must occur exactly once in the spec; `+ ` lines replace it. An
+# optional `only <label-substring>` line limits the matrix runs.
+#
+# Every property the matrix checks has a mutation here: TypeOK,
+# AppliedNeedsWrite, FailedKeepsBefore, JournalOnce (twice: an event for a failed
+# row, and a doubled event), ConflictPrecedence, CompletedWorkRetained,
+# ExitAgrees and ReadOnlyNoMutation. Reach checks have no truth value to plant a
+# bug against, so they carry none.
+
+mutation a failed write reports a row state the contract does not define
+# the fail branch of Write, with the row state taken from a stage-state word
+detects TypeOK
+only run-
+-                   /\ row' = [row EXCEPT ![d] = "failed"]
++                   /\ row' = [row EXCEPT ![d] = "partial"]
+
+mutation a failed write still reports the row as applied
+# sync.ts:614-615 pushes an applied effect row on the way past a failed
+# destination, so the journal and the effect list call the write a success
+detects AppliedNeedsWrite
+only run-
+-                   /\ row' = [row EXCEPT ![d] = "failed"]
++                   /\ row' = [row EXCEPT ![d] = "applied"]
+
+mutation a destination that already matched is reported as an applied change
+# the no-write-needed branch of Write (src/sync.ts:546, 610 push "unchanged"
+# there) claims a write landed for a destination whose before state was Want
+# already, so Changed reports work that never happened
+detects AppliedNeedsWrite
+only run-unchanged
+-                   /\ row' = [row EXCEPT ![d] = "unchanged"]
++                   /\ row' = [row EXCEPT ![d] = "applied"]
+
+mutation a failed row reports after = want instead of the state it keeps
+# refineConfig (change.ts:420-437) is what keeps before = after; without it the
+# row claims the destination reached what it wants
+detects FailedKeepsBefore
+only run-
+-                   /\ UNCHANGED native
++                   /\ native' = [native EXCEPT ![d] = Want]
+
+mutation the journal records an event for a failed write
+# finish() filters on state != "unchanged" (sync.ts:860-866), so a failed row
+# that was left at "applied" is journaled as a completed change
+detects JournalOnce
+only run-
+-               /\ row[d] = "applied"
++               /\ row[d] \in {"applied", "failed"}
+
+mutation the journal appends each applied event twice
+# a retry around appendJournal (journal.ts:28-35) re-appends the batch
+detects JournalOnce
+only run-
+-               /\ journal' = Append(journal, d)
++               /\ journal' = Append(Append(journal, d), d)
+
+mutation finish lets applied work override an outstanding conflict
+# sync.ts:873 and change.ts:484 make a DEDUPED need win over completed work
+detects ConflictPrecedence
+only run-
+- Outcome == IF Conflict \/ "conflict" \in needs THEN "conflict"
+-            ELSE IF AppliedRows # {} THEN "applied"
+-            ELSE "no_change"
++ Outcome == IF AppliedRows # {} THEN "applied"
++            ELSE IF Conflict \/ "conflict" \in needs THEN "conflict"
++            ELSE "no_change"
+
+mutation a stage that fails after the render erases the rows already applied
+# a cleanup path that empties out.effect when a later stage records a need,
+# against docs/cli-messages.md:32, "keep completed stages in a partial result"
+detects CompletedWorkRetained
+only run-
+-           /\ UNCHANGED <<native, attempt, row, journal, needs, stage>>
++           /\ row' = [d \in Destinations |-> "none"]
++           /\ UNCHANGED <<native, attempt, journal, needs, stage>>
+
+mutation finish derives the exit code from completed rows, not from the result
+# exitCode() is a switch on status (output.ts:123-135); this computes a code
+# from the effect rows instead, so a partial failure exits 0
+detects ExitAgrees
+only run-
+-           /\ exit' = ExitFor(status', needs, PlannedExit)
++           /\ exit' = IF AppliedRows # {} THEN 0 ELSE 1
+
+mutation a dry run writes the native config anyway
+# the dry-run path is read-only (status.ts:297-300, output.ts planned); this one
+# writes Want to the destination and still reports a planned row
+detects ReadOnlyNoMutation
+only dry-
+- DryRun(d) == /\ pc = "render"
+-              /\ Dryrun
+-              /\ row[d] = "none"
+-              /\ row' = [row EXCEPT ![d] = "planned"]
+-              /\ UNCHANGED <<native, attempt, journal, needs, stage, status, exit, pc>>
++ DryRun(d) == /\ pc = "render"
++              /\ Dryrun
++              /\ row[d] = "none"
++              /\ row' = [row EXCEPT ![d] = "planned"]
++              /\ native' = [native EXCEPT ![d] = Want]
++              /\ UNCHANGED <<attempt, journal, needs, stage, status, exit, pc>>
