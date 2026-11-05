@@ -122,7 +122,7 @@ function readTree(dir: string): Map<string, string> {
   return out;
 }
 
-export function treeHash(files: Map<string, string>): string {
+function treeHash(files: Map<string, string>): string {
   const h = createHash("sha256");
   for (const key of [...files.keys()].sort()) h.update(`${key}\0${files.get(key)}\0`);
   return h.digest("hex");
@@ -164,14 +164,14 @@ function packageVersion(): string {
 const bundledSource = () => fileURLToPath(new URL(`../skills/${BUNDLED_SKILL}`, import.meta.url));
 
 // The files a first install would copy, stamp included, so sync can place the skill when the library lacks it.
-function stageBundled(deps: InstallDeps, stageRoot: string): { staged: string; cleanup: () => void } {
+function stageBundled(deps: InstallDeps, stageRoot: string): { dir: string; cleanup: () => void } {
   const version = deps.version ?? packageVersion();
   const source = deps.bundledSkill ?? bundledSource();
   const staged = join(stageRoot, BUNDLED_SKILL);
   rmSync(stageRoot, { recursive: true, force: true });
   cpSync(source, staged, { recursive: true });
   writeFileSync(join(staged, BUNDLED_STAMP), stampText(version, treeHash(readTree(source))));
-  return { staged, cleanup: () => rmSync(stageRoot, { recursive: true, force: true }) };
+  return { dir: staged, cleanup: () => rmSync(stageRoot, { recursive: true, force: true }) };
 }
 
 const stageRoot = () => join(configDir(), "bundled");
@@ -208,9 +208,9 @@ async function placeBundledSkill(repo: string, deps: InstallDeps, step: Step): P
     await refreshBundled(repo, dest, files, version, stamp.version, step);
     return;
   }
-  const staged = stageBundled(deps, stageRoot());
+  const bundled = stageBundled(deps, stageRoot());
   try {
-    const r = await adoptPath({ argv: ["adopt", staged.staged], flags: { json: false, dryRun: false, yes: true }, deps }, staged.staged);
+    const r = await adoptPath({ argv: ["adopt", bundled.dir], flags: { json: false, dryRun: false, yes: true }, deps }, bundled.dir);
     if (r.status === "refused") {
       step.needsYou.push(...(r.needsYou.length ? r.needsYou : [{ reason_code: "bundled_skill_failed", action: `Could not add skill:${BUNDLED_SKILL} to the library (${r.unchanged[0]?.reason ?? r.status}); run ${NAME} install-device again after fixing it.` }]));
       return;
@@ -218,7 +218,7 @@ async function placeBundledSkill(repo: string, deps: InstallDeps, step: Step): P
     step.changed.push(...r.changed.filter((c) => !c.summary.includes(stageRoot())));
     step.needsYou.push(...r.needsYou);
   } finally {
-    staged.cleanup();
+    bundled.cleanup();
   }
 }
 
@@ -229,15 +229,15 @@ export async function ensureBundledSkill(
 ): Promise<{ changed: Change[]; needsYou: NeedsYou[]; text: string }> {
   const none = { changed: [], needsYou: [], text: policyText };
   if (listLibrary(repo).has(BUNDLED_SKILL)) return none;
-  const staged = stageBundled(deps, stageRoot());
+  const bundled = stageBundled(deps, stageRoot());
   try {
-    const candidate: IntakeCandidate = { kind: "adopt", name: BUNDLED_SKILL, path: staged.staged, agents: [] };
+    const candidate: IntakeCandidate = { kind: "adopt", name: BUNDLED_SKILL, path: bundled.dir, agents: [] };
     const r = await adopt(candidate, repo, policyText, { settle: false });
     return { changed: r.changed, needsYou: r.needsYou, text: r.text };
   } catch (e) {
     return { changed: [], needsYou: [{ reason_code: "bundled_skill_failed", action: `Could not add skill:${BUNDLED_SKILL} to the library (${(e as Error).message}); run ${NAME} install-device again after fixing it.` }], text: policyText };
   } finally {
-    staged.cleanup();
+    bundled.cleanup();
   }
 }
 
@@ -355,13 +355,18 @@ export async function installDevice(req: InstallRequest, deps: InstallDeps = {})
   if (serviceState) step.needsYou.push(serviceState);
 
   const conflict = first.status === "conflict";
+  const seen = new Set<string>();
+  const needsYou = step.needsYou.filter((n) => {
+    const key = `${n.reason_code}|${n.action}`;
+    return seen.has(key) ? false : (seen.add(key), true);
+  });
   return {
     status: conflict ? "conflict" : step.changed.length ? "applied" : "no_change",
     changed: step.changed,
     effect: first.effect,
     unchanged: [...step.unchanged, ...first.unchanged],
-    needsYou: step.needsYou,
-    next: conflict ? [`Fix the items under Needs you, then run ${NAME} sync.`] : step.needsYou.length ? [`Fix the items under Needs you, then run ${NAME} sync.`] : [],
+    needsYou,
+    next: needsYou.length ? [`Fix the items under Needs you, then run ${NAME} sync.`] : [],
     ...(first.commit ? { commit: first.commit } : {}),
     ...(first.pushed !== undefined ? { pushed: first.pushed } : {}),
   };

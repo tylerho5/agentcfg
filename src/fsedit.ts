@@ -24,7 +24,7 @@ export class TrackedCheckError extends Error {
 export type TrackedStatus = "tracked" | "untracked" | "unknown";
 
 // The nearest ancestor that exists, so a deleted folder does not hide the repo that tracks the path.
-export function anchorDir(path: string): string {
+function anchorDir(path: string): string {
   let dir = dirname(path);
   for (;;) {
     if (existsSync(dir)) return dir;
