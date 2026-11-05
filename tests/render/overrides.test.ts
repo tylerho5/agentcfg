@@ -70,6 +70,18 @@ const piFile = (dir = repo) => join(dir, ".pi/settings.json");
 const exclude = () => readFileSync(join(repo, ".git/info/exclude"), "utf8");
 
 describe("personal copy wins", () => {
+  it("reports stale owned entries in tracked settings even when other entries remain wanted", async () => {
+    library(["pr", "other"]);
+    repoCopy("pr");
+    repoCopy("other");
+    commitAll();
+    await run(everywhere(["pr", "other"]));
+    git(repo, "add", "-f", ".pi/settings.json");
+    git(repo, "commit", "-q", "-m", "track settings");
+    const { needsYou } = await run(everywhere(["other"]));
+    expect(needsYou.some((n) => n.reason_code === "cannot_enforce" && n.action.includes("pr"))).toBe(true);
+  });
+
   it("matches by repo folder name, not frontmatter name", async () => {
     library(["pr", "other"]);
     repoCopy("pr", "something-else");

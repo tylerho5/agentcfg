@@ -234,15 +234,14 @@ export async function planLinks(
   };
 
   // A partial sync plans no user-scope placement, so a checkout link that inheritance still covers keeps its
-  // place there. It is dropped only when no agent reading its folder resolves the item visible in that checkout.
+  // place there only while every agent reading its folder may see it in that checkout.
   const readersSee = (p: string, skill: string): boolean => {
     const root = realish(dirname(p));
     for (const co of checkouts) {
       const wt = co.worktrees.find((w) => inside(w, p));
       if (!wt) continue;
-      return agents
-        .filter((a) => registry[a]!.skillRoots.project.some((r) => realish(join(wt, r.path)) === root))
-        .some((a) => effective(policy, a, co.identity).skills.includes(skill));
+      const readers = agents.filter((a) => registry[a]!.skillRoots.project.some((r) => realish(join(wt, r.path)) === root));
+      return readers.length > 0 && readers.every((a) => effective(policy, a, co.identity).skills.includes(skill));
     }
     return false;
   };
@@ -293,6 +292,7 @@ export async function planLinks(
           clearReleased(state, p);
           continue;
         }
+        desired.delete(p);
         held.add(p);
         const skill = basename(p);
         const readers = agents.filter((a) => registry[a]!.skillRoots.project.some((r) => realish(join(wt, r.path)) === realish(dirname(p))));
