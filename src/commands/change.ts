@@ -385,7 +385,12 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
   const pairs = p.plugin
     ? pluginPairs(ws, items, scopes, p.targetAgents, p.plugin)
     : changedPairs(ws, after, items, scopes);
-  if (!pairs.length) return p.rule?.verb === "deny" ? noChange(ws, p) : noEffect(ws, p, items, scopes);
+  // A1 covers the rule verbs that would otherwise write a rule with no effect. Deny keeps its note;
+  // revoke, target, new and retire still write an edit that changes no selection.
+  if (!pairs.length) {
+    if (p.noOpIfInvisible) return noChange(ws, p);
+    if (p.rule && p.rule.verb !== "deny") return noEffect(ws, p, items, scopes);
+  }
   const rows = (state: Effect["state"]): Effect[] =>
     compact(p.plugin
       ? pairs.map((p) => ({ item: p.item, agent: p.agent, scope: p.scope.id, layer: "config", before: p.before, after: p.after, state }))
