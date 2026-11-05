@@ -227,12 +227,15 @@ async function copyVerified(from: string, to: string) {
     }
     return rows.sort();
   };
+  const created = !existsSync(to);
   try {
     await cp(from, to, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true, preserveTimestamps: true });
     const [a, b] = await Promise.all([list(from), list(to)]);
     if (a.join("\n") !== b.join("\n")) throw new Error(`copy of ${from} did not verify`);
   } catch (e) {
-    await rm(to, { recursive: true, force: true }).catch(() => undefined);
+    // Only the folder this copy was going to create is ours to remove: one that was
+    // already there belongs to whatever put it there.
+    if (created) await rm(to, { recursive: true, force: true }).catch(() => undefined);
     throw e;
   }
 }
