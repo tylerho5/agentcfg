@@ -74,14 +74,28 @@ describe("C6 [external] connectors converge across devices", () => {
     expect(hasGmail(b)).toBe(true);
   });
 
+  slow("observing another device's connector does not claim ownership of it", async () => {
+    const bare = remote(root);
+    const a = device(root, "a", bare);
+    const b = device(root, "b", bare);
+    const drive = "claude.ai Drive: https://drive.mcp.claude.com/mcp - ✓ Connected\n";
+    a.use();
+    await sync({ scope: "all", quiet: false }, a.deps({ run: connectors(GMAIL) }));
+    b.use();
+    await sync({ scope: "all", quiet: false }, b.deps({ run: connectors(GMAIL + drive) }));
+    const count = commits(bare);
+    await sync({ scope: "all", quiet: false }, b.deps({ run: connectors(drive) }));
+    expect(hasGmail(b)).toBe(true);
+    expect(commits(bare)).toBe(count);
+  });
+
   slow("drops a connector the device that added it no longer lists", async () => {
     const bare = remote(root);
     const a = device(root, "a", bare);
     a.use();
     await sync({ scope: "all", quiet: false }, a.deps({ run: connectors(GMAIL) }));
     expect(hasGmail(a)).toBe(true);
-    const r = await sync({ scope: "all", quiet: false }, a.deps({ run: connectors(NONE) }));
+    await sync({ scope: "all", quiet: false }, a.deps({ run: connectors(NONE) }));
     expect(hasGmail(a)).toBe(false);
-    expect(r.changed.length + r.effect.length).toBeGreaterThanOrEqual(0);
   });
 });

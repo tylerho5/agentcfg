@@ -458,10 +458,11 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       const found = await discoverExternal(scoped, { env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile });
       const reported = reportedConnectors(state);
       const merged = mergeExternal(previous, found, reported);
-      // A query that failed carries the previous list forward, so the reported set only moves when it changed.
+      // Carried-forward queries keep ownership; observing an existing key does not claim it.
       const before = connectorKeys(previous);
       const now = connectorKeys(found);
-      const nextReported = JSON.stringify(before) === JSON.stringify(now) ? reported : now;
+      const nextReported = JSON.stringify(before) === JSON.stringify(now) ? reported
+        : union(reported.filter((key) => now.includes(key)), now.filter((key) => !before.includes(key)));
       if (JSON.stringify(nextReported) !== JSON.stringify(reported)) {
         state.keys[CONNECTORS_REPORTED] = JSON.stringify(nextReported);
         storeNote(out, saveState(state));
