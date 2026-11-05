@@ -18,8 +18,8 @@ import type { McpDef, Policy } from "../policy/types.js";
 import { getSecret } from "../secrets.js";
 import { saveState, type State } from "../state.js";
 import {
-  claudeConfigFile, hiddenAt, hiddenLocations, MCP_FORMATS, mcpLocation, ownedAt, ownedLocations, setHidden, setOwned,
-  stampKey as stampOf, type FileKind,
+  claudeConfigFile, hiddenAt, hiddenLocations, MCP_FORMATS, mcpLocation, ownedAt, ownedLocations, pendingAddAt,
+  setHidden, setOwned, setPendingAdd, stampKey as stampOf, type FileKind,
 } from "../surfaces.js";
 import { gitPath } from "../worktrees.js";
 import { applyConnectors, planConnectors, type ConnectorsAction } from "./connectors.js";
@@ -473,6 +473,11 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
         for (const n of res.failed) {
           out.needsYou.push({ reason_code: "mcp_failed", scope: a.scope, action: `claude mcp could not update ${n}; sync again, or fix it with claude mcp by hand.` });
         }
+        // An entry agentcfg removed and could not re-add stays owned, but its absence must not read as a
+        // removal: remember it as pending, retry on the next render, and clear it once the entry is back.
+        const pending = new Set([...pendingAddAt(state, loc), ...res.pendingAdd]);
+        for (const n of [...pending]) if (res.set.includes(n) || res.collide.includes(n) || !(n in a.desired)) pending.delete(n);
+        setPendingAdd(state, loc, [...pending]);
         setOwned(state, loc, own);
         report(a, { ...r, set: res.set, remove: res.remove, collide: [...r.collide, ...res.collide] }, current);
         continue;

@@ -69,6 +69,21 @@ export function setHidden(state: State, loc: string, names: string[]): void {
   else delete state.keys[hideKey(loc)];
 }
 
+// A native entry agentcfg removed and could not put back. Capture must not read the absence as the user's
+// removal, and the next render retries the write.
+const pendingPrefix = (loc: string) => `mcppending:${loc}:`;
+
+export function pendingAddAt(state: State, loc: string): string[] {
+  const p = pendingPrefix(loc);
+  return Object.keys(state.keys).filter((k) => k.startsWith(p)).map((k) => k.slice(p.length)).sort();
+}
+
+export function setPendingAdd(state: State, loc: string, names: string[]): void {
+  const p = pendingPrefix(loc);
+  for (const k of Object.keys(state.keys)) if (k.startsWith(p)) delete state.keys[k];
+  for (const n of names) state.keys[p + n] = "1";
+}
+
 export const hiddenLocations = (state: State): string[] =>
   [...new Set(Object.keys(state.keys).filter((k) => k.startsWith("mcphide:")).map((k) => k.slice("mcphide:".length)))];
 
