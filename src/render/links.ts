@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { lstat, mkdir, readFile, readlink, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
-import { activeAgents, loadRegistry, type AgentDef, type Env, type ManualOnlyMarker } from "../agents/registry.js";
+import { activeAgents, loadRegistry, projectTrusted, type AgentDef, type Env, type ManualOnlyMarker } from "../agents/registry.js";
 import { checkoutAt, discoverCheckouts, expandHome, listLibrary, type Checkout, type Device } from "../device.js";
 import { runGit } from "../git.js";
 import { mergeExclude } from "../gitexclude.js";
@@ -229,6 +229,18 @@ export async function planLinks(
       return [a, repoSkills[a]!.filter((s) => !user.has(s) || !kept.has(s))];
     }));
     const atUser = Object.fromEntries(agents.map((a) => [a, new Set(repoSkills[a]!.filter((s) => placed[a]!.includes(s)))]));
+    for (const wt of co.worktrees) {
+      const written = [...desired.values()].filter((l) => inside(wt, l.path));
+      if (!written.length) continue;
+      for (const a of agents) {
+        if (!registry[a]!.requiresProjectTrust || projectTrusted(registry[a]!, wt, env)) continue;
+        if (!written.some((l) => l.agents.includes(a))) continue;
+        plan.needsYou.push({
+          reason_code: "pi_untrusted", agent: a, scope: scopeId,
+          action: `${a} will not load project resources from ${wt} until you trust that folder. Open ${a} there and answer Trust, or start it with --approve.`,
+        });
+      }
+    }
     let checked = true;
     for (const wt of co.worktrees) {
       covered.push(wt);

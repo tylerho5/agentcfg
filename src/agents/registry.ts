@@ -2,7 +2,7 @@ import type { Policy } from "../policy/types.js";
 import { claude } from "./claude.js";
 import { codex } from "./codex.js";
 import { generic } from "./generic.js";
-import { pi } from "./pi.js";
+import { pi, piTrust } from "./pi.js";
 
 export type RootKind = "family" | "specific";
 
@@ -33,6 +33,8 @@ export interface AgentDef {
   pluginOverride?: { file: string; key: string };
   loadsSkillsBeforeSessionHook: boolean;
   requiresProjectTrust: boolean;
+  // how the agent records its own trust decision for a folder (data: dispatch key, not a closure)
+  trust?: { kind: "pi-trust" };
   hook?: { kind: string; guarded?: boolean; file?: string };
   connectors?: string;
 }
@@ -64,6 +66,12 @@ export function loadRegistry(policy: Policy, env: Env = process.env): Record<str
     reg[id] = def;
   }
   return reg;
+}
+
+// A folder the agent will not load project resources from, whatever agentcfg writes there.
+export function projectTrusted(def: AgentDef, dir: string, env: Env = process.env): boolean {
+  if (!def.trust) return true;
+  return def.trust.kind === "pi-trust" ? piTrust(dir, env) : true;
 }
 
 export const activeAgents = (policy: Policy): string[] =>

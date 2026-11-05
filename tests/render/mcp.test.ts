@@ -29,6 +29,8 @@ beforeEach(() => {
   });
   claudeCalls = [];
   secrets = { DISCORD_TOKEN: "tok-1234-secret" };
+  // Pi loads project resources only in trusted folders; the fixtures live under a trusted home.
+  write(join(home, ".pi/agent/trust.json"), JSON.stringify({ [home]: true }));
 });
 
 afterEach(() => {

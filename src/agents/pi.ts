@@ -1,3 +1,7 @@
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { expandHome } from "../device.js";
 import { setPath } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import { FormatError, hashes, parseJson, type McpFileCodec, type Servers } from "./mcpserver.js";
@@ -24,6 +28,7 @@ export const pi = (env: Env): AgentDef => {
     manualOnly: { kind: "frontmatter", key: "disable-model-invocation", value: "true" },
     loadsSkillsBeforeSessionHook: true,
     requiresProjectTrust: true,
+    trust: { kind: "pi-trust" },
     hook: { kind: "pi-extension", guarded: true, file: `${dir}/extensions/${NAME}.js` },
   };
 };
@@ -63,3 +68,56 @@ export const jsonMcpCodec: McpFileCodec = {
   },
   write: (text, w) => editMcpJson(text, Object.fromEntries(w.set.map((n) => [n, w.desired[n]!])), w.remove, w.hide),
 };
+
+// Project resources Pi loads only after the folder is trusted (docs/security.md, docs/trust-manager).
+const TRUST_ENTRIES = ["settings.json", "mcp.json", "extensions", "skills", "prompts", "themes", "SYSTEM.md", "APPEND_SYSTEM.md"];
+
+const canon = (p: string) => {
+  try {
+    return resolve(p);
+  } catch {
+    return p;
+  }
+};
+
+const samePath = (a: string, b: string) =>
+  process.platform === "win32" ? canon(a).toLowerCase() === canon(b).toLowerCase() : canon(a) === canon(b);
+
+export function hasTrustRequiringResources(dir: string): boolean {
+  const configDir = join(dir, ".pi");
+  if (TRUST_ENTRIES.some((e) => existsSync(join(configDir, e)))) return true;
+  const userAgents = join(homedir(), ".agents", "skills");
+  for (let current = canon(dir); ; current = dirname(current)) {
+    const agents = join(current, ".agents", "skills");
+    if (!samePath(agents, userAgents) && !samePath(agents, join(canon(homedir()), ".agents", "skills")) && existsSync(agents)) return true;
+    const parent = dirname(current);
+    if (parent === current) return false;
+  }
+}
+
+const readJson = (file: string): unknown => {
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) as unknown;
+  } catch {
+    return null;
+  }
+};
+
+// The saved decision for the closest ancestor wins; otherwise defaultProjectTrust decides, and "ask" means no
+// in print, JSON and RPC modes, which is how agentcfg's hooks run.
+export function piTrust(dir: string, env: Env = process.env): boolean {
+  const agentDir = expandHome(envDir(env, "PI_CODING_AGENT_DIR", "~/.pi/agent"));
+  const store = readJson(join(agentDir, "trust.json"));
+  if (typeof store === "object" && store !== null) {
+    for (let current = canon(dir); ; current = dirname(current)) {
+      for (const [key, value] of Object.entries(store as Record<string, unknown>)) {
+        if ((value === true || value === false) && samePath(key, current)) return value;
+      }
+      const parent = dirname(current);
+      if (parent === current) break;
+    }
+  }
+  const settings = readJson(join(agentDir, "settings.json"));
+  const fallback = typeof settings === "object" && settings !== null ? (settings as Record<string, unknown>).defaultProjectTrust : undefined;
+  return fallback === "always";
+}
