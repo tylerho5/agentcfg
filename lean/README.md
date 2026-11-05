@@ -31,7 +31,8 @@ liveness involved and no invariant that "stays true after a step".
 Limits:
 
 - The model is hand-written, not generated from the TypeScript. It describes `src/policy/parse.ts`,
-  `src/capture.ts` and `src/install.ts` by hand; a change there needs a matching change here.
+  `src/capture.ts` and `src/redact.ts` by hand, and `src/repo.ts` only through its use of the redactor; a
+  change there needs a matching change here.
 - It does not model `new URL` normalisation (percent-decoding, default ports, relative resolution), so a
   string the modelled parser reads differently from `new URL` is not covered.
 - It does not check that `parsePolicy` rejects a policy that already holds a credential, and it does not model

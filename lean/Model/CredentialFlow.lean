@@ -519,7 +519,7 @@ def isParamName (k : String) : Bool :=
 def maskableName (k : String) : Bool := redactName k && isParamName k
 
 /-- Every name the classifier treats as a credential is a name the redactor masks:
-`redactWords` is `secretWords` plus `passwd` and `sig` (`src/install.ts:55`). -/
+`redactWords` is `secretWords` plus `passwd` and `sig` (`src/redact.ts:9`). -/
 theorem redact_covers_classifier (k : String) (h : secretWord k = true) : redactName k = true := by
   unfold secretWord at h
   unfold redactName
