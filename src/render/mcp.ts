@@ -96,7 +96,7 @@ export interface Reconcile {
 }
 
 export function reconcile(
-  current: Hashes, desired: Servers, owned: Hashes, fixed: string[] = [], hold = false, keep: string[] = [],
+  current: Hashes, desired: Servers, owned: Hashes, fixed: string[] = [], hold = false, keep: string[] = [], retry: string[] = [],
 ): Reconcile {
   const r: Reconcile = { set: [], remove: [], hand: [], collide: [], stuck: [], held: [], own: {} };
   const kept = new Set(keep);
@@ -115,7 +115,7 @@ export function reconcile(
       } else if (c !== undefined && fixed.includes(n)) {
         r.collide.push(n);
         if (h !== undefined) r.own[n] = h;
-      } else if (c === undefined && h !== undefined && hold) {
+      } else if (c === undefined && h !== undefined && hold && !retry.includes(n)) {
         r.held.push(n);
         r.own[n] = h;
       } else if (c === undefined || c === h) {
@@ -166,7 +166,7 @@ function nativeDef(def: McpDef, kind: FileKind | "claude", secrets: Record<strin
 
 async function preview(a: Located, state: State, hold: boolean): Promise<Reconcile> {
   const owned = ownedAt(state, locOf(a));
-  if (a.kind === "claude") return reconcile(await claudeCurrent(a.config, a.cwd, owned), a.desired, owned, [], hold, a.hold);
+  if (a.kind === "claude") return reconcile(await claudeCurrent(a.config, a.cwd, owned), a.desired, owned, [], hold, a.hold, pendingAddAt(state, locOf(a)));
   const v = CODECS[a.kind].view(await readOrNull(a.file), owned, state.hashes[stampKey(a)], hiddenAt(state, locOf(a)));
   return reconcile(v.current, a.desired, v.owned, v.fixed, hold, a.hold);
 }
@@ -431,7 +431,7 @@ export async function planMcp(
     }
     const owned = ownedAt(state, loc);
     const pendingHide = (a.kind === "claude" ? [] : (a.hide ?? []));
-    const quiet = !r.set.length && !r.remove.length && !r.hand.length && !r.collide.length && !r.stuck.length &&
+    const quiet = !pendingAddAt(state, loc).length && !r.set.length && !r.remove.length && !r.hand.length && !r.collide.length && !r.stuck.length &&
       JSON.stringify(r.own) === JSON.stringify(Object.fromEntries(Object.entries(owned).sort())) &&
       pendingHide.filter((n) => !hideOwned.includes(n)).length === 0 && hideOwned.filter((n) => !pendingHide.includes(n)).length === 0;
     if (quiet) {
@@ -536,7 +536,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
       const owned = ownedAt(state, loc);
       if (a.kind === "claude") {
         const current = await claudeCurrent(a.config, a.cwd, owned);
-        const r = reconcile(current, a.desired, owned, [], !!opts.hold, a.hold);
+        const r = reconcile(current, a.desired, owned, [], !!opts.hold, a.hold, pendingAddAt(state, loc));
         const res = await runClaudeMcp(opts.run ?? runCommand, {
           scope: a.claudeScope, cwd: a.cwd, desired: a.desired, set: r.set, remove: r.remove, present: Object.keys(current),
         });
@@ -556,7 +556,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
         }
         // An entry agentcfg removed and could not re-add stays owned, but its absence must not read as a
         // removal: remember it as pending, retry on the next render, and clear it once the entry is back.
-        const pending = new Set([...pendingAddAt(state, loc), ...res.pendingAdd]);
+        const pending = new Set([...pendingAddAt(state, loc).filter((n) => current[n] === undefined), ...res.pendingAdd]);
         for (const n of [...pending]) if (res.set.includes(n) || res.collide.includes(n) || !(n in a.desired)) pending.delete(n);
         setPendingAdd(state, loc, [...pending]);
         setOwned(state, loc, own);
