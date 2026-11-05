@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { installGitHooks } from "../src/hooks/git.js";
+import { gitHookBounded, installGitHooks } from "../src/hooks/git.js";
 import type { Launch } from "../src/hooks/launch.js";
 import { tempDir } from "./helpers/git.js";
 
@@ -59,6 +59,15 @@ function holdLock(): void {
 }
 
 describe("git hook wait bound", () => {
+  it("does not fall back to unbounded work when its recorded launch is unavailable", async () => {
+    library();
+    const repo = project();
+    holdLock();
+    const start = Date.now();
+    await gitHookBounded(["0".repeat(40), "x", "1"], repo, process.env, { launch: launch(join(home, "missing-cli.js")) });
+    expect(Date.now() - start).toBeLessThan(2_200);
+  }, 10_000);
+
   it("returns within 2.2 s while another run holds the lock", async () => {
     library();
     const repo = project();
