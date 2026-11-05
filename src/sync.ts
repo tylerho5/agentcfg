@@ -109,10 +109,30 @@ function canonicalExternal(e: Record<string, Readonly<External>>): string {
 const SCOPE_RANK: Record<string, number> = { everywhere: 3, user: 2, project: 1 };
 const union = (a: readonly string[], b: readonly string[]) => [...new Set([...a, ...b])].sort();
 
-// R24/R42: entries merge by key across devices; connector entries are replaced by a successful query.
-export function mergeExternal(previous: Record<string, Readonly<External>>, found: Record<string, External>): Record<string, Readonly<External>> {
+const CONNECTORS_REPORTED = "external:connectors";
+
+const connectorKeys = (e: Record<string, unknown>) => Object.keys(e).filter((k) => k.startsWith("connector:")).sort();
+
+function reportedConnectors(state: State): string[] {
+  try {
+    const v = JSON.parse(state.keys[CONNECTORS_REPORTED] ?? "[]") as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+// R24/R42: entries merge by key across devices. A connector entry stays until the device that reported it
+// stops listing it; another device's connector is kept, so devices with different claude.ai logins converge.
+export function mergeExternal(
+  previous: Record<string, Readonly<External>>,
+  found: Record<string, External>,
+  reported: readonly string[] = [],
+): Record<string, Readonly<External>> {
   const out: Record<string, Readonly<External>> = {};
-  for (const [k, v] of Object.entries(previous)) if (!k.startsWith("connector:")) out[k] = v;
+  for (const [k, v] of Object.entries(previous)) {
+    if (!k.startsWith("connector:") || !reported.includes(k)) out[k] = v;
+  }
   for (const [k, v] of Object.entries(found)) {
     const p = out[k];
     if (!p || k.startsWith("connector:")) {
@@ -404,7 +424,16 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       if (current.errors.length) return;
       const previous = current.policy.external;
       const found = await discoverExternal(scoped, { env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile });
-      const merged = mergeExternal(previous, found);
+      const reported = reportedConnectors(state);
+      const merged = mergeExternal(previous, found, reported);
+      // A query that failed carries the previous list forward, so the reported set only moves when it changed.
+      const before = connectorKeys(previous);
+      const now = connectorKeys(found);
+      const nextReported = JSON.stringify(before) === JSON.stringify(now) ? reported : now;
+      if (JSON.stringify(nextReported) !== JSON.stringify(reported)) {
+        state.keys[CONNECTORS_REPORTED] = JSON.stringify(nextReported);
+        saveState(state);
+      }
       if (canonicalExternal(merged) === canonicalExternal(previous)) return;
       const next = writeExternal(text, merged);
       if (!accept(next)) return;
