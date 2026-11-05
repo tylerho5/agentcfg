@@ -7,7 +7,7 @@
    concurrent external writer and an environment that may inject failures.
    editFile (src/fsedit.ts:167-205) is the modelled transaction. saveState
    (src/state.ts:26-46) and the sibling atomic writer writeAtomic
-   (src/intake.ts:263-272) follow the same protocol - write a temp file beside
+   (src/intake.ts:265-277) follow the same protocol - write a temp file beside
    the destination, then rename it over - minus the read, the transform and the
    re-read, because they publish a document built in memory.
 
@@ -66,7 +66,7 @@
      src/state.ts:26-46           saveState: storeBlock, mkdirSync, writeFileSync
                                   to <file>.<pid>.tmp, renameSync, and a catch
                                   that rmSyncs the temp before it rethrows
-     src/intake.ts:263-272        writeAtomic: writeFile, rename, and an rm of
+     src/intake.ts:265-277        writeAtomic: writeFile, rename, and an rm of
                                   the temp in the catch
 
    Content classes: the destination holds one of the complete versions in
@@ -140,7 +140,7 @@
      behaviour: every step that can throw after the temp exists runs inside the
      try at fsedit.ts:188, whose catch removes the temp before rethrowing
      (198-200), and saveState does the same in its nested try (state.ts:36-43).
-     writeAtomic's catch removes it too (intake.ts:268-270). The three mutations
+     writeAtomic's catch removes it too (intake.ts:270-272). The three mutations
      that leave <path>.agentcfg-<pid> or <file>.<pid>.tmp behind are planted
      regressions of that cleanup, which NoStrayTempOnFinish must catch. A kill
      is still exempt: nothing sweeps what a dead process left, because the temp
@@ -187,7 +187,7 @@
      leaves behind is the only crash residue the model can see.
    - saveState's document: one version of state.json's content stands for the
      whole JSON. loadState's merge of a partial document is not modelled, and
-     neither are moveDir (intake.ts:243-261) and copyVerified (220-241), which
+     neither are moveDir (intake.ts:245-263) and copyVerified (220-243), which
      are a different protocol.
 *)
 EXTENDS Naturals
@@ -269,7 +269,7 @@ Init ==
 KeepsFile(w) == w = Undefined \/ w = read
 \* The phase a cleared guard enters. A replace reads the file first; a document
 \* writer has nothing to read and nothing to re-read (state.ts:33-35,
-\* intake.ts:265-267).
+\* intake.ts:266-268).
 AfterGuard == IF Shape = "store" THEN "tmpwrite" ELSE "read"
 \* fsedit.ts:175,192-195,204: a mismatched attempt retries while one attempt
 \* remains.
@@ -350,12 +350,12 @@ TmpWrite ==
   /\ UNCHANGED <<dest, dMode, read, wanted, confirmed, verdict, attempt, wrote,
                  same, marks, adv>>
 
-\* saveState (state.ts:33-35) and writeAtomic (intake.ts:265-267) publish a
+\* saveState (state.ts:33-35) and writeAtomic (intake.ts:266-268) publish a
 \* document built in memory. Neither reads the destination and neither re-reads
 \* it, so confirmed is true by construction: NoLostUpdate is a claim about the
 \* replace transaction, and a concurrent write to a device store is clobbered by
 \* design. Both remove their temp in the catch (state.ts:36-43,
-\* intake.ts:268-270).
+\* intake.ts:270-272).
 StoreTmpWrite ==
   /\ pc = "tmpwrite"
   /\ Shape = "store"
@@ -573,7 +573,7 @@ TypeOK ==
 \* 1. AtomicContent: the destination always holds one of the complete versions
 \* or is absent. A reader never sees a mix, because the replacement is written
 \* to the temp file and the destination is replaced by rename
-\* (fsedit.ts:185-196, state.ts:33-35, intake.ts:265-267).
+\* (fsedit.ts:185-196, state.ts:33-35, intake.ts:266-268).
 AtomicContent == dest \in Contents
 
 \* 2. NoLostUpdate: no publish landed content derived from a read a concurrent

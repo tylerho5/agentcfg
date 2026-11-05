@@ -3,9 +3,9 @@
    SPDX-License-Identifier: MIT
 
    What this models: one adoption of one candidate skill folder, as `adopt` runs it
-   (src/intake.ts:276-365) over moveDir (243-261), copyVerified (220-241) and
+   (src/intake.ts:278-367) over moveDir (245-263), copyVerified (220-243) and
    writeAtomic (260-272), then createDirLink's link back at the source path
-   (src/render/links.ts:320-378) and the ownership write (src/intake.ts:351-364,
+   (src/render/links.ts:320-378) and the ownership write (src/intake.ts:353-366,
    src/state.ts:26-46). Two copies of the skill exist: the source folder
    (~/.claude/skills/<name>) and the library folder (<repo>/<name> or
    <repo>/installed/<author>/<name>). Each copy is complete, absent, or part-way
@@ -28,26 +28,27 @@
                                 unsettled (160), tracked (161-162, skipped with no
                                 candidate and no row), library collision (170-176),
                                 nested repo (177-180), then kind adopt (181)
-     src/intake.ts:220-241      copyVerified: cp recursive with errorOnExist and
-                                force:false, then a name:size listing comparison, and
-                                on any throw rm(to, recursive) before rethrowing, but
-                                only when the target did not exist before the copy
-     src/intake.ts:243-261      moveDir: mkdir(dirname(to)), rename (atomic), or on
+     src/intake.ts:220-243      copyVerified: cp recursive with errorOnExist and
+                                force:false into <to>.agentcfg-copy-<pid>.tmp, then a
+                                name:size listing comparison against that copy, then
+                                rename(tmp, to): the destination is only ever touched
+                                by the rename, and a throw removes only the copy
+     src/intake.ts:245-263      moveDir: mkdir(dirname(to)), rename (atomic), or on
                                 EXDEV copyVerified(from, to) then remove(from), whose
                                 failure is the "source_left" result
-     src/intake.ts:263-275      writeAtomic: write a tmp file then rename it over the
+     src/intake.ts:265-277      writeAtomic: write a tmp file then rename it over the
                                 policy, removing the tmp on a throw
-     src/intake.ts:279-291      adopt's early refusals and the collision guard
+     src/intake.ts:281-293      adopt's early refusals and the collision guard
                                 library.has(name) || existsSync(dest)
-     src/intake.ts:293-320      the give rule is built and parsed, the ownership state
+     src/intake.ts:295-322      the give rule is built and parsed, the ownership state
                                 is loaded, then the source is re-checked with
                                 isSkillDir and settled and refused as adopt_changed
-     src/intake.ts:322-327      a moveDir throw is refused as adopt_failed
-     src/intake.ts:329-340      a writeAtomic throw rolls moveDir(dest, path) back,
+     src/intake.ts:324-329      a moveDir throw is refused as adopt_failed
+     src/intake.ts:331-342      a writeAtomic throw rolls moveDir(dest, path) back,
                                 and when that also fails the row names the destination
-     src/intake.ts:342-350      the changed rows, and the source_left return that
+     src/intake.ts:344-352      the changed rows, and the source_left return that
                                 skips the link entirely
-     src/intake.ts:351-364      createDirLink, a stray_link row per leftover, a
+     src/intake.ts:353-366      createDirLink, a stray_link row per leftover, a
                                 link_back_failed row on failure, else
                                 state.links[linkKey(path)] = dest then saveState
      src/render/links.ts:320-378  createDirLink: symlink then junction, mv of the tmp
@@ -71,8 +72,9 @@
                terminal done, refused, skipped or crashed
      src       the source folder: complete, partial (a recursive delete stopped
                part-way), absent
-     dest      the library folder: absent, partial (a copy that failed and whose
-               cleanup failed), complete, foreign (a folder that was already there)
+     dest      the library folder: absent, complete, foreign (a folder that was
+               already there), or partial - a state only a planted mutation reaches,
+               since the copy publishes by an atomic rename and never leaves one
      probe     what isSkillDir + settled would answer now: ok, notdir, fresh
      foreign   history: a folder that stood at dest before this run moved anything
      policy    the policy file's text class: old (no give rule) or new
@@ -189,7 +191,7 @@ Init ==
 HoldsSkill == src = "complete" \/ linkAt = "ok"
 \* a run that returned to its caller, so its rows and its flags are final
 Finished == pc \in {"done", "refused"}
-\* the two rows a refused ownership save produces (state.ts:31, intake.ts:359-361)
+\* the two rows a refused ownership save produces (state.ts:31, intake.ts:361-363)
 SaveReported == needs \cap SaveKinds # {}
 
 \* ---- one run --------------------------------------------------------------
@@ -282,31 +284,33 @@ MoveRename ==
         /\ pc' = "policy"
         /\ UNCHANGED <<probe, foreign, policy, linkAt, changed, needs, owner>>
 
-\* moveDir's EXDEV branch (248-257): copyVerified(from, to) copies and verifies, and
-\* only then does the source removal run. copyVerified (220-238) remembers whether the
-\* target existed before the copy and removes it on a throw only when it did not, so a
-\* folder that was already there survives.
+\* moveDir's EXDEV branch (250-262): copyVerified(from, to) copies into
+\* <to>.agentcfg-copy-<pid>.tmp, compares the copy's listing with the source, and only
+\* then renames the copy into place (220-243), after which the source removal runs. The
+\* destination is therefore touched by that one atomic rename and nothing else: a folder
+\* standing there when the rename runs makes it fail (ENOTEMPTY, or ENOTDIR for a file)
+\* and is left as it is, a copy that fails or does not verify is removed under its own
+\* temp name, and only an empty folder is replaced. Nothing removes a published folder.
 MoveCopy ==
   /\ CrossDevice
   /\ pc = "move"
-  /\ \/ /\ dest = "foreign"
-        \* cp refuses the target that is already there. This call did not create it,
-        \* so the catch (234-238) leaves it alone and adopt refuses.
+  /\ \/ /\ dest # "absent"
+        \* the rename refuses a destination that is already there, whenever it appeared;
+        \* the copy's own temp is removed and adopt refuses adopt_failed
         /\ pc' = "refused"
         /\ needs' = needs \cup {"adopt_failed"}
         /\ UNCHANGED <<src, dest, probe, foreign, policy, linkAt, moveOut, changed, owner>>
      \/ /\ dest = "absent"
         /\ "copy" \in Fail
-        \* the copy stops part-way; the cleanup removes the partial folder unless it
-        \* fails too, and the source is untouched either way
-        /\ dest' = IF "cleanup" \in Fail THEN "partial" ELSE "absent"
+        \* the copy stops part-way or does not verify: only the temp is removed and the
+        \* destination was never created, so the source is untouched
         /\ pc' = "refused"
         /\ needs' = needs \cup {"adopt_failed"}
-        /\ UNCHANGED <<src, probe, foreign, policy, linkAt, moveOut, changed, owner>>
+        /\ UNCHANGED <<src, dest, probe, foreign, policy, linkAt, moveOut, changed, owner>>
      \/ /\ dest = "absent"
         /\ "copy" \notin Fail
-        \* the listing comparison passed, so the destination holds the whole skill and
-        \* the source is still there
+        \* the listing comparison passed and the rename publishes the whole skill in one
+        \* step, with the source still there
         /\ dest' = "complete"
         /\ pc' = "sourceRemove"
         /\ UNCHANGED <<src, probe, foreign, policy, linkAt, moveOut, changed, needs,
@@ -325,7 +329,7 @@ SourceRemove ==
   /\ pc' = "policy"
   /\ UNCHANGED <<dest, probe, foreign, policy, linkAt, changed, needs, owner>>
 
-\* writeAtomic (260-272) over the policy file, then the changed rows (339-342). A
+\* writeAtomic (265-277) over the policy file, then the changed rows (344-352). A
 \* failed write leaves the old text; the caller rolls back from stage rollback.
 WritePolicy ==
   /\ pc = "policy"
@@ -390,7 +394,7 @@ LinkBack ==
         /\ UNCHANGED <<src, dest, probe, foreign, policy, moveOut, changed, store,
                        other>>
 
-\* state.links[linkKey(path)] = dest then saveState (351-364, src/state.ts:26-46).
+\* state.links[linkKey(path)] = dest then saveState (353-366, src/state.ts:26-46).
 \* storeBlock refuses a store git tracks; the write itself can throw.
 Claim ==
   /\ pc = "claim"
@@ -478,8 +482,8 @@ NoBothCopiesLost == HoldsSkill \/ dest = "complete"
 CopyVerifiedBeforeSourceRemoval == src # "complete" => dest = "complete"
 
 \* 3. A folder that already stood in the library is never overwritten or removed: the
-\* guard refuses it (285-288), the move refuses a destination it did not make, and the
-\* copy's cleanup removes only a target this call created (231-238).
+\* guard refuses it (281-293), the move refuses a destination it did not make, and the
+\* copy only ever publishes by renaming over a name nothing else holds (230-242).
 DestinationNeverOverwritten == foreign = FALSE \/ dest = "foreign"
 
 \* 4. A source folder git tracks never leaves the user root: scanIntake drops it
