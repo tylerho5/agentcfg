@@ -42,7 +42,7 @@ describe("install never prints a repository credential", () => {
 
   it("redacts the shared URL helper without touching a plain path", async () => {
     const f = installFixture();
-    const { redactUrl } = await import("../src/install.js");
+    const { redactUrl } = await import("../src/redact.js");
     expect(redactUrl(QUERY)).toBe("https://127.0.0.1:1/skills.git?token=[redacted]");
     expect(redactUrl(USERINFO)).toBe("https://[redacted]@127.0.0.1:1/skills.git");
     expect(redactUrl(f.bare)).toBe(f.bare);

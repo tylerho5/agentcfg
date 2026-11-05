@@ -1,11 +1,13 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { capture, toDef } from "../src/capture.js";
 import type { Device } from "../src/device.js";
 import type { Runner } from "../src/exec.js";
 import { importMachine } from "../src/importer.js";
-import { redactUrl } from "../src/install.js";
+import { redactUrl } from "../src/redact.js";
 import { journalFile } from "../src/journal.js";
 import { renderJson, renderText } from "../src/output.js";
 import { CREDENTIAL_WORDS, inlineCredential, parsePolicy, urlCredential } from "../src/policy/parse.js";
@@ -344,5 +346,32 @@ describe("a TOML syntax error does not print the line it failed on", () => {
   it("keeps the line number so the error is still actionable", () => {
     const { errors } = parsePolicy(`[mcp.x]\ncommand = ${SECRET}\n`, []);
     expect(errors[0]!.message).toBe("invalid TOML (line 2)");
+  });
+});
+
+// ---- a git failure must not quote the origin's credential --------------------------------------------------
+
+describe("a failed fetch does not print a credential from the origin url", () => {
+  it.each([
+    ["a query token", "?token="],
+    ["a fragment token", "#access_token="],
+  ])("with %s", async (_label, sep) => {
+    const d = device(remote());
+    // A local origin that answers 403: git quotes the whole remote URL on the fatal line.
+    const server = createServer((_req, res) => {
+      res.writeHead(403);
+      res.end();
+    });
+    await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+    const port = (server.address() as AddressInfo).port;
+    try {
+      git(d.clone, "remote", "set-url", "origin", `http://127.0.0.1:${port}/skills.git${sep}${SECRET}`);
+      const r = await sync({ scope: "all", quiet: false }, d.deps);
+      expect(r.needsYou.length).toBeGreaterThan(0);
+      expect(renderText(r) + renderJson(r)).not.toContain(SECRET);
+      expect(renderText(r) + renderJson(r)).toContain("[redacted]");
+    } finally {
+      await new Promise<void>((done) => server.close(() => done()));
+    }
   });
 });
