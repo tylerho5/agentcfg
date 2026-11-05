@@ -13,7 +13,6 @@ import { runCommand, type Runner } from "../exec.js";
 import { EditConflictError, editFile, TrackedPathError } from "../fsedit.js";
 import { NAME } from "../name.js";
 import type { Change, NeedsYou, Unchanged } from "../output.js";
-import type { RenderOutcome } from "./outcome.js";
 import { effective } from "../policy/resolve.js";
 import type { McpDef, Policy } from "../policy/types.js";
 import { getSecret } from "../secrets.js";
@@ -25,6 +24,7 @@ import {
 import { gitPath } from "../worktrees.js";
 import { applyConnectors, planConnectors, type ConnectorsAction } from "./connectors.js";
 import { inside, trackedPaths, writeExclude, type ExcludeAction, type LinkScope } from "./links.js";
+import type { RenderOutcome } from "./outcome.js";
 
 export { normalizeServer, serverHash, type NativeServer } from "../agents/mcpserver.js";
 export type { ConnectorsAction } from "./connectors.js";
@@ -41,6 +41,8 @@ export interface McpFileAction {
   hide?: string[];
   // native entries left exactly as they are this run (a credential could not be read, or the clone is dirty)
   hold?: string[];
+  // the agent this file is rendered for, when more than one shares the format
+  agent?: string;
 }
 
 export interface ClaudeMcpAction {
@@ -141,8 +143,6 @@ const locOf = (a: Located) => mcpLocation(a.kind, a.kind === "claude" ? a.cwd : 
 const stampKey = (a: Located) => stampOf(locOf(a));
 const where = (a: Located) => (a.kind === "claude" ? `Claude ${a.claudeScope} scope${a.cwd ? ` in ${a.cwd}` : ""}` : a.file);
 
-
-
 async function readOrNull(path: string): Promise<string | null> {
   try {
     return await readFile(path, "utf8");
@@ -198,10 +198,13 @@ export async function planMcp(
       if (!secretCache.has(n)) secretCache.set(n, await (opts.getSecret ?? getSecret)(n));
       const v = secretCache.get(n);
       if (v != null) out[n] = v;
-      else missingCred.add(server), need(`secret\0${server}\0${n}`, {
-        reason_code: "credential_missing",
-        action: `mcp:${server} is configured. Its local credential ${n} is missing; store ${n} in this device's credential store, then sync again.`,
-      });
+      else {
+        missingCred.add(server);
+        need(`secret\0${server}\0${n}`, {
+          reason_code: "credential_missing",
+          action: `mcp:${server} is configured. Its local credential ${n} is missing; store ${n} in this device's credential store, then sync again.`,
+        });
+      }
     }
     return out;
   };
@@ -238,10 +241,10 @@ export async function planMcp(
     if (fmt.kind === "claude") {
       spots.push({ action: claudeAction(agent, co?.path ?? null, scopeOf(co)), base: co?.path ?? null, checkout: co });
     } else if (!co) {
-      if (def.mcp.user) spots.push({ action: { kind: fmt.kind, file: expandHome(def.mcp.user), scope: "user", desired: {} }, base: null, checkout: null });
+      if (def.mcp.user) spots.push({ action: { kind: fmt.kind, file: expandHome(def.mcp.user), scope: "user", desired: {}, agent }, base: null, checkout: null });
     } else if (def.mcp.project) {
       const bases = fmt.project === "checkout" ? [co.path] : co.worktrees;
-      for (const b of bases) spots.push({ action: { kind: fmt.kind, file: join(b, def.mcp.project), scope: scopeOf(co), desired: {} }, base: b, checkout: co });
+      for (const b of bases) spots.push({ action: { kind: fmt.kind, file: join(b, def.mcp.project), scope: scopeOf(co), desired: {}, agent }, base: b, checkout: co });
     }
     for (const s of spots) {
       const t = target(s);
@@ -304,8 +307,8 @@ export async function planMcp(
   const hideByAgent = new Map(agents.map((a) => [a, hideFor(a)]));
   for (const [agent, hides] of hideByAgent) {
     for (const h of hides) {
-      const t = target({ action: { kind: MCP_FORMATS[registry[agent]!.mcp.format]!.kind as FileKind, file: h.file, scope: `repo:${h.co.identity ?? h.co.path}`, desired: {}, hide: h.names }, base: h.base, checkout: h.co });
-      if (t.action.kind !== "claude") t.action.hide = h.names;
+      const t = target({ action: { kind: MCP_FORMATS[registry[agent]!.mcp.format]!.kind as FileKind, file: h.file, scope: `repo:${h.co.identity ?? h.co.path}`, desired: {}, hide: [], agent }, base: h.base, checkout: h.co });
+      if (t.action.kind !== "claude") t.action.hide = [...new Set([...(t.action.hide ?? []), ...h.names])].sort();
     }
   }
   const wantedHideFiles = new Set([...hideByAgent.values()].flat().map((h) => h.file));
@@ -368,8 +371,6 @@ export async function planMcp(
     const items = Object.keys(a.desired).map((n) => `mcp:${n}`);
     const wantHide = a.kind === "claude" ? [] : (a.hide ?? []);
     const hideOwned = hiddenAt(state, loc);
-    const hideSet = wantHide.filter((n) => !hideOwned.includes(n));
-    const hideRemove = hideOwned.filter((n) => !wantHide.includes(n));
     const base: string | null = t.base;
     const leverAgent = a.kind !== "claude" && base !== null
       ? agents.find((x) => registry[x]!.mcpHide && join(base, registry[x]!.mcp.project ?? "") === a.file)
@@ -466,7 +467,7 @@ const errText = safeMessage;
 
 export async function applyMcp(actions: McpAction[], state: State, opts: McpApplyOptions = {}): Promise<McpResult> {
   const out: McpResult = { changed: [], needsYou: [], unchanged: [], outcomes: [] };
-  const agentOf = (a: Located) => (a.kind === "claude" ? "claude" : a.kind === "codex" ? "codex" : "pi");
+  const agentOf = (a: Located) => (a.kind === "claude" ? "claude" : a.kind === "codex" ? "codex" : (a.agent ?? "pi"));
   const seen = (a: Located, n: string, before: string, after: string, state: "applied" | "unchanged" | "failed", reason_code?: string) =>
     out.outcomes.push({ item: `mcp:${n}`, agent: agentOf(a), scope: a.scope, layer: "config", before, after, state, reason_code, file: a.kind === "claude" ? undefined : a.file });
   const report = (a: Located, r: Reconcile, current: Hashes) => {
