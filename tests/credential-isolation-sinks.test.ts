@@ -8,7 +8,7 @@ import { importMachine } from "../src/importer.js";
 import { redactUrl } from "../src/install.js";
 import { journalFile } from "../src/journal.js";
 import { renderJson, renderText } from "../src/output.js";
-import { inlineCredential, parsePolicy, urlCredential } from "../src/policy/parse.js";
+import { CREDENTIAL_WORDS, inlineCredential, parsePolicy, urlCredential } from "../src/policy/parse.js";
 import { loadState } from "../src/state.js";
 import { sync, type SyncDeps } from "../src/sync.js";
 import { run } from "../src/cli.js";
@@ -255,6 +255,13 @@ describe("install never prints a repository credential from a url fragment", () 
     const r = await run(["install", `https://127.0.0.1:1/skills.git#${SECRET}aB3dE5gH9`, "--json"], f.deps);
     expect(r.code).toBe(2);
     expect(r.stdout + r.stderr).not.toContain(SECRET);
+  });
+
+  it.each(CREDENTIAL_WORDS)("masks a %s= parameter the classifier treats as a credential", (name) => {
+    for (const url of [`https://h/x.git?${name}=value`, `https://h/x.git#${name}=value`]) {
+      expect(urlCredential(url)).toBe(true);
+      expect(redactUrl(url)).toContain(`${name}=[redacted]`);
+    }
   });
 
   it("leaves a plain anchor fragment and a local path alone", () => {
