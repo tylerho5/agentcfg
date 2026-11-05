@@ -151,7 +151,11 @@ export const propose = (inv: Invocation, build: (ws: Workspace) => Proposal | Re
     return "status" in p ? p : apply(inv, ws, p);
   });
 
-const configState = (item: string, state: string) => (state === "given" ? "enabled" : parseItemId(item)?.kind === "mcp" ? "disabled" : "absent");
+const configState = (item: string, state: string) => {
+  if (state === "given") return "enabled";
+  if (state === "unselected" || state === "retired") return "absent";
+  return parseItemId(item)?.kind === "mcp" ? "disabled" : "absent";
+};
 
 function compact(effects: Effect[]): Effect[] {
   const key = (e: Effect) => `${e.item}|${e.agent}|${e.before}|${e.after}`;
@@ -431,7 +435,9 @@ function refineConfig(res: Result, pairs: Pair[]): Result {
       kept.push(row);
       continue;
     }
-    if (needs.some((n) => mentionsItem(n.action, row.item))) kept.push({ ...row, state: "unchanged" });
+    // Renderers name a server without its prefix: "claude mcp could not update exa".
+    const bare = row.item.replace(/^[a-z]+:/, "");
+    if (needs.some((n) => mentionsItem(n.action, row.item) || mentionsItem(n.action, bare))) kept.push({ ...row, state: "unchanged" });
   }
   return { ...res, effect: compact(kept) };
 }
