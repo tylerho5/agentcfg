@@ -91,6 +91,33 @@ describe("A14: a command reports the config its render applied, once", () => {
   }, 30_000);
 });
 
+describe("A14: a run that returned before the check does not claim a clean result", () => {
+  type SyncJson = { status: string; unchanged: { reason_code: string }[]; needs_you: { reason_code: string }[] };
+
+  it("stops claiming every checked config matches when the policy did not parse", async () => {
+    // An unknown target fails the parse, so no link, override or MCP check ran.
+    fx = setupCli(`${BASE_POLICY}\n[[rule]]\ngive = ["skill:pr"]\nto   = "nowhere"\n`);
+    const r = await cmd("sync", "--json");
+    const out = JSON.parse(r.stdout) as SyncJson;
+
+    expect(r.code).toBe(1);
+    expect(out.needs_you.map((n) => n.reason_code)).toContain("policy_invalid");
+    expect(out.unchanged.map((u) => u.reason_code)).not.toContain("in_sync");
+    expect(r.stdout).not.toContain("All checked configs match");
+  }, 30_000);
+
+  it("keeps the claim when the run checked every destination", async () => {
+    fx = setupCli(BASE_POLICY);
+    await cmd("sync", "--json");
+    const r = await cmd("sync", "--json");
+    const out = JSON.parse(r.stdout) as SyncJson;
+
+    expect(r.code).toBe(0);
+    expect(out.needs_you).toEqual([]);
+    expect(out.unchanged.map((u) => u.reason_code)).toContain("in_sync");
+  }, 30_000);
+});
+
 describe("A14: a dry run mutates nothing", () => {
   beforeEach(() => {
     fx = setupCli(PENDING);
