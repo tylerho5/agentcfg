@@ -56,10 +56,13 @@ function pendingOverride(a: OverrideAction, state: State): boolean {
   return JSON.stringify([...mine].sort()) !== JSON.stringify([...new Set(a.entries)].sort());
 }
 
-// A7: every checked location reports its observed state, so a healthy status lists what it looked at.
-const observed = (state: "absent" | "linked" | "shown" | "hidden" | "enabled", pending: boolean): Effect["before"] =>
-  state === "absent" ? (pending ? "absent" : "linked") : state === "linked" ? (pending ? "linked" : "absent") :
-    state === "shown" ? (pending ? "shown" : "hidden") : state === "hidden" ? (pending ? "hidden" : "shown") : "enabled";
+// A7: the observed state of a checked location. Status writes nothing, so both ends are the observation.
+type Seen = [string, string];
+const checked = (pending: boolean, waiting: Seen, settled: Seen): Seen => (pending ? waiting : settled);
+const LINKED: Seen = ["linked", "linked"];
+const ABSENT: Seen = ["absent", "absent"];
+const HIDDEN: Seen = ["hidden", "hidden"];
+const SHOWN: Seen = ["shown", "shown"];
 
 function readersOf(registry: Record<string, AgentDef>, agents: string[], dir: string): string[] {
   const d = realOr(dir);
@@ -187,12 +190,14 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
     };
     if (a.kind === "link") {
       skills.add(a.skill);
+      const [seen, now] = checked(wait, ABSENT, LINKED);
       for (const agent of a.agents) {
-        out.effect.push({ item, agent, scope: a.scope, layer: "config", before: observed("absent", wait), after: observed("absent", wait), state: "unchanged" });
+        out.effect.push({ item, agent, scope: a.scope, layer: "config", before: seen, after: now, state: "unchanged" });
       }
     } else {
+      const [seen, now] = checked(wait, LINKED, ABSENT);
       for (const agent of readersOf(registry, agents, dirname(a.path))) {
-        out.effect.push({ item, agent, scope: scopeOf(a.path), layer: "config", before: observed("linked", wait), after: observed("linked", wait), state: "unchanged" });
+        out.effect.push({ item, agent, scope: scopeOf(a.path), layer: "config", before: seen, after: now, state: "unchanged" });
       }
     }
     if (wait) drift.push(`${item} needs ${a.kind === "link" ? "a link" : "unlinking"} at ${a.path}`);
@@ -205,9 +210,9 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
       const wait = pendingOverride(a, state);
       const agent = a.kind === "codex" ? "codex"
         : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.pluginOverride?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
+      const [seen, now] = checked(wait, SHOWN, HIDDEN);
       for (const entry of a.entries) {
-        const item = `skill:${entry}`;
-        out.effect.push({ item, agent, scope: `repo:${co.identity ?? co.path}`, layer: "config", before: observed("shown", wait), after: observed("shown", wait), state: "unchanged" });
+        out.effect.push({ item: `skill:${entry}`, agent, scope: `repo:${co.identity ?? co.path}`, layer: "config", before: seen, after: now, state: "unchanged" });
       }
       if (wait) drift.push(`${a.file} needs its overrides updated`);
     }
@@ -390,6 +395,5 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all" }):
   out.unchanged.push(note("dry_run", `${POLICY_FILE} and harness files. --dry-run writes nothing`));
   out.next = [`${NAME} sync${opts.scope === "here" ? " --here" : ""}`];
   out.plannedExit = out.effect.length === 0 && out.needsYou.length === 0 ? 0 : 1;
-  if (out.effect.length === 0 && out.needsYou.length === 0) out.changedText = "Nothing. This is a dry run.";
   return out;
 }
