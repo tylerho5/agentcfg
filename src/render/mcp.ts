@@ -480,11 +480,17 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
       seen(a, n, "absent", "absent", "failed", "definition_conflict");
     }
   };
-  const fail = (path: string, e: unknown) => {
+  const fail = (path: string, e: unknown, agent = "all", scope = "user", item = "") => {
+    const code = e instanceof TrackedPathError ? "tracked_config"
+      : e instanceof EditConflictError ? "write_conflict"
+      : e instanceof CodexRegionError ? "managed_field_changed"
+      : "mcp_failed";
     if (e instanceof TrackedPathError) out.needsYou.push({ reason_code: "tracked_config", action: `${path} is tracked. ${NAME} will not write it.` });
     else if (e instanceof EditConflictError) out.needsYou.push({ reason_code: "write_conflict", action: `${path} kept changing while ${NAME} wrote it; nothing was written. Sync again.` });
     else if (e instanceof CodexRegionError) out.needsYou.push({ reason_code: "managed_field_changed", action: `${path}: ${e.message}. Fix the ${NAME} region by hand or delete it, then sync again.` });
     else out.needsYou.push({ reason_code: "mcp_failed", action: `Could not update ${path} (${errText(e)}); fix it, then sync again.` });
+    // A destination that failed is not an applied change: say so instead of reporting the item as written.
+    out.outcomes.push({ item, agent, scope, layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: code, file: path });
   };
 
   const excludes = actions.filter((a): a is ExcludeAction => a.kind === "exclude");

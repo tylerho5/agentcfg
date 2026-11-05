@@ -310,11 +310,13 @@ function editJson(a: JsonOverride, owned: string[]): JsonEdit {
 
 export async function applyOverrides(actions: OverrideAction[], state: State): Promise<OverrideResult> {
   const out: OverrideResult = { changed: [], needsYou: [], unchanged: [], outcomes: [] };
-  const fail = (path: string, e: unknown) => {
+  const fail = (path: string, e: unknown, agent = "all", scope = "user") => {
     if (e instanceof TrackedPathError) {
       out.needsYou.push({ reason_code: "tracked_path", action: `${path} is tracked by git; ${NAME} never writes tracked paths.` });
+      out.outcomes.push({ item: "", agent, scope, layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: "tracked_path", file: path });
     } else {
       out.needsYou.push({ reason_code: "override_failed", action: `Could not update ${path} (${errCode(e)}); fix it, then sync again.` });
+      out.outcomes.push({ item: "", agent, scope, layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: "override_failed", file: path });
     }
   };
   const report = (file: string, agent: string, before: string[], after: string[], scope: string) => {
@@ -409,7 +411,7 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
       } catch (e) {
         if (e instanceof CodexRegionError) {
           out.needsYou.push({ reason_code: "hand_edited", action: `${a.file}: ${e.message}. Fix the ${NAME} region by hand or delete it, then sync again.` });
-        } else fail(a.file, e);
+        } else fail(a.file, e, "codex", a.scopeId);
       }
     }
   } finally {
