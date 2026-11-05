@@ -1,0 +1,87 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Runner } from "../src/exec.js";
+import type { Launch } from "../src/hooks/launch.js";
+import { claimWatcher, installServices } from "../src/hooks/timer.js";
+import { loadState } from "../src/state.js";
+import { tempDir } from "./helpers/git.js";
+
+const ENV_KEYS = ["HOME", "USERPROFILE", "XDG_CONFIG_HOME"];
+let saved: Record<string, string | undefined>;
+let home: string;
+
+beforeEach(() => {
+  saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+  home = join(tempDir(), "home");
+  delete process.env.XDG_CONFIG_HOME;
+  Object.assign(process.env, { HOME: home, USERPROFILE: home });
+});
+
+afterEach(() => {
+  for (const [k, v] of Object.entries(saved)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+const launch: Launch = { node: "/opt/a/node", cli: "/opt/a/cli.js" };
+
+function fake(): { run: Runner; calls: string[][] } {
+  const calls: string[][] = [];
+  const run: Runner = async (cmd, args) => {
+    calls.push([cmd, ...args]);
+    return { status: 0, stdout: "", stderr: "" };
+  };
+  return { run, calls };
+}
+
+describe("windows tasks", () => {
+  it("creates the tasks from XML with the battery limits off", async () => {
+    const { run, calls } = fake();
+    await installServices(launch, { run, platform: "win32", state: loadState(), uid: 501 });
+    const creates = calls.filter((c) => c[0] === "schtasks" && c.includes("/Create"));
+    expect(creates).toHaveLength(2);
+    for (const c of creates) {
+      expect(c).toContain("/XML");
+      expect(c).not.toContain("/TR");
+      const file = c[c.indexOf("/XML") + 1]!;
+      const bytes = readFileSync(file);
+      expect(bytes.readUInt16LE(0)).toBe(0xfeff);
+      const text = bytes.toString("utf16le");
+      expect(text).toContain("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>");
+      expect(text).toContain("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>");
+      expect(text).toContain("wscript.exe");
+      expect(text).toContain(".vbs");
+    }
+    expect(readFileSync(join(home, ".config/agentcfg/sync.task.xml"), "utf16le")).toMatch(/<Interval>PT20M<\/Interval>/);
+    expect(readFileSync(join(home, ".config/agentcfg/watch.task.xml"), "utf16le")).toContain("<LogonTrigger>");
+    expect(readFileSync(join(home, ".config/agentcfg/sync.vbs"), "utf8")).toContain("/opt/a/cli.js");
+  });
+
+  it("loads the tasks again only when they change", async () => {
+    const { run, calls } = fake();
+    const state = loadState();
+    await installServices(launch, { run, platform: "win32", state, uid: 501 });
+    calls.length = 0;
+    const again = await installServices(launch, { run, platform: "win32", state, uid: 501 });
+    expect(again.changed).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it("replaces a watcher that is still running", () => {
+    const pidFile = join(tempDir(), "watch.pid");
+    writeFileSync(pidFile, "4242\n");
+    const killed: number[] = [];
+    expect(claimWatcher(pidFile, 5252, (pid) => void killed.push(pid))).toEqual({ replaced: 4242 });
+    expect(killed).toEqual([4242]);
+    expect(readFileSync(pidFile, "utf8").trim()).toBe("5252");
+
+    writeFileSync(pidFile, "6262\n");
+    const gone = () => {
+      throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+    };
+    expect(claimWatcher(pidFile, 7272, gone)).toEqual({ replaced: null });
+    expect(readFileSync(pidFile, "utf8").trim()).toBe("7272");
+  });
+});

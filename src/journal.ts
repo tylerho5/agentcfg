@@ -1,9 +1,10 @@
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { configDir, loadDevice } from "./device.js";
+import { storeBlock } from "./fsedit.js";
 import { runGit } from "./git.js";
 import { POLICY_FILE } from "./name.js";
-import type { Result } from "./output.js";
+import type { NeedsYou, Result } from "./output.js";
 
 export interface JournalEvent {
   timestamp: string;
@@ -24,10 +25,13 @@ export interface LogLine extends JournalEvent {
 export const journalFile = () => join(configDir(), "journal.jsonl");
 export const utc = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
 
-export function appendJournal(events: JournalEvent[]) {
-  if (!events.length) return;
+export function appendJournal(events: JournalEvent[]): NeedsYou | null {
+  if (!events.length) return null;
+  const blocked = storeBlock(journalFile());
+  if (blocked) return blocked;
   mkdirSync(configDir(), { recursive: true });
   appendFileSync(journalFile(), events.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  return null;
 }
 
 export function readJournal(): JournalEvent[] {

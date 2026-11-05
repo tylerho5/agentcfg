@@ -44,6 +44,13 @@ export interface NeedsYou {
   conflict?: ConflictFields;
 }
 
+export interface Rendered {
+  outcomes?: { item?: string; agent: string; scope: string; state: "applied" | "unchanged" | "failed" }[];
+  status: Status;
+  effect: Effect[];
+  needsYou: NeedsYou[];
+}
+
 export interface Result {
   status: Status;
   changed: Change[];
@@ -56,6 +63,9 @@ export interface Result {
   changedText?: string;
   effectNote?: string;
   effectView?: "lines" | "table";
+  // Internal: the exit code a plan exits with, and what the render sync actually did.
+  plannedExit?: 0 | 1 | 2;
+  rendered?: Rendered;
 }
 
 const AGENT_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", pi: "Pi" };
@@ -115,8 +125,9 @@ export function exitCode(r: Result): 0 | 1 | 2 | 3 {
     case "conflict":
       return 3;
     case "refused":
-    case "planned":
       return 2;
+    case "planned":
+      return r.plannedExit ?? 2;
     default:
       return r.needsYou.length ? 1 : 0;
   }

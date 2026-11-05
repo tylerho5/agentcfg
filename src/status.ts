@@ -1,26 +1,30 @@
 import { readFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { safeMessage } from "./agents/mcpserver.js";
-import { loadRegistry } from "./agents/registry.js";
+import { activeAgents, loadRegistry, type AgentDef } from "./agents/registry.js";
 import { capture } from "./capture.js";
-import { discoverCheckouts, listLibrary } from "./device.js";
+import { checkoutAt, discoverCheckouts, expandHome, listLibrary, type Checkout, type Device } from "./device.js";
+import { checkControl } from "./external.js";
 import { scanIntake } from "./intake.js";
 import { readJournal } from "./journal.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import type { Effect, NeedsYou, Result, Unchanged } from "./output.js";
 import { parsePolicy } from "./policy/parse.js";
+import { effective, explain } from "./policy/resolve.js";
+import { parseItemId, type Policy } from "./policy/types.js";
 import { inside, planLinks, type Action } from "./render/links.js";
 import { planExports, type ExportState } from "./render/exports.js";
 import { planMcp } from "./render/mcp.js";
 import { planOverrides, type OverrideAction } from "./render/overrides.js";
 import { dirtyPaths } from "./repo.js";
 import { loadState, type State } from "./state.js";
+import { mcpLocation, ownedAt, ownedLocations } from "./surfaces.js";
 import { context, countRange, git, note, pendingOwnEdits, plural, readDevice, realOr, uncommitted, type Ctx, type SyncDeps } from "./sync.js";
 
 const STALE_SYNC_MS = 60 * 60_000;
 
 const EXPORT_ACTIONS: Record<Exclude<ExportState, "in_sync">, (skill: string, repo: string) => string> = {
-  library_ahead: (k, r) => `The library copy of ${k} is newer than the copy in ${r}; open a PR in ${r} with the export patch.`,
+  library_ahead: (k, r) => `The library copy of ${k} is newer than the copy in ${r}; run ${NAME} export-patch ${k} --repo ${r}, then open a PR in ${r}.`,
   edited_in_repo: (k, r) => `The copy of ${k} in ${r} was edited there; update the library from it, or open a PR in ${r} to restore it.`,
   both_changed: (k, r) => `The library and ${r} both changed ${k}; merge them by hand, then open a PR in ${r} with the result.`,
   fork_changed: (k, r) => `The copy of ${k} in ${r} has no stamp from the library history; compare it by hand before updating either side.`,
@@ -51,6 +55,52 @@ function pendingOverride(a: OverrideAction, state: State): boolean {
   const mine = a.kind === "json" ? owned : owned.filter((p) => a.scope.some((w) => inside(w, p)));
   return JSON.stringify([...mine].sort()) !== JSON.stringify([...new Set(a.entries)].sort());
 }
+
+// A7: the observed state of a checked location. Status writes nothing, so both ends are the observation.
+type Seen = [string, string];
+const checked = (pending: boolean, waiting: Seen, settled: Seen): Seen => (pending ? waiting : settled);
+const LINKED: Seen = ["linked", "linked"];
+const ABSENT: Seen = ["absent", "absent"];
+const HIDDEN: Seen = ["hidden", "hidden"];
+const SHOWN: Seen = ["shown", "shown"];
+
+function readersOf(registry: Record<string, AgentDef>, agents: string[], dir: string): string[] {
+  const d = realOr(dir);
+  return agents.filter((a) => registry[a]!.skillRoots.user.some((r) => realOr(expandHome(r.path)) === d));
+}
+
+// Which agent and scope owns a native MCP location.
+function locate(registry: Record<string, AgentDef>, agents: string[], checkouts: Checkout[], loc: string): { agent: string; scope: string; repo: string | null } | null {
+  if (loc === "claude:user") return agents.includes("claude") ? { agent: "claude", scope: "user", repo: null } : null;
+  if (loc.startsWith("claude:local:")) {
+    const path = loc.slice("claude:local:".length);
+    const co = checkouts.find((c) => c.path === path);
+    return { agent: "claude", scope: `repo:${co?.identity ?? path}`, repo: co?.identity ?? path };
+  }
+  const file = loc.slice(loc.indexOf(":") + 1);
+  for (const agent of agents) {
+    const m = registry[agent]!.mcp;
+    if (m.user && realOr(expandHome(m.user)) === realOr(file)) return { agent, scope: "user", repo: null };
+    if (!m.project || !file.endsWith(`${sep}${m.project}`)) continue;
+    const co = checkouts.find((c) => c.worktrees.some((w) => file === w || file.startsWith(`${w}${sep}`)));
+    if (co) return { agent, scope: `repo:${co.identity ?? co.path}`, repo: co.identity };
+  }
+  return null;
+}
+
+const expandRule = (policy: Policy, items: string[]): string[] =>
+  items.flatMap((i) => {
+    const parsed = parseItemId(i);
+    if (parsed?.kind !== "bundle") return [i];
+    return (policy.bundles[parsed.name] ?? []).map((x) => (parseItemId(x) ? x : `skill:${x}`));
+  });
+
+const ruleLineOf = (text: string, index: number): number | null => {
+  let seen = -1;
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) if (/^\s*\[\[\s*rule\s*\]\]/.test(lines[i]!) && ++seen === index) return i + 1;
+  return null;
+};
 
 export async function status(deps: SyncDeps = {}): Promise<Result> {
   const out: Result = { status: "no_change", changed: [], effect: [], unchanged: [], needsYou: [], next: [], changedText: "Nothing. Status is read-only." };
@@ -129,17 +179,43 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
   const links = await planLinks(policy, device, "all", state, ctx.env);
   out.needsYou.push(...links.needsYou);
   const skills = new Set<string>();
+  const agents = activeAgents(policy).filter((a) => registry[a]);
   for (const a of links.actions) {
     if (a.kind === "exclude") continue;
-    if (a.kind === "link") skills.add(a.skill);
-    if (!pendingLink(a, state)) continue;
-    const agents = a.kind === "link" ? a.agents : ["all"];
-    for (const agent of agents) pending(`skill:${a.skill}`, agent, a.kind === "link" ? a.scope : "user", a.kind === "link" ? "absent" : "linked", `skill:${a.skill} needs ${a.kind === "link" ? "a link" : "unlinking"} at ${a.path}`);
+    const item = `skill:${a.skill}`;
+    const wait = pendingLink(a, state);
+    const scopeOf = (path: string) => {
+      const co = checkouts.find((c) => c.worktrees.some((w) => path === w || path.startsWith(`${w}${sep}`)));
+      return co ? `repo:${co.identity ?? co.path}` : "user";
+    };
+    if (a.kind === "link") {
+      skills.add(a.skill);
+      const [seen, now] = checked(wait, ABSENT, LINKED);
+      for (const agent of a.agents) {
+        out.effect.push({ item, agent, scope: a.scope, layer: "config", before: seen, after: now, state: "unchanged" });
+      }
+    } else {
+      const [seen, now] = checked(wait, LINKED, ABSENT);
+      for (const agent of readersOf(registry, agents, dirname(a.path))) {
+        out.effect.push({ item, agent, scope: scopeOf(a.path), layer: "config", before: seen, after: now, state: "unchanged" });
+      }
+    }
+    if (wait) drift.push(`${item} needs ${a.kind === "link" ? "a link" : "unlinking"} at ${a.path}`);
   }
   for (const co of checkouts) {
     const ov = await planOverrides(policy, device, co, state, ctx.env);
     out.needsYou.push(...ov.needsYou);
-    for (const a of ov.actions) if (pendingOverride(a, state)) drift.push(`${a.file} needs its overrides updated`);
+    for (const a of ov.actions) {
+      if (a.kind === "exclude") continue;
+      const wait = pendingOverride(a, state);
+      const agent = a.kind === "codex" ? "codex"
+        : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.pluginOverride?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
+      const [seen, now] = checked(wait, SHOWN, HIDDEN);
+      for (const entry of a.entries) {
+        out.effect.push({ item: `skill:${entry}`, agent, scope: `repo:${co.identity ?? co.path}`, layer: "config", before: seen, after: now, state: "unchanged" });
+      }
+      if (wait) drift.push(`${a.file} needs its overrides updated`);
+    }
   }
   const exports = await planExports(policy, listLibrary(repo), checkouts);
   out.needsYou.push(...exports.needsYou);
@@ -151,6 +227,7 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
   const mcp = await planMcp(policy, device, "all", state, { env: ctx.env, getSecret: ctx.getSecret });
   out.needsYou.push(...mcp.needsYou);
   const servers = new Set(mcp.unchanged.flatMap((u) => u.items).filter((i) => i.startsWith("mcp:")));
+  const drifted = new Set<string>();
   for (const a of mcp.actions) {
     if (a.kind === "exclude") continue;
     if (a.kind === "connectors") {
@@ -158,8 +235,53 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
       continue;
     }
     for (const n of Object.keys(a.desired)) servers.add(`mcp:${n}`);
+    drifted.add(a.kind === "claude" ? `claude:${a.cwd === null ? "user" : `local:${a.cwd}`}` : `${a.kind}:${a.file}`);
     drift.push(`${a.kind === "claude" ? `Claude ${a.claudeScope} scope` : a.file} needs MCP servers updated`);
   }
+  for (const loc of ownedLocations(state)) {
+    const at = locate(registry, agents, checkouts, loc);
+    if (!at || drifted.has(loc)) continue;
+    const wanted = new Set(effective(policy, at.agent, at.repo).mcp);
+    for (const name of Object.keys(ownedAt(state, loc))) {
+      if (!wanted.has(name)) continue;
+      out.effect.push({ item: `mcp:${name}`, agent: at.agent, scope: at.scope, layer: "config", before: "enabled", after: "enabled", state: "unchanged" });
+    }
+  }
+
+  // A8: a bundle grant the policy blocks for a target.
+  policy.rules.forEach((r, index) => {
+    const bundles = r.items.filter((i) => parseItemId(i)?.kind === "bundle");
+    if (!bundles.length) return;
+    const line = ruleLineOf(text, index);
+    const where = line ? `${POLICY_FILE}:${line}` : `rule ${index + 1}`;
+    for (const item of expandRule(policy, bundles)) {
+      for (const agent of agents) {
+        for (const repo of [null, ...checkouts.map((c) => c.identity).filter((x): x is string => !!x)]) {
+          const e = explain(policy, item, agent, repo);
+          for (const grant of e.blockedGrants) {
+            const by = e.decidedBy.map((d) => d.verb).includes("deny") ? "deny" : "only";
+            const scope = repo ? `repo:${repo}` : "user";
+            out.effect.push({ item, agent, scope, layer: "policy", before: "excluded", after: "excluded", state: "unchanged" });
+            out.unchanged.push({ items: [item, `agent:${agent}`], reason_code: "blocked_grant", reason: `${where} gives ${item} through ${grant.items.join(", ")}, but a ${by} rule holds it off for ${agent} in ${scope}` });
+          }
+        }
+      }
+    }
+  });
+
+  // A9: a rule that asks for more than an [external] entry allows.
+  const owned = new Set([...[...listLibrary(repo).keys()].map((n) => `skill:${n}`), ...Object.keys(policy.mcp).map((n) => `mcp:${n}`)]);
+  policy.rules.forEach((r, index) => {
+    const refusal = checkControl({ ...r, items: expandRule(policy, r.items) }, policy.external, owned);
+    if (!refusal) return;
+    const line = ruleLineOf(text, index);
+    const where = line ? `${POLICY_FILE}:${line}` : `rule ${index + 1}`;
+    out.effect.push({ item: refusal.item, agent: "all", scope: "everywhere", layer: "external", before: "org-enabled", after: "org-enabled", state: "unchanged" });
+    out.needsYou.push({
+      reason_code: "external_read_only", agent: "all", scope: "everywhere",
+      action: `${where} asks to ${refusal.verb} ${refusal.item}, but ${POLICY_FILE} [external."${refusal.entry}"] records it as a ${refusal.source_kind}. ${refusal.owner_action}.`,
+    });
+  });
 
   if (drift.length) {
     out.unchanged.push({ items: [], reason_code: "config_drift", reason: `${POLICY_FILE} requires changes that are not rendered: ${drift.slice(0, 3).join("; ")}${drift.length > 3 ? `; +${drift.length - 3} more` : ""}.` });
@@ -168,5 +290,111 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
     out.unchanged.push(note("in_sync", `Checked ${plural(skills.size, "skill")} and ${plural(servers.size, "MCP server")}. All match ${POLICY_FILE}. Live state was not checked`));
   }
   if (out.needsYou.length) out.next = [`${NAME} sync`];
+  return out;
+}
+
+// A11: what a sync would do, computed by the same planners, with no writes.
+export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all" }): Promise<Result> {
+  const ctx = context({ scope: opts.scope, quiet: false }, deps);
+  const out: Result = { status: "planned", changed: [], effect: [], unchanged: [], needsYou: [], next: [], changedText: "Nothing. This is a dry run." };
+  const loaded = readDevice();
+  if (!("device" in loaded)) {
+    out.status = "refused";
+    out.needsYou.push(loaded.result as NeedsYou);
+    out.next = [`${NAME} install-device`];
+    return out;
+  }
+  const device = loaded.device;
+  let text: string;
+  let state: State;
+  try {
+    text = readFileSync(join(device.repo, POLICY_FILE), "utf8");
+    state = loadState();
+  } catch (e) {
+    out.status = "refused";
+    out.needsYou.push({ reason_code: "policy_unreadable", action: `Could not read ${POLICY_FILE} or the ownership state (${safeMessage(e)}); fix it, then retry.` });
+    return out;
+  }
+  const parsed = parsePolicy(text, [...listLibrary(device.repo).keys()]);
+  if (parsed.errors.length) {
+    out.status = "refused";
+    out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${parsed.errors[0]!.message}); fix it, then sync again.` });
+    return out;
+  }
+  const policy = parsed.policy;
+  const registry = loadRegistry(policy, ctx.env);
+  const agents = activeAgents(policy).filter((a) => registry[a]);
+  const scoped: Device = opts.scope === "here"
+    ? { ...device, searchRoots: [((await checkoutAt(ctx.cwd).catch(() => null))?.path) ?? ctx.cwd] }
+    : device;
+  const checkouts = await discoverCheckouts(scoped);
+  const here = opts.scope === "here" ? await checkoutAt(ctx.cwd).catch(() => null) : null;
+  const planned: Effect["state"] = "planned";
+  const row = (item: string, agent: string, scope: string, layer: string, before: string, after: string) =>
+    out.effect.push({ item, agent, scope, layer, before, after, state: planned });
+
+  for (const c of await scanIntake(scoped, registry, ctx.now(), { state })) {
+    if (c.kind !== "adopt") {
+      if (c.needsYou) out.needsYou.push(c.needsYou);
+      continue;
+    }
+    for (const agent of c.agents) {
+      row(`skill:${c.name}`, agent, "user", "source", "harness folder", "library link");
+      row(`skill:${c.name}`, agent, "user", "policy", "unselected", "given");
+    }
+    out.unchanged.push(note("planned_adoption", `${NAME} would adopt skill:${c.name} into the library and give it to everywhere`));
+  }
+  const cap = await capture(device, text, { state: structuredClone(state), env: ctx.env, checkouts, getSecret: ctx.getSecret, setSecret: async () => undefined });
+  out.needsYou.push(...cap.needsYou, ...cap.conflicts.map((c) => ({ reason_code: c.reason_code, agent: c.agent, scope: c.scope, action: c.action })));
+  for (const e of cap.effects) row(e.item, e.agent, e.scope, "policy", e.before, e.after);
+
+  const plannerScope = opts.scope === "all" ? "all" : here?.path ?? ctx.cwd;
+  const links = await planLinks(policy, scoped, plannerScope, state, ctx.env);
+  out.needsYou.push(...links.needsYou);
+  const inHere = (p: string) => !here || here.worktrees.some((w) => p === w || p.startsWith(`${w}${sep}`));
+  const userRoots = new Set(agents.flatMap((a) => registry[a]!.skillRoots.user.map((r) => realOr(expandHome(r.path)))));
+  for (const a of links.actions) {
+    if (a.kind === "exclude") continue;
+    const wait = pendingLink(a, state);
+    if (!wait) continue;
+    if (a.kind === "link") {
+      if (!inHere(a.path) && !userRoots.has(realOr(dirname(a.path)))) continue;
+      for (const agent of a.agents) row(`skill:${a.skill}`, agent, a.scope, "config", "absent", "linked");
+    } else {
+      if (!inHere(a.path) && !userRoots.has(realOr(dirname(a.path)))) continue;
+      for (const agent of readersOf(registry, agents, dirname(a.path))) row(`skill:${a.skill}`, agent, "user", "config", "linked", "absent");
+    }
+  }
+  for (const co of checkouts) {
+    const ov = await planOverrides(policy, scoped, co, state, ctx.env);
+    out.needsYou.push(...ov.needsYou);
+    for (const a of ov.actions) {
+      if (a.kind === "exclude" || !pendingOverride(a, state)) continue;
+      const agent = a.kind === "codex" ? "codex"
+        : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.pluginOverride?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
+      for (const entry of a.entries) row(`skill:${entry}`, agent, `repo:${co.identity ?? co.path}`, "config", "shown", "hidden");
+    }
+  }
+  const mcp = await planMcp(policy, scoped, plannerScope, state, { env: ctx.env, getSecret: ctx.getSecret });
+  out.needsYou.push(...mcp.needsYou);
+  for (const a of mcp.actions) {
+    if (a.kind === "exclude") continue;
+    if (a.kind === "connectors") {
+      row("connectors", "claude", "user", "config", "on", "off");
+      continue;
+    }
+    const loc = mcpLocation(a.kind, a.kind === "claude" ? a.cwd : a.file);
+    const owned = new Set(Object.keys(ownedAt(state, loc)));
+    const agent = a.kind === "claude" ? "claude"
+      : agents.find((id) => {
+        const m = registry[id]!.mcp;
+        return (m.user && realOr(expandHome(m.user)) === realOr(a.file)) || (m.project && a.file.endsWith(`${sep}${m.project}`));
+      }) ?? "all";
+    for (const name of Object.keys(a.desired)) row(`mcp:${name}`, agent, a.scope, "config", owned.has(name) ? "outdated" : "absent", "enabled");
+  }
+
+  out.unchanged.push(note("dry_run", `${POLICY_FILE} and harness files. --dry-run writes nothing`));
+  out.next = [`${NAME} sync${opts.scope === "here" ? " --here" : ""}`];
+  out.plannedExit = out.needsYou.length ? 1 : 0;
   return out;
 }

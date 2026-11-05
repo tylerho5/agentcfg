@@ -7,6 +7,7 @@ export const generic = (): AgentDef => ({
     project: [{ path: ".agents/skills", kind: "family" }],
   },
   mcp: { project: ".mcp.json", format: "mcp-json" },
+  reload: "session",
   loadsSkillsBeforeSessionHook: false,
   requiresProjectTrust: false,
 });

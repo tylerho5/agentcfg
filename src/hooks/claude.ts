@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { EditConflictError, editFile, TrackedPathError } from "../fsedit.js";
+import { EditConflictError, editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { setPath } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import { saveState, type State } from "../state.js";
@@ -56,11 +56,12 @@ export async function installSessionHook(agent: string, file: string, l: Launch,
     const wrote = await editFile(file, (current) => editSessionHooks(current, agent, desired, state.keys[ownKey(file)]));
     if (state.keys[ownKey(file)] !== hash(desired)) {
       state.keys[ownKey(file)] = hash(desired);
-      saveState(state);
+      const blocked = saveState(state);
+      if (blocked) step.needsYou.push(blocked);
     }
     if (wrote) step.changed.push({ operation: "hook", item: `${agent}:${SESSION_EVENT}`, summary: `Added the ${NAME} ${SESSION_EVENT} hook to ${file}` });
   } catch (e) {
-    if (!(e instanceof HookShapeError || e instanceof SyntaxError || e instanceof TrackedPathError || e instanceof EditConflictError || (e as NodeJS.ErrnoException).code)) throw e;
+    if (!(e instanceof HookShapeError || e instanceof SyntaxError || e instanceof TrackedPathError || e instanceof TrackedCheckError || e instanceof EditConflictError || (e as NodeJS.ErrnoException).code)) throw e;
     const why = e instanceof TrackedPathError ? "it is tracked by git" : (e as Error).message;
     step.needsYou.push({ reason_code: "agent_hook_failed", agent, action: `Could not add the ${SESSION_EVENT} hook to ${file} (${why}); fix the file, then run ${NAME} install-device again.` });
   }

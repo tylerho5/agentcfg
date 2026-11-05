@@ -103,7 +103,7 @@ describe("sync", () => {
     expect(ra.stages).toMatchObject({ pull: "done", intake: "done", commit: "done", render: "done" });
     expect(git(bare, "ls-tree", "-r", "--name-only", "main")).toContain("trace-search/SKILL.md");
     expect(linkTarget(join(a.home, ".agents/skills/trace-search"))).toBe(realpathSync(join(a.clone, "trace-search")));
-    expect(ra.changedText).toMatch(/^Pulled 0 commits\. Adopted 1 skill\. Captured 0 changes\. Rendered \d+ files?\. Pushed 1 commit\.$/);
+    expect(ra.changedText).toMatch(/^Pulled 0 commits\. Adopted 2 skills\. Captured 0 changes\. Rendered \d+ files?\. Pushed 1 commit\.$/);
 
     b.use();
     const rb = await sync({ scope: "all", quiet: false }, b.deps());

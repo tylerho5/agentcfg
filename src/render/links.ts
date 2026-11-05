@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { lstat, mkdir, readFile, readlink, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
-import { activeAgents, loadRegistry, type AgentDef, type Env, type ManualOnlyMarker } from "../agents/registry.js";
+import { activeAgents, loadRegistry, projectTrusted, type AgentDef, type Env, type ManualOnlyMarker } from "../agents/registry.js";
 import { checkoutAt, discoverCheckouts, expandHome, listLibrary, type Checkout, type Device } from "../device.js";
 import { runGit } from "../git.js";
 import { mergeExclude } from "../gitexclude.js";
@@ -11,6 +11,7 @@ import { effective } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
 import { saveState, type State } from "../state.js";
 import { gitPath } from "../worktrees.js";
+import type { RenderOutcome } from "./outcome.js";
 
 export type LinkScope = "all" | string;
 
@@ -43,12 +44,15 @@ export interface LinkPlan {
   actions: Action[];
   needsYou: NeedsYou[];
   unchanged: Unchanged[];
+  // public paths that became tracked by git: ownership is dropped and the entry is left as it is
+  release: string[];
 }
 
 export interface LinkResult {
   changed: Change[];
   needsYou: NeedsYou[];
   unchanged: Unchanged[];
+  outcomes: RenderOutcome[];
 }
 
 export type LinkCreator = (target: string, path: string, type: "dir" | "junction") => Promise<void>;
@@ -132,13 +136,39 @@ export async function planLinks(
   const registry = loadRegistry(policy, env);
   const agents = activeAgents(policy).filter((a) => registry[a]);
   const library = listLibrary(device.repo);
-  const plan: LinkPlan = { actions: [], needsYou: [], unchanged: [] };
+  const plan: LinkPlan = { actions: [], needsYou: [], unchanged: [], release: [] };
   const desired = new Map<string, LinkAction>();
   const reported = new Set<string>();
   const needs = (key: string, n: NeedsYou) => {
     if (!reported.has(key)) plan.needsYou.push(n), reported.add(key);
   };
   const userSkills = Object.fromEntries(agents.map((a) => [a, effective(policy, a, null).skills]));
+  const checkouts: Checkout[] = scope === "all" ? await discoverCheckouts(device) : [await checkoutAt(scope)];
+
+  // A name visible at user scope but not in some checkout needs a per-checkout hide. An agent with a verified
+  // lever keeps its user-scope placement and hides the copy there; one without a lever is demoted to the checkout.
+  const placed = Object.fromEntries(agents.map((a) => [a, userSkills[a]!])) as Record<string, string[]>;
+  for (const a of agents) {
+    if (registry[a]!.skillHide) continue;
+    const user = new Set(userSkills[a]);
+    const hidden = new Set<string>();
+    // Demotion is a user-scope change, so it needs every checkout this device knows: with --here, one repo's
+    // deny would otherwise pull the link out everywhere. A full sync settles it.
+    if (scope === "all") {
+      for (const co of checkouts) {
+        const here = new Set(effective(policy, a, co.identity).skills);
+        for (const s of user) if (!here.has(s)) hidden.add(s);
+      }
+    }
+    if (hidden.size && !registry[a]!.skillRoots.project.length) {
+      plan.needsYou.push({
+        reason_code: "cannot_enforce", agent: a,
+        action: `${a} has no per-checkout skill folder, so it cannot hide ${[...hidden].sort().join(", ")} in the repo the rules exclude. Remove the deny rule or link the skills there by hand.`,
+      });
+      continue;
+    }
+    placed[a] = userSkills[a]!.filter((s) => !hidden.has(s));
+  }
 
   const add = (root: string, skill: string, seers: string[], scopeId: string) => {
     const target = library.get(skill);
@@ -152,7 +182,7 @@ export async function planLinks(
     else desired.set(path, { kind: "link", skill, target, path, agents: [...seers].sort(), scope: scopeId });
   };
 
-  const place = (scopeId: string, base: string | null, sets: Record<string, string[]>) => {
+  const place = (scopeId: string, base: string | null, sets: Record<string, string[]>, atUser: Record<string, Set<string>> = {}) => {
     const rootsOf = (a: string) => {
       const def: AgentDef = registry[a]!;
       const roots = base === null ? def.skillRoots.user : def.skillRoots.project;
@@ -172,6 +202,12 @@ export async function planLinks(
             add(root.path, skill, seers, scopeId);
             continue;
           }
+          // A reader that already links the skill at user scope does not need this copy, and the override
+          // files below hide it from that reader, so the family folder can still serve the seers.
+          if (seers.length > 0 && rd.every((b) => seers.includes(b) || atUser[b]?.has(skill))) {
+            add(root.path, skill, seers, scopeId);
+            continue;
+          }
           for (const b of seers) {
             const own = rootsOf(b).find((r) => r.kind === "specific" && [...readers.get(r.path)!].every((c) => seers.includes(c)));
             if (own) add(own.path, skill, [b], scopeId);
@@ -187,26 +223,45 @@ export async function planLinks(
 
   const covered: string[] = [];
   const held = new Set<string>();
-  if (scope === "all") place("user", null, userSkills);
-  const checkouts: Checkout[] = scope === "all" ? await discoverCheckouts(device) : [await checkoutAt(scope)];
+  if (scope === "all") place("user", null, placed);
   for (const co of checkouts) {
     const scopeId = `repo:${co.identity ?? co.path}`;
+    const repoSkills = Object.fromEntries(agents.map((a) => [a, effective(policy, a, co.identity).skills])) as Record<string, string[]>;
     const sets = Object.fromEntries(agents.map((a) => {
       const user = new Set(userSkills[a]);
-      return [a, effective(policy, a, co.identity).skills.filter((s) => !user.has(s))];
+      const kept = new Set(placed[a]);
+      return [a, repoSkills[a]!.filter((s) => !user.has(s) || !kept.has(s))];
     }));
+    const atUser = Object.fromEntries(agents.map((a) => [a, new Set(repoSkills[a]!.filter((s) => placed[a]!.includes(s)))]));
     let checked = true;
     for (const wt of co.worktrees) {
       covered.push(wt);
-      place(scopeId, wt, sets);
+      place(scopeId, wt, sets, atUser);
       const here = [...desired.keys()].filter((p) => inside(wt, p));
-      const tracked = await trackedPaths(wt, here);
+      const owned = Object.keys(state.links).filter((p) => inside(wt, p));
+      const tracked = await trackedPaths(wt, [...new Set([...here, ...owned])]);
       if (!tracked) checked = false;
       for (const p of tracked ?? []) {
         desired.delete(p);
+        held.add(p);
+        plan.release.push(p);
+        // release ownership now: the path is part of the repo, not ours to rewrite
+        delete state.links[p];
         plan.unchanged.push({
           items: [`skill:${basename(p)}`], reason_code: "tracked_path",
-          reason: `${p} is tracked by git; ${NAME} never writes tracked paths`,
+          reason: `${p} is tracked by git; ${NAME} released it and never writes tracked paths`,
+        });
+      }
+    }
+    for (const wt of co.worktrees) {
+      const written = [...desired.values()].filter((l) => inside(wt, l.path));
+      if (!written.length) continue;
+      for (const a of agents) {
+        if (!registry[a]!.requiresProjectTrust || projectTrusted(registry[a]!, wt, env)) continue;
+        if (!written.some((l) => l.agents.includes(a))) continue;
+        plan.needsYou.push({
+          reason_code: "pi_untrusted", agent: a, scope: scopeId,
+          action: `${a} will not load project resources from ${wt} until you trust that folder. Open ${a} there and answer Trust, or start it with --approve.`,
         });
       }
     }
@@ -340,12 +395,21 @@ export async function writeExclude(a: ExcludeAction, state: State, extra: string
   await rename(tmp, a.file);
 }
 
-export async function applyLinks(actions: Action[], state: State, opts: LinkOptions = {}): Promise<LinkResult> {
-  const out: LinkResult = { changed: [], needsYou: [], unchanged: [] };
-  const failed = (path: string, why: string) =>
+export async function applyLinks(actions: Action[], state: State, opts: LinkOptions = {}, release: string[] = []): Promise<LinkResult> {
+  const out: LinkResult = { changed: [], needsYou: [], unchanged: [], outcomes: [] };
+  const scopeOf = (path: string) => (inside(expandHome("~"), path) ? "user" : "repo");
+  const where = (a: LinkAction) => a.scope;
+  const failed = (path: string, why: string) => {
     out.needsYou.push({ reason_code: "link_failed", action: `Could not update ${path} (${why}); fix it, then sync again.` });
-  const collision = (path: string) =>
+    out.outcomes.push({ item: `skill:${basename(path)}`, agent: "all", scope: scopeOf(path), layer: "config", before: "absent", after: "absent", state: "failed", reason_code: "link_failed", file: path });
+  };
+  const collision = (path: string) => {
     out.needsYou.push({ reason_code: "collision", action: `Move or remove ${path}; ${NAME} does not replace what it did not create.` });
+    out.outcomes.push({ item: `skill:${basename(path)}`, agent: "all", scope: scopeOf(path), layer: "config", before: "absent", after: "absent", state: "failed", reason_code: "collision", file: path });
+  };
+
+  // A path that git now tracks stops being ours: the link is left in place and never rewritten.
+  for (const path of release) delete state.links[path];
 
   const make = async (a: LinkAction, verb: string) => {
     await mkdir(dirname(a.path), { recursive: true });
@@ -356,6 +420,9 @@ export async function applyLinks(actions: Action[], state: State, opts: LinkOpti
     if (kind === "failed") return failed(a.path, "no symlink or junction could be created");
     state.links[a.path] = a.target;
     out.changed.push({ operation: "link", item: `skill:${a.skill}`, summary: `${verb} skill:${a.skill} in ${dirname(a.path)}` });
+    for (const agent of a.agents) {
+      out.outcomes.push({ item: `skill:${a.skill}`, agent, scope: where(a), layer: "config", before: "absent", after: "linked", state: "applied", file: a.path });
+    }
   };
 
   const step = async (a: LinkAction | UnlinkAction) => {
@@ -370,8 +437,10 @@ export async function applyLinks(actions: Action[], state: State, opts: LinkOpti
         await unlink(a.path);
         delete state.links[a.path];
         out.changed.push({ operation: "unlink", item: `skill:${a.skill}`, summary: `Removed skill:${a.skill} from ${dirname(a.path)}` });
+        out.outcomes.push({ item: `skill:${a.skill}`, agent: "all", scope: scopeOf(a.path), layer: "config", before: "linked", after: "absent", state: "applied", file: a.path });
       } else if (st) {
         out.unchanged.push({ items: [`skill:${a.skill}`], reason_code: "modified_link", reason: `${a.path} was changed by hand; ${NAME} left it` });
+        out.outcomes.push({ item: `skill:${a.skill}`, agent: "all", scope: scopeOf(a.path), layer: "config", before: "linked", after: "linked", state: "unchanged", reason_code: "modified_link", file: a.path });
       }
       return;
     }
@@ -380,6 +449,9 @@ export async function applyLinks(actions: Action[], state: State, opts: LinkOpti
       if (!sameTarget(a.path, current!, a.target)) await make(a, "Relinked");
     } else if (current !== null && owned === undefined && sameTarget(a.path, current, a.target)) {
       out.unchanged.push({ items: [`skill:${a.skill}`], reason_code: "unowned_link", reason: `${a.path} already links to the library but was not made by ${NAME}` });
+      for (const agent of a.agents) {
+        out.outcomes.push({ item: `skill:${a.skill}`, agent, scope: where(a), layer: "config", before: "linked", after: "linked", state: "unchanged", reason_code: "unowned_link", file: a.path });
+      }
     } else collision(a.path);
   };
 
@@ -411,7 +483,8 @@ export async function applyLinks(actions: Action[], state: State, opts: LinkOpti
         out.needsYou.push({ reason_code: "exclude_failed", action: `Could not update ${x.file} (${errCode(e)}); fix it, then sync again.` });
       }
     }
-    saveState(state);
+    const blockedStore = saveState(state);
+    if (blockedStore) out.needsYou.push(blockedStore);
   }
   return out;
 }

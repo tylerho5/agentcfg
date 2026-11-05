@@ -1,4 +1,4 @@
-import { EditConflictError, editFile, TrackedPathError } from "../fsedit.js";
+import { EditConflictError, editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { NAME } from "../name.js";
 import { emptyStep, type Launch, type Step } from "./launch.js";
 
@@ -32,7 +32,7 @@ export async function installPiExtension(file: string, l: Launch): Promise<Step>
       step.changed.push({ operation: "hook", item: "pi:session_start", summary: `Wrote the ${NAME} Pi extension to ${file}` });
     }
   } catch (e) {
-    if (!(e instanceof TrackedPathError || e instanceof EditConflictError || (e as NodeJS.ErrnoException).code)) throw e;
+    if (!(e instanceof TrackedPathError || e instanceof TrackedCheckError || e instanceof EditConflictError || (e as NodeJS.ErrnoException).code)) throw e;
     const why = e instanceof TrackedPathError ? "it is tracked by git" : (e as Error).message;
     step.needsYou.push({ reason_code: "agent_hook_failed", agent: "pi", action: `Could not write the Pi extension ${file} (${why}); fix it, then run ${NAME} install-device again.` });
   }

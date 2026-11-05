@@ -1,11 +1,12 @@
 import { formatLogLine, log, logResult, type LogLine } from "../journal.js";
-import { POLICY_FILE } from "../name.js";
+import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type Result } from "../output.js";
 import { effective, explain, matrix, type Explanation } from "../policy/resolve.js";
-import { status } from "../status.js";
+import { checkExport, exportPatch, resolveExport } from "../render/exports.js";
+import { planSync, status } from "../status.js";
 import { sync } from "../sync.js";
 import {
-  checkAgents, checkItem, expandItems, listText, loadWorkspace, note, resolveRepo, resolvedState, result, ruleLocation, ruleText,
+  checkAgents, checkItem, expandItems, listText, loadWorkspace, note, refused, resolveRepo, resolvedState, result, ruleLocation, ruleText,
   scopeLabel, targetLabel, usage, type Invocation, type Scope, type Workspace,
 } from "./common.js";
 
@@ -113,7 +114,72 @@ export async function logCommand(since?: string): Promise<{ result: Result; even
 
 export const formatEvents = (events: LogLine[]) => events.map(formatLogLine);
 
+export interface PatchResult {
+  result: Result;
+  patch: string;
+}
+
+// A13: the patch status points at, for the user to open a PR in the repo holding the export.
+export async function exportPatchCommand(inv: Invocation, input: string, f: { repo?: string }): Promise<PatchResult | Result> {
+  const ws = await loadWorkspace(inv.deps);
+  if (!isWorkspace(ws)) return ws;
+  const item = input.replace(/^skill:/, "");
+  const bad = checkItem(ws, `skill:${item}`);
+  if (bad) return bad;
+  const exports = Object.entries(ws.policy.exports).filter(([, skills]) => item in skills);
+  if (!exports.length) {
+    return refused("export_missing", {
+      effectNote: "None. No export to update.", unchanged: `${POLICY_FILE} [exports] has no copy of skill:${item}`,
+      needs: "Name an exported skill, or export it first", next: `Run ${NAME} status to see the exports`,
+    });
+  }
+  let identity: string | Result | null = f.repo ? resolveRepo(ws, f.repo) : null;
+  if (identity && typeof identity !== "string") return identity;
+  identity ??= exports.length === 1 ? resolveRepo(ws, exports[0]![0]) : null;
+  if (identity && typeof identity !== "string") return identity;
+  if (!identity) {
+    return usage(`Name the repo holding the exported copy with --repo; ${POLICY_FILE} [exports] lists ${listText(exports.map(([name]) => name))}.`);
+  }
+  const co = ws.checkouts.find((c) => c.identity === identity || c.path === identity);
+  if (!co) {
+    return refused("export_repo_missing", {
+      effectNote: "None. No checkout for that repo.", unchanged: `No checkout under the search roots has identity ${identity}`,
+      needs: "Open the repo on this device, or sync where it lives", next: `Run ${NAME} status to check the search roots`,
+    });
+  }
+  const entry = { skill: item, mode: exports.find(([name]) => name === identity)?.[1][item] ?? "mirror" };
+  const resolved = resolveExport(entry, ws.library, co.path);
+  if (!resolved) {
+    return refused("export_missing", {
+      effectNote: "None. No exported copy on disk.", unchanged: `${co.path} has no exported copy of skill:${item}`,
+      needs: "Check where the export lives", next: `Run ${NAME} status`,
+    });
+  }
+  const state = await checkExport(entry, ws.library, co.path);
+  const patch = await exportPatch(resolved);
+  const scope = `repo:${co.identity ?? co.path}`;
+  const effect: Effect[] = [{ item: `skill:${item}`, agent: "all", scope, layer: "source", before: state, after: state, state: "unchanged" }];
+  if (!patch) {
+    return {
+      patch,
+      result: result("no_change", {
+        changedText: "Nothing. Export patch is read-only.", effect,
+        unchanged: [note("in_sync", `The copy of ${item} in ${scopeLabel(ws, scope)} matches the library`)],
+      }),
+    };
+  }
+  return {
+    patch,
+    result: result("no_change", {
+      changedText: "Nothing. Export patch is read-only.", effect,
+      unchanged: [note("export_patch", `The patch below brings ${item} in ${scopeLabel(ws, scope)} up to the library master`)],
+      next: [`Apply the patch in ${scopeLabel(ws, scope)} and open a PR.`],
+    }),
+  };
+}
+
 export const statusCommand = (inv: Invocation) => status(inv.deps);
 
+// A11: --dry-run previews the sync with the same planners and writes nothing.
 export const syncCommand = (inv: Invocation, here: boolean) =>
-  inv.flags.dryRun ? status(inv.deps) : sync({ scope: here ? "here" : "all", quiet: false }, inv.deps);
+  inv.flags.dryRun ? planSync(inv.deps, { scope: here ? "here" : "all" }) : sync({ scope: here ? "here" : "all", quiet: false }, inv.deps);

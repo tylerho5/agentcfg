@@ -52,6 +52,41 @@ export function setOwned(state: State, loc: string, own: Hashes): void {
 export const ownedLocations = (state: State): string[] =>
   [...new Set(Object.keys(state.hashes).filter((k) => k.startsWith("mcp:")).map((k) => k.slice(4, k.lastIndexOf("#"))))];
 
+// Per-checkout "off" stubs for servers defined at user scope, tracked per location.
+const hideKey = (loc: string) => `mcphide:${loc}`;
+
+export function hiddenAt(state: State, loc: string): string[] {
+  try {
+    const v = JSON.parse(state.keys[hideKey(loc)] ?? "[]") as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function setHidden(state: State, loc: string, names: string[]): void {
+  if (names.length) state.keys[hideKey(loc)] = JSON.stringify([...new Set(names)].sort());
+  else delete state.keys[hideKey(loc)];
+}
+
+// A native entry agentcfg removed and could not put back. Capture must not read the absence as the user's
+// removal, and the next render retries the write.
+const pendingPrefix = (loc: string) => `mcppending:${loc}:`;
+
+export function pendingAddAt(state: State, loc: string): string[] {
+  const p = pendingPrefix(loc);
+  return Object.keys(state.keys).filter((k) => k.startsWith(p)).map((k) => k.slice(p.length)).sort();
+}
+
+export function setPendingAdd(state: State, loc: string, names: string[]): void {
+  const p = pendingPrefix(loc);
+  for (const k of Object.keys(state.keys)) if (k.startsWith(p)) delete state.keys[k];
+  for (const n of names) state.keys[p + n] = "1";
+}
+
+export const hiddenLocations = (state: State): string[] =>
+  [...new Set(Object.keys(state.keys).filter((k) => k.startsWith("mcphide:")).map((k) => k.slice("mcphide:".length)))];
+
 export interface Surface {
   agent: string;
   scope: string;
@@ -70,6 +105,7 @@ export const claudeConfigFile = (def: AgentDef, env: Env) =>
 
 export function surfaces(registry: Record<string, AgentDef>, agents: string[], checkouts: Checkout[], env: Env = process.env): Surface[] {
   const out: Surface[] = [];
+  const locations = () => new Set(out.map((s) => s.location));
   for (const agent of agents) {
     const def = registry[agent];
     const fmt = def && MCP_FORMATS[def.mcp.format];
@@ -88,6 +124,25 @@ export function surfaces(registry: Record<string, AgentDef>, agents: string[], c
     if (!def.mcp.project) continue;
     for (const co of checkouts) {
       for (const b of fmt.project === "checkout" ? [co.path] : co.worktrees) row(co, b, join(b, def.mcp.project), null);
+    }
+  }
+  // C8: Claude's project `.mcp.json` is a native surface too. Only when no other agent reads the same file,
+  // so the row does not change which agent a captured entry is attributed to.
+  const claude = registry["claude"];
+  const project = MCP_FORMATS["mcp-json"];
+  if (claude && project && agents.includes("claude")) {
+    const seen = locations();
+    for (const co of checkouts) {
+      for (const wt of co.worktrees) {
+        const file = join(wt, ".mcp.json");
+        const location = mcpLocation("json", file);
+        if (seen.has(location)) continue;
+        seen.add(location);
+        out.push({
+          agent: "claude", scope: `repo:${co.identity ?? co.path}`, repo: co.identity, checkout: co, base: wt, project: null,
+          file, keyPath: project.keyPath(null), location, format: project,
+        });
+      }
     }
   }
   return out.sort((a, b) => a.location.localeCompare(b.location) || a.agent.localeCompare(b.agent));

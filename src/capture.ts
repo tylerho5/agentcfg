@@ -8,13 +8,13 @@ import { normalizeRemote } from "./identity.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, type Change, type Effect, type NeedsYou } from "./output.js";
 import { addRule, defineItem, upsertTarget } from "./policy/edit.js";
-import { isAbsolutePath, parsePolicy } from "./policy/parse.js";
+import { isAbsolutePath, inlineCredential, parsePolicy } from "./policy/parse.js";
 import { explain, visible } from "./policy/resolve.js";
 import type { McpDef, Policy, Target } from "./policy/types.js";
 import { trackedPaths } from "./render/links.js";
 import { getSecret as readSecret, setSecret as storeSecret } from "./secrets.js";
 import type { State } from "./state.js";
-import { ownedAt, setOwned, stampKey, surfaces, type Surface } from "./surfaces.js";
+import { hiddenAt, ownedAt, pendingAddAt, setOwned, setPendingAdd, stampKey, surfaces, type Surface } from "./surfaces.js";
 
 export interface Conflict {
   reason_code: "definition_conflict" | "managed_field_changed";
@@ -48,7 +48,6 @@ export interface CaptureResult {
 }
 
 const KNOWN = new Set(["type", "command", "args", "url", "env"]);
-const SECRET_WORD = /token|key|secret|password|auth/i;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const FIELDS = ["command", "args", "url", "env"] as const;
 const EVERYWHERE = "everywhere";
@@ -57,29 +56,23 @@ type Mapped = { def: McpDef; secrets: [string, string][] } | { code: string; why
 
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
 
+const WIN_PATH = /^[A-Za-z]:[\\/]/;
+const slash = (p: string) => (p.includes("\\") ? p.replace(/\\/g, "/") : p);
+
 function toHome(v: string, home: string): string {
-  if (/^~([\\/]|$)/.test(v)) return `{home}${v.slice(1)}`;
-  if (v === home || v.startsWith(`${home}/`) || v.startsWith(`${home}\\`)) return `{home}${v.slice(home.length)}`;
+  if (/^~([\\/]|$)/.test(v)) return `{home}${slash(v.slice(1))}`;
+  const h = slash(home);
+  const p = slash(v);
+  const fold = WIN_PATH.test(home) || process.platform === "win32";
+  const cmp = fold ? p.toLowerCase() : p;
+  const base = fold ? h.toLowerCase() : h;
+  if (cmp === base || (cmp.startsWith(base) && cmp[base.length] === "/")) return `{home}${p.slice(h.length)}`;
   const eq = v.indexOf("=");
   return eq > 0 && !/^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v.slice(0, eq + 1) + toHome(v.slice(eq + 1), home) : v;
 }
 
-const opaque = (seg: string) => seg.length >= 20 && /[A-Za-z]/.test(seg) && /\d/.test(seg);
-
 export function inlineSecret(url: string | undefined, args: string[]): boolean {
-  if (url) {
-    try {
-      const u = new URL(url);
-      if (u.username || u.password || u.search.length > 1 || u.pathname.split("/").some(opaque)) return true;
-    } catch {
-      // not a URL; the args check still applies
-    }
-  }
-  return args.some((a, i) => {
-    const m = /^--?([\w.-]+)(?:=(.*))?$/.exec(a);
-    if (!m || !SECRET_WORD.test(m[1]!)) return false;
-    return m[2] !== undefined ? m[2] !== "" : i + 1 < args.length && !args[i + 1]!.startsWith("-");
-  });
+  return inlineCredential({ url, args });
 }
 
 export function toDef(n: NativeServer, home: string): Mapped {
@@ -92,7 +85,7 @@ export function toDef(n: NativeServer, home: string): Mapped {
     const why = extra.length ? `fields ${NAME} cannot store (${extra.sort().join(", ")})` : "a shape other than command/args/url/env";
     return { code: "capture_unsupported", why };
   }
-  if (inlineSecret(url as string | undefined, args)) return { code: "capture_secret_inline", why: "a credential in its url or args" };
+  if (inlineCredential({ url: url as string | undefined, args })) return { code: "capture_secret_inline", why: "a credential in its url or args" };
   const def: McpDef = {};
   if (command) def.command = toHome(command as string, home);
   if (args.length) def.args = args.map((a) => toHome(a, home));
@@ -210,8 +203,10 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
     const source = `${s.file}:${s.keyPath.join(".")}`;
     let ownChanged = false;
 
+    const hidden = hiddenAt(opts.state, s.location);
     for (const name of Object.keys(servers).sort()) {
       const native = servers[name]!;
+      if (hidden.includes(name) && Object.keys(native).length === 1 && (native.disabled === true || native.enabled === false)) continue;
       const hash = serverHash(native);
       const item = `mcp:${name}`;
       if (own[name] === hash) continue;
@@ -226,7 +221,10 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
         continue;
       }
       if (!("def" in mapped)) {
-        out.needsYou.push({ reason_code: mapped.code, agent: s.agent, scope: s.scope, action: `${label}’s ${item} in ${s.file} has ${mapped.why}; ${NAME} did not capture it. Define it in ${POLICY_FILE} by hand.` });
+        const action = mapped.code === "capture_secret_inline"
+          ? `${label}’s ${item} in ${s.file} has ${mapped.why}. Move the value into an environment variable, reference the variable name under [mcp.${name}] env in ${POLICY_FILE}, then sync again.`
+          : `${label}’s ${item} in ${s.file} has ${mapped.why}; ${NAME} did not capture it. Define it in ${POLICY_FILE} by hand.`;
+        out.needsYou.push({ reason_code: mapped.code, agent: s.agent, scope: s.scope, action });
         continue;
       }
       const diff = pdef ? differs(pdef, mapped.def) : [];
@@ -243,7 +241,8 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
         changes.push({ operation: "capture", item, summary: `Defined ${item} in ${POLICY_FILE} from ${label}’s config` });
       }
       const e = explain(policy, item, s.agent, s.repo);
-      const give = !e.visible && e.blockedGrants.length === 0;
+      // A native add must not widen a narrow grant: a matching give or a blocking only/deny keeps it off.
+      const give = !e.visible && e.blockedGrants.length === 0 && e.decidedBy.length === 0;
       if (give) {
         const t = addRuleText(next, item, s, "give");
         if (t === null) continue;
@@ -286,8 +285,10 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
       ownChanged = true;
     }
 
+    const pending = pendingAddAt(opts.state, s.location);
+    setPendingAdd(opts.state, s.location, pending.filter((name) => !(name in servers)));
     for (const name of Object.keys(own).sort()) {
-      if (name in servers) continue;
+      if (name in servers || pending.includes(name)) continue;
       const item = `mcp:${name}`;
       delete own[name];
       ownChanged = true;
