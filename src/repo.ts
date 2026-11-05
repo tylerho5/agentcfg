@@ -423,19 +423,14 @@ interface LockState {
   ageMs: number;
 }
 
-// The lock as it reads now, or null when there is no file to take over. An unreadable body is judged
-// by mtime: only a writer that died between creating and filling the file leaves one.
+// The lock as it reads now, or null when there is no file to take over. An unreadable body is judged by mtime.
 const lockState = (file: string): LockState | null => {
-  let text: string;
   try {
-    text = readFileSync(file, "utf8");
-  } catch {
-    return null;
-  }
-  try {
+    const text = readFileSync(file, "utf8");
     const body = JSON.parse(text) as LockBody;
     if (body && typeof body === "object" && typeof body.at === "number") return { body, ageMs: Date.now() - body.at };
-  } catch {
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     // unreadable body: fall back to mtime
   }
   try {

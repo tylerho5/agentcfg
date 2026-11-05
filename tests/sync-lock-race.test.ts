@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,6 +68,24 @@ describe("sync lock lease", () => {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "sync.lock"), lockBody("gone", lock));
     expect(await withLock(() => "ran", { dir, staleMs: STALE_LOCK_MS })).toBe("ran");
+  });
+
+  it.each([
+    ["stale", STALE_LOCK_MS + 60_000, "ran"],
+    ["fresh", 0, "busy"],
+  ])("judges a %s unreadable lock by mtime", async (_label, ageMs, expected) => {
+    const dir = join(tempDir(), "cfg");
+    const file = join(dir, "sync.lock");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, "unreadable");
+    const at = new Date(Date.now() - ageMs);
+    utimesSync(file, at, at);
+    chmodSync(file, 0);
+    try {
+      expect(await withLock(() => "ran", { dir, staleMs: STALE_LOCK_MS })).toBe(expected);
+    } finally {
+      if (existsSync(file)) chmodSync(file, 0o600);
+    }
   });
 
   it("does not take over a lock it read as gone", async () => {
