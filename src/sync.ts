@@ -794,8 +794,8 @@ async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unc
   const repo = device.repo;
   const nested = nestedLibraryFolders(repo);
   if (nested.length) out.needsYou.push(...nested.map(nestedNeedsYou));
-  const libs = [...new Set([...listLibrary(repo).values()].map((d) => relative(repo, d).split(sep)[0]!))]
-    .filter((rel) => !nested.some((n) => n === rel || n.startsWith(`${rel}/`)));
+  const libs = [...new Set([...listLibrary(repo).values()].map((d) => relative(repo, d).split(sep).join("/")))]
+    .filter((rel) => !nested.includes(rel));
   const paths = [POLICY_FILE, ".gitignore", ...libs];
   const dirty = (await dirtyPaths(repo, ...paths)).length > 0;
   const ahead = await countRange(repo, ["HEAD", "--not", "--remotes"]);
