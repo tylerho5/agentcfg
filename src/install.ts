@@ -2,6 +2,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SYNC_INTERVAL_MIN } from "./hooks/timer.js";
 import { activeAgents, builtinAgents, DEFAULT_ACTIVE, loadRegistry, type AgentDef } from "./agents/registry.js";
 import { adoptPath } from "./commands/skills.js";
 import { configDir, discoverCheckouts, expandHome, listLibrary, loadDevice, type Device } from "./device.js";
@@ -10,13 +11,13 @@ import { editFile } from "./fsedit.js";
 import { runGit } from "./git.js";
 import { installSessionHook } from "./hooks/claude.js";
 import { installCodexHook } from "./hooks/codex.js";
-import { installGitHooks } from "./hooks/git.js";
+import { installGitHooks, POST_CHECKOUT } from "./hooks/git.js";
 import { addStep, emptyStep, installedLaunch, type Launch, type Step } from "./hooks/launch.js";
 import { installPiExtension } from "./hooks/pi.js";
 import { installServices } from "./hooks/timer.js";
 import { normalizeRemote } from "./identity.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
-import type { Result } from "./output.js";
+import type { Effect, Result } from "./output.js";
 import { parsePolicy } from "./policy/parse.js";
 import { loadState, saveState, type State } from "./state.js";
 import { sync, type SyncDeps } from "./sync.js";
@@ -38,7 +39,19 @@ const HOOKS: Record<string, HookInstaller> = {
   "pi-extension": (_def, file, l) => installPiExtension(file, l),
 };
 
+export interface InstallRequest {
+  repoUrl: string;
+  dryRun?: boolean;
+}
+
 export const repoDirName = (url: string) => normalizeRemote(url).split(/[\\/]/).filter(Boolean).pop()!.replace(/\.git$/, "");
+
+// Never echo a credential: a URL's userinfo carries a token as often as a password, and git errors quote the URL.
+export function redactUrl(url: string): string {
+  return url
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s?#]*@/gi, "$1[redacted]@")
+    .replace(/([?&][^=&#\s]*(?:token|secret|password|passwd|key|auth|credential|sig)[^=&#\s]*=)[^&#\s]*/gi, "$1[redacted]");
+}
 
 const deviceToml = (device: string, repo: string) =>
   `device       = ${JSON.stringify(device)}\nrepo         = ${JSON.stringify(repo)}\nsearch_roots = ["~/code"]\nlink_kind    = "symlink"\n`;
@@ -51,20 +64,25 @@ function refusedResult(reason_code: string, unchanged: string, action: string): 
   };
 }
 
-async function ensureClone(repoUrl: string, repo: string, step: Step): Promise<Result | null> {
+const originMatches = async (repo: string, repoUrl: string): Promise<boolean> => {
+  const origin = await runGit(repo, ["remote", "get-url", "origin"]).catch(() => null);
+  return origin?.status === 0 && normalizeRemote(origin.stdout).toLowerCase() === normalizeRemote(repoUrl).toLowerCase();
+};
+
+async function ensureClone(repoUrl: string, safeUrl: string, repo: string, step: Step): Promise<Result | null> {
   if (!existsSync(repo)) {
     mkdirSync(dirname(repo), { recursive: true });
     const r = await runGit(dirname(repo), ["clone", "-q", repoUrl, repo], { timeoutMs: 300_000 })
       .catch((e: unknown) => ({ status: -1, stdout: "", stderr: (e as Error).message }));
     if (r.status !== 0) {
-      return refusedResult("clone_failed", `${repoUrl} was not cloned`, `Could not clone ${repoUrl} to ${repo} (${r.stderr.trim().split("\n")[0]}); check the URL and your git access.`);
+      const why = redactUrl(r.stderr.trim().split("\n")[0] ?? "");
+      return refusedResult("clone_failed", `${safeUrl} was not cloned`, `Could not clone ${safeUrl} to ${repo} (${why}); check the URL and your git access.`);
     }
-    step.changed.push({ operation: "clone", item: "library", summary: `Cloned ${repoUrl} to ${repo}` });
+    step.changed.push({ operation: "clone", item: "library", summary: `Cloned ${safeUrl} to ${repo}` });
     return null;
   }
-  const origin = await runGit(repo, ["remote", "get-url", "origin"]).catch(() => null);
-  if (origin?.status !== 0 || normalizeRemote(origin.stdout).toLowerCase() !== normalizeRemote(repoUrl).toLowerCase()) {
-    return refusedResult("repo_mismatch", `${repo} already exists and is not a clone of ${repoUrl}`, `Move ${repo}, or set repo in ${join(configDir(), DEVICE_FILE)} to an existing clone of ${repoUrl}.`);
+  if (!(await originMatches(repo, repoUrl))) {
+    return refusedResult("repo_mismatch", `${repo} already exists and is not a clone of ${safeUrl}`, `Move ${repo}, or set repo in ${join(configDir(), DEVICE_FILE)} to an existing clone of ${safeUrl}.`);
   }
   return null;
 }
@@ -102,29 +120,84 @@ async function placeBundledSkill(repo: string, deps: InstallDeps, step: Step) {
   }
 }
 
-export async function installDevice({ repoUrl }: { repoUrl: string }, deps: InstallDeps = {}): Promise<Result> {
+// ---- planning -----------------------------------------------------------------------------------------------
+
+interface PlanContext {
+  repo: string;
+  repoUrl: string;
+  existing: Device | null;
+  deviceFile: string;
+  device: string;
+  env: NodeJS.ProcessEnv | Record<string, string | undefined>;
+}
+
+async function planInstall(p: PlanContext): Promise<Result> {
+  const effect: Effect[] = [];
+  const scope = `device:${p.device}`;
+  const add = (item: string, layer: string, before: string, after: string) =>
+    effect.push({ item, agent: "all", scope, layer, before, after, state: "planned" });
+
+  if (!existsSync(p.repo)) {
+    add("library", "git", "absent", `clone of ${redactUrl(p.repoUrl)}`);
+  } else if (!(await originMatches(p.repo, p.repoUrl))) {
+    return refusedResult("repo_mismatch", `${p.repo} already exists and is not a clone of ${redactUrl(p.repoUrl)}`, `Move ${p.repo}, or set repo in ${p.deviceFile} to an existing clone of ${redactUrl(p.repoUrl)}.`);
+  }
+  if (!p.existing) add("device", "config", "absent", p.deviceFile);
+
+  const { registry, agents } = agentsOf(p.repo, p.env);
+  const files = new Set<string>();
+  for (const id of agents) {
+    const file = registry[id]?.hook?.file;
+    if (file) files.add(expandHome(file));
+  }
+  for (const file of files) add(file, "config", "absent", "hook entry");
+
+  const searchRoots = p.existing?.searchRoots ?? [expandHome("~/code")];
+  const checkouts = await discoverCheckouts({ device: p.device, repo: p.repo, searchRoots, linkKind: p.existing?.linkKind ?? "symlink" }).catch(() => []);
+  if (checkouts.length) add(`git:${POST_CHECKOUT}`, "config", "absent", `${checkouts.length} checkout hook${checkouts.length === 1 ? "" : "s"}`);
+
+  add("service:sync", "config", "absent", `every ${SYNC_INTERVAL_MIN} minutes`);
+  add("service:watch", "config", "absent", "at login");
+  add(`skill:${BUNDLED_SKILL}`, "source", "absent", "library");
+  add("sync", "config", "absent", "first run");
+
+  return {
+    status: "planned",
+    changed: [],
+    effect,
+    changedText: "Nothing. This is a dry run.",
+    unchanged: [{ items: [], reason_code: "dry_run", reason: `${p.deviceFile}, the harness files and the clone. --dry-run writes nothing` }],
+    needsYou: [],
+    next: [`Run the same command without --dry-run.`],
+  };
+}
+
+export async function installDevice(req: InstallRequest, deps: InstallDeps = {}): Promise<Result> {
   const step = emptyStep();
   const env = deps.env ?? process.env;
   const platform = deps.platform ?? process.platform;
   const launch = deps.launch ?? installedLaunch();
   const deviceFile = join(configDir(), DEVICE_FILE);
+  const safeUrl = redactUrl(req.repoUrl);
 
   let existing: Device | null = null;
   if (existsSync(deviceFile)) {
     try {
       existing = loadDevice(deviceFile);
     } catch (e) {
-      return refusedResult("device_invalid", `${deviceFile} could not be read`, `Fix ${deviceFile} (${(e as Error).message}), then run ${NAME} install-device again.`);
+      return refusedResult("device_invalid", `${deviceFile} could not be read`, `Fix ${deviceFile} (${redactUrl((e as Error).message)}), then run ${NAME} install-device again.`);
     }
   }
-  const repo = existing?.repo ?? join(homedir(), repoDirName(repoUrl));
-  const cloned = await ensureClone(repoUrl, repo, step);
+  const repo = existing?.repo ?? join(homedir(), repoDirName(req.repoUrl));
+  const deviceName = existing?.device ?? (deps.hostname ?? hostname()).split(".")[0]!;
+  if (req.dryRun) return planInstall({ repo, repoUrl: req.repoUrl, existing, deviceFile, device: deviceName, env });
+
+  const cloned = await ensureClone(req.repoUrl, safeUrl, repo, step);
   if (cloned) return cloned;
 
   if (!existing) {
-    const name = (deps.hostname ?? hostname()).split(".")[0]!;
-    await editFile(deviceFile, () => deviceToml(name, repo));
-    step.changed.push({ operation: "device", item: "device", summary: `Wrote ${deviceFile} for device ${name}` });
+    await editFile(deviceFile, () => deviceToml(deviceName, repo));
+    step.changed.push({ operation: "device", item: "device", summary: `Wrote ${deviceFile} for device ${deviceName}` });
   }
   const device = loadDevice(deviceFile);
 
