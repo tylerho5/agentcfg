@@ -1,0 +1,119 @@
+# Mutations for mutate.py. Each plants one plausible bug in
+# ConnectorConvergence.tla and names the one property that must fail on it.
+#
+# `only` picks the runs where the property it targets is reachable. UnionKept and
+# RecordedStays hold only under stable inventories, so their mutations use only
+# stable-*; the weaker "any inventory may change" runs are cited in the matrix
+# header as a documented limitation, not as a property to mutate.
+#
+# Every property the matrix asserts has a mutation here. Reach checks do not need
+# one: they have no truth value to plant a bug against.
+
+mutation a failed query records a placeholder where the connector names belong
+# state.keys["external:connectors"] is the only place a connector name is stored;
+# storing an outcome marker there puts a value outside Connectors in the state.
+detects TypeOK
+only stable-
+-   /\ ExternalStage(seen[who], seen[who])
++   /\ ExternalStage(seen[who], {"failed"})
+
+mutation a failed query looks like a device with no connectors
+# the `if (stdout === null)` copy of the previous entries (external.ts:160-162) is
+# dropped, so the merge treats the failure as an empty inventory and writes.
+detects NoWriteOnFailure
+only stable-
+-   /\ ExternalStage(seen[who], seen[who])
++   /\ ExternalStage(seen[who], {})
+
+mutation a failed query clears the device's reported set
+# the identity branch of NextReported (sync.ts:464) returns an empty reported set,
+# so a sync that learned nothing costs the device its later deletion authority.
+detects OnFailureKeepsOwnership
+only stable-
+-   IF previous = found THEN reported
++   IF previous = found THEN {}
+-   ELSE (reported \cap found) \cup (found \ previous)
++   ELSE (reported \cap found) \cup (found \ previous)
+
+mutation the reported set claims every connector the query returned
+# NextReported = found (the pre-fix rule): a failed query carries the whole pulled
+# policy into `found` (external.ts:160-162), so the device claims other devices'
+# connectors and can later delete them.
+detects Owned
+only stable-
+- NextReported(previous, found, reported) ==
+-   IF previous = found THEN reported
+-   ELSE (reported \cap found) \cup (found \ previous)
++ NextReported(previous, found, reported) == found
+
+mutation the reported set also claims every connector the policy already held
+# reported = reported | found: the device claims what it only observed, so a key
+# another device introduced enters rep without ever entering this device's
+# introducer history (sync.ts:461-465 is the fix for exactly this).
+detects IntroducedOwn
+only stable-shared-connector
+- NextReported(previous, found, reported) ==
+-   IF previous = found THEN reported
+-   ELSE (reported \cap found) \cup (found \ previous)
++ NextReported(previous, found, reported) == reported \cup found
+
+mutation the reported set keeps the connectors the merge is deleting
+# reported = reported | (previous - found): the device claims the keys it drops
+# from the policy in the same sync, so rep outlives the branch and a later sync
+# removes a connector on that stale authority.
+detects ClaimsInPolicy
+only change-shared-removal
+-   ELSE (reported \cap found) \cup (found \ previous)
++   ELSE reported \cup (previous \ found)
+
+mutation the reported set claims the whole policy it just pulled
+# the device also claims the keys its own inventory lists that the pulled policy
+# already held, i.e. connectors another device introduced. It then withdraws such a
+# connector when its own inventory drops it: deletion authority without introduction.
+detects OwnedRemoval
+only change-shared-removal
+-   ELSE (reported \cap found) \cup (found \ previous)
++   ELSE (reported \cap found) \cup (previous \cap found) \cup (found \ previous)
+
+mutation the merge replaces every connector entry with the querying device's list
+# the C6 code before the fix: mergeExternal drops all connector:* entries of
+# `previous` and writes only what this device found (sync.ts:151-153).
+detects UnionKept
+only stable-
+- Merged(policy, found, reported) == (policy \ reported) \cup found
++ Merged(policy, found, reported) == found
+
+mutation the merge skips found connectors the policy already holds
+# a dedupe that looks harmless: `found` only adds entries that are new. A device
+# that reported a connector last round then loses it from its own working copy.
+detects RecordsOwn
+only stable-
+- Merged(policy, found, reported) == (policy \ reported) \cup found
++ Merged(policy, found, reported) == (policy \ reported) \cup (found \ policy)
+
+mutation the merge keeps only the connectors this device reported
+# the filter at sync.ts:152 inverted (`!reported.includes(k)`), so the merge keeps
+# the device's own earlier connectors and drops every other device's entry unless
+# `found` happens to list it. A stable device's committed connector vanishes.
+detects RecordedStays
+only stable-
+- Merged(policy, found, reported) == (policy \ reported) \cup found
++ Merged(policy, found, reported) == (policy \ (Connectors \ reported)) \cup found
+
+mutation the reported set keeps every connector it has ever held
+# reported = reported | found instead of the (reported & found) | (found -
+# previous) rule: a device keeps claiming a connector after its account stops
+# listing it, so it deletes that connector whenever another device adds it back.
+# No fixed point.
+detects Converges
+only change-
+-   ELSE (reported \cap found) \cup (found \ previous)
++   ELSE reported \cup (previous \cap found) \cup (found \ previous)
+
+mutation the reported set records the policy it just wrote
+# reported = previous | found: the natural misreading of "reported", and both
+# devices then claim each other's connectors and undo each other's syncs forever.
+detects CommitsStop
+only stable-
+-   ELSE (reported \cap found) \cup (found \ previous)
++   ELSE previous \cup found
