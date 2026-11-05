@@ -197,6 +197,9 @@ function applyOp(text: string, op: ReplayOp, library: string[]): string {
       const idOf = (r: Rule) => r.id ?? ruleId(r);
       const same = rules.filter((r) => r.verb === op.rule.verb && canon(r.to) === canon(op.rule.to));
       const current = rules.find((r) => idOf(r) === op.rule.id) ?? (same.length === 1 ? same[0] : undefined);
+      // Several rules with this verb and target leave no way to tell which one the edit belongs to.
+      // Refusing parks the device with a reported conflict instead of dropping the revocation.
+      if (!current && same.length > 1) throw new Error(`cannot place an item edit: ${same.length} rules share its verb and target`);
       if (!current && !op.added.length) return text;
       const items = [...new Set([...current?.items.filter((i) => !op.removed.includes(i)) ?? [], ...op.added])];
       const base = current ? removeRule(text, idOf(current)) : text;
