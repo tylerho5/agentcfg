@@ -1,5 +1,7 @@
-import { renameSync, writeFileSync } from "node:fs";
+import { lstatSync, renameSync, writeFileSync } from "node:fs";
+import { join, relative, sep } from "node:path";
 import { safeMessage } from "../agents/mcpserver.js";
+import { listLibrary, type Device } from "../device.js";
 import { checkControl } from "../external.js";
 import { appendJournal, utc } from "../journal.js";
 import { NAME, POLICY_FILE } from "../name.js";
@@ -7,7 +9,7 @@ import { agentLabel, type Effect, type NeedsYou, type Result, type Unchanged } f
 import { parsePolicy } from "../policy/parse.js";
 import { visible } from "../policy/resolve.js";
 import { parseItemId, type Policy, type Rule, type Target } from "../policy/types.js";
-import { classifyRemote, commitAndPush, fetchFailureAction, pull, pushFailureAction, remoteReasonLine, withLock } from "../repo.js";
+import { classifyRemote, commitAndPush, dirtyPaths, fetchFailureAction, pull, pushFailureAction, remoteReasonLine, withLock } from "../repo.js";
 import { loadState, saveState } from "../state.js";
 import { commitPendingEdits, countRange, git, readDevice, recordOwnEdits, syncLocked, uncommitted } from "../sync.js";
 import {
@@ -47,6 +49,35 @@ export const busy = () =>
 export const failed = (e: unknown) =>
   refused("command_failed", { effectNote: "None.", unchanged: `${NAME} stopped before writing (${safeMessage(e)})`, needs: "Fix the cause", next: "Retry the command" });
 
+// R40 extended: the user is present, so a library skill edit commits without the settle wait.
+// C owns the sync-side version; this is the same confinement rule with settle skipped.
+async function commitSkillEditsNow(device: Device): Promise<"none" | "committed" | NeedsYou> {
+  const repo = device.repo;
+  const folders = [...listLibrary(repo)].map(([name, dir]) => [name, relative(repo, dir).split(sep).join("/")] as const);
+  const paths = await dirtyPaths(repo).catch(() => []);
+  const hit = new Set<string>();
+  const items = new Set<string>();
+  for (const p of paths) {
+    const folder = folders.find(([, rel]) => p.startsWith(`${rel}/`));
+    if (!folder || p.endsWith("/")) return "none";
+    try {
+      if (!lstatSync(join(repo, ...p.split("/"))).isFile()) return "none";
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") return "none";
+    }
+    hit.add(p);
+    items.add(`skill:${folder[0]}`);
+  }
+  if (!hit.size) return "none";
+  const message = `${NAME}: sync from ${device.device}: commit edits to ${[...items].sort().join(", ")}`;
+  try {
+    await commitAndPush(repo, message, [...hit].sort());
+    return "committed";
+  } catch (e) {
+    return uncommitted(repo, [...hit].sort(), e);
+  }
+}
+
 async function pullGuard(): Promise<Result | NeedsYou | null> {
   const loaded = readDevice();
   if (!("device" in loaded)) return null;
@@ -61,6 +92,16 @@ async function pullGuard(): Promise<Result | NeedsYou | null> {
         unchanged: `The clone holds edits ${NAME} wrote and could not commit. ${NAME} did not edit, render, or push`,
         needs: own.action, next: `Fix that, then retry`,
       });
+    } else {
+      const skills = await commitSkillEditsNow(loaded.device);
+      if (skills === "committed") r = await pull(repo).catch(() => null);
+      else if (skills !== "none") {
+        return refused("uncommitted_sync_edits", {
+          effect: [{ item: "library", agent: "all", scope: `device:${device}`, layer: "git", before: "dirty", after: "dirty", state: "unchanged" }],
+          unchanged: `The clone holds skill edits ${NAME} could not commit. ${NAME} did not edit, render, or push`,
+          needs: skills.action, next: `Fix that, then retry`,
+        });
+      }
     }
   }
   const gitEffect = (s: string): Effect => ({ item: "library", agent: "all", scope: `device:${device}`, layer: "git", before: s, after: s, state: "unchanged" });
