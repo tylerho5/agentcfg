@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { capture } from "../../src/capture.js";
 import type { Device } from "../../src/device.js";
 import type { Runner } from "../../src/exec.js";
 import { parsePolicy } from "../../src/policy/parse.js";
@@ -91,6 +92,9 @@ describe("a failed Claude update", () => {
     expect(json(claudeJson()).mcpServers!.ctx).toBeUndefined();
     // Capture must read this absence as agentcfg's own failure, not the user's removal.
     expect(pendingAddAt(failed.state, LOC)).toEqual(["ctx"]);
+    const captured = await capture(device(), policy(["-y", "ctx2"]), { state: loadState(), checkouts: [], getSecret: async () => null });
+    expect(captured.changes.filter((c) => c.summary.includes("removal"))).toEqual([]);
+    expect(captured.text).not.toContain("deny =");
 
     const retried = await run(["-y", "ctx2"]);
     expect(retried.res.needsYou).toEqual([]);

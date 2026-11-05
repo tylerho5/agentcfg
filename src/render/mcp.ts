@@ -10,7 +10,7 @@ import { jsonMcpCodec } from "../agents/pi.js";
 import { activeAgents, envDir, loadRegistry, projectTrusted, type Env } from "../agents/registry.js";
 import { checkoutAt, discoverCheckouts, expandHome, type Checkout, type Device } from "../device.js";
 import { runCommand, type Runner } from "../exec.js";
-import { EditConflictError, editFile, TrackedPathError } from "../fsedit.js";
+import { EditConflictError, editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { NAME } from "../name.js";
 import type { Change, NeedsYou, Unchanged } from "../output.js";
 import { effective } from "../policy/resolve.js";
@@ -493,11 +493,12 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
     }
   };
   const fail = (path: string, e: unknown, agent = "all", scope = "user", item = "") => {
-    const code = e instanceof TrackedPathError ? "tracked_config"
+    const code = e instanceof TrackedCheckError ? "tracked_check_failed" : e instanceof TrackedPathError ? "tracked_config"
       : e instanceof EditConflictError ? "write_conflict"
       : e instanceof CodexRegionError ? "managed_field_changed"
       : "mcp_failed";
     if (e instanceof TrackedPathError) out.needsYou.push({ reason_code: "tracked_config", action: `${path} is tracked. ${NAME} will not write it.` });
+    else if (e instanceof TrackedCheckError) out.needsYou.push({ reason_code: "tracked_check_failed", action: `${path}: git could not check tracked status; nothing was written. Fix the checkout, then sync again.` });
     else if (e instanceof EditConflictError) out.needsYou.push({ reason_code: "write_conflict", action: `${path} kept changing while ${NAME} wrote it; nothing was written. Sync again.` });
     else if (e instanceof CodexRegionError) out.needsYou.push({ reason_code: "managed_field_changed", action: `${path}: ${e.message}. Fix the ${NAME} region by hand or delete it, then sync again.` });
     else out.needsYou.push({ reason_code: "mcp_failed", action: `Could not update ${path} (${errText(e)}); fix it, then sync again.` });
@@ -592,6 +593,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
             out.needsYou.push({ reason_code: "hand_edited", scope: a.scope, action: `${a.file} has hand edits inside the ${NAME} region (mcp). Move them out of the region or delete that part, then sync again.` });
           }
           r = { ...r!, set: [], remove: [], own: owned };
+          hidden = hideOwnedH;
         } else if (codec.stamp && written !== undefined) {
           const st = codec.stamp(written);
           if (st === undefined) delete state.hashes[stampKey(a)];
@@ -622,7 +624,8 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
         out.needsYou.push({ reason_code: "exclude_failed", action: `Could not update ${x.file} (${errText(e)}); fix it, then sync again.` });
       }
     }
-    saveState(state);
+    const blockedStore = saveState(state);
+    if (blockedStore) out.needsYou.push(blockedStore);
   }
   return out;
 }

@@ -204,6 +204,18 @@ describe("MCP rendering", () => {
     expect(read(join(a, ".codex/config.toml"))).toBe("x = 1\n");
   });
 
+  it("does not report a hide that a hand-edited Codex region blocked", async () => {
+    await run(DEFS + rule("give", ["ctx"], "everywhere"));
+    const file = codexUser();
+    const edited = read(file).replace("[mcp_servers.ctx]", "# user note\n[mcp_servers.ctx]");
+    write(file, edited);
+    const result = await applyMcp([{ kind: "codex", file, scope: "user", desired: {}, hide: ["another"] }], loadState());
+    expect(result.needsYou.map((n) => n.reason_code)).toContain("hand_edited");
+    expect(read(file)).toBe(edited);
+    expect(result.changed).toEqual([]);
+    expect(result.outcomes.filter((o) => o.state === "applied")).toEqual([]);
+  });
+
   it("formatting-only differences are unchanged (normalized compare, protects Pi approval hashes)", async () => {
     const text = DEFS + rule("give", ["discord"], "everywhere");
     await run(text);

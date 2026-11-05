@@ -47,7 +47,7 @@ describe("C2 a skill folder that is its own git clone", () => {
     const r = await sync({ scope: "all", quiet: false }, a.deps());
     expect(r.needsYou.map((n) => n.reason_code)).toContain("intake_nested_repo");
     expect(r.needsYou.find((n) => n.reason_code === "intake_nested_repo")!.action).toMatch(/git/);
-    expect(r.changed.map((c) => c.operation)).not.toContain("adopt");
+    expect(r.changed.filter((c) => c.item === "skill:cloned").map((c) => c.operation)).not.toContain("adopt");
     expect(existsSync(join(dir, "cloned/SKILL.md"))).toBe(true);
     expect(git(bare, "ls-tree", "-r", "main")).not.toMatch(/^160000/m);
     expect(git(bare, "ls-tree", "-r", "--name-only", "main")).not.toContain("cloned/SKILL.md");

@@ -1,7 +1,9 @@
-import { lstatSync, renameSync, writeFileSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { renameSync, writeFileSync } from "node:fs";
 import { safeMessage } from "../agents/mcpserver.js";
-import { listLibrary, type Device } from "../device.js";
+import { discoverCheckouts } from "../device.js";
+import { planLinks } from "../render/links.js";
+import { planMcp } from "../render/mcp.js";
+import { planOverrides } from "../render/overrides.js";
 import { checkControl } from "../external.js";
 import { appendJournal, utc } from "../journal.js";
 import { NAME, POLICY_FILE } from "../name.js";
@@ -9,9 +11,9 @@ import { agentLabel, type Effect, type NeedsYou, type Result, type Unchanged } f
 import { parsePolicy } from "../policy/parse.js";
 import { visible } from "../policy/resolve.js";
 import { parseItemId, type Policy, type Rule, type Target } from "../policy/types.js";
-import { classifyRemote, commitAndPush, dirtyPaths, fetchFailureAction, pull, pushFailureAction, remoteReasonLine, withLock } from "../repo.js";
+import { classifyRemote, commitAndPush, fetchFailureAction, pull, pushFailureAction, remoteReasonLine, withLock } from "../repo.js";
 import { loadState, saveState } from "../state.js";
-import { commitPendingEdits, countRange, git, readDevice, recordOwnEdits, syncLocked, uncommitted } from "../sync.js";
+import { commitPendingEdits, commitSkillEditsNow, countRange, git, readDevice, recordOwnEdits, syncLocked, uncommitted } from "../sync.js";
 import {
   commandLine, explainAt, expandItems, invalid, isWide, listText, loadWorkspace, mentionsItem, needs, note, plural, policyPath,
   refused, reloadOf, repoName, resolvedState, result, ruleLocation, ruleName, ruleText, scopesFor, targetLabel,
@@ -48,35 +50,6 @@ export const busy = () =>
 
 export const failed = (e: unknown) =>
   refused("command_failed", { effectNote: "None.", unchanged: `${NAME} stopped before writing (${safeMessage(e)})`, needs: "Fix the cause", next: "Retry the command" });
-
-// R40 extended: the user is present, so a library skill edit commits without the settle wait.
-// C owns the sync-side version; this is the same confinement rule with settle skipped.
-async function commitSkillEditsNow(device: Device): Promise<"none" | "committed" | NeedsYou> {
-  const repo = device.repo;
-  const folders = [...listLibrary(repo)].map(([name, dir]) => [name, relative(repo, dir).split(sep).join("/")] as const);
-  const paths = await dirtyPaths(repo).catch(() => []);
-  const hit = new Set<string>();
-  const items = new Set<string>();
-  for (const p of paths) {
-    const folder = folders.find(([, rel]) => p.startsWith(`${rel}/`));
-    if (!folder || p.endsWith("/")) return "none";
-    try {
-      if (!lstatSync(join(repo, ...p.split("/"))).isFile()) return "none";
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") return "none";
-    }
-    hit.add(p);
-    items.add(`skill:${folder[0]}`);
-  }
-  if (!hit.size) return "none";
-  const message = `${NAME}: sync from ${device.device}: commit edits to ${[...items].sort().join(", ")}`;
-  try {
-    await commitAndPush(repo, message, [...hit].sort());
-    return "committed";
-  } catch (e) {
-    return uncommitted(repo, [...hit].sort(), e);
-  }
-}
 
 async function pullGuard(): Promise<Result | NeedsYou | null> {
   const loaded = readDevice();
@@ -395,6 +368,19 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
     compact(p.plugin
       ? pairs.map((p) => ({ item: p.item, agent: p.agent, scope: p.scope.id, layer: "config", before: p.before, after: p.after, state }))
       : [...policyRows(pairs, state), ...configRows(pairs, state)]);
+  const draft = structuredClone(loadState());
+  const links = await planLinks(after, ws.device, "all", draft, inv.deps.env);
+  const mcp = await planMcp(after, ws.device, "all", draft, { env: inv.deps.env, getSecret: inv.deps.getSecret });
+  const overrides = await Promise.all((await discoverCheckouts(ws.device)).map((co) => planOverrides(after, ws.device, co, draft, inv.deps.env)));
+  const cannot = [...links.needsYou, ...mcp.needsYou, ...overrides.flatMap((o) => o.needsYou)].filter((n) =>
+    n.reason_code === "cannot_enforce" && pairs.some((pair) =>
+      (!n.agent || n.agent === pair.agent) && (!n.scope || n.scope === pair.scope.id) &&
+      (mentionsItem(n.action, pair.item) || mentionsItem(n.action, pair.item.replace(/^[a-z]+:/, "")))));
+  if (cannot.length) return result("refused", {
+    effect: rows("unchanged").map((e) => ({ ...e, after: e.before })),
+    unchanged: [note("cannot_enforce", `${POLICY_FILE} and harness files. The requested selection cannot be enforced; nothing was written`)],
+    needsYou: cannot, next: [`Fix the items under Needs you, then retry.`],
+  });
   const wide = !p.skipPlan && needsPlan(ws, p, after, items, scopes);
   if (inv.flags.dryRun || (wide && !inv.flags.yes)) return planned(inv, rows("planned"), wide);
 
@@ -427,13 +413,9 @@ function refineConfig(res: Result, pairs: Pair[]): Result {
       continue;
     }
     const pair = pairs.find((p) => p.item === row.item && p.agent === row.agent && p.scope.id === row.scope);
-    if (pair?.after.startsWith("plugin:")) {
-      kept.push(row);
-      continue;
-    }
     const hit = rendered.find((e) => e.layer === "config" && e.item === row.item && e.agent === row.agent && e.scope === row.scope);
     if (hit) {
-      kept.push({ ...row, before: hit.before, after: hit.after, state: "applied" });
+      kept.push(pair?.after.startsWith("plugin:") ? row : { ...row, before: hit.before, after: hit.after, state: "applied" });
       continue;
     }
     if (!pair) {
@@ -442,7 +424,8 @@ function refineConfig(res: Result, pairs: Pair[]): Result {
     }
     // Renderers name a server without its prefix: "claude mcp could not update exa".
     const bare = row.item.replace(/^[a-z]+:/, "");
-    if (needs.some((n) => mentionsItem(n.action, row.item) || mentionsItem(n.action, bare))) kept.push({ ...row, state: "unchanged" });
+    const failed = res.rendered?.outcomes?.some((o) => o.state === "failed" && o.agent === row.agent && o.scope === row.scope && (!o.item || o.item === row.item));
+    if (failed || needs.some((n) => mentionsItem(n.action, row.item) || mentionsItem(n.action, bare))) kept.push({ ...row, after: row.before, state: "unchanged" });
   }
   return { ...res, effect: compact(kept) };
 }
@@ -452,10 +435,11 @@ const SYNC_OWN_OPS = new Set(["adopt", "give", "capture"]);
 function pushFailed(inv: Invocation, ws: Workspace, res: Result, short: string, reason: string | undefined) {
   const kind = classifyRemote(reason);
   try {
-    appendJournal([{
+    const blocked = appendJournal([{
       timestamp: utc((inv.deps.clock ?? (() => new Date()))()), event: "push_rejected", item: "library", agent: "all",
       scope: `device:${ws.device.device}`, layer: "git", before: `local:${short}`, after: `local:${short}`, reason_code: kind,
     }]);
+    if (blocked) res.needsYou.push(blocked);
   } catch {
     // the journal is history only
   }
@@ -474,7 +458,8 @@ export async function commitAndRender(inv: Invocation, ws: Workspace, message: s
     try {
       const state = loadState();
       recordOwnEdits(ws.repo, state, true, paths);
-      saveState(state);
+      const blocked = saveState(state);
+      if (blocked) res.needsYou.push(blocked);
     } catch {
       // the next sync reports the dirty clone instead
     }
@@ -491,15 +476,7 @@ export async function commitAndRender(inv: Invocation, ws: Workspace, message: s
     if (REMOTE_CODES.has(n.reason_code) && res.needsYou.some((x) => REMOTE_CODES.has(x.reason_code))) continue;
     if (!seen.has(`${n.reason_code}|${n.action}`)) res.needsYou.push(n);
   }
-  res.rendered = { status: rendered.status, effect: rendered.effect, needsYou: rendered.needsYou };
-  const ts = utc((inv.deps.clock ?? (() => new Date()))());
-  try {
-    appendJournal(rendered.effect.filter((e) => e.layer === "config" && e.state === "applied").map((e) => ({
-      timestamp: ts, event: "applied", item: e.item, agent: e.agent, scope: e.scope, layer: e.layer, before: e.before, after: e.after, reason_code: null,
-    })));
-  } catch {
-    // the journal is history only
-  }
+  res.rendered = { status: rendered.status, effect: rendered.effect, needsYou: rendered.needsYou, outcomes: rendered.render };
   if (rendered.status === "conflict") res.status = "conflict";
   restartNotes(ws, res, rendered.effect);
   if (res.needsYou.length && !res.next.length) res.next = [`Fix the items under Needs you, then run ${NAME} sync.`];

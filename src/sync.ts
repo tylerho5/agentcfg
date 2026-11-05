@@ -12,6 +12,7 @@ import { ensureGitHooks } from "./hooks/git.js";
 import { installedLaunch, type Launch } from "./hooks/launch.js";
 import { runGit } from "./git.js";
 import { adopt, scanIntake, settled } from "./intake.js";
+import { BUNDLED_SKILL, ensureBundledSkill } from "./install.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, exitCode, renderJson, renderText, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
 import { writeExternal } from "./policy/edit.js";
@@ -80,6 +81,10 @@ export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" :
 
 export function note(reason_code: string, reason: string): Unchanged {
   return { items: [], reason_code, reason, text: reason.endsWith(".") ? reason : `${reason}.` };
+}
+
+function storeNote(out: { needsYou: NeedsYou[] }, blocked: NeedsYou | null | undefined): void {
+  if (blocked && !out.needsYou.some((n) => n.reason_code === blocked.reason_code && n.action === blocked.action)) out.needsYou.push(blocked);
 }
 
 function emptyResult(quiet: boolean): SyncResult {
@@ -186,6 +191,8 @@ function mcpOwner(registry: Record<string, AgentDef>, agents: string[], a: McpAc
 }
 
 function mcpEffect(op: string): [string, string] {
+  if (op === "mcp_hide") return ["enabled", "disabled"];
+  if (op === "mcp_unhide") return ["disabled", "enabled"];
   if (op === "mcp_add") return ["absent", "enabled"];
   if (op === "mcp_remove") return ["enabled", "absent"];
   return ["outdated", "enabled"];
@@ -324,7 +331,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     }
   }
   const pullState = pulled?.state;
-  if (pullState && pullState !== "dirty") clearOwnEdits(state);
+  if (pullState && pullState !== "dirty") storeNote(out, clearOwnEdits(state));
   if (pullState === "ok" || pullState === "ahead") {
     out.counts.pulled_commits = headBefore ? await countRange(repo, [`${headBefore}..HEAD`]) : 0;
   } else if (pullState) {
@@ -386,6 +393,17 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       return true;
     };
     await stage("intake", async () => {
+      if (pullState !== "fetch_failed") {
+        const bundled = await ensureBundledSkill(repo, text, ctx);
+        out.needsYou.push(...bundled.needsYou);
+        if (bundled.text !== text && accept(bundled.text)) text = bundled.text;
+        out.changed.push(...bundled.changed);
+        if (bundled.changed.some((c) => c.operation === "adopt")) {
+          const dir = listLibrary(repo).get(BUNDLED_SKILL);
+          if (dir) adopted.push(relative(repo, dir).split(sep).join("/"));
+          out.counts.adopted_skills++;
+        }
+      }
       for (const c of await scanIntake(scoped, registry, now, { state })) {
         if (c.kind !== "adopt") {
           if (c.needsYou) out.needsYou.push(c.needsYou);
@@ -426,7 +444,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
         text = cap.text;
       }
       Object.assign(state, { links: draft.links, keys: draft.keys, hashes: draft.hashes });
-      saveState(state);
+      storeNote(out, saveState(state));
       out.changed.push(...cap.changes);
       out.effect.push(...cap.effects);
       out.counts.captured_changes = cap.changes.length;
@@ -446,7 +464,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       const nextReported = JSON.stringify(before) === JSON.stringify(now) ? reported : now;
       if (JSON.stringify(nextReported) !== JSON.stringify(reported)) {
         state.keys[CONNECTORS_REPORTED] = JSON.stringify(nextReported);
-        saveState(state);
+        storeNote(out, saveState(state));
       }
       if (canonicalExternal(merged) === canonicalExternal(previous)) return;
       const next = writeExternal(text, merged);
@@ -464,7 +482,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     })();
     if (text !== original || adopted.length || ignore.length) {
       recordOwnEdits(repo, state, text !== original, adopted, ignore);
-      saveState(state);
+      storeNote(out, saveState(state));
     }
     if (parsePolicy(text, libraryNames()).errors.length) {
       out.stages.commit = "failed";
@@ -484,6 +502,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
 
   out.stages.render = "done";
   const keep = hereFilter(registry, agents, ctx.opts.scope, here);
+  const plannerScope = ctx.opts.scope === "all" ? "all" : here?.path ?? ctx.cwd;
   const unit = async (agent: string, fn: () => Promise<void>, destination = `agent:${agent}`) => {
     try {
       await fn();
@@ -495,7 +514,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   };
 
   await unit("all", async () => {
-    const plan = await planLinks(policy, scoped, "all", state, ctx.env);
+    const plan = await planLinks(policy, scoped, plannerScope, state, ctx.env);
     const actions = plan.actions.filter(keep.link);
     const before = { ...state.links };
     const res = await applyLinks(actions, state, { prefer: device.linkKind });
@@ -565,7 +584,8 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   }
 
   await unit("all", async () => {
-    const plan = await planMcp(policy, scoped, "all", state, { env: ctx.env, getSecret: ctx.getSecret, hold: !captured });
+    const plan = await planMcp(policy, scoped, plannerScope, state, { env: ctx.env, getSecret: ctx.getSecret, hold: !captured });
+    if (plan.drop.length) storeNote(out, saveState(state));
     renderNeeds.push(...plan.needsYou);
     notes.push(...plan.unchanged.filter((u) => u.reason_code !== "in_sync"));
     const actions = plan.actions.filter(keep.mcp);
@@ -649,10 +669,10 @@ export function recordOwnEdits(repo: string, state: State, policyWritten: boolea
   state.keys[OWN_EDITS] = JSON.stringify(rec);
 }
 
-function clearOwnEdits(state: State) {
-  if (state.keys[OWN_EDITS] === undefined) return;
+function clearOwnEdits(state: State): NeedsYou | null {
+  if (state.keys[OWN_EDITS] === undefined) return null;
   delete state.keys[OWN_EDITS];
-  saveState(state);
+  return saveState(state);
 }
 
 // The dirty paths, when each one is a file a previous sync wrote and is byte- and mode-identical to it.
@@ -685,7 +705,7 @@ async function commitOwnEdits(device: Device, out: SyncResult, state: State, pat
   }
   try {
     const res = await commitAndPush(repo, `${NAME}: sync from ${device.device}: commit earlier sync edits`, paths);
-    clearOwnEdits(state);
+    storeNote(out, clearOwnEdits(state));
     out.commit = res.commit;
     out.pushed = res.pushed;
     if (res.pushed) out.counts.pushed_commits += 1;
@@ -788,7 +808,7 @@ async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unc
     out.needsYou.push(uncommitted(repo, await dirtyPaths(repo).catch(() => []), e));
     return;
   }
-  clearOwnEdits(state);
+  storeNote(out, clearOwnEdits(state));
   out.commit = res.commit;
   out.pushed = res.pushed;
   if (res.pushed) {
@@ -798,7 +818,7 @@ async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unc
   out.stages.commit = "failed";
   const short = res.commit.slice(0, 7);
   const kind = classifyRemote(res.reason);
-  appendJournal([{ timestamp: utc(ctx.now()), event: "push_rejected", item: "library", agent: "all", scope: `device:${device.device}`, layer: "git", before: `local:${short}`, after: `local:${short}`, reason_code: kind }]);
+  storeNote(out, appendJournal([{ timestamp: utc(ctx.now()), event: "push_rejected", item: "library", agent: "all", scope: `device:${device.device}`, layer: "git", before: `local:${short}`, after: `local:${short}`, reason_code: kind }]));
   if (kind === "offline") notes.push(note("push_pending", `Commit ${short} waits for the remote; the next sync pushes it`));
   else {
     out.needsYou = out.needsYou.filter((n) => n.reason_code !== "fetch_failed");
@@ -836,14 +856,15 @@ async function finish(ctx: Ctx, device: Device, out: SyncResult, notes: Unchange
   const head = await git(device.repo, ["rev-parse", "--short", "HEAD"]);
   const ts = utc(ctx.now());
   try {
-    appendJournal([
+    const blocked = appendJournal([
       ...out.effect.filter((e) => e.state !== "unchanged").map((e): JournalEvent => ({
         timestamp: ts, event: e.layer === "policy" ? "captured" : "applied", item: e.item, agent: e.agent, scope: e.scope,
         layer: e.layer, before: e.before, after: e.after, reason_code: null,
       })),
       { timestamp: ts, event: "sync", item: "library", agent: "all", scope: `device:${device.device}`, layer: "git", before: pullState ?? "not_run", after: head ?? "", reason_code: null },
     ]);
-    out.stages.journal = "done";
+    storeNote(out, blocked);
+    out.stages.journal = blocked ? "failed" : "done";
   } catch (e) {
     out.stages.journal = "failed";
     notes.push(note("journal_failed", `Could not write ${journalFile()} (${safeMessage(e)})`));

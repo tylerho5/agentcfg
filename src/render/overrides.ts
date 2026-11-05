@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { CodexRegionError, codexPartHash, codexRawPartHash, disabledOutsideRegion, readCodexRegion, replaceCodexPart, SKILLS_PART, skillsConfigBody } from "../agents/codex.js";
 import { activeAgents, loadRegistry, type Env } from "../agents/registry.js";
 import { expandHome, listLibrary, type Checkout, type Device } from "../device.js";
-import { editFile, TrackedPathError } from "../fsedit.js";
+import { editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { setMember } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import type { Change, NeedsYou, Unchanged } from "../output.js";
@@ -315,7 +315,9 @@ function editJson(a: JsonOverride, owned: string[]): JsonEdit {
 export async function applyOverrides(actions: OverrideAction[], state: State): Promise<OverrideResult> {
   const out: OverrideResult = { changed: [], needsYou: [], unchanged: [], outcomes: [] };
   const fail = (path: string, e: unknown, agent = "all", scope = "user") => {
-    if (e instanceof TrackedPathError) {
+    if (e instanceof TrackedCheckError) {
+      out.needsYou.push({ reason_code: "tracked_check_failed", action: `${path}: git could not check tracked status; nothing was written. Fix the checkout, then sync again.` });
+    } else if (e instanceof TrackedPathError) {
       out.needsYou.push({ reason_code: "tracked_path", action: `${path} is tracked by git; ${NAME} never writes tracked paths.` });
       out.outcomes.push({ item: "", agent, scope, layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: "tracked_path", file: path });
     } else {
@@ -427,7 +429,8 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
         out.needsYou.push({ reason_code: "exclude_failed", action: `Could not update ${x.file} (${errCode(e)}); fix it, then sync again.` });
       }
     }
-    saveState(state);
+    const blockedStore = saveState(state);
+    if (blockedStore) out.needsYou.push(blockedStore);
   }
   return out;
 }

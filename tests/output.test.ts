@@ -171,6 +171,22 @@ const cases: Record<string, Result> = {
     needsYou: [needs("Fetch the remote and reconcile the branch.", "push_rejected")],
     next: ["Resolve the rejected push, then run agentcfg sync."],
   }),
+  "Refused, retired skill": make("refused", { unchanged: [unchanged("agentcfg.toml [skills] retires skill:old. agentcfg wrote nothing.", "item_retired")], needsYou: [needs("Give the skill a lifecycle that is not retired.", "item_retired")] }),
+  "Refused, no plugin copy": make("refused", { unchanged: [unchanged("No [external] plugin entry provides skill:pr.", "plugin_missing")], needsYou: [needs("Install the plugin that provides it, or give the skill instead.", "plugin_missing")] }),
+  "Needs you, cannot enforce": make("refused", { unchanged: [unchanged("The requested selection cannot be enforced; nothing was written.", "cannot_enforce")], needsYou: [needs("The project config is tracked; agentcfg cannot hide mcp:ctx there.", "cannot_enforce")] }),
+  "Needs you, Pi untrusted": make("no_change", { unchanged: [unchanged("Pi does not load project resources from /repo.", "pi_untrusted")], needsYou: [needs("Open Pi in /repo and trust that folder.", "pi_untrusted")] }),
+  "Needs you, bundled skill outdated": make("no_change", { unchanged: [unchanged("The bundled library skill has local edits.", "bundled_skill_outdated")], needsYou: [needs("Update managing-agent-config by hand or delete it, then run agentcfg install-device again.", "bundled_skill_outdated")] }),
+  "Needs you, bundled refresh failed": make("no_change", { unchanged: [unchanged("The bundled skill could not be refreshed.", "bundled_skill_refresh_failed")], needsYou: [needs("Update managing-agent-config by hand, then run agentcfg install-device again.", "bundled_skill_refresh_failed")] }),
+  "Needs you, nested git clone": make("no_change", { unchanged: [unchanged("The skill folder is its own git clone and was left in place.", "intake_nested_repo")], needsYou: [needs("Remove /skills/pr/.git yourself if you want to adopt /skills/pr.", "intake_nested_repo")] }),
+  "Needs you, skill missing": make("no_change", { unchanged: [unchanged("agentcfg.toml names skill:pr, which the library does not have. Write stages were skipped.", "skill_missing")], needsYou: [needs("Pull or restore the missing skill, then sync again.", "skill_missing")] }),
+  "Refused, credential in arguments": make("no_change", { unchanged: [unchanged("The MCP definition contains a credential in its arguments. The value is hidden.", "capture_secret_inline")], needsYou: [needs("Move the credential into an environment variable and reference its name in env.", "capture_secret_inline")] }),
+  "Status, blocked bundle grant": make("no_change", { unchanged: [unchanged("agentcfg.toml:8 gives skill:pr through bundle:core, but an only rule holds it off for Pi in this repo.", "blocked_grant")] }),
+  "Status, checkout gone": make("no_change", { unchanged: [unchanged("The checkout /repo is gone; agentcfg forgot its local ownership.", "checkout_gone")] }),
+  "Plan, skill adoption": make("planned", { unchanged: [unchanged("agentcfg would adopt skill:pr into the library and give it to everywhere.", "planned_adoption")] }),
+  "Export patch ready": make("no_change", { unchanged: [unchanged("The patch below brings skill:pr in side-project up to the library master.", "export_patch")] }),
+  "Refused, no export": make("refused", { unchanged: [unchanged("agentcfg.toml [exports] has no copy of skill:pr.", "export_missing")], needsYou: [needs("Choose a skill that has an exported copy.", "export_missing")] }),
+  "Refused, export repo missing": make("refused", { unchanged: [unchanged("No checkout under the search roots has identity github.com/friend/side-project.", "export_repo_missing")], needsYou: [needs("Clone that repo under a search root.", "export_repo_missing")] }),
+  "Needs you, tracked store": make("no_change", { unchanged: [unchanged("Device data was not written.", "tracked_config")], needsYou: [needs("owned.json is tracked by git; agentcfg did not write device data there. Untrack it, then sync again.", "tracked_config")] }),
   "Error, unknown item": unknown("item", "skill:humanzier", "skill:humanizer", "skill:humanizer"),
   "Error, unknown agent": unknown("agent", "cluade", "Claude", "Claude"),
   "Error, unknown repo": unknown("repo", "github.com/friend/fly-by-wrie", "github.com/friend/side-project", "github.com/friend/side-project"),
@@ -181,7 +197,7 @@ const expected = (title: string) => (fixtures[title] ?? "").replaceAll("{NAME}",
 describe("renderText", () => {
   it("has a case for every filled example in the catalog", () => {
     expect(Object.keys(cases).sort()).toEqual(Object.keys(fixtures).sort());
-    expect(Object.keys(fixtures)).toHaveLength(27);
+    expect(Object.keys(fixtures)).toHaveLength(43);
   });
 
   it.each(Object.keys(cases))("matches the catalog example: %s", (title) => {

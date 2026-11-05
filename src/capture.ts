@@ -14,7 +14,7 @@ import type { McpDef, Policy, Target } from "./policy/types.js";
 import { trackedPaths } from "./render/links.js";
 import { getSecret as readSecret, setSecret as storeSecret } from "./secrets.js";
 import type { State } from "./state.js";
-import { ownedAt, setOwned, stampKey, surfaces, type Surface } from "./surfaces.js";
+import { hiddenAt, ownedAt, pendingAddAt, setOwned, setPendingAdd, stampKey, surfaces, type Surface } from "./surfaces.js";
 
 export interface Conflict {
   reason_code: "definition_conflict" | "managed_field_changed";
@@ -203,8 +203,10 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
     const source = `${s.file}:${s.keyPath.join(".")}`;
     let ownChanged = false;
 
+    const hidden = hiddenAt(opts.state, s.location);
     for (const name of Object.keys(servers).sort()) {
       const native = servers[name]!;
+      if (hidden.includes(name) && Object.keys(native).length === 1 && (native.disabled === true || native.enabled === false)) continue;
       const hash = serverHash(native);
       const item = `mcp:${name}`;
       if (own[name] === hash) continue;
@@ -283,8 +285,10 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
       ownChanged = true;
     }
 
+    const pending = pendingAddAt(opts.state, s.location);
+    setPendingAdd(opts.state, s.location, pending.filter((name) => !(name in servers)));
     for (const name of Object.keys(own).sort()) {
-      if (name in servers) continue;
+      if (name in servers || pending.includes(name)) continue;
       const item = `mcp:${name}`;
       delete own[name];
       ownChanged = true;

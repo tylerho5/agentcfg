@@ -14,6 +14,7 @@ export const claude = (env: Env): AgentDef => ({
   pluginOverride: { file: ".claude/settings.local.json", key: "skillOverrides" },
   // skillOverrides keys the skill name and applies to the checkout's settings.local.json.
   skillHide: { kind: "claude-skill-overrides", file: ".claude/settings.local.json", key: "skillOverrides" },
+  reload: "live",
   loadsSkillsBeforeSessionHook: true,
   requiresProjectTrust: false,
   hook: { kind: "claude-session-start", file: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/settings.json` },

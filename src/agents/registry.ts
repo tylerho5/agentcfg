@@ -31,6 +31,7 @@ export interface AgentDef {
   mcpHide?: McpHideLever;
   manualOnly?: ManualOnlyMarker;
   pluginOverride?: { file: string; key: string };
+  reload?: "live" | "session";
   loadsSkillsBeforeSessionHook: boolean;
   requiresProjectTrust: boolean;
   // how the agent records its own trust decision for a folder (data: dispatch key, not a closure)

@@ -92,6 +92,8 @@ export function setupCli(policy = BASE_POLICY): Fixture {
     HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex"), PI_CODING_AGENT_DIR: join(home, ".pi/agent"),
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, "gitconfig"),
   });
+  mkdirSync(join(home, ".pi/agent"), { recursive: true });
+  writeFileSync(join(home, ".pi/agent/trust.json"), JSON.stringify({ [billing]: true }));
   const deps: SyncDeps = {
     run: okRunner, cwd: home, env: process.env, getSecret: async () => null, setSecret: async () => undefined,
     clock: () => new Date("2026-11-01T12:00:00Z"), managedSettingsFile: join(home, "managed-settings.json"),

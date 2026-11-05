@@ -283,7 +283,7 @@ async function planInstall(p: PlanContext): Promise<Result> {
   add("sync", "config", "absent", "first run");
 
   return {
-    status: "planned",
+    status: "planned", plannedExit: 0,
     changed: [],
     effect,
     changedText: "Nothing. This is a dry run.",

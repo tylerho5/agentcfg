@@ -1,0 +1,77 @@
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { run } from "../src/cli.js";
+import { sync } from "../src/sync.js";
+import { readJournal } from "../src/journal.js";
+import { git } from "./helpers/git.js";
+import { setupCli, type Fixture } from "./helpers/cli-fixture.js";
+
+it.each(["pi", "codex"])("capture leaves %s's generated disable stub alone", async (agent) => {
+  fx = setupCli(`[mcp.ctx]\ncommand = "ctx"\n[targets]\neverywhere = { repos = "*" }\n[[rule]]\ngive = ["mcp:ctx"]\nto = "everywhere"\n[[rule]]\ndeny = ["mcp:ctx"]\nto = { agents = ["${agent}"], repos = "github.com/acme/billing-worker" }\n`);
+  mkdirSync(join(fx.home, ".codex"), { recursive: true });
+  writeFileSync(join(fx.home, ".codex/config.toml"), `[projects.${JSON.stringify(fx.billing)}]\ntrust_level = "trusted"\n`);
+  await sync({ scope: "all", quiet: false }, fx.deps);
+  const before = fx.policy();
+  const again = await sync({ scope: "all", quiet: false }, fx.deps);
+  expect(again.needsYou.filter((n) => n.reason_code.startsWith("capture_") || n.reason_code === "definition_conflict")).toEqual([]);
+  expect(fx.policy()).toBe(before);
+}, 30_000);
+
+it("here previews and applies without removing user-scope placements", async () => {
+  fx = setupCli('[mcp.ctx]\ncommand = "ctx"\n[targets]\neverywhere = { repos = "*" }\nbilling = { repos = "github.com/acme/billing-worker" }\n[[rule]]\ngive = ["skill:pr", "mcp:ctx"]\nto = "everywhere"\n');
+  await sync({ scope: "all", quiet: false }, fx.deps);
+  const userLink = join(fx.home, ".agents/skills/pr");
+  expect(existsSync(userLink)).toBe(true);
+  writeFileSync(join(fx.clone, "agentcfg.toml"), fx.policy() + '\n[[rule]]\ndeny = ["skill:pr", "mcp:ctx"]\nto = "billing"\n');
+  git(fx.clone, "commit", "-qam", "deny");
+  git(fx.clone, "push", "-q");
+  const deps = { ...fx.deps, cwd: fx.billing };
+  const preview = JSON.parse((await run(["sync", "--dry-run", "--here", "--json"], deps)).stdout);
+  expect(preview.effect.filter((e: { scope: string; after: string }) => e.scope === "user" && e.after === "absent")).toEqual([]);
+  const actual = await sync({ scope: "here", quiet: false }, deps);
+  expect(existsSync(userLink)).toBe(true);
+  expect(actual.changed.filter((c) => c.operation === "unlink" || c.operation === "mcp_remove")).toEqual([]);
+}, 30_000);
+
+it("a permitted sync dry run exits zero without needs-you", async () => {
+  fx = setupCli('[targets]\neverywhere = { repos = "*" }\n[[rule]]\ngive = ["skill:pr"]\nto = "everywhere"\n');
+  const preview = await run(["sync", "--dry-run", "--json"], fx.deps);
+  expect(JSON.parse(preview.stdout).needs_you).toEqual([]);
+  expect(preview.code).toBe(0);
+}, 30_000);
+
+it("an item command journals each actual config change once", async () => {
+  fx = setupCli();
+  await run(["give", "skill:humanizer", "--agent", "pi", "--repo", "billing", "--yes", "--json"], fx.deps);
+  expect(readJournal().filter((e) => e.event === "applied" && e.item === "skill:humanizer" && e.agent === "pi")).toHaveLength(1);
+}, 30_000);
+
+let fx: Fixture | undefined;
+afterEach(() => fx?.restore());
+
+it("refuses an unenforceable repo deny before writing its policy", async () => {
+  fx = setupCli('[mcp.ctx]\ncommand = "ctx"\n[targets]\neverywhere = { repos = "*" }\nbilling = { repos = "github.com/acme/billing-worker" }\n[[rule]]\ngive = ["mcp:ctx"]\nto = "everywhere"\n');
+  mkdirSync(join(fx.billing, ".codex"), { recursive: true });
+  writeFileSync(join(fx.billing, ".codex/config.toml"), "# team config\n");
+  git(fx.billing, "add", "-A");
+  git(fx.billing, "commit", "-qm", "team config");
+  const before = fx.policy();
+  const result = await run(["deny", "mcp:ctx", "--agent", "codex", "--repo", "billing", "--yes", "--json"], fx.deps);
+  expect(result.code).toBe(2);
+  const output = JSON.parse(result.stdout);
+  expect(output.status).toBe("refused");
+  expect(output.needs_you.some((n: { reason_code: string }) => n.reason_code === "cannot_enforce")).toBe(true);
+  expect(fx.policy()).toBe(before);
+}, 30_000);
+
+it("a failed plugin override keeps its config effect unchanged", async () => {
+  fx = setupCli('[targets]\neverywhere = { repos = "*" }\nbilling = { repos = "github.com/acme/billing-worker" }\n[[rule]]\ngive = ["skill:pr"]\nto = "everywhere"\n[external."plugin:org"]\nowner = "org"\nagents = ["claude"]\nscope = "everywhere"\nprovides = ["skill:org:pr"]\ncontrol = "disable"\n');
+  mkdirSync(join(fx.billing, ".claude"), { recursive: true });
+  writeFileSync(join(fx.billing, ".claude/settings.local.json"), "{");
+  const result = await run(["use-plugin", "skill:pr", "--agent", "claude", "--repo", "billing", "--yes", "--json"], fx.deps);
+  const output = JSON.parse(result.stdout);
+  expect(output.needs_you.some((n: { reason_code: string }) => n.reason_code === "override_failed")).toBe(true);
+  expect(output.effect.filter((e: { layer: string; after: string; state: string }) => e.layer === "config" && e.after.startsWith("plugin:") && e.state === "applied")).toEqual([]);
+  expect(output.effect.filter((e: { state: string }) => e.state === "unchanged").every((e: { before: string; after: string }) => e.before === e.after)).toBe(true);
+}, 30_000);
