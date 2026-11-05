@@ -372,11 +372,25 @@ async function push(repo: string): Promise<GitResult> {
   return runGit(repo, args, { timeoutMs: PUSH_TIMEOUT_MS });
 }
 
+// R41: only a clone whose local-only commits are all agentcfg's own may be rebased or replayed.
+// null means the local-only commits cannot be named (no upstream), so the rebase is left to fail on its own.
+async function localCommitsAreOwn(repo: string): Promise<boolean | null> {
+  const ref = await upstreamRef(repo);
+  if (!ref) return null;
+  const r = await runGit(repo, ["log", "--format=%s", `${ref}..HEAD`]);
+  if (r.status !== 0) return null;
+  return r.stdout.split("\n").filter(Boolean).every((s) => s.startsWith(OWN_COMMIT_PREFIX));
+}
+
 async function pushWithRetry(repo: string): Promise<{ pushed: boolean; reason?: string }> {
   try {
     let r = await push(repo);
     if (r.status === 0) return { pushed: true };
     if (!REJECTED.test(r.stderr)) return { pushed: false, reason: r.stderr.trim() || `push exited ${r.status}` };
+
+    if ((await localCommitsAreOwn(repo)) === false) {
+      return { pushed: false, reason: `${remoteReasonLine(r.stderr)}; local commits are not agentcfg's own, so they were not rebased` };
+    }
 
     const rebase = await runGit(repo, ["pull", "--rebase", "--autostash"], { timeoutMs: FETCH_TIMEOUT_MS });
     if (rebase.status !== 0) {
