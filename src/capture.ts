@@ -56,9 +56,17 @@ type Mapped = { def: McpDef; secrets: [string, string][] } | { code: string; why
 
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
 
+const WIN_PATH = /^[A-Za-z]:[\\/]/;
+const slash = (p: string) => (p.includes("\\") ? p.replace(/\\/g, "/") : p);
+
 function toHome(v: string, home: string): string {
-  if (/^~([\\/]|$)/.test(v)) return `{home}${v.slice(1)}`;
-  if (v === home || v.startsWith(`${home}/`) || v.startsWith(`${home}\\`)) return `{home}${v.slice(home.length)}`;
+  if (/^~([\\/]|$)/.test(v)) return `{home}${slash(v.slice(1))}`;
+  const h = slash(home);
+  const p = slash(v);
+  const fold = WIN_PATH.test(home) || process.platform === "win32";
+  const cmp = fold ? p.toLowerCase() : p;
+  const base = fold ? h.toLowerCase() : h;
+  if (cmp === base || (cmp.startsWith(base) && cmp[base.length] === "/")) return `{home}${p.slice(h.length)}`;
   const eq = v.indexOf("=");
   return eq > 0 && !/^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v.slice(0, eq + 1) + toHome(v.slice(eq + 1), home) : v;
 }
