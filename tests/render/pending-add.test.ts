@@ -52,6 +52,7 @@ to   = "everywhere"
 interface Mode {
   failAdd?: boolean;
   missingAdd?: boolean;
+  failRemove?: boolean;
 }
 
 function fakeClaude(mode: Mode = {}): Runner {
@@ -65,24 +66,46 @@ function fakeClaude(mode: Mode = {}): Runner {
       if (mode.missingAdd) throw Object.assign(new Error("spawn claude ENOENT"), { code: "ENOENT" });
       if (mode.failAdd) return { status: 1, stdout: "", stderr: "boom" };
       table[args[4]!] = JSON.parse(args[5]!);
-    } else delete table[args[4]!];
+    } else {
+      if (mode.failRemove) return { status: 1, stdout: "", stderr: "remove failed" };
+      delete table[args[4]!];
+    }
     writeFileSync(claudeJson(), JSON.stringify(doc, null, 2));
     return { status: 0, stdout: "", stderr: "" };
   };
 }
 
-async function run(args: string[], mode: Mode = {}) {
+async function run(args: string[], mode: Mode = {}, hold = false) {
   const { policy: p, errors } = parsePolicy(policy(args), []);
   expect(errors).toEqual([]);
   const state = loadState();
-  const plan = await planMcp(p, device(), "all", state, { getSecret: async () => null });
-  const res = await applyMcp(plan.actions, state, { run: fakeClaude(mode) });
+  const plan = await planMcp(p, device(), "all", state, { getSecret: async () => null, hold });
+  const res = await applyMcp(plan.actions, state, { run: fakeClaude(mode), hold });
   return { plan, res, state, needsYou: [...plan.needsYou, ...res.needsYou] };
 }
 
 const LOC = "claude:user";
 
 describe("a failed Claude update", () => {
+  it("retries its own failed add even when capture is held", async () => {
+    await run(["-y", "ctx"]);
+    await run(["-y", "ctx2"], { failAdd: true });
+    await run(["-y", "ctx2"], {}, true);
+    expect(json(claudeJson()).mcpServers!.ctx).toMatchObject({ args: ["-y", "ctx2"] });
+    expect(pendingAddAt(loadState(), LOC)).toEqual([]);
+  });
+
+  it("a returned entry clears its old marker even if the next remove fails", async () => {
+    await run(["-y", "ctx"]);
+    await run(["-y", "ctx2"], { failAdd: true });
+    writeFileSync(claudeJson(), JSON.stringify({ mcpServers: { ctx: { type: "stdio", command: "npx", args: ["-y", "ctx"] } } }));
+    await run(["-y", "ctx2"], { failRemove: true }, true);
+    expect(pendingAddAt(loadState(), LOC)).toEqual([]);
+    writeFileSync(claudeJson(), JSON.stringify({ mcpServers: {} }));
+    const captured = await capture(device(), policy(["-y", "ctx2"]), { state: loadState(), checkouts: [] });
+    expect(captured.text).toContain("deny =");
+  });
+
   it("records a pending add instead of leaving the absence to be captured as a deny", async () => {
     await run(["-y", "ctx"]);
     expect(json(claudeJson()).mcpServers!.ctx).toEqual({ type: "stdio", command: "npx", args: ["-y", "ctx"] });
