@@ -122,7 +122,7 @@ export async function planOverrides(
   // and one without a lever has already been demoted to the checkout by planLinks.
   const hidden = (a: string): string[] => {
     const at = new Set(effective(policy, a, co.identity).skills);
-    return effective(policy, a, null).skills.filter((s) => !at.has(s)).sort();
+    return effective(policy, a, null).skills.filter((s) => !at.has(s) && library.has(s)).sort();
   };
   // A project copy that duplicates a link the agent really has at user scope is hidden by its own lever.
   // Rule-level visibility is not enough: an agent demoted to the checkout has no user copy to prefer.
