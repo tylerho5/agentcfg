@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { configDir } from "./device.js";
 import { commandMissing, runCommand, type RunOptions, type Runner } from "./exec.js";
+import { assertWritableStore } from "./fsedit.js";
 import { NAME } from "./name.js";
 
 export interface SecretOptions {
@@ -95,6 +96,7 @@ export async function setSecret(name: string, value: string, opts: SecretOptions
     }
   }
   const file = fallbackFile(opts);
+  await assertWritableStore(file);
   const all = { ...(await readFallback(file)), [name]: value };
   await mkdir(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
