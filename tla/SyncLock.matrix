@@ -1,0 +1,74 @@
+# Matrix for tlc-matrix.sh over SyncLock.tla.
+#
+# Three blocks, because a run stops at its first violation.
+#
+# Block 1 asserts mutual exclusion and what a restore may write, in runs whose
+# MaxAge < LiveMax. Below LiveMax the stale test refuses to take over a lock
+# whose pid still answers (src/repo.ts:459-475), so a live holder cannot be
+# displaced and both Exclusive and LockRecordsHolder have to hold.
+#
+# Block 2 crosses the LiveMax boundary: a lock at least LiveMax old is stale
+# even while its owner runs, which is the shipped trade-off for a sync longer
+# than an hour. Two processes can be inside then, so Exclusive and
+# LockRecordsHolder are not asserted here; the release and restore properties
+# are, since they must hold in either configuration. This block also carries the
+# reach witness for a release that meets a newer owner's lock, a race that needs
+# a live holder to be taken over.
+#
+# Block 3 asserts liveness: a lock left by a crashed process, aged past StaleMs,
+# is eventually taken over.
+#
+# Residual, measured outside this matrix: the acquire's judgement read
+# (src/repo.ts:527) and its rename (540-546) are two syscalls, so a lock another
+# process creates between them is the one the rename carries aside, leaving
+# sync.lock empty while its holder is inside. With four contenders (one crashed,
+# one claimer, one taker, one newcomer) a newcomer creates sync.lock in that gap
+# and Exclusive is violated. That run needs Procs={p,q,r,s} StaleMs=1 LiveMax=2
+# MaxAge=1, where TLC finds the violation in 15309 distinct states, so it is not
+# a run in this file: three contenders leave no fourth process to create in the
+# gap, which is why every asserted run here passes. tests/sync-lock-race.test.ts
+# with tests/helpers/hold-lock.mjs is the multi-process measurement of it.
+#
+# Constants. Procs is the contender count (2 and 3 are the required sizes; the
+# one-process run is the uncontended release). StaleMs is the lease, LiveMax the
+# age past which even a live owner is stale; both boundary values (1 and 2, 3
+# and 4) appear below. MaxAge bounds the clock, so Age(body) <= MaxAge: runs
+# with MaxAge < LiveMax cannot cross the trade-off, runs with MaxAge = LiveMax
+# can reach it exactly.
+
+# ---- below LiveMax: one holder, and a restore only fills an empty path ------
+spec SyncLock.tla
+check INVARIANTS TypeOK Exclusive LockRecordsHolder ReleaseKeepsNewer RestoresFaithful RestoreNeverClobbers CrashLeavesLock
+# a crashed owner's stale lock was taken over: someone is inside while it is dead
+reach StaleTakeover | three-contenders
+# the claimer is handing a fresh lock back instead of entering it
+reach PutBackPending | three-contenders
+# one process: create, enter, release, with no contender to interleave
+run one-contender | Procs={p} StaleMs=1 LiveMax=3 MaxAge=2
+# two contenders, both StaleMs and LiveMax boundaries below MaxAge
+run two-contenders | Procs={p,q} StaleMs=1 LiveMax=3 MaxAge=2
+# three contenders: a crash, two claims of the same stale lock, a put-back
+run three-contenders | Procs={p,q,r} StaleMs=1 LiveMax=3 MaxAge=2
+# StaleMs=2 with MaxAge=3: a live holder ages past StaleMs, just below LiveMax
+run two-boundary | Procs={p,q} StaleMs=2 LiveMax=4 MaxAge=3
+run three-boundary | Procs={p,q,r} StaleMs=2 LiveMax=4 MaxAge=3
+
+# ---- the LiveMax trade-off: a live holder past LiveMax may be taken over -----
+spec SyncLock.tla
+check INVARIANTS TypeOK ReleaseKeepsNewer RestoresFaithful RestoreNeverClobbers CrashLeavesLock
+# the release moved a body another owner wrote between its read and its rename
+reach ReleaseMeetsNewer | live-crossed
+run live-crossed | Procs={p,q,r} StaleMs=1 LiveMax=3 MaxAge=3
+run live-crossed-two | Procs={p,q} StaleMs=2 LiveMax=4 MaxAge=4
+
+# ---- liveness: a crashed owner's stale lock is eventually taken over --------
+spec SyncLock.tla
+check INVARIANTS TypeOK
+check PROPERTIES StaleRecovered
+run one-contender | Procs={p} StaleMs=1 LiveMax=3 MaxAge=2
+run two-contenders | Procs={p,q} StaleMs=1 LiveMax=3 MaxAge=2
+run three-contenders | Procs={p,q,r} StaleMs=1 LiveMax=3 MaxAge=2
+run two-boundary | Procs={p,q} StaleMs=2 LiveMax=4 MaxAge=3
+run three-boundary | Procs={p,q,r} StaleMs=2 LiveMax=4 MaxAge=3
+run live-crossed | Procs={p,q,r} StaleMs=1 LiveMax=3 MaxAge=3
+run live-crossed-two | Procs={p,q} StaleMs=2 LiveMax=4 MaxAge=4
