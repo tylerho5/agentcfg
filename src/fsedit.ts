@@ -161,14 +161,20 @@ export async function editFile(given: string, transform: Transform, opts: EditOp
     await mkdir(dirname(path), { recursive: true });
     const tmp = `${path}.${NAME}-${process.pid}`;
     const mode = (await stat(path).catch(() => null))?.mode;
-    await writeFile(tmp, next, { encoding });
-    if (mode !== undefined) await chmod(tmp, mode & 0o7777);
-    await opts.beforeReplace?.(path);
-    if ((await readOrNull(path, encoding)) !== current) {
-      await rm(tmp, { force: true });
-      continue;
+    try {
+      await writeFile(tmp, next, { encoding });
+      if (mode !== undefined) await chmod(tmp, mode & 0o7777);
+      await opts.beforeReplace?.(path);
+      if ((await readOrNull(path, encoding)) !== current) {
+        await rm(tmp, { force: true });
+        continue;
+      }
+      await rename(tmp, path);
+    } catch (e) {
+      // A failed write must not leave the new content beside the destination.
+      await rm(tmp, { force: true }).catch(() => undefined);
+      throw e;
     }
-    await rename(tmp, path);
     return true;
   }
   throw new EditConflictError(given);

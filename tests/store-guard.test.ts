@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { editFile, TrackedCheckError, TrackedPathError } from "../src/fsedit.js";
@@ -68,6 +68,14 @@ describe("device stores refuse a tracked destination", () => {
     }
     expect(readFileSync(files[which], "utf8")).toBe(original);
     expect(git(home, "status", "--porcelain")).toBe("");
+  });
+
+  it("leaves no second copy of the ownership state when the save fails", () => {
+    const dir = tempDir();
+    const file = join(dir, "owned.json");
+    mkdirSync(file);
+    expect(() => saveState({ file, links: {}, keys: { k: "v" }, hashes: {} })).toThrow();
+    expect(readdirSync(dir)).toEqual(["owned.json"]);
   });
 
   it("writes the stores when nothing tracks them", async () => {

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { configDir } from "./device.js";
 import { storeBlock } from "./fsedit.js";
@@ -30,7 +30,17 @@ export function saveState(state: State): NeedsYou | null {
   const { file, ...data } = state;
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ version: 1, ...data }, null, 2) + "\n");
-  renameSync(tmp, file);
+  try {
+    writeFileSync(tmp, JSON.stringify({ version: 1, ...data }, null, 2) + "\n");
+    renameSync(tmp, file);
+  } catch (e) {
+    // An interrupted save must not leave a second copy of the ownership state behind.
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      // the write never created it, or it is not ours to remove
+    }
+    throw e;
+  }
   return null;
 }

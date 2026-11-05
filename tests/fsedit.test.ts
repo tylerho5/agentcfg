@@ -1,4 +1,4 @@
-import { chmodSync, lstatSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { editFile, TrackedPathError } from "../src/fsedit.js";
@@ -33,5 +33,17 @@ describe("editFile", () => {
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
     expect(readFileSync(real, "utf8")).toBe("a = 1\nb = 2\n");
     expect(statSync(real).mode & 0o777).toBe(0o600);
+  });
+
+  it("leaves no temp file when the replace fails", async () => {
+    const dir = tempDir();
+    const file = join(dir, "settings.json");
+    writeFileSync(file, "{}\n");
+    const fail = () => {
+      throw new Error("EBUSY");
+    };
+    await expect(editFile(file, () => `{"a":1}`, { beforeReplace: fail })).rejects.toThrow("EBUSY");
+    expect(readdirSync(dir)).toEqual(["settings.json"]);
+    expect(readFileSync(file, "utf8")).toBe("{}\n");
   });
 });
