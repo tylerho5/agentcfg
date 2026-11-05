@@ -1,7 +1,7 @@
 import { lstatSync, readdirSync, existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { CodexRegionError, codexPartHash, disabledOutsideRegion, readCodexRegion, replaceCodexPart, SKILLS_PART, skillsConfigBody } from "../agents/codex.js";
+import { CodexRegionError, codexPartHash, codexRawPartHash, disabledOutsideRegion, readCodexRegion, replaceCodexPart, SKILLS_PART, skillsConfigBody } from "../agents/codex.js";
 import { activeAgents, loadRegistry, type Env } from "../agents/registry.js";
 import { expandHome, listLibrary, type Checkout, type Device } from "../device.js";
 import { editFile, TrackedPathError } from "../fsedit.js";
@@ -377,7 +377,8 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
           outside = new Set(disabledOutsideRegion(cur ?? ""));
           written = wanted.filter((p) => !outside.has(p));
           const body = readCodexRegion(cur ?? "")[PART];
-          if (body !== undefined && codexPartHash(body) !== state.hashes[hashKey]) {
+          const stamp = state.hashes[hashKey];
+          if (body !== undefined && codexPartHash(body) !== stamp && codexRawPartHash(body) !== stamp) {
             if (body === skillsConfigBody(written)) return undefined;
             handEdited = true;
             return undefined;
