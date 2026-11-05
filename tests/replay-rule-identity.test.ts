@@ -17,8 +17,8 @@ const policy = (items: string[]) => {
 
 const SEED = policy(["mcp:one", "mcp:two"]);
 
-function pair(root: string) {
-  const bare = remote(root, SEED);
+function pair(root: string, seed = SEED) {
+  const bare = remote(root, seed);
   const a = join(root, "a");
   const b = join(root, "b");
   for (const clone of [a, b]) {
@@ -112,6 +112,51 @@ it("replay composes a revoke of a hand-written rule with the remote's edit of it
   const found = rules(b);
   expect(found).toHaveLength(1);
   expect([...found[0]!.items].sort()).toEqual(["mcp:one", "mcp:three"]);
+}, 30_000);
+
+it("retains rule identity across local commits after an id-less rule is rewritten", async () => {
+  const root = tempDir();
+  const { a, b } = pair(root);
+  revoke(a, { verb: "give", items: ["mcp:one", "mcp:two"], to: "everywhere" }, ["mcp:one", "mcp:two", "mcp:four"]);
+  git(a, "commit", "-qam", "agentcfg: give four");
+  git(a, "push", "-q");
+  revoke(b, { verb: "give", items: ["mcp:one", "mcp:two"], to: "everywhere" }, ["mcp:one"]);
+  git(b, "commit", "-qam", "agentcfg: revoke two");
+  const localRule = rules(b)[0]!;
+  const text = readFileSync(join(b, "agentcfg.toml"), "utf8");
+  writeFileSync(join(b, "agentcfg.toml"), addRule(removeRule(text, localRule.id!), { ...localRule, items: ["mcp:one", "mcp:three"] }).text);
+  git(b, "commit", "-qam", "agentcfg: give three");
+
+  expect((await pull(b)).state).not.toBe("diverged");
+  expect(rules(b)).toHaveLength(1);
+  expect([...rules(b)[0]!.items].sort()).toEqual(["mcp:four", "mcp:one", "mcp:three"]);
+}, 30_000);
+
+it("does not apply an explicit rule's item edit to another explicit rule", async () => {
+  const root = tempDir();
+  const seed = `[targets]\neverywhere = { repos = "*" }\n\n[[rule]]\nid = "a"\ngive = ["mcp:one", "mcp:two"]\nto = "everywhere"\n\n[[rule]]\nid = "b"\ngive = ["mcp:one", "mcp:three"]\nto = "everywhere"\n`;
+  const { a, b } = pair(root, seed);
+  writeFileSync(join(a, "agentcfg.toml"), removeRule(seed, "a"));
+  git(a, "commit", "-qam", "agentcfg: remove a");
+  git(a, "push", "-q");
+  writeFileSync(join(b, "agentcfg.toml"), seed.replace('"mcp:one", "mcp:two"', '"mcp:two"'));
+  git(b, "commit", "-qam", "agentcfg: revoke one from a");
+
+  expect((await pull(b)).state).not.toBe("diverged");
+  expect(rules(b)).toEqual([{ id: "b", verb: "give", items: ["mcp:one", "mcp:three"], to: "everywhere" }]);
+}, 30_000);
+
+it("replays a last-item revoke against a remotely edited id-less rule", async () => {
+  const root = tempDir();
+  const { a, b } = pair(root, policy(["mcp:one"]));
+  setRule(a, ["mcp:one", "mcp:two"]);
+  git(a, "commit", "-qam", "agentcfg: give mcp:two");
+  git(a, "push", "-q");
+  writeFileSync(join(b, "agentcfg.toml"), '[targets]\neverywhere = { repos = "*" }\n');
+  git(b, "commit", "-qam", "agentcfg: revoke mcp:one");
+
+  expect((await pull(b)).state).not.toBe("diverged");
+  expect(rules(b).flatMap((r) => r.items)).toEqual(["mcp:two"]);
 }, 30_000);
 
 // Two rules can share a verb and target (src/commands/items.ts writes each command's rule

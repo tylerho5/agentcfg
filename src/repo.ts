@@ -119,7 +119,7 @@ async function rebaseOwnCommits(repo: string, ref: string): Promise<boolean> {
 type ReplayOp =
   | { kind: "rule"; rule: Rule }
   | { kind: "unrule"; id: string }
-  | { kind: "rule_items"; rule: Rule; added: string[]; removed: string[] }
+  | { kind: "rule_items"; rule: Rule; added: string[]; removed: string[]; matchGroup: boolean }
   | { kind: "target"; name: string; target: Target }
   | { kind: "mcp"; name: string; def: McpDef }
   | { kind: "skill"; name: string; def: SkillSettings }
@@ -139,7 +139,7 @@ function opsBetween(before: Policy, after: Policy): ReplayOp[] {
   const beforeIds = new Map(before.rules.map((r) => [idOf(r), r]));
   const matched = new Set<string>();
   const itemOps = (old: Rule, r: Rule, id: string) =>
-    ops.push({ kind: "rule_items", rule: { ...r, id }, added: r.items.filter((i) => !old.items.includes(i)), removed: old.items.filter((i) => !r.items.includes(i)) });
+    ops.push({ kind: "rule_items", rule: { ...r, id }, added: r.items.filter((i) => !old.items.includes(i)), removed: old.items.filter((i) => !r.items.includes(i)), matchGroup: !old.id });
   for (const r of after.rules) {
     const id = idOf(r);
     const old = beforeIds.get(id);
@@ -167,7 +167,11 @@ function opsBetween(before: Policy, after: Policy): ReplayOp[] {
     itemOps(old, news[0]!, idOf(news[0]!));
   }
   for (const r of unpairedAfter) if (!paired.has(r)) ops.push({ kind: "rule", rule: r });
-  for (const r of unpairedBefore) if (!paired.has(r)) ops.push({ kind: "unrule", id: idOf(r) });
+  for (const r of unpairedBefore) {
+    if (paired.has(r)) continue;
+    if (r.id) ops.push({ kind: "unrule", id: r.id });
+    else itemOps(r, { ...r, items: [] }, idOf(r));
+  }
   for (const [name, target] of Object.entries(after.targets)) {
     if (canon(before.targets[name]) !== canon(target)) ops.push({ kind: "target", name, target });
   }
@@ -188,22 +192,28 @@ function opsBetween(before: Policy, after: Policy): ReplayOp[] {
   return ops;
 }
 
-function applyOp(text: string, op: ReplayOp, library: string[]): string {
+function applyOp(text: string, op: ReplayOp, library: string[], ruleAliases: Map<string, string>): string {
   switch (op.kind) {
     case "rule": return addRule(text, op.rule).text;
-    case "unrule": return parsePolicy(text, library).policy.rules.some((r) => (r.id ?? ruleId(r)) === op.id) ? removeRule(text, op.id) : text;
+    case "unrule": {
+      const id = ruleAliases.get(op.id) ?? op.id;
+      return parsePolicy(text, library).policy.rules.some((r) => (r.id ?? ruleId(r)) === id) ? removeRule(text, id) : text;
+    }
     case "rule_items": {
       const rules = parsePolicy(text, library).policy.rules;
       const idOf = (r: Rule) => r.id ?? ruleId(r);
       const same = rules.filter((r) => r.verb === op.rule.verb && canon(r.to) === canon(op.rule.to));
-      const current = rules.find((r) => idOf(r) === op.rule.id) ?? (same.length === 1 ? same[0] : undefined);
+      const id = ruleAliases.get(op.rule.id!) ?? op.rule.id;
+      const current = rules.find((r) => idOf(r) === id) ?? (op.matchGroup && same.length === 1 ? same[0] : undefined);
       // Several rules with this verb and target leave no way to tell which one the edit belongs to.
       // Refusing parks the device with a reported conflict instead of dropping the revocation.
-      if (!current && same.length > 1) throw new Error(`cannot place an item edit: ${same.length} rules share its verb and target`);
+      if (!current && op.matchGroup && same.length > 1) throw new Error(`cannot place an item edit: ${same.length} rules share its verb and target`);
       if (!current && !op.added.length) return text;
       const items = [...new Set([...current?.items.filter((i) => !op.removed.includes(i)) ?? [], ...op.added])];
       const base = current ? removeRule(text, idOf(current)) : text;
-      return items.length ? addRule(base, { ...op.rule, id: current?.id ?? op.rule.id, items }).text : base;
+      const resultId = current?.id ?? op.rule.id!;
+      if (op.matchGroup && items.length) ruleAliases.set(op.rule.id!, resultId);
+      return items.length ? addRule(base, { ...op.rule, id: resultId, items }).text : base;
     }
     case "target": return upsertTarget(text, op.name, op.target);
     case "mcp": return defineItem(text, `mcp:${op.name}`, op.def);
@@ -270,6 +280,7 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
 
   const library = [...new Set([...listLibrary(repo).keys(), ...(await libraryAt(repo, ref))])];
   let text = remoteText;
+  const ruleAliases = new Map<string, string>();
   for (const c of commits) {
     const before = (await show(repo, `${c}^:${POLICY_FILE}`)) ?? "# policy\n";
     const after = await show(repo, `${c}:${POLICY_FILE}`);
@@ -286,7 +297,7 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
     }
     for (const op of ops) {
       try {
-        text = applyOp(text, op, library);
+        text = applyOp(text, op, library, ruleAliases);
       } catch {
         return false;
       }
