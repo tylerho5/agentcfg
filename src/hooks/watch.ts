@@ -1,14 +1,16 @@
 import { existsSync, readFileSync, statSync, watch as fsWatch, type FSWatcher } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { activeAgents, builtinAgents, DEFAULT_ACTIVE, loadRegistry, type AgentDef, type Env } from "../agents/registry.js";
-import { discoverCheckouts, expandHome, listLibrary } from "../device.js";
+import { configDir, discoverCheckouts, expandHome, listLibrary } from "../device.js";
 import { SETTLE_MS } from "../intake.js";
 import { POLICY_FILE } from "../name.js";
 import { parsePolicy } from "../policy/parse.js";
 import { surfaces } from "../surfaces.js";
 import { readDevice, sync, type SyncDeps } from "../sync.js";
+import { claimWatcher } from "./timer.js";
 
 export const DEBOUNCE_MS = 5_000;
+export const WATCH_PID = "watch.pid";
 
 export interface WatchTarget {
   path: string;
@@ -180,6 +182,8 @@ export async function watchTargets(env: Env = process.env): Promise<WatchTarget[
 
 export async function watchMain(deps: SyncDeps = {}): Promise<void> {
   const env = deps.env ?? process.env;
+  // Replaces the watcher an earlier install started: wscript detaches it from its task, so schtasks /End misses it.
+  claimWatcher(join(configDir(), WATCH_PID));
   const w = startWatch({ paths: () => watchTargets(env), sync: () => sync({ scope: "all", quiet: true }, deps) });
   await new Promise<void>((resolve) => {
     const stop = () => {
