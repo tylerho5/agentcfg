@@ -111,6 +111,13 @@ export const isAbsolutePath = (v: string): boolean => {
   return eq > 0 && isAbsolutePath(v.slice(eq + 1));
 };
 
+// A TOML parser message quotes the offending lines, which may hold a credential; keep the line number only
+// (the same rule as `parseTomlText` for native files).
+const tomlError = (e: unknown): string => {
+  const line = (e as { line?: unknown }).line;
+  return `invalid TOML${typeof line === "number" ? ` (line ${line})` : ""}`;
+};
+
 export function parsePolicy(text: string, libraryNames: string[]): { policy: Policy; errors: PolicyError[] } {
   const policy = emptyPolicy();
   const errors: PolicyError[] = [];
@@ -120,7 +127,7 @@ export function parsePolicy(text: string, libraryNames: string[]): { policy: Pol
   try {
     doc = parseToml(text) as Table;
   } catch (e) {
-    err(POLICY_FILE, `invalid TOML: ${(e as Error).message}`);
+    err(POLICY_FILE, tomlError(e));
     return { policy, errors };
   }
 
