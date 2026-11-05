@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Env } from "../agents/registry.js";
 import { configDir } from "../device.js";
 import type { Runner } from "../exec.js";
-import { EditConflictError, editFile, TrackedPathError } from "../fsedit.js";
+import { EditConflictError, editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { NAME } from "../name.js";
 import { saveState, type State } from "../state.js";
 import { emptyStep, type Launch, type Step } from "./launch.js";
@@ -134,7 +134,7 @@ export async function installServices(l: Launch, deps: ServiceDeps): Promise<Ste
     try {
       for (const f of s.files) wrote = (await editFile(f.path, () => f.text)) || wrote;
     } catch (e) {
-      if (!(e instanceof TrackedPathError || e instanceof EditConflictError || (e as NodeJS.ErrnoException).code)) throw e;
+      if (!(e instanceof TrackedPathError || e instanceof TrackedCheckError || e instanceof EditConflictError || (e as NodeJS.ErrnoException).code)) throw e;
       step.needsYou.push({ reason_code: "service_failed", action: `Could not write the ${NAME} ${s.name} service (${(e as Error).message}); fix it, then run ${NAME} install-device again.` });
       continue;
     }
@@ -160,7 +160,8 @@ export async function installServices(l: Launch, deps: ServiceDeps): Promise<Ste
       deps.state.keys[key] = digest(s);
       step.changed.push({ operation: "service", item: `service:${s.name}`, summary: s.name === "sync" ? `Scheduled ${NAME} sync every ${SYNC_INTERVAL_MIN} minutes` : `Started the ${NAME} watcher` });
     }
-    saveState(deps.state);
+    const blocked = saveState(deps.state);
+    if (blocked) step.needsYou.push(blocked);
   }
   return step;
 }
