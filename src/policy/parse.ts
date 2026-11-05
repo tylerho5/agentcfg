@@ -8,6 +8,18 @@ import {
 type Table = Record<string, unknown>;
 
 const isTable = (v: unknown): v is Table => typeof v === "object" && v !== null && !Array.isArray(v);
+
+// A2: the external plugin entry that provides a plugin skill, by plain or qualified id.
+export function pluginProvider(policy: Policy, item: string): string | null {
+  const parsed = parseItemId(item);
+  if (parsed?.kind !== "skill") return null;
+  for (const [id, entry] of Object.entries(policy.external)) {
+    if (!id.startsWith("plugin:")) continue;
+    const plugin = id.slice("plugin:".length);
+    if (entry.provides.includes(item) || entry.provides.includes(`skill:${plugin}:${parsed.name}`)) return id;
+  }
+  return null;
+}
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
 type Kind = "string" | "boolean" | "strings";
 const KIND_TEXT: Record<Kind, string> = { string: "a string", boolean: "a boolean", strings: "an array of strings" };
@@ -238,8 +250,11 @@ function readRule(
     const parsed = parseItemId(item);
     if (!parsed) { err(loc, `bad item id "${item}"; use skill:, mcp: or bundle:`); ok = false; continue; }
     if (parsed.kind === "skill" && !parsed.name.includes(":") && !library.has(parsed.name)) {
-      err(loc, `unknown skill ${item}`);
-      ok = false;
+      // A2: a use_plugin skill may live only in an external plugin; the plugin provides it.
+      if (!(verb === "use_plugin" && pluginProvider(policy, item))) {
+        err(loc, `unknown skill ${item}`);
+        ok = false;
+      }
     }
     if (parsed.kind === "bundle" && !(parsed.name in policy.bundles)) {
       err(loc, `unknown bundle ${item}`);
