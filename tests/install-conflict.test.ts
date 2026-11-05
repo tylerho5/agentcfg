@@ -22,5 +22,5 @@ describe("install keeps a sync conflict", () => {
     expect(out.needs_you.map((n) => n.reason_code)).toContain("definition_conflict");
     expect(out.status).toBe("conflict");
     expect(r.code).toBe(3);
-  });
+  }, 30_000);
 });

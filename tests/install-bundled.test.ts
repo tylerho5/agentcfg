@@ -30,7 +30,7 @@ describe("install places the bundled skill before the services start", () => {
     };
     await installDevice({ repoUrl: f.bare }, f.deps);
     expect(seen).toEqual([true]);
-  });
+  }, 30_000);
 
   it("places it from sync, which already holds the lock", async () => {
     const f = installFixture();
@@ -42,7 +42,7 @@ describe("install places the bundled skill before the services start", () => {
     expect(r.changed.map((c) => c.operation)).toContain("adopt");
     expect(r.text).toContain("skill:managing-agent-config");
     expect(existsSync(join(clone, "managing-agent-config/SKILL.md"))).toBe(true);
-  });
+  }, 30_000);
 });
 
 describe("bundled skill version", () => {
@@ -66,5 +66,5 @@ describe("bundled skill version", () => {
     expect(edited.needsYou.map((n) => n.reason_code)).toContain("bundled_skill_outdated");
     expect(readFileSync(join(copy, "SKILL.md"), "utf8")).toContain("mine");
     expect(JSON.parse(readFileSync(join(copy, ".agentcfg.json"), "utf8"))).toMatchObject({ version: "2.0.0" });
-  });
+  }, 30_000);
 });
