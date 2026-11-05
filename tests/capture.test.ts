@@ -181,6 +181,16 @@ describe("capture", () => {
     expect(JSON.stringify(out.state.hashes)).toBe(stateBefore);
   });
 
+  it("redacts credentials in a normalized URL in conflict output", async () => {
+    const text = `[mcp.remote]\nurl = "https://example.com/clean"\n` + BASE;
+    write(piUser(), JSON.stringify({ mcpServers: { remote: { url: "https:example.com?token=hunter2" } } }));
+    const out = await run(text);
+    expect(out.conflicts).toEqual([expect.objectContaining({
+      reason_code: "definition_conflict", field: "url", harness_value: "[redacted]",
+    })]);
+    expect(JSON.stringify(out.conflicts)).not.toContain("hunter2");
+  });
+
   it("literal secret in a native file → moved to secrets, name only in file", async () => {
     write(piUser(), JSON.stringify({ mcpServers: { linear: { command: "npx", args: ["-y", "linear-mcp"], env: { LINEAR_API_KEY: "lin_secret_123" } } } }));
     const out = await run(BASE);

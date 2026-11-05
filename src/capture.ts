@@ -104,13 +104,12 @@ function safeValue(d: McpDef, f: (typeof FIELDS)[number]): string {
   if (f === "args") return JSON.stringify(d.args ?? []);
   if (f === "env") return (d.env ?? []).join(", ");
   if (!d.url) return "";
-  // The classifier decides, and a URL that cannot be read is redacted rather than printed.
   try {
-    new URL(d.url);
+    const url = new URL(d.url);
+    return url.search || url.username || url.password || urlCredential(url.href) ? "[redacted]" : d.url;
   } catch {
     return "[redacted]";
   }
-  return urlCredential(d.url) ? "[redacted]" : d.url;
 }
 
 const sameRepos = (t: Target, repos: string) => {
