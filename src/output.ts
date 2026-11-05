@@ -45,6 +45,7 @@ export interface NeedsYou {
 }
 
 export interface Rendered {
+  outcomes?: { item?: string; agent: string; scope: string; state: "applied" | "unchanged" | "failed" }[];
   status: Status;
   effect: Effect[];
   needsYou: NeedsYou[];

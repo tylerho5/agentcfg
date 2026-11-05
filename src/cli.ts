@@ -6,7 +6,7 @@ import { failed } from "./commands/change.js";
 import type { Invocation } from "./commands/common.js";
 import { importCommand } from "./commands/import.js";
 import { revoke, ruleCommand, targetCommand } from "./commands/items.js";
-import { explainCommand, formatEvents, logCommand, matrixCommand, statusCommand, syncCommand } from "./commands/query.js";
+import { explainCommand, exportPatchCommand, formatEvents, logCommand, matrixCommand, statusCommand, syncCommand } from "./commands/query.js";
 import { adoptPath, newSkill, retire } from "./commands/skills.js";
 import { gitHook, gitHookBounded } from "./hooks/git.js";
 import { installedLaunch, spawnDetached } from "./hooks/launch.js";
@@ -75,6 +75,14 @@ const COMMANDS: CommandSpec[] = [
     })),
   },
   { name: "sync", description: "Pull, adopt, capture, render and push", options: [["--here", "Sync only the current repo"]], handler: (inv, _a, o) => syncCommand(inv, !!o.here) },
+  {
+    name: "export-patch", args: "<skill>", options: [["--repo <name>", "The repo holding the exported copy"]],
+    description: "Print the patch that brings an exported copy up to the library master",
+    handler: async (inv, [skill], o) => {
+      const value = await exportPatchCommand(inv, skill!, { repo: o.repo as string | undefined });
+      return "result" in value ? { result: value.result, lines: [value.patch], json: { patch: value.patch } } : value;
+    },
+  },
   { name: "status", description: "Check rendered config against the policy", handler: (inv) => statusCommand(inv) },
   {
     name: "explain", args: "<item>", options: [["--repo <name>", "The repo to explain"], ["--agent <id>", "An agent; repeat for more", "list"]],

@@ -348,7 +348,8 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all" }):
   out.needsYou.push(...cap.needsYou, ...cap.conflicts.map((c) => ({ reason_code: c.reason_code, agent: c.agent, scope: c.scope, action: c.action })));
   for (const e of cap.effects) row(e.item, e.agent, e.scope, "policy", e.before, e.after);
 
-  const links = await planLinks(policy, scoped, "all", state, ctx.env);
+  const plannerScope = opts.scope === "all" ? "all" : here?.path ?? ctx.cwd;
+  const links = await planLinks(policy, scoped, plannerScope, state, ctx.env);
   out.needsYou.push(...links.needsYou);
   const inHere = (p: string) => !here || here.worktrees.some((w) => p === w || p.startsWith(`${w}${sep}`));
   const userRoots = new Set(agents.flatMap((a) => registry[a]!.skillRoots.user.map((r) => realOr(expandHome(r.path)))));
@@ -374,7 +375,7 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all" }):
       for (const entry of a.entries) row(`skill:${entry}`, agent, `repo:${co.identity ?? co.path}`, "config", "shown", "hidden");
     }
   }
-  const mcp = await planMcp(policy, scoped, opts.scope === "here" ? (here?.path ?? ctx.cwd) : "all", state, { env: ctx.env, getSecret: ctx.getSecret });
+  const mcp = await planMcp(policy, scoped, plannerScope, state, { env: ctx.env, getSecret: ctx.getSecret });
   out.needsYou.push(...mcp.needsYou);
   for (const a of mcp.actions) {
     if (a.kind === "exclude") continue;
@@ -394,6 +395,6 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all" }):
 
   out.unchanged.push(note("dry_run", `${POLICY_FILE} and harness files. --dry-run writes nothing`));
   out.next = [`${NAME} sync${opts.scope === "here" ? " --here" : ""}`];
-  out.plannedExit = out.effect.length === 0 && out.needsYou.length === 0 ? 0 : 1;
+  out.plannedExit = out.needsYou.length ? 1 : 0;
   return out;
 }

@@ -216,14 +216,7 @@ export function pluginFor(ws: Workspace, skill: string): string | null {
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export const mentionsItem = (text: string, item: string) => new RegExp(`(^|[\\s(,])${escapeRe(item)}(?=$|[\\s.,;:)])`).test(text);
 
-// A6: agents that reload config into a running session. Registry data when present.
-const RELOAD: Record<string, "live" | "session"> = { claude: "live" };
-interface Reloadable {
-  id?: string;
-  reload?: "live" | "session";
-}
-export const reloadOf = (def: (AgentDef & Reloadable) | undefined): "live" | "session" =>
-  def?.reload ?? RELOAD[def?.id ?? ""] ?? "session";
+export const reloadOf = (def: AgentDef | undefined): "live" | "session" => def?.reload ?? "session";
 
 export function resolvedState(e: Explanation): string {
   if (e.retired) return "retired";

@@ -20,6 +20,7 @@ export const codex = (env: Env): AgentDef => {
     // A trusted project's [mcp_servers.<name>] merges over the user entry; enabled = false switches it off there.
     mcpHide: { kind: "codex-mcp-enabled", file: ".codex/config.toml" },
     manualOnly: { kind: "yaml", file: "agents/openai.yaml", key: "policy.allow_implicit_invocation", value: "false" },
+    reload: "session",
     loadsSkillsBeforeSessionHook: true,
     requiresProjectTrust: false,
     hook: { kind: "codex-hook", file: `${dir}/hooks.json` },

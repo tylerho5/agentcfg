@@ -352,7 +352,8 @@ export async function adopt(
   } else {
     state.links[linkKey(path)] = dest;
     try {
-      saveState(state);
+      const blocked = saveState(state);
+      if (blocked) needsYou.push(blocked);
     } catch (e) {
       needsYou.push({ reason_code: "state_save_failed", action: `${path} was linked to ${dest} but the ownership state could not be saved (${errText(e)}); fix it, then sync again.` });
     }

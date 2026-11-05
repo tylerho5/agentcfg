@@ -32,11 +32,12 @@ describe("A3: a failed destination is unchanged, not an applied config effect", 
     expect(r.code).toBe(1);
     const out = json(r.stdout);
     const rows = out.effect.filter((e) => e.item === "mcp:exa" && e.layer === "config");
-    expect(rows).toContainEqual(expect.objectContaining({ agent: "claude", before: "absent", after: "enabled", state: "unchanged" }));
+    expect(rows).toContainEqual(expect.objectContaining({ agent: "claude", before: "absent", after: "absent", state: "unchanged" }));
     expect(rows.some((e) => e.state === "applied" && e.after === "enabled")).toBe(false);
     expect(out.needs_you.map((n) => n.reason_code)).toContain("mcp_failed");
     const journal = (() => { try { return readFileSync(join(fx.home, ".config", "agentcfg", "journal.jsonl"), "utf8"); } catch { return ""; } })();
-    expect(journal).not.toMatch(/applied mcp:exa/);
+    const events = journal.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    expect(events.filter((e) => e.event === "applied" && e.item === "mcp:exa")).toEqual([]);
   });
 });
 

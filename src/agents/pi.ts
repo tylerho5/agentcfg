@@ -26,6 +26,7 @@ export const pi = (env: Env): AgentDef => {
     // A project entry with only "disabled" overrides that flag of the user-level server of the same name.
     mcpHide: { kind: "pi-mcp-disabled", file: ".pi/mcp-adapter.json" },
     manualOnly: { kind: "frontmatter", key: "disable-model-invocation", value: "true" },
+    reload: "session",
     loadsSkillsBeforeSessionHook: true,
     requiresProjectTrust: true,
     trust: { kind: "pi-trust" },

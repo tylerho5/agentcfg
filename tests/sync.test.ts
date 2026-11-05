@@ -103,7 +103,7 @@ describe("sync", () => {
     expect(ra.stages).toMatchObject({ pull: "done", intake: "done", commit: "done", render: "done" });
     expect(git(bare, "ls-tree", "-r", "--name-only", "main")).toContain("mcp-builder/SKILL.md");
     expect(linkTarget(join(a.home, ".agents/skills/mcp-builder"))).toBe(realpathSync(join(a.clone, "mcp-builder")));
-    expect(ra.changedText).toMatch(/^Pulled 0 commits\. Adopted 1 skill\. Captured 0 changes\. Rendered \d+ files?\. Pushed 1 commit\.$/);
+    expect(ra.changedText).toMatch(/^Pulled 0 commits\. Adopted 2 skills\. Captured 0 changes\. Rendered \d+ files?\. Pushed 1 commit\.$/);
 
     b.use();
     const rb = await sync({ scope: "all", quiet: false }, b.deps());

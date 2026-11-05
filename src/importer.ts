@@ -356,6 +356,7 @@ export async function applyImport(device: Device, r: ImportResult, deps: ApplyIm
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, r.policyText);
   renameSync(tmp, file);
-  saveState(r.state);
+  const blocked = saveState(r.state);
+  if (blocked) out.push(blocked);
   return out;
 }
