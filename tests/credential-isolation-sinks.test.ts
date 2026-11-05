@@ -286,13 +286,16 @@ describe("install never prints a repository credential from a url fragment", () 
 
 // ---- the CredentialFlow model's differential vectors -------------------------------------------------------
 // `lean/Model/CredentialFlow.lean` computes these verdicts from its own classifier; comparing them with
-// the production classifier here is what ties the model to the code. The vectors are the model's.
+// the production classifier here is what ties the model to the code. The 32 vectors and 8 repo URLs are the
+// model's own, including the four boundary cases it pins as known gaps.
 
 const MODEL_CLASSIFIER_VECTORS: [string, boolean, { command?: string; args?: string[]; url?: string; env?: string[] }][] = [
   ["query token url", true, { command: "npx", args: ["-y", "mcp-remote", "https://mcp.example.com/mcp?api_key=TOKEN123"] }],
   ["userinfo url", true, { command: "npx", args: ["-y", "mcp-remote", "https://user:pass@mcp.example.com/mcp"] }],
   ["opaque path url", true, { command: "npx", args: ["-y", "mcp-remote", "https://mcp.example.com/9f3a2b1c4d5e6f7a8b9c0d1e2f3a4b"] }],
   ["fragment token url", true, { command: "npx", args: ["-y", "mcp-remote", "https://mcp.example.com/mcp#access_token=TOKEN123"] }],
+  ["semicolon fragment param", true, { command: "npx", args: ["-y", "mcp-remote", "https://mcp.example.com/mcp#a=1;token=X"] }],
+  ["opaque second fragment part", true, { command: "npx", args: ["-y", "mcp-remote", "https://mcp.example.com/mcp#abcdef/9f3a2b1c4d5e6f7a8b9c0d1e2f3a4b"] }],
   ["20-char opaque path segment", true, { command: "npx", args: ["-y", "mcp-remote", "https://mcp.example.com/abcdefghij1234567890"] }],
   ["opaque fragment url", true, { command: "npx", args: ["-y", "mcp-remote", "https://mcp.example.com/mcp#9f3a2b1c4d5e6f7a8b9c0d1e2f3a4b"] }],
   ["--header Authorization", true, { command: "npx", args: ["-y", "srv", "--header", "Authorization: Bearer TOKEN123"] }],
@@ -311,6 +314,8 @@ const MODEL_CLASSIFIER_VECTORS: [string, boolean, { command?: string; args?: str
   ["clean remote url", false, { command: "npx", args: ["-y", "mcp-remote", "https://mcp.example.com/mcp"] }],
   ["non-sensitive header name", false, { command: "npx", args: ["-y", "srv", "--header", "X-Trace: on"] }],
   ["empty header value", false, { command: "npx", args: ["-y", "srv", "--header="] }],
+  ["fragment parts without an opaque segment", false, { command: "npx", args: ["-y", "mcp-remote", "https://mcp.example.com/mcp#abcdef/123456789012345678901234"] }],
+  ["empty fragment param value", false, { command: "npx", args: ["-y", "mcp-remote", "https://mcp.example.com/mcp#access_token="] }],
   ["plain fragment", false, { command: "npx", args: ["-y", "mcp-remote", "https://mcp.example.com/mcp#install"] }],
   ["19-char path segment", false, { command: "npx", args: ["-y", "mcp-remote", "https://mcp.example.com/o/some-repo-name-2024"] }],
   ["20+ letter-only path segment", false, { command: "npx", args: ["-y", "mcp-remote", "https://mcp.example.com/o/some-very-long-repo-name-here"] }],
