@@ -128,16 +128,16 @@ only exdev-source-remove-fails
 -   /\ \/ /\ "sourceRemove" \in Fail
 +   /\ \/ /\ "sourceRemove" \notin Fail
 
-mutation the copy's cleanup removes a destination it did not create
-# copyVerified (src/intake.ts:230-238) drops the existsSync(to) it takes before the
-# copy and removes the target on every throw, so a library folder that appeared
-# between adopt's guard and the copy is deleted by the cleanup.
+mutation the publish clears the destination out of the way before it refuses
+# The copy's publish (src/intake.ts:230-242) deletes whatever holds the destination
+# name instead of letting rename refuse it, so a library folder that appeared between
+# adopt's guard and the publish is removed by the run that reports adopt_failed.
 detects DestinationNeverOverwritten
 only collision-copy
--         /\ pc' = "refused"
--         /\ needs' = needs \cup {"adopt_failed"}
 -         /\ UNCHANGED <<src, dest, probe, foreign, policy, linkAt, moveOut, changed, owner>>
+-      \/ /\ dest = "absent"
+-         /\ "copy" \in Fail
 +         /\ dest' = "absent"
-+         /\ pc' = "refused"
-+         /\ needs' = needs \cup {"adopt_failed"}
 +         /\ UNCHANGED <<src, probe, foreign, policy, linkAt, moveOut, changed, owner>>
++      \/ /\ dest = "absent"
++         /\ "copy" \in Fail

@@ -77,7 +77,7 @@ only rename-fails
 
 mutation a device-store failure leaves its temp file behind
 # state.ts:36-43 removes <file>.<pid>.tmp in the catch, and writeAtomic
-# (intake.ts:268-270) does the same. Dropping the store's cleanup leaves a
+# (intake.ts:270-272) does the same. Dropping the store's cleanup leaves a
 # second copy of the ownership state behind.
 detects NoStrayTempOnFinish
 only store-fails
