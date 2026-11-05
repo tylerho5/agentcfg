@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { editFile, TrackedCheckError, TrackedPathError } from "../src/fsedit.js";
@@ -88,6 +88,32 @@ describe("device stores refuse a tracked destination", () => {
     expect(JSON.parse(readFileSync(files.state, "utf8")).keys.k).toBe("v");
     expect(readFileSync(files.journal, "utf8")).toContain("skill:pr");
     expect(readFileSync(files.secrets, "utf8")).toContain("s3cret");
+  });
+});
+
+describe("device stores refuse a tracked symlink", () => {
+  it.each(["state", "secrets"] as const)("%s through a symlinked parent", async (which) => {
+    const outside = tempDir();
+    const target = join(outside, which);
+    writeFileSync(target, INITIAL[which]);
+    const files = stores();
+    const entry = files[which];
+    symlinkSync(target, entry);
+    git(home, "add", "-f", entry);
+    git(home, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "dotfiles");
+    const alias = join(outside, "config");
+    symlinkSync(cfg(), alias);
+    const file = join(alias, which === "state" ? "owned.json" : "secrets.toml");
+
+    if (which === "state") {
+      expect(saveState({ file, links: {}, keys: { k: "v" }, hashes: {} })?.reason_code).toBe("tracked_config");
+    } else {
+      await expect(setSecret("TOKEN", "s3cret", { platform: "linux", run: missing, file }))
+        .rejects.toBeInstanceOf(TrackedPathError);
+    }
+    expect(lstatSync(entry).isSymbolicLink()).toBe(true);
+    expect(readFileSync(target, "utf8")).toBe(INITIAL[which]);
+    expect(git(home, "status", "--porcelain")).toBe("");
   });
 });
 
