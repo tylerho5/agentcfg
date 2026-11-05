@@ -11,7 +11,9 @@ This model follows:
 * `src/capture.ts:78-100` — `toDef` and its `capture_secret_inline` refusal (`:88`);
   `:102-114` — `safeValue`; `:224-229` — the refusal `needsYou` construction.
 * `src/importer.ts:159-164` — the same refusal in the import plan.
-* `src/install.ts:53-64` — `REDACTED_NAME`, `NAME_PARAM`, `redactUrl` and its three passes.
+* `src/redact.ts:1-20` — `REDACTED_NAME`, `NAME_PARAM`, `redactUrl` and its three passes. `install`
+  prints a repo URL through it, and so does `remoteReasonLine` (`src/repo.ts:321-326`) for a git diagnostic,
+  because git quotes the whole remote URL on a fetch or push failure.
 
 The classifier modelled here is the one in the source: besides userinfo, a
 non-empty query and an opaque path segment, a URL carries a credential when its
@@ -478,7 +480,7 @@ def safeUrl (u : String) : String :=
   | none => "[redacted]"
   | some p => if p.cred then "[redacted]" else u
 
-/-! ## Redaction (`src/install.ts:54`) -/
+/-! ## Redaction (`src/redact.ts:13`) -/
 
 def renderPair (p : String × String) : String := p.1 ++ "=" ++ p.2
 
@@ -492,7 +494,7 @@ def Url.render (u : Url) : String :=
   ++ (if u.query.isEmpty then "" else "?" ++ String.intercalate "&" (u.query.map renderPair))
   ++ (match u.fragment with | none => "" | some f => "#" ++ f)
 
-/-- The second pass's name list (`src/install.ts:55`): `CREDENTIAL_WORDS` plus the
+/-- The second pass's name list (`src/redact.ts:9`): `CREDENTIAL_WORDS` plus the
 password synonym `passwd` and the `sig` of a presigned URL. -/
 def redactWords : List String := secretWords ++ ["passwd", "sig"]
 

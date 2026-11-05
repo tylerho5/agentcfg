@@ -9,6 +9,7 @@ import { NAME, POLICY_FILE } from "./name.js";
 import { addRule, defineItem, removeRule, ruleId, setExport, upsertTarget } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
 import type { McpDef, Policy, Rule, SkillSettings, Target } from "./policy/types.js";
+import { redactUrl } from "./redact.js";
 
 export type PullState = "ok" | "dirty" | "ahead" | "diverged" | "offline" | "fetch_failed";
 export interface PullResult {
@@ -321,7 +322,8 @@ export function classifyRemote(reason = ""): RemoteFailure {
 export function remoteReasonLine(reason = ""): string {
   const lines = reason.split("\n").map((l) => l.trim()).filter(Boolean);
   const line = lines.find((l) => /\[(remote )?rejected\]/i.test(l)) ?? lines.find((l) => /^(fatal|error):/i.test(l)) ?? lines[0] ?? "unknown reason";
-  return line.replace(/^(!\s*|fatal:\s*|error:\s*)/i, "");
+  // git quotes the whole remote URL, and a query or fragment can carry a credential.
+  return redactUrl(line.replace(/^(!\s*|fatal:\s*|error:\s*)/i, ""));
 }
 
 export function pushFailureAction(kind: Exclude<RemoteFailure, "offline">, short: string, reason: string | undefined, repo: string, retry: string): { reason_code: string; action: string } {

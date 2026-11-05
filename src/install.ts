@@ -19,7 +19,8 @@ import { normalizeRemote } from "./identity.js";
 import { adopt, type IntakeCandidate } from "./intake.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import type { Change, Effect, NeedsYou, Result } from "./output.js";
-import { CREDENTIAL_WORDS, parsePolicy } from "./policy/parse.js";
+import { parsePolicy } from "./policy/parse.js";
+import { redactUrl } from "./redact.js";
 import { commitAndPush } from "./repo.js";
 import { loadState, saveState, type State } from "./state.js";
 import { sync, type SyncDeps } from "./sync.js";
@@ -49,19 +50,6 @@ const HOOKS: Record<string, HookInstaller> = {
 };
 
 export const repoDirName = (url: string) => normalizeRemote(url).split(/[\\/]/).filter(Boolean).pop()!.replace(/\.git$/, "");
-
-// Never echo a credential: the URL's userinfo carries a token as often as its password, a query or
-// fragment parameter can carry one, and git errors quote the URL. The names are the classifier's, plus the
-// password synonym `passwd` and the `sig` of a presigned URL, so a name the classifier knows is always masked.
-const REDACTED_NAME = `(?:${[...CREDENTIAL_WORDS, "passwd", "sig"].join("|")})`;
-const NAME_PARAM = new RegExp(`([?&#][^=&#\\s]*${REDACTED_NAME}[^=&#\\s]*=)[^&#\\s]*`, "gi");
-
-export function redactUrl(url: string): string {
-  return url
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s?#]*@/gi, "$1[redacted]@")
-    .replace(NAME_PARAM, "$1[redacted]")
-    .replace(/#(?=[A-Za-z0-9._~-]*[A-Za-z])(?=[A-Za-z0-9._~-]*[0-9])[A-Za-z0-9._~-]{20,}/g, "#[redacted]");
-}
 
 const deviceToml = (device: string, repo: string) =>
   `device       = ${JSON.stringify(device)}\nrepo         = ${JSON.stringify(repo)}\nsearch_roots = ["~/code"]\nlink_kind    = "symlink"\n`;
