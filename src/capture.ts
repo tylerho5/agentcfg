@@ -231,7 +231,8 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
         changes.push({ operation: "capture", item, summary: `Defined ${item} in ${POLICY_FILE} from ${label}’s config` });
       }
       const e = explain(policy, item, s.agent, s.repo);
-      const give = !e.visible && e.blockedGrants.length === 0;
+      // A native add must not widen a narrow grant: a matching give or a blocking only/deny keeps it off.
+      const give = !e.visible && e.blockedGrants.length === 0 && e.decidedBy.length === 0;
       if (give) {
         const t = addRuleText(next, item, s, "give");
         if (t === null) continue;
