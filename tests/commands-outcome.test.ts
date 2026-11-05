@@ -41,6 +41,20 @@ describe("A3: a failed destination is unchanged, not an applied config effect", 
   });
 });
 
+it("reports pending config writes rendered during an explicit adoption", async () => {
+  fx = setupCli(PLAIN_SERVER);
+  const skill = join(fx.home, "incoming-skill");
+  mkdirSync(skill, { recursive: true });
+  writeFileSync(join(skill, "SKILL.md"), "---\nname: incoming-skill\ndescription: Test\n---\nTest\n");
+
+  const r = await cmd("adopt", skill, "--json");
+  const out = json(r.stdout);
+  const journal = readFileSync(join(fx.home, ".config", "agentcfg", "journal.jsonl"), "utf8")
+    .trim().split("\n").map((line) => JSON.parse(line));
+  expect(journal).toContainEqual(expect.objectContaining({ event: "applied", item: "mcp:discord", layer: "config" }));
+  expect(out.effect).toContainEqual(expect.objectContaining({ item: "mcp:discord", layer: "config", state: "applied" }));
+}, 120_000);
+
 describe("A5: a sync conflict keeps exit 3 through a wrapping command", () => {
   beforeEach(() => {
     fx = setupCli(PLAIN_SERVER);
