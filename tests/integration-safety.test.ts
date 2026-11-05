@@ -18,6 +18,28 @@ afterEach(() => {
   }
 });
 
+it("a nested installed clone does not keep another installed adoption out of the commit", async () => {
+  const root = tempDir();
+  const bare = remote(root);
+  const dev = device(root, "a", bare);
+  dev.use();
+  const nested = join(dev.clone, "installed/old/cloned");
+  mkdirSync(nested, { recursive: true });
+  git(nested, "init", "-q", "-b", "main");
+  writeFileSync(join(nested, "SKILL.md"), "---\nname: cloned\ndescription: test\n---\n");
+  git(nested, "add", "-A");
+  git(nested, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "skill");
+  git(dev.clone, "add", "installed");
+  git(dev.clone, "commit", "-qm", "existing nested clone");
+  git(dev.clone, "push", "-q");
+  const incoming = join(dev.home, ".claude/skills/incoming");
+  mkdirSync(incoming, { recursive: true });
+  writeFileSync(join(incoming, "SKILL.md"), "---\nname: incoming\ndescription: test\nauthor: other\n---\n");
+  const result = await sync({ scope: "all", quiet: false }, dev.deps());
+  expect(result.needsYou.some((n) => n.reason_code === "intake_nested_repo")).toBe(true);
+  expect(git(bare, "ls-tree", "-r", "--name-only", "main")).toContain("installed/other/incoming/SKILL.md");
+}, 30_000);
+
 it("sync persists the release of a deleted Claude checkout", async () => {
   const root = tempDir();
   const dev = device(root, "a", remote(root));
