@@ -122,6 +122,19 @@ describe("device stores resolve a symlinked folder before the tracked check", ()
     expect(readFileSync(real, "utf8")).toBe(INITIAL[which]);
     expect(git(dots, "status", "--porcelain")).toBe("");
   });
+
+  it("writes the store through a symlinked folder nothing tracks", () => {
+    const userHome = tempDir();
+    Object.assign(process.env, { HOME: userHome, USERPROFILE: userHome });
+    const dots = tempDir();
+    git(dots, "init", "-q", "-b", "main");
+    mkdirSync(join(dots, "agentcfg"));
+    mkdirSync(join(userHome, ".config"));
+    symlinkSync(join(dots, "agentcfg"), join(userHome, ".config", "agentcfg"));
+    const file = join(userHome, ".config", "agentcfg", "owned.json");
+    expect(saveState({ file, links: {}, keys: { k: "v" }, hashes: {} })).toBeNull();
+    expect(JSON.parse(readFileSync(join(dots, "agentcfg/owned.json"), "utf8")).keys.k).toBe("v");
+  });
 });
 
 describe("editFile tracked check", () => {
