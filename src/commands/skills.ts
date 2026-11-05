@@ -6,7 +6,7 @@ import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type Result } from "../output.js";
 import { addRule, defineItem, upsertTarget } from "../policy/edit.js";
 import { realOr } from "../sync.js";
-import { commitAndRender, mutate, propose } from "./change.js";
+import { commitAndRender, mutate, propose, refineConfig } from "./change.js";
 import { closest, commandLine, listText, note, needs, refused, result, unknown, type Invocation } from "./common.js";
 import { isResolved, resolveTarget, type TargetFlags } from "./items.js";
 
@@ -154,6 +154,6 @@ export function adoptPath(inv: Invocation, input: string): Promise<Result> {
       needsYou: r.needsYou,
       next: ["Edit the library copy to update this skill."],
     });
-    return commitAndRender(inv, ws, `${NAME}: adopt ${item}`, [relative(ws.repo, dest).split(sep).join("/")], base);
+    return refineConfig(await commitAndRender(inv, ws, `${NAME}: adopt ${item}`, [relative(ws.repo, dest).split(sep).join("/")], base));
   });
 }

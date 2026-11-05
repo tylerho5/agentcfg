@@ -403,7 +403,7 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
 }
 
 // A3: config rows come from what the renderers actually wrote. A destination that failed stays unchanged.
-function refineConfig(res: Result, pairs: Pair[]): Result {
+export function refineConfig(res: Result, pairs: Pair[] = []): Result {
   const rendered = res.rendered?.effect ?? [];
   const needs = res.rendered?.needsYou ?? [];
   const kept: Effect[] = [];
