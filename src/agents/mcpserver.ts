@@ -47,13 +47,15 @@ export interface McpWrite {
   set: string[];
   remove: string[];
   own: Hashes;
+  // per-checkout "off" stubs for servers defined at user scope
+  hide?: { set: string[]; remove: string[] };
 }
 
 // One native file format. view() reads what is there; write() returns the new text (undefined keeps, null deletes).
 // A codec with stamp() owns a block: edited = the block differs from the stamp of what agentcfg last wrote.
 // fixed: names present outside that block, which write() cannot set or remove.
 export interface McpFileCodec {
-  view(text: string | null, owned: Hashes, stamp?: string): McpView;
+  view(text: string | null, owned: Hashes, stamp?: string, hidden?: string[]): McpView;
   write(text: string | null, w: McpWrite): string | null | undefined;
   stamp?(text: string | null): string | undefined;
   blockOnHand?: boolean;
