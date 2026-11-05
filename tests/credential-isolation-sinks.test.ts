@@ -319,3 +319,23 @@ describe("the CredentialFlow model agrees with the implementation", () => {
     for (const s of secrets) expect(redactUrl(url)).not.toContain(s);
   });
 });
+
+// ---- a syntax error must not echo the document --------------------------------------------------------------
+
+describe("a TOML syntax error does not print the line it failed on", () => {
+  it.each([
+    ["an unquoted value", `[mcp.x]\ncommand = ${SECRET}\n`],
+    ["an unterminated array", `[[rule]]\ngive = ["${SECRET}"`],
+    ["trailing junk after a string", `[mcp.x]\ncommand = "npx" ${SECRET}\n`],
+  ])("with %s", (_label, text) => {
+    const { errors } = parsePolicy(text, []);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.message).toMatch(/^invalid TOML/);
+    expect(errors[0]!.message).not.toContain(SECRET);
+  });
+
+  it("keeps the line number so the error is still actionable", () => {
+    const { errors } = parsePolicy(`[mcp.x]\ncommand = ${SECRET}\n`, []);
+    expect(errors[0]!.message).toBe("invalid TOML (line 2)");
+  });
+});
