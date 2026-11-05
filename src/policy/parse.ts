@@ -41,7 +41,10 @@ function field<K extends Kind>(
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const URL_LIKE = /^[a-z][a-z0-9+.-]*:\/\//i;
-const SECRET_WORD = /token|key|secret|password|auth|credential|cookie/i;
+// Names that mark a credential. Shared with the repo-URL redaction in `install.ts` so a name the classifier
+// knows is never printed.
+export const CREDENTIAL_WORDS = ["token", "key", "secret", "password", "auth", "credential", "cookie"];
+const SECRET_WORD = new RegExp(CREDENTIAL_WORDS.join("|"), "i");
 const AUTH_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie)$/i;
 
 const opaqueSegment = (seg: string) => seg.length >= 20 && /[A-Za-z]/.test(seg) && /\d/.test(seg);
