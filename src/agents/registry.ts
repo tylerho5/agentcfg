@@ -15,11 +15,20 @@ export type ManualOnlyMarker =
   | { kind: "frontmatter"; key: string; value: string }
   | { kind: "yaml"; file: string; key: string; value: string };
 
+// A verified per-checkout way to hide an item that is otherwise visible at user scope.
+// An agent without one for a kind is demoted to per-checkout rendering for that kind instead.
+export type SkillHideLever = { kind: "claude-skill-overrides"; file: string; key: string };
+export type McpHideLever =
+  | { kind: "codex-mcp-enabled"; file: string }
+  | { kind: "pi-mcp-disabled"; file: string };
+
 export interface AgentDef {
   id: string;
   skillRoots: { user: SkillRoot[]; project: SkillRoot[] };
   mcp: { user?: string; project?: string; format: string };
   hideRepoCopy?: { kind: string; file: string; key: string; match: string };
+  skillHide?: SkillHideLever;
+  mcpHide?: McpHideLever;
   manualOnly?: ManualOnlyMarker;
   pluginOverride?: { file: string; key: string };
   loadsSkillsBeforeSessionHook: boolean;

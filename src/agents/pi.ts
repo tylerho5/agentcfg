@@ -19,6 +19,8 @@ export const pi = (env: Env): AgentDef => {
     },
     mcp: { user: `${dir}/mcp-adapter.json`, project: ".pi/mcp-adapter.json", format: "pi-adapter" },
     hideRepoCopy: { kind: "pi-settings-filter", file: ".pi/settings.json", key: "skills", match: "folder" },
+    // A project entry with only "disabled" overrides that flag of the user-level server of the same name.
+    mcpHide: { kind: "pi-mcp-disabled", file: ".pi/mcp-adapter.json" },
     manualOnly: { kind: "frontmatter", key: "disable-model-invocation", value: "true" },
     loadsSkillsBeforeSessionHook: true,
     requiresProjectTrust: true,
@@ -38,15 +40,26 @@ export function readMcpJson(text: string | null): Servers {
   return doc.mcpServers as Servers;
 }
 
-export function editMcpJson(text: string | null, set: Servers, remove: string[]): string | null {
+// A project entry with only "disabled" switches off the user-level server of the same name and keeps the rest.
+const offStub = (def: unknown) => typeof def === "object" && def !== null && Object.keys(def).length === 1 && (def as { disabled?: unknown }).disabled === true;
+
+export function editMcpJson(
+  text: string | null, set: Servers, remove: string[], hidden?: { set: string[]; remove: string[] },
+): string | null {
   let out = text !== null && text.trim() !== "" ? text : "{}\n";
   for (const n of remove) out = setPath(out, ["mcpServers", n], undefined);
   for (const [n, def] of Object.entries(set)) out = setPath(out, ["mcpServers", n], def);
+  for (const n of hidden?.set ?? []) if (readMcpJson(out)[n] === undefined) out = setPath(out, ["mcpServers", n], { disabled: true });
+  for (const n of hidden?.remove ?? []) if (offStub(readMcpJson(out)[n])) out = setPath(out, ["mcpServers", n], undefined);
   if (Object.keys(readMcpJson(out)).length === 0) out = setPath(out, ["mcpServers"], undefined);
   return Object.keys(JSON.parse(out) as object).length === 0 && text !== null ? null : out;
 }
 
 export const jsonMcpCodec: McpFileCodec = {
-  view: (text, owned) => ({ current: hashes(readMcpJson(text)), owned }),
-  write: (text, w) => editMcpJson(text, Object.fromEntries(w.set.map((n) => [n, w.desired[n]!])), w.remove),
+  view: (text, owned, _stamp, hidden) => {
+    const current = hashes(readMcpJson(text));
+    for (const n of hidden ?? []) if (offStub(readMcpJson(text)[n])) delete current[n];
+    return { current, owned };
+  },
+  write: (text, w) => editMcpJson(text, Object.fromEntries(w.set.map((n) => [n, w.desired[n]!])), w.remove, w.hide),
 };

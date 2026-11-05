@@ -52,6 +52,26 @@ export function setOwned(state: State, loc: string, own: Hashes): void {
 export const ownedLocations = (state: State): string[] =>
   [...new Set(Object.keys(state.hashes).filter((k) => k.startsWith("mcp:")).map((k) => k.slice(4, k.lastIndexOf("#"))))];
 
+// Per-checkout "off" stubs for servers defined at user scope, tracked per location.
+const hideKey = (loc: string) => `mcphide:${loc}`;
+
+export function hiddenAt(state: State, loc: string): string[] {
+  try {
+    const v = JSON.parse(state.keys[hideKey(loc)] ?? "[]") as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function setHidden(state: State, loc: string, names: string[]): void {
+  if (names.length) state.keys[hideKey(loc)] = JSON.stringify([...new Set(names)].sort());
+  else delete state.keys[hideKey(loc)];
+}
+
+export const hiddenLocations = (state: State): string[] =>
+  [...new Set(Object.keys(state.keys).filter((k) => k.startsWith("mcphide:")).map((k) => k.slice("mcphide:".length)))];
+
 export interface Surface {
   agent: string;
   scope: string;

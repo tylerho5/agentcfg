@@ -17,6 +17,8 @@ export const codex = (env: Env): AgentDef => {
     },
     mcp: { user: `${dir}/config.toml`, project: ".codex/config.toml", format: "codex-toml" },
     hideRepoCopy: { kind: "codex-skills-config", file: `${dir}/config.toml`, key: "skills.config", match: "skill-md-path" },
+    // A trusted project's [mcp_servers.<name>] merges over the user entry; enabled = false switches it off there.
+    mcpHide: { kind: "codex-mcp-enabled", file: ".codex/config.toml" },
     manualOnly: { kind: "yaml", file: "agents/openai.yaml", key: "policy.allow_implicit_invocation", value: "false" },
     loadsSkillsBeforeSessionHook: true,
     requiresProjectTrust: false,
@@ -135,6 +137,16 @@ export function codexTrusted(configText: string, project: string): boolean {
 }
 
 const MCP_PART = "mcp";
+const MCP_DISABLED_PART = "mcp-disabled";
+
+// Per-checkout off switch for a server defined at user scope: a trusted project's table merges over it.
+export const disabledServersBody = (names: string[]): string =>
+  [...new Set(names)].sort().map((n) => `[mcp_servers.${tomlKey(n)}]\nenabled = false`).join("\n\n");
+
+export const readDisabledPart = (text: string): string[] => {
+  const part = readCodexRegion(text)[MCP_DISABLED_PART];
+  return part === undefined ? [] : Object.keys(readCodexMcp(part));
+};
 
 export const outsideRegion = (text: string): string[] => {
   const part = readCodexRegion(text)[MCP_PART];
@@ -151,12 +163,16 @@ export function codexRegionStamp(text: string, owned: string[]): string | undefi
 
 export const codexMcpCodec: McpFileCodec = {
   blockOnHand: true,
-  view(text, owned, stamp) {
-    const part = readCodexRegion(text ?? "")[MCP_PART];
+  view(text, owned, stamp, hidden = []) {
+    const raw = text ?? "";
+    const part = readCodexRegion(raw)[MCP_PART];
+    const current = hashes(readCodexMcp(raw));
+    for (const n of hidden) delete current[n];
+    const off = new Set(readDisabledPart(raw));
     return {
-      current: hashes(readCodexMcp(text ?? "")),
+      current,
       owned,
-      fixed: outsideRegion(text ?? ""),
+      fixed: outsideRegion(raw).filter((n) => !off.has(n)),
       edited: part !== undefined && codexPartHash(part) !== stamp,
     };
   },
@@ -165,9 +181,14 @@ export const codexMcpCodec: McpFileCodec = {
     return part === undefined ? undefined : codexPartHash(part);
   },
   write(text, w) {
-    const outside = outsideRegion(text ?? "");
+    const raw = text ?? "";
+    const off = new Set(readDisabledPart(raw));
+    for (const n of w.hide?.remove ?? []) off.delete(n);
+    for (const n of w.hide?.set ?? []) off.add(n);
+    const outside = outsideRegion(raw).filter((n) => !off.has(n));
     const mine = Object.fromEntries(Object.keys(w.own).filter((n) => w.desired[n] && !outside.includes(n)).map((n) => [n, w.desired[n]!]));
-    const next = replaceCodexPart(text ?? "", MCP_PART, mcpServersBody(mine));
+    const withMcp = replaceCodexPart(raw, MCP_PART, mcpServersBody(mine));
+    const next = replaceCodexPart(withMcp, MCP_DISABLED_PART, disabledServersBody([...off]));
     return next.trim() === "" && text !== null ? null : next;
   },
 };
