@@ -63,7 +63,7 @@ export interface Result {
   effectNote?: string;
   effectView?: "lines" | "table";
   // Internal: the exit code a plan exits with, and what the render sync actually did.
-  plannedExit?: 0 | 2;
+  plannedExit?: 0 | 1 | 2;
   rendered?: Rendered;
 }
 
