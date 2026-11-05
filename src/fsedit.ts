@@ -107,13 +107,31 @@ function statusOfSync(path: string, bin: string): TrackedStatus {
   return classify(r.status, r.stderr ?? "", r.error);
 }
 
+function combineStatus(a: TrackedStatus, b: TrackedStatus): TrackedStatus {
+  if (a === "tracked" || b === "tracked") return "tracked";
+  if (a === "unknown" || b === "unknown") return "unknown";
+  return "untracked";
+}
+
 export async function trackedStatus(path: string, bin = "git"): Promise<TrackedStatus> {
-  return statusOf(await resolveWritePath(path), bin);
+  const entry = join(await realpath(dirname(path)).catch(() => dirname(path)), basename(path));
+  const target = await resolveWritePath(path);
+  const first = await statusOf(entry, bin);
+  return entry === target ? first : combineStatus(first, await statusOf(target, bin));
 }
 
 // The synchronous twin, for device stores whose writers are synchronous by design.
 export function trackedStatusSync(path: string, bin = "git"): TrackedStatus {
-  return statusOfSync(resolveWritePathSync(path), bin);
+  let parent: string;
+  try {
+    parent = realpathSync(dirname(path));
+  } catch {
+    parent = dirname(path);
+  }
+  const entry = join(parent, basename(path));
+  const target = resolveWritePathSync(path);
+  const first = statusOfSync(entry, bin);
+  return entry === target ? first : combineStatus(first, statusOfSync(target, bin));
 }
 
 export const trackedNeedsYou = (path: string, why?: string): NeedsYou => ({
