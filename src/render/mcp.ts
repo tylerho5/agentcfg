@@ -296,7 +296,7 @@ export async function planMcp(
     const out: { co: Checkout; base: string; file: string; names: string[] }[] = [];
     for (const co of checkouts) {
       const user = userNames[agent]!;
-      const names = user.filter((n) => !repoNames[co.path]![agent]!.includes(n)).sort();
+      const names = user.filter((n) => policy.mcp[n] && !repoNames[co.path]![agent]!.includes(n)).sort();
       if (!names.length) continue;
       const bases = lever.kind === "codex-mcp-enabled" ? [co.path] : co.worktrees;
       for (const b of bases) out.push({ co, base: b, file: join(b, project), names });
