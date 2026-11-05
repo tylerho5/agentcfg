@@ -195,6 +195,17 @@ describe("a repo-scoped deny of an item given at user scope", () => {
     expect(second.needsYou).toEqual([]);
   });
 
+  it("clears the per-checkout hide when the rule goes away", async () => {
+    trust(a);
+    trust(b);
+    await render(POLICY + DENY_A);
+    expect(json(join(a, ".pi/mcp-adapter.json")).mcpServers).toEqual({ ctx: { disabled: true } });
+    await render(POLICY);
+    expect(existsSync(join(a, ".pi/mcp-adapter.json"))).toBe(false);
+    expect(existsSync(join(a, ".codex/config.toml"))).toBe(false);
+    expect(existsSync(join(a, ".claude/settings.local.json"))).toBe(false);
+  });
+
   it("hides a demoted family copy from the agent that keeps its user copy", async () => {
     trust(a);
     trust(b);

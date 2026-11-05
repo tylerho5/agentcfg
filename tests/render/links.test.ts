@@ -18,6 +18,8 @@ beforeEach(() => {
   home = tempDir();
   for (const k of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR"]) delete process.env[k];
   Object.assign(process.env, { HOME: home, USERPROFILE: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, "gitconfig") });
+  // Pi loads project resources only in trusted folders; the fixtures live under a trusted home.
+  write(join(home, ".pi/agent/trust.json"), JSON.stringify({ [home]: true }));
   lib = join(home, "lib");
 });
 
