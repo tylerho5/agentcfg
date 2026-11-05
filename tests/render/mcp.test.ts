@@ -326,6 +326,26 @@ describe("MCP rendering", () => {
     expect(text).not.toContain("tok-1234");
   });
 
+  it("does not re-add a server the user removed from outside the Codex region during a held render", async () => {
+    const outside = `[mcp_servers.ctx]\ncommand = "npx"\nargs = ["-y", "ctx"]\n`;
+    write(codexUser(), outside);
+    const loc = mcpLocation("codex", codexUser());
+    const hash = serverHash((parse(outside) as { mcp_servers: Record<string, Record<string, unknown>> }).mcp_servers.ctx!);
+    const state = loadState();
+    setOwned(state, loc, { ctx: hash });
+    saveState(state);
+    // The user removes it with `codex mcp remove`; the clone is dirty, so the sync holds removals.
+    write(codexUser(), "");
+    const { policy, errors } = parsePolicy(DEFS + rule("give", ["ctx", "discord"], "everywhere"), []);
+    expect(errors).toEqual([]);
+    const plan = await planMcp(policy, device(), "all", state, { getSecret: async (n) => secrets[n] ?? null, hold: true });
+    await applyMcp(plan.actions, state, { run: fakeClaude, hold: true });
+    const region = readCodexRegion(read(codexUser()));
+    expect(region.mcp ?? "").not.toContain("[mcp_servers.ctx]");
+    expect(region.mcp ?? "").toContain("[mcp_servers.discord]");
+    expect(plan.unchanged.filter((u) => u.reason_code === "removal_pending").map((u) => u.items)).toEqual([["mcp:ctx"]]);
+  });
+
   it("a Claude project entry keyed differently keeps owned servers instead of re-adding them", async () => {
     const a = repo("a", "https://github.com/acme/a");
     const text = DEFS + rule("give", ["atlas"], "acme") + `[[rule]]\nonly = ["mcp:atlas"]\nto = { agents = ["claude"] }\n`;

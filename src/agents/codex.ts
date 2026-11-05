@@ -186,7 +186,12 @@ export const codexMcpCodec: McpFileCodec = {
     for (const n of w.hide?.remove ?? []) off.delete(n);
     for (const n of w.hide?.set ?? []) off.add(n);
     const outside = outsideRegion(raw).filter((n) => !off.has(n));
-    const mine = Object.fromEntries(Object.keys(w.own).filter((n) => w.desired[n] && !outside.includes(n)).map((n) => [n, w.desired[n]!]));
+    // Write only what this run sets or what the region already holds: an owned server the user removed
+    // elsewhere (an adopted table outside the region) must not be resurrected by a rebuild of the region.
+    const inRegion = new Set(Object.keys(readCodexMcp(readCodexRegion(raw)[MCP_PART] ?? "")));
+    const mine = Object.fromEntries(Object.keys(w.own)
+      .filter((n) => w.desired[n] && !outside.includes(n) && (w.set.includes(n) || inRegion.has(n)))
+      .map((n) => [n, w.desired[n]!]));
     const withMcp = replaceCodexPart(raw, MCP_PART, mcpServersBody(mine));
     const next = replaceCodexPart(withMcp, MCP_DISABLED_PART, disabledServersBody([...off]));
     return next.trim() === "" && text !== null ? null : next;
