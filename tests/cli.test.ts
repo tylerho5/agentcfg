@@ -266,9 +266,9 @@ describe("item commands", () => {
     expect(JSON.parse(r.stdout).changed.map((c: { operation: string }) => c.operation)).toContain("adopt");
   });
 
-  it("--dry-run writes nothing", async () => {
+  it("--dry-run of a change that needs no confirmation writes nothing and exits 0", async () => {
     const r = await cmd("give", "skill:grill-with-docs", "--repo", "billing-worker", "--dry-run");
-    expect(r.code).toBe(2);
+    expect(r.code).toBe(0);
     expect(policyText()).toBe(POLICY);
     expect(existsSync(join(fx.home, "code/billing-worker/.claude/skills/grill-with-docs"))).toBe(false);
   });
@@ -348,12 +348,16 @@ const TEMPLATES: Record<string, Shape> = {
     { many: L(String.raw`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ \S+ .+`) },
   ],
   retiredTracked: [
-    L(String.raw`Changed: Retired skill:pr and removed its managed links\.`), many(String.raw`Effect: skill:pr \| \S+ x \S+ \| config \| \S+ -> absent\.`),
+    L(String.raw`Changed: Retired skill:pr and removed its managed links\.`),
+    many(String.raw`Effect: skill:pr \| \S+ x \S+ \| policy \| \S+ -> retired\.`),
+    many(String.raw`Effect: skill:pr \| \S+ x \S+ \| config \| \S+ -> absent\.`),
     L(String.raw`Unchanged: billing’s tracked copy\. ${NAME} does not edit team-committed skills\.`),
     L(String.raw`Needs you: Remove the tracked copy through repo review\.`), L(String.raw`Next: Open the removal change in billing\.`),
   ],
   retiredComplete: [
-    L(String.raw`Changed: Retired skill:to-spec and removed its managed links\.`), many(String.raw`Effect: skill:to-spec \| \S+ x \S+ \| config \| \S+ -> absent\.`),
+    L(String.raw`Changed: Retired skill:to-spec and removed its managed links\.`),
+    many(String.raw`Effect: skill:to-spec \| \S+ x \S+ \| policy \| \S+ -> retired\.`),
+    many(String.raw`Effect: skill:to-spec \| \S+ x \S+ \| config \| \S+ -> absent\.`),
     L(String.raw`Unchanged: .+\.`), L(String.raw`Needs you: Nothing\.`), L(String.raw`Next: Nothing\.`),
   ],
   adopted: [
@@ -387,7 +391,7 @@ function matchShape(text: string, shape: Shape) {
   expect(lines.slice(i)).toEqual([]);
 }
 
-const CASES: [string, string, string[], (() => void)?][] = [
+const CASES: [string, string, string[], (() => void | Promise<void>)?][] = [
   ["give one repo", "applied", ["give", "skill:grill-with-docs", "--to", "billing"]],
   ["deny already off", "noChange", ["deny", "mcp:datadog", "--agent", "claude"]],
   ["wide give", "plan", ["give", "skill:grill-with-docs", "--to", "everywhere"]],
@@ -401,8 +405,8 @@ const CASES: [string, string, string[], (() => void)?][] = [
   ["log", "log", ["log"], () => writeFileSync(join(fx.home, ".config", NAME, "journal.jsonl"), JSON.stringify({
     timestamp: "2026-11-01T10:00:00Z", event: "applied", item: "skill:pr", agent: "pi", scope: "user", layer: "config", before: "absent", after: "linked", reason_code: null,
   }) + "\n")],
-  ["retire with tracked copies", "retiredTracked", ["retire", "pr", "--yes"]],
-  ["retire complete", "retiredComplete", ["retire", "to-spec", "--yes"]],
+  ["retire with tracked copies", "retiredTracked", ["retire", "pr", "--yes"], async () => { await cmd("sync"); }],
+  ["retire complete", "retiredComplete", ["retire", "to-spec", "--yes"], async () => { await cmd("sync"); }],
   ["adopt", "adopted", ["adopt", "PATH"], () => skill(join(fx.home, ".claude/skills"), "mcp-builder")],
   ["sync", "sync", ["sync"]],
   ["status", "status", ["status"]],
@@ -410,7 +414,7 @@ const CASES: [string, string, string[], (() => void)?][] = [
 
 describe("printed results match their docs/cli-messages.md template", () => {
   it.each(CASES)("%s", async (_name, template, argv, prep) => {
-    prep?.();
+    await prep?.();
     const args = argv.map((a) => (a === "PATH" ? join(fx.home, ".claude/skills/mcp-builder") : a));
     const r = await cmd(...args);
     matchShape(r.stdout, TEMPLATES[template]!);

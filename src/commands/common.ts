@@ -204,6 +204,27 @@ export function ruleLocation(ws: Workspace, r: RuleRef): string {
 
 export const ruleName = (ws: Workspace, r: RuleRef) => `${ruleLocation(ws, r)} (${ruleText(ws, r)})`;
 
+// The plugin whose [external] entry provides skill:<plugin>:<name>.
+export function pluginFor(ws: Workspace, skill: string): string | null {
+  const bare = skill.split(":").at(-1)!;
+  const hit = Object.entries(ws.policy.external).find(([key, e]) =>
+    key.startsWith("plugin:") && e.provides.some((p) => p.startsWith("skill:") && p.split(":").at(-1) === bare));
+  return hit ? hit[0].slice("plugin:".length) : null;
+}
+
+// Whether a needs-you action talks about this item, for pairing failures with their effect row.
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+export const mentionsItem = (text: string, item: string) => new RegExp(`(^|[\\s(,])${escapeRe(item)}(?=$|[\\s.,;:)])`).test(text);
+
+// A6: agents that reload config into a running session. Registry data when present.
+const RELOAD: Record<string, "live" | "session"> = { claude: "live" };
+interface Reloadable {
+  id?: string;
+  reload?: "live" | "session";
+}
+export const reloadOf = (def: (AgentDef & Reloadable) | undefined): "live" | "session" =>
+  def?.reload ?? RELOAD[def?.id ?? ""] ?? "session";
+
 export function resolvedState(e: Explanation): string {
   if (e.retired) return "retired";
   if (e.visible) return "given";
