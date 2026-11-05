@@ -8,7 +8,7 @@ import { importCommand } from "./commands/import.js";
 import { revoke, ruleCommand, targetCommand } from "./commands/items.js";
 import { explainCommand, formatEvents, logCommand, matrixCommand, statusCommand, syncCommand } from "./commands/query.js";
 import { adoptPath, newSkill, retire } from "./commands/skills.js";
-import { gitHook } from "./hooks/git.js";
+import { gitHook, gitHookBounded } from "./hooks/git.js";
 import { installedLaunch, spawnDetached } from "./hooks/launch.js";
 import { watchMain } from "./hooks/watch.js";
 import { installDevice } from "./install.js";
@@ -102,9 +102,14 @@ const COMMANDS: CommandSpec[] = [
 
 // Never fails and prints nothing: agents and git wait on this.
 async function hook([kind, ...rest]: string[], deps: SyncDeps): Promise<void> {
+  const cwd = deps.cwd ?? process.cwd();
   try {
-    if (kind === "git") await gitHook(rest, deps.cwd ?? process.cwd(), deps.env);
-    else if (kind === "sync") await sync({ scope: "all", quiet: true }, deps);
+    if (kind === "git") {
+      // Bounded: a slow render must not hold `git worktree add` past the hook budget.
+      await gitHookBounded(rest, cwd, deps.env, { launch: deps.launch ?? installedLaunch() });
+    } else if (kind === "git-render") {
+      await gitHook(rest, cwd, deps.env);
+    } else if (kind === "sync") await sync({ scope: "all", quiet: true }, deps);
     else if (kind) spawnDetached(installedLaunch(), ["hook", "sync"]);
   } catch {
     // a hook never reports failure; status shows what the last sync did

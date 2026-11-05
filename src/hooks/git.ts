@@ -1,9 +1,10 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { chmod, readFile, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { Env } from "../agents/registry.js";
 import { checkoutAt, listLibrary, loadDevice } from "../device.js";
-import { EditConflictError, editFile, TrackedPathError } from "../fsedit.js";
+import { EditConflictError, editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { runGit } from "../git.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import type { NeedsYou } from "../output.js";
@@ -13,10 +14,11 @@ import { applyOverrides, planOverrides } from "../render/overrides.js";
 import { withLock } from "../repo.js";
 import { loadState } from "../state.js";
 import { gitPath } from "../worktrees.js";
-import { emptyStep, launchCommand, quotePath, type Launch, type Step } from "./launch.js";
+import { emptyStep, launchCommand, quotePath, type Launch, type Spawner, type Step } from "./launch.js";
 
 export const POST_CHECKOUT = "post-checkout";
 export const LOCK_WAIT_MS = 5_000;
+export const HOOK_WAIT_MS = 2_000;
 const BEGIN = `# >>> ${NAME} ${POST_CHECKOUT} >>>`;
 const END = `# <<< ${NAME} ${POST_CHECKOUT} <<<`;
 const RC = `${NAME.replace(/\W/g, "_")}_rc`;
@@ -72,7 +74,7 @@ export async function installGitHook(hooksDir: string, l: Launch, platform: Node
       step.changed.push({ operation: "hook", item: `git:${POST_CHECKOUT}`, summary: `${created ? "Installed" : "Updated"} the ${POST_CHECKOUT} hook in ${file}` });
     }
   } catch (e) {
-    if (!(e instanceof TrackedPathError || e instanceof EditConflictError || (e as NodeJS.ErrnoException).code)) throw e;
+    if (!(e instanceof TrackedPathError || e instanceof TrackedCheckError || e instanceof EditConflictError || (e as NodeJS.ErrnoException).code)) throw e;
     const why = e instanceof TrackedPathError ? "it is tracked by git" : (e as Error).message;
     step.needsYou.push({ reason_code: "git_hook_failed", action: `Could not install the ${POST_CHECKOUT} hook in ${file} (${why}); new worktrees there get skills on the next sync.` });
   }
@@ -170,4 +172,49 @@ export async function renderWorktree(cwd: string, env: Env = process.env, lockWa
 export async function gitHook(args: string[], cwd: string, env: Env = process.env, lockWaitMs = LOCK_WAIT_MS): Promise<void> {
   if (args[2] !== "1" || !/^0+$/.test(args[0] ?? "")) return;
   await renderWorktree(cwd, env, lockWaitMs).catch(() => undefined);
+}
+
+export type SpawnOutcome = "waited" | "detached" | "failed";
+
+// What is left of the 2 s budget once this process has started: startup counts against the agent's wait.
+export const hookBudget = (startedAgoMs = process.uptime() * 1000) => Math.max(0, Math.round(HOOK_WAIT_MS - startedAgoMs));
+
+// Runs a detached child and waits for it, so a fast render finishes before git returns and a slow one cannot
+// hold `git worktree add` past the hook budget. The child keeps its own lock-protected writes.
+export function spawnWait(l: Launch, args: string[], opts: { cwd?: string; env?: Env; waitMs?: number; spawner?: Spawner } = {}): Promise<SpawnOutcome> {
+  const waitMs = opts.waitMs ?? hookBudget();
+  return new Promise((resolve) => {
+    if (!existsSync(l.node) || !existsSync(l.cli)) return resolve("failed");
+    let child: ReturnType<Spawner>;
+    try {
+      child = (opts.spawner ?? spawn)(l.node, [l.cli, ...args], {
+        detached: true, stdio: "ignore", windowsHide: true, cwd: opts.cwd, env: opts.env,
+      });
+    } catch {
+      return resolve("failed");
+    }
+    let settled = false;
+    const finish = (outcome: SpawnOutcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (outcome !== "failed") child.removeAllListeners();
+      if (outcome === "detached") child.unref();
+      resolve(outcome);
+    };
+    const timer = setTimeout(() => finish("detached"), waitMs);
+    child.on("exit", () => finish("waited"));
+    child.on("error", () => finish("failed"));
+  });
+}
+
+// The hook parent: bounded wait, then let the child finish on its own. Falls back to rendering in-process when the
+// recorded launch is unusable, which is what a machine without an installed node/cli pair gets today.
+export async function gitHookBounded(
+  args: string[], cwd: string, env: Env = process.env, opts: { launch: Launch; waitMs?: number; spawner?: Spawner; lockWaitMs?: number },
+): Promise<"waited" | "detached" | "inline"> {
+  const outcome = await spawnWait(opts.launch, ["hook", "git-render", ...args], { cwd, env, waitMs: opts.waitMs, spawner: opts.spawner });
+  if (outcome !== "failed") return outcome;
+  await gitHook(args, cwd, env, opts.lockWaitMs);
+  return "inline";
 }
