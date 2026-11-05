@@ -167,6 +167,18 @@ describe("import refuses a credential-bearing definition", () => {
   });
 });
 
+describe("the import plan it prints carries no credential", () => {
+  it.each(CREDENTIAL_SERVERS)("with %s", async (_label, server) => {
+    const d = device(remote());
+    d.piServers({ remote: server });
+    const r = await run(["import"], d.deps);
+    // A plan without --yes: nothing is written, so the printed text is the whole sink.
+    expect(r.stdout).toContain("Plan:");
+    expect(r.stdout).toContain("Policy (");
+    expect(r.stdout + r.stderr).not.toContain(SECRET);
+  });
+});
+
 describe("the policy parser refuses a hand-edited credential", () => {
   it.each(CREDENTIAL_SERVERS)("with %s", (_label, server) => {
     const s = server as { command?: string; args?: readonly string[]; url?: string };
