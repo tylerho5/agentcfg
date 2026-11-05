@@ -349,6 +349,26 @@ describe("MCP rendering", () => {
     expect(claudeCalls).toEqual([]);
   });
 
+  it("drops a Claude local location whose checkout is gone instead of reporting a missing command", async () => {
+    const gone = join(home, "code/deleted");
+    write(claudeJson(), JSON.stringify({ projects: { [gone]: { mcpServers: { atlas: { command: "npx" } } } } }));
+    const loc = mcpLocation("claude", gone);
+    const state = loadState();
+    setOwned(state, loc, { atlas: "abc" });
+    saveState(state);
+    claudeCalls = [];
+    const { needsYou, plan } = await run(DEFS + rule("give", ["ctx"], "everywhere"));
+    expect(needsYou).toEqual([]);
+    expect(plan.drop).toEqual([loc]);
+    expect(claudeCalls.filter((c) => c.cwd !== undefined)).toEqual([]);
+    expect(Object.keys(loadState().hashes).filter((k) => k.startsWith(`mcp:${loc}#`))).toEqual([]);
+    expect(json(claudeJson()).projects[gone].mcpServers).toEqual({ atlas: { command: "npx" } });
+
+    const again = await run(DEFS + rule("give", ["ctx"], "everywhere"));
+    expect(again.needsYou).toEqual([]);
+    expect(again.plan.drop).toEqual([]);
+  });
+
   it("does not re-add a server the user removed from outside the Codex region during a held render", async () => {
     const outside = `[mcp_servers.ctx]\ncommand = "npx"\nargs = ["-y", "ctx"]\n`;
     write(codexUser(), outside);
