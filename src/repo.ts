@@ -44,12 +44,14 @@ async function counts(repo: string, ref: string): Promise<{ ahead: number; behin
   return { ahead: ahead ?? 0, behind: behind ?? 0 };
 }
 
-export const IGNORED = [".DS_Store", "__pycache__/", "*.pyc"];
+export const IGNORED = [".DS_Store", "__pycache__/", "*.pyc", ".venv/", "venv/", "node_modules/", ".env"];
+
+const DROPPED_DIRS = new Set(["__pycache__", ".venv", "venv", "node_modules"]);
 
 export const isDropping = (rel: string) => {
   const segs = rel.split("/");
   const base = segs.at(-1)!;
-  return base === ".DS_Store" || base.endsWith(".pyc") || segs.includes("__pycache__");
+  return base === ".DS_Store" || base.endsWith(".pyc") || base === ".env" || segs.some((s) => DROPPED_DIRS.has(s));
 };
 
 // Paths git would report as changed or untracked, without Finder and Python droppings.
