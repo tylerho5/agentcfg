@@ -4,8 +4,7 @@ import { configDir, loadDevice } from "./device.js";
 import { storeBlock } from "./fsedit.js";
 import { runGit } from "./git.js";
 import { POLICY_FILE } from "./name.js";
-import type { Result } from "./output.js";
-import type { NeedsYou } from "./output.js";
+import type { NeedsYou, Result } from "./output.js";
 
 export interface JournalEvent {
   timestamp: string;
