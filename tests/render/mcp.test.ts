@@ -328,6 +328,27 @@ describe("MCP rendering", () => {
     expect(text).not.toContain("tok-1234");
   });
 
+  it.each([
+    ["claude", () => claudeJson(), "claude"],
+    ["pi", () => piUser(), "pi"],
+    ["codex", () => codexUser(), "codex"],
+  ])("a credential that cannot be read keeps the working %s entry", async (agentId, fileOf, only) => {
+    const sole = `[[rule]]\nonly = ["mcp:discord"]\nto = { agents = ["${only}"] }\n`;
+    const first = DEFS.replace('args    = ["{home}/code/discord-mcp/index.js"]', 'args    = ["one"]') + rule("give", ["discord"], "everywhere") + sole;
+    await run(first);
+    const before = read(fileOf());
+    expect(before).toContain("tok-1234-secret");
+
+    secrets = {};
+    claudeCalls = [];
+    const changed = DEFS.replace('args    = ["{home}/code/discord-mcp/index.js"]', 'args    = ["two"]') + rule("give", ["discord"], "everywhere") + sole;
+    const { needsYou } = await run(changed);
+    expect(needsYou.map((n) => n.reason_code)).toEqual(["credential_missing"]);
+    expect(read(fileOf())).toBe(before);
+    // Rewriting a project-scope Pi or Codex server would also change its approval hash.
+    expect(claudeCalls).toEqual([]);
+  });
+
   it("does not re-add a server the user removed from outside the Codex region during a held render", async () => {
     const outside = `[mcp_servers.ctx]\ncommand = "npx"\nargs = ["-y", "ctx"]\n`;
     write(codexUser(), outside);

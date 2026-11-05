@@ -38,6 +38,8 @@ export interface McpFileAction {
   desired: Servers;
   // servers defined at user scope and hidden by a rule in this checkout
   hide?: string[];
+  // native entries left exactly as they are this run (a credential could not be read, or the clone is dirty)
+  hold?: string[];
 }
 
 export interface ClaudeMcpAction {
@@ -47,6 +49,7 @@ export interface ClaudeMcpAction {
   config: string;
   scope: string;
   desired: Servers;
+  hold?: string[];
 }
 
 export type McpAction = McpFileAction | ClaudeMcpAction | ConnectorsAction | ExcludeAction;
@@ -87,11 +90,19 @@ export interface Reconcile {
   own: Hashes;
 }
 
-export function reconcile(current: Hashes, desired: Servers, owned: Hashes, fixed: string[] = [], hold = false): Reconcile {
+export function reconcile(
+  current: Hashes, desired: Servers, owned: Hashes, fixed: string[] = [], hold = false, keep: string[] = [],
+): Reconcile {
   const r: Reconcile = { set: [], remove: [], hand: [], collide: [], stuck: [], held: [], own: {} };
+  const kept = new Set(keep);
   for (const n of [...new Set([...Object.keys(desired), ...Object.keys(owned)])].sort()) {
     const c = current[n];
     const h = owned[n];
+    // A kept entry is never rewritten: a missing credential must not strip a working native definition.
+    if (kept.has(n)) {
+      if (h !== undefined) r.own[n] = h;
+      continue;
+    }
     if (desired[n]) {
       const d = serverHash(desired[n]);
       if (c === d) {
@@ -154,9 +165,16 @@ function nativeDef(def: McpDef, kind: FileKind | "claude", secrets: Record<strin
 
 async function preview(a: Located, state: State, hold: boolean): Promise<Reconcile> {
   const owned = ownedAt(state, locOf(a));
-  if (a.kind === "claude") return reconcile(await claudeCurrent(a.config, a.cwd, owned), a.desired, owned, [], hold);
+  if (a.kind === "claude") return reconcile(await claudeCurrent(a.config, a.cwd, owned), a.desired, owned, [], hold, a.hold);
   const v = CODECS[a.kind].view(await readOrNull(a.file), owned, state.hashes[stampKey(a)], hiddenAt(state, locOf(a)));
-  return reconcile(v.current, a.desired, v.owned, v.fixed, hold);
+  return reconcile(v.current, a.desired, v.owned, v.fixed, hold, a.hold);
+}
+
+// Native state of one destination, for decisions the plan makes before it writes anything.
+async function currentAt(a: Located, state: State): Promise<Hashes> {
+  const owned = ownedAt(state, locOf(a));
+  if (a.kind === "claude") return claudeCurrent(a.config, a.cwd, owned);
+  return CODECS[a.kind].view(await readOrNull(a.file), owned, state.hashes[stampKey(a)], hiddenAt(state, locOf(a))).current;
 }
 
 export async function planMcp(
@@ -172,13 +190,14 @@ export async function planMcp(
   };
 
   const secretCache = new Map<string, string | null>();
+  const missingCred = new Set<string>();
   const secretsFor = async (server: string, def: McpDef) => {
     const out: Record<string, string> = {};
     for (const n of def.env ?? []) {
       if (!secretCache.has(n)) secretCache.set(n, await (opts.getSecret ?? getSecret)(n));
       const v = secretCache.get(n);
       if (v != null) out[n] = v;
-      else need(`secret\0${server}\0${n}`, {
+      else missingCred.add(server), need(`secret\0${server}\0${n}`, {
         reason_code: "credential_missing",
         action: `mcp:${server} is configured. Its local credential ${n} is missing; store ${n} in this device's credential store, then sync again.`,
       });
@@ -306,8 +325,24 @@ export async function planMcp(
   const excludes = new Map<string, { co: Checkout; paths: string[] }>();
   for (const t of [...targets.values()].sort((x, y) => locOf(x.action).localeCompare(locOf(y.action)))) {
     const a = t.action;
-    const items = Object.keys(a.desired).map((n) => `mcp:${n}`);
     const loc = locOf(a);
+    // A credential that cannot be read must not strip a working reachable entry: keep what the agent has and say so.
+    if (missingCred.size) {
+      const ownedNow = ownedAt(state, loc);
+      const present = await currentAt(a, state).catch(() => ({} as Hashes));
+      const kept = Object.keys(a.desired).filter((n) => missingCred.has(n) && ownedNow[n] !== undefined && present[n] !== undefined);
+      if (kept.length) {
+        for (const n of kept) delete a.desired[n];
+        a.hold = [...new Set([...(a.hold ?? []), ...kept])];
+        for (const n of kept) {
+          plan.unchanged.push({
+            items: [`mcp:${n}`], reason_code: "credential_missing",
+            reason: `${where(a)} keeps the ${n} entry it has; its local credential is missing, so the rest of the definition was not rewritten`,
+          });
+        }
+      }
+    }
+    const items = Object.keys(a.desired).map((n) => `mcp:${n}`);
     const wantHide = a.kind === "claude" ? [] : (a.hide ?? []);
     const hideOwned = hiddenAt(state, loc);
     const hideSet = wantHide.filter((n) => !hideOwned.includes(n));
@@ -466,7 +501,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
       const owned = ownedAt(state, loc);
       if (a.kind === "claude") {
         const current = await claudeCurrent(a.config, a.cwd, owned);
-        const r = reconcile(current, a.desired, owned, [], !!opts.hold);
+        const r = reconcile(current, a.desired, owned, [], !!opts.hold, a.hold);
         const res = await runClaudeMcp(opts.run ?? runCommand, {
           scope: a.claudeScope, cwd: a.cwd, desired: a.desired, set: r.set, remove: r.remove, present: Object.keys(current),
         });
@@ -506,7 +541,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
         await editFile(a.file, (cur) => {
           const v = codec.view(cur, owned, state.hashes[stampKey(a)], hiddenAt(state, loc));
           current = v.current;
-          r = reconcile(v.current, a.desired, v.owned, v.fixed, !!opts.hold);
+          r = reconcile(v.current, a.desired, v.owned, v.fixed, !!opts.hold, a.hold);
           const clash = new Set(Object.keys(r.own));
           const hideSet = (a.hide ?? []).filter((n) => !hideOwnedH.includes(n) && !clash.has(n));
           const hideRemove = hideOwnedH.filter((n) => !(a.hide ?? []).includes(n));
