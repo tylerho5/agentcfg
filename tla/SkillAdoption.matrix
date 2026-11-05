@@ -1,0 +1,79 @@
+# Matrix for tlc-matrix.sh over SkillAdoption.tla.
+#
+# Block 1 holds the safety properties one adoption gives and the reach witnesses
+# that make them non-vacuous. Every run is one adoption of one skill folder; see
+# SkillAdoption.mutations for the bugs each property must catch.
+#
+# Constants:
+#   CrossDevice=FALSE  moveDir's atomic rename; TRUE  the EXDEV copy path
+#   Fail={}            no injected failure; one token per failure (see the spec)
+#   CrashAt={}         no crash; a subset of stages where the process may die
+#   Races={}           no environment race; the source and destination windows
+#   TrackedSource      the scanned folder is tracked by git, so the scan drops it
+#   TwoSkills          a second adoption of a different skill shares the store
+
+spec SkillAdoption.tla
+check INVARIANTS TypeOK NoBothCopiesLost CopyVerifiedBeforeSourceRemoval
+check INVARIANTS DestinationNeverOverwritten TrackedSourceNotMoved
+check INVARIANTS OwnershipMatchesNative RollbackRestores PolicyMatchesDisk
+check INVARIANTS OwnershipPersistsOrReports
+# the EXDEV branch copied and verified: the source removal is next
+reach CopyPathTaken | exdev-plain
+# the copy verified and the recursive source removal stopped part-way
+reach SourceLeftAfterVerifiedCopy | exdev-source-remove-fails
+# the failed policy write, before the move is rolled back
+reach RollbackWindow | rollback-ok
+# both symlink and junction failed
+reach LinkBackFailed | link-fails
+# the library folder appeared after the guard, so the guard could not report it
+reach CollisionAfterGuard | collision-rename
+# a tracked source is dropped by the scan: no candidate, no row
+reach TrackedSourceSkipped | tracked-source
+# the crash point after the move and before the policy write
+reach CrashedAfterMove | crash-before-policy
+# the crash point after the link and before the ownership write
+reach CrashedAfterLink | crash-before-claim
+# the link exists and the ownership store refused to keep it
+reach SaveRefusedAfterLink | own-store-blocked
+# two adoptions in one run, both entries on disk
+reach BothEntriesStored | two-skills
+# the library folder that stood at the destination is gone
+reach ForeignFolderKept | collision-copy
+# both copies hold the whole skill at once
+reach BothCopiesComplete | exdev-plain
+
+# ---- the boundary cases -----------------------------------------------------
+# a plain same-filesystem adoption with nothing failing
+run same-fs | CrossDevice=FALSE Fail={} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
+# the EXDEV copy path with nothing failing
+run exdev-plain | CrossDevice=TRUE Fail={} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
+# each single injected failure alone
+run rename-fails | CrossDevice=FALSE Fail={"rename"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
+run exdev-copy-fails | CrossDevice=TRUE Fail={"copy"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
+run exdev-cleanup-fails | CrossDevice=TRUE Fail={"copy","cleanup"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
+run exdev-source-remove-fails | CrossDevice=TRUE Fail={"sourceRemove"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
+run rollback-ok | CrossDevice=FALSE Fail={"policyWrite"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
+run link-fails | CrossDevice=FALSE Fail={"link"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
+run link-stray | CrossDevice=FALSE Fail={"stray"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
+run own-save-fails | CrossDevice=FALSE Fail={"ownSave"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
+run own-store-blocked | CrossDevice=FALSE Fail={"ownBlocked"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
+# a rollback whose own move fails, and a rollback of a source_left move
+run rollback-fails | CrossDevice=FALSE Fail={"policyWrite","rollback"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
+run source-left-write-fails | CrossDevice=TRUE Fail={"sourceRemove","policyWrite"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE
+# the crash after the move and before the policy write
+run crash-before-policy | CrossDevice=FALSE Fail={} CrashAt={"policy"} Races={} TrackedSource=FALSE TwoSkills=FALSE
+# the crash after the link and before the ownership write
+run crash-before-claim | CrossDevice=FALSE Fail={} CrashAt={"claim"} Races={} TrackedSource=FALSE TwoSkills=FALSE
+# a source git tracks, and a source that changes between the scan and the re-check
+run tracked-source | CrossDevice=FALSE Fail={} CrashAt={} Races={} TrackedSource=TRUE TwoSkills=FALSE
+run source-symlinked | CrossDevice=FALSE Fail={} CrashAt={} Races={"sourceSymlink"} TrackedSource=FALSE TwoSkills=FALSE
+run source-written | CrossDevice=FALSE Fail={} CrashAt={} Races={"sourceWrite"} TrackedSource=FALSE TwoSkills=FALSE
+# a library folder that appears after the scan, on the rename and on the copy path
+run collision-rename | CrossDevice=FALSE Fail={} CrashAt={} Races={"destFolder"} TrackedSource=FALSE TwoSkills=FALSE
+# collision-copy is the boundary where a library folder appears between adopt's guard
+# (src/intake.ts:286) and copyVerified's cp (231): cp refuses it and the catch at 235
+# leaves it alone because this call did not create it, so DestinationNeverOverwritten
+# holds and the run reports adopt_failed. See the model header for the source map.
+run collision-copy | CrossDevice=TRUE Fail={} CrashAt={} Races={"destFolder"} TrackedSource=FALSE TwoSkills=FALSE
+# two adoptions of different skills sharing the ownership store
+run two-skills | CrossDevice=FALSE Fail={} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=TRUE
