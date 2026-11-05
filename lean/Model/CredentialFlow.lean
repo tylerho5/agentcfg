@@ -43,6 +43,16 @@ Assumptions, repeated in the report:
   `[A-Za-z0-9._~-]` holding a letter and a digit).  `redactName` is the second
   pass's name list, `CREDENTIAL_WORDS` plus `passwd` and `sig`, so every name the
   classifier marks is masked (`redact_covers_classifier`).
+* Redaction does not mask an opaque **path** segment, while the classifier marks one
+  as a credential.  `redactUrl` cannot tell `https://h/9f3a2b1c4d5e6f7a8b9c0d1e2f3a4b`
+  from the legitimate `https://github.com/acme/skills-2026-release.git`, so masking it
+  would replace real repository names; the model follows the code and leaves the path
+  alone.  An `install` message can therefore still print a URL the classifier calls
+  credential bearing.  This is an open decision, recorded, not a property proved here.
+* The modelled `redactUrl` describes a URL.  Production runs the same three passes over
+  free text, which is how `remoteReasonLine` (`src/repo.ts:321-326`) redacts a git
+  diagnostic; the model returns a string it cannot parse as a URL unchanged and does
+  not cover that use.
 * Known divergence between the two production passes, kept as written: the
   classifier splits parameters on `&` and `;` (`credentialParams`), but the
   redaction regex separates on `?`, `#` and `&` only.  `#x=1;access_token=T` is
