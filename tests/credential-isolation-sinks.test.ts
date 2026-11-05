@@ -179,15 +179,29 @@ describe("the import plan it prints carries no credential", () => {
   });
 });
 
+const policyWith = (server: { command?: string; args?: readonly string[]; url?: string }) => {
+  const lines = ["[mcp.remote]"];
+  if (server.command) lines.push(`command = ${JSON.stringify(server.command)}`);
+  if (server.url) lines.push(`url = ${JSON.stringify(server.url)}`);
+  if (server.args) lines.push(`args = [${server.args.map((a) => JSON.stringify(a)).join(", ")}]`);
+  return `${BASE}${lines.join("\n")}\n`;
+};
+
 describe("the policy parser refuses a hand-edited credential", () => {
   it.each(CREDENTIAL_SERVERS)("with %s", (_label, server) => {
-    const s = server as { command?: string; args?: readonly string[]; url?: string };
-    const lines = ["[mcp.remote]"];
-    if (s.command) lines.push(`command = ${JSON.stringify(s.command)}`);
-    if (s.url) lines.push(`url = ${JSON.stringify(s.url)}`);
-    if (s.args) lines.push(`args = [${s.args.map((a) => JSON.stringify(a)).join(", ")}]`);
-    const { errors } = parsePolicy(`${BASE}${lines.join("\n")}\n`, []);
+    const { errors } = parsePolicy(policyWith(server), []);
     expect(errors.map((e) => e.message)).toEqual([expect.stringMatching(/credential/)]);
+  });
+});
+
+describe("a hand-edited credential is the documented secret_value refusal", () => {
+  it.each(CREDENTIAL_SERVERS)("with %s", async (_label, server) => {
+    const d = device(remote(policyWith(server)));
+    const r = await run(["explain", "mcp:remote"], d.deps);
+    expect(r.code).toBe(2);
+    expect(r.stdout).toContain("contains a secret value in");
+    expect(r.stdout).toContain("The value is hidden");
+    expect(r.stdout + r.stderr).not.toContain(SECRET);
   });
 });
 
