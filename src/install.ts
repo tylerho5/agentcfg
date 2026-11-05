@@ -354,13 +354,14 @@ export async function installDevice(req: InstallRequest, deps: InstallDeps = {})
   const serviceState = saveState(after);
   if (serviceState) step.needsYou.push(serviceState);
 
+  const conflict = first.status === "conflict";
   return {
-    status: step.changed.length ? "applied" : "no_change",
+    status: conflict ? "conflict" : step.changed.length ? "applied" : "no_change",
     changed: step.changed,
     effect: first.effect,
     unchanged: [...step.unchanged, ...first.unchanged],
     needsYou: step.needsYou,
-    next: step.needsYou.length ? [`Fix the items under Needs you, then run ${NAME} sync.`] : [],
+    next: conflict ? [`Fix the items under Needs you, then run ${NAME} sync.`] : step.needsYou.length ? [`Fix the items under Needs you, then run ${NAME} sync.`] : [],
     ...(first.commit ? { commit: first.commit } : {}),
     ...(first.pushed !== undefined ? { pushed: first.pushed } : {}),
   };
