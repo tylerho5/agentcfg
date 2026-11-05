@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize, relative, sep } from "node:path";
 import { safeMessage } from "./agents/mcpserver.js";
 import { activeAgents, loadRegistry, type AgentDef, type Env } from "./agents/registry.js";
@@ -16,7 +16,7 @@ import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, exitCode, renderJson, renderText, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
 import { writeExternal } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
-import type { External } from "./policy/types.js";
+import type { External, Policy } from "./policy/types.js";
 import { classifyRemote, commitAndPush, dirtyPaths, ensureIgnore, fetchFailureAction, pull, pushFailureAction, withLock, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
@@ -300,8 +300,6 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     if (pullState === "dirty" && !ownEdits) out.needsYou.push({ reason_code: "dirty_clone", action: `Commit or move your local changes in ${repo}; ${NAME} rendered from the local file and did not pull or push.` });
     if (pullState === "diverged") out.needsYou.push({ reason_code: "diverged_clone", action: `Reconcile the branches in ${repo}; ${NAME} rendered from the local file and did not merge or push.` });
   }
-  const writable = pullState !== undefined && WRITABLE.includes(pullState);
-
   let text: string;
   try {
     text = readFileSync(policyFile, "utf8");
@@ -311,11 +309,26 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   }
   const libraryNames = () => [...listLibrary(repo).keys()];
   const parsed = parsePolicy(text, libraryNames());
+  let missingSkills = false;
+  let policy: Policy;
   if (parsed.errors.length) {
-    out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${parsed.errors[0]!.message}); fix it, then sync again.` });
-    return finish(ctx, device, out, notes, pullState);
+    // A rule naming a skill the remote has but this clone lacks must not stop render everywhere.
+    const names = parsed.errors.map((e) => /^unknown skill skill:(.+)$/.exec(e.message)?.[1]).filter((n): n is string => !!n);
+    const fallback = names.length === parsed.errors.length ? parsePolicy(text, [...new Set([...libraryNames(), ...names])]) : null;
+    if (!fallback || fallback.errors.length) {
+      out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${parsed.errors[0]!.message}); fix it, then sync again.` });
+      return finish(ctx, device, out, notes, pullState);
+    }
+    policy = fallback.policy;
+    missingSkills = true;
+    out.needsYou.push({
+      reason_code: "skill_missing",
+      action: `${POLICY_FILE} names ${names.map((n) => `skill:${n}`).join(", ")}, which the library does not have. ${NAME} rendered with the last parseable policy and skipped the write stages; pull or fetch that skill, then sync again.`,
+    });
+  } else {
+    policy = parsed.policy;
   }
-  let policy = parsed.policy;
+  const writable = pullState !== undefined && WRITABLE.includes(pullState) && !missingSkills;
   const registry = loadRegistry(policy, ctx.env);
   const agents = activeAgents(policy).filter((a) => registry[a]);
   let checkouts: Checkout[] = [];
@@ -606,15 +619,30 @@ async function commitOwnEdits(device: Device, out: SyncResult, state: State, pat
   }
 }
 
+// Library folders that are themselves git clones: staging them would record a bare gitlink.
+function nestedLibraryFolders(repo: string): string[] {
+  return [...listLibrary(repo).values()]
+    .filter((dir) => existsSync(join(dir, ".git")))
+    .map((dir) => relative(repo, dir).split(sep).join("/"));
+}
+
+const nestedNeedsYou = (rel: string): NeedsYou => ({
+  reason_code: "intake_nested_repo",
+  action: `${join(rel, ".git")} is inside the library, so ${NAME} left ${rel} out of the commit. Remove ${join(rel, ".git")} and sync again; a nested clone is pushed as an empty folder.`,
+});
+
 // R40: dirty paths confined to library skill folders untouched for the settle time are the user's skill edits.
 async function commitSkillEdits(device: Device, out: SyncResult, now: Date): Promise<boolean> {
   const repo = device.repo;
   const folders = [...listLibrary(repo)].map(([name, dir]) => [name, relative(repo, dir).split(sep).join("/")] as const);
+  const nested = nestedLibraryFolders(repo);
+  if (nested.length) out.needsYou.push(...nested.map(nestedNeedsYou));
   const paths = await dirtyPaths(repo).catch(() => []);
   const hit = new Map<string, string>();
   for (const p of paths) {
     const f = folders.find(([, rel]) => p.startsWith(`${rel}/`));
     if (!f || p.endsWith("/")) return false;
+    if (nested.includes(f[1])) return false;
     try {
       if (!lstatSync(join(repo, ...p.split("/"))).isFile()) return false;
     } catch (e) {
@@ -639,7 +667,11 @@ async function commitSkillEdits(device: Device, out: SyncResult, now: Date): Pro
 
 async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unchanged[], state: State) {
   const repo = device.repo;
-  const paths = [POLICY_FILE, ".gitignore", ...new Set([...listLibrary(repo).values()].map((d) => relative(repo, d).split(sep)[0]!))];
+  const nested = nestedLibraryFolders(repo);
+  if (nested.length) out.needsYou.push(...nested.map(nestedNeedsYou));
+  const libs = [...new Set([...listLibrary(repo).values()].map((d) => relative(repo, d).split(sep)[0]!))]
+    .filter((rel) => !nested.some((n) => n === rel || n.startsWith(`${rel}/`)));
+  const paths = [POLICY_FILE, ".gitignore", ...libs];
   const dirty = (await dirtyPaths(repo, ...paths)).length > 0;
   const ahead = await countRange(repo, ["HEAD", "--not", "--remotes"]);
   if (!dirty && ahead === 0) return;

@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 import type { AgentDef } from "./agents/registry.js";
 import { runGit } from "./git.js";
 import { discoverCheckouts, expandHome, listLibrary, type Device } from "./device.js";
-import { POLICY_FILE } from "./name.js";
+import { NAME, POLICY_FILE } from "./name.js";
 import type { Change, NeedsYou } from "./output.js";
 import { addRule, upsertTarget } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
@@ -13,7 +13,7 @@ import { loadState, saveState, type State } from "./state.js";
 
 export const SETTLE_MS = 10 * 60_000;
 
-export type IntakeKind = "adopt" | "collision" | "personal_or_team" | "check_failed" | "unsafe_name";
+export type IntakeKind = "adopt" | "collision" | "personal_or_team" | "check_failed" | "unsafe_name" | "nested_repo";
 
 export interface IntakeCandidate {
   kind: IntakeKind;
@@ -54,6 +54,20 @@ export async function isSkillDir(dir: string): Promise<boolean> {
     return false;
   }
 }
+
+// A skill folder that is its own git clone: adopting it would push a bare gitlink.
+export function nestedRepo(path: string): boolean {
+  try {
+    return existsSync(join(path, ".git"));
+  } catch {
+    return false;
+  }
+}
+
+const nestedNeedsYou = (path: string): NeedsYou => ({
+  reason_code: "intake_nested_repo",
+  action: `${path} contains its own .git, so ${NAME} did not adopt it. Remove ${join(path, ".git")}, then run ${NAME} adopt ${path}; the upstream history is yours to keep or drop.`,
+});
 
 async function realSkillDirs(root: string): Promise<string[]> {
   let entries;
@@ -160,6 +174,10 @@ export async function scanIntake(
           });
           continue;
         }
+        if (nestedRepo(path)) {
+          out.push({ ...base, kind: "nested_repo", needsYou: nestedNeedsYou(path) });
+          continue;
+        }
         out.push({ ...base, kind: "adopt", author: frontmatterAuthor(path) });
       } catch {
         continue;
@@ -261,6 +279,7 @@ export async function adopt(
   }
   const { name, path } = candidate;
   if (!SAFE_NAME.test(name)) return refuse({ reason_code: "unsafe_skill_name", action: `Rename ${path}; "${name}" cannot be used as a library folder name.` });
+  if (nestedRepo(path)) return refuse(nestedNeedsYou(path));
   const slug = candidate.author ? authorSlug(candidate.author) : "";
   const dest = slug && SAFE_NAME.test(slug) ? join(repo, "installed", slug, name) : join(repo, name);
   const library = listLibrary(repo);
