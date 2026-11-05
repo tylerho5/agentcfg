@@ -131,20 +131,43 @@ const sortKeys = (v: unknown): unknown =>
 const canon = (v: unknown) => JSON.stringify(sortKeys(v));
 const ruleKey = (r: Rule) => canon({ verb: r.verb, items: [...r.items].sort(), to: r.to });
 
+const ruleGroup = (r: Rule) => canon({ verb: r.verb, to: r.to });
+
 function opsBetween(before: Policy, after: Policy): ReplayOp[] {
   const ops: ReplayOp[] = [];
   const idOf = (r: Rule) => r.id ?? ruleId(r);
   const beforeIds = new Map(before.rules.map((r) => [idOf(r), r]));
-  const afterIds = new Set(after.rules.map(idOf));
+  const matched = new Set<string>();
+  const itemOps = (old: Rule, r: Rule, id: string) =>
+    ops.push({ kind: "rule_items", rule: { ...r, id }, added: r.items.filter((i) => !old.items.includes(i)), removed: old.items.filter((i) => !r.items.includes(i)) });
   for (const r of after.rules) {
-    const old = beforeIds.get(idOf(r));
-    if (!old) ops.push({ kind: "rule", rule: r });
-    else if (ruleKey(old) !== ruleKey(r)) {
-      if (old.verb !== r.verb || canon(old.to) !== canon(r.to)) throw new Error("cannot replay a changed rule target");
-      ops.push({ kind: "rule_items", rule: { ...r, id: idOf(r) }, added: r.items.filter((i) => !old.items.includes(i)), removed: old.items.filter((i) => !r.items.includes(i)) });
-    }
+    const id = idOf(r);
+    const old = beforeIds.get(id);
+    if (!old) continue;
+    matched.add(id);
+    if (ruleKey(old) === ruleKey(r)) continue;
+    if (old.verb !== r.verb || canon(old.to) !== canon(r.to)) throw new Error("cannot replay a changed rule target");
+    itemOps(old, r, id);
   }
-  for (const r of before.rules) if (!afterIds.has(idOf(r))) ops.push({ kind: "unrule", id: idOf(r) });
+  // A rule with no explicit id is addressed by a content-derived id, so editing its items changes
+  // its id and reads as a removal plus an addition. A revoke does exactly that: it removes the rule
+  // and re-adds the remainder with a fresh explicit id (src/commands/items.ts). Pair the two when the
+  // verb and target leave no other candidate, so the edit composes with the remote's items instead
+  // of replacing the rule. A rule that carries an explicit id is matched by it and never paired.
+  const unpairedBefore = before.rules.filter((r) => !matched.has(idOf(r)));
+  const unpairedAfter = after.rules.filter((r) => !matched.has(idOf(r)));
+  const paired = new Set<Rule>();
+  for (const old of unpairedBefore) {
+    if (old.id) continue;
+    const group = ruleGroup(old);
+    const olds = unpairedBefore.filter((r) => !r.id && ruleGroup(r) === group);
+    const news = unpairedAfter.filter((r) => ruleGroup(r) === group);
+    if (olds.length !== 1 || news.length !== 1) continue;
+    paired.add(old).add(news[0]!);
+    itemOps(old, news[0]!, idOf(news[0]!));
+  }
+  for (const r of unpairedAfter) if (!paired.has(r)) ops.push({ kind: "rule", rule: r });
+  for (const r of unpairedBefore) if (!paired.has(r)) ops.push({ kind: "unrule", id: idOf(r) });
   for (const [name, target] of Object.entries(after.targets)) {
     if (canon(before.targets[name]) !== canon(target)) ops.push({ kind: "target", name, target });
   }
@@ -170,11 +193,14 @@ function applyOp(text: string, op: ReplayOp, library: string[]): string {
     case "rule": return addRule(text, op.rule).text;
     case "unrule": return parsePolicy(text, library).policy.rules.some((r) => (r.id ?? ruleId(r)) === op.id) ? removeRule(text, op.id) : text;
     case "rule_items": {
-      const current = parsePolicy(text, library).policy.rules.find((r) => (r.id ?? ruleId(r)) === op.rule.id);
+      const rules = parsePolicy(text, library).policy.rules;
+      const idOf = (r: Rule) => r.id ?? ruleId(r);
+      const same = rules.filter((r) => r.verb === op.rule.verb && canon(r.to) === canon(op.rule.to));
+      const current = rules.find((r) => idOf(r) === op.rule.id) ?? (same.length === 1 ? same[0] : undefined);
       if (!current && !op.added.length) return text;
-      const items = [...new Set([...(current?.items ?? []).filter((i) => !op.removed.includes(i)), ...op.added])];
-      const base = current ? removeRule(text, op.rule.id!) : text;
-      return items.length ? addRule(base, { ...op.rule, items }).text : base;
+      const items = [...new Set([...current?.items.filter((i) => !op.removed.includes(i)) ?? [], ...op.added])];
+      const base = current ? removeRule(text, idOf(current)) : text;
+      return items.length ? addRule(base, { ...op.rule, id: current?.id ?? op.rule.id, items }).text : base;
     }
     case "target": return upsertTarget(text, op.name, op.target);
     case "mcp": return defineItem(text, `mcp:${op.name}`, op.def);
