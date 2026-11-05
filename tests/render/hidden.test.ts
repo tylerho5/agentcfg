@@ -28,6 +28,8 @@ beforeEach(() => {
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, "gitconfig"),
   });
   lib = join(home, "lib");
+  mkdirSync(join(home, ".pi/agent"), { recursive: true });
+  writeFileSync(join(home, ".pi/agent/trust.json"), JSON.stringify({ [home]: true }));
   a = checkout("code/a", "git@github.com:o/a.git");
   b = checkout("code/b", "git@github.com:o/b.git");
   write(join(lib, "x", "SKILL.md"), "---\nname: x\n---\n");

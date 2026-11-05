@@ -6,7 +6,7 @@ import { CodexRegionError, codexMcpCodec, codexTrusted } from "../agents/codex.j
 import type { Hashes, McpFileCodec, NativeServer, Servers } from "../agents/mcpserver.js";
 import { safeMessage, serverHash } from "../agents/mcpserver.js";
 import { jsonMcpCodec } from "../agents/pi.js";
-import { activeAgents, envDir, loadRegistry, type Env } from "../agents/registry.js";
+import { activeAgents, envDir, loadRegistry, projectTrusted, type Env } from "../agents/registry.js";
 import { checkoutAt, discoverCheckouts, expandHome, type Checkout, type Device } from "../device.js";
 import { runCommand, type Runner } from "../exec.js";
 import { EditConflictError, editFile, TrackedPathError } from "../fsedit.js";
@@ -327,6 +327,17 @@ export async function planMcp(
           });
         }
         continue;
+      }
+    }
+    if (a.kind !== "claude" && t.checkout && t.base && (items.length || wantHide.length)) {
+      for (const agent of agents) {
+        const def = registry[agent]!;
+        if (!def.requiresProjectTrust || projectTrusted(def, t.base, env)) continue;
+        if (join(t.base, def.mcp.project ?? "") !== a.file) continue;
+        need(`trust-project\0${agent}\0${t.base}`, {
+          reason_code: "pi_untrusted", agent, scope: a.scope,
+          action: `${agent} will not load ${a.file} until you trust ${t.base}. Open ${agent} there and answer Trust, or start it with --approve.`,
+        });
       }
     }
     if (a.kind === "codex" && t.checkout && (items.length || wantHide.length)) {
