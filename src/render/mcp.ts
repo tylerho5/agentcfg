@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -58,6 +59,8 @@ export interface McpPlan {
   actions: McpAction[];
   needsYou: NeedsYou[];
   unchanged: Unchanged[];
+  // owned locations forgotten this run: their checkout or configuration is gone
+  drop: string[];
 }
 
 export interface McpResult {
@@ -183,7 +186,7 @@ export async function planMcp(
   const env = opts.env ?? process.env;
   const registry = loadRegistry(policy, env);
   const agents = activeAgents(policy).filter((a) => registry[a]);
-  const plan: McpPlan = { actions: [], needsYou: [], unchanged: [] };
+  const plan: McpPlan = { actions: [], needsYou: [], unchanged: [], drop: [] };
   const said = new Set<string>();
   const need = (key: string, n: NeedsYou) => {
     if (!said.has(key)) plan.needsYou.push(n), said.add(key);
@@ -311,6 +314,19 @@ export async function planMcp(
     if (targets.has(loc)) continue;
     const [kind, ...rest] = loc.split(":");
     const path = rest.join(":");
+    // A deleted checkout leaves a Claude local entry in ~/.claude.json that no longer applies; running
+    // `claude mcp` there fails with ENOENT and looks like a missing command. Forget the location instead.
+    if (kind === "claude" && path !== "user" && !existsSync(path.slice("local:".length))) {
+      plan.drop.push(loc);
+      setOwned(state, loc, {});
+      setHidden(state, loc, []);
+      setPendingAdd(state, loc, []);
+      plan.unchanged.push({
+        items: [], reason_code: "checkout_gone",
+        reason: `${path.slice("local:".length)} no longer exists, so ${NAME} stopped owning its Claude local entries`,
+      });
+      continue;
+    }
     const co = checkouts.find((c) => c.worktrees.some((w) => w === path || inside(w, path) || (kind === "claude" && path === `local:${c.path}`)));
     if (scope !== "all" && !co) continue;
     const base = co ? co.worktrees.find((w) => inside(w, path)) ?? co.path : null;
