@@ -301,18 +301,26 @@ export async function planMcp(
     return out;
   };
 
-  for (const agent of agents) {
-    for (const h of hideFor(agent)) {
+  const hideByAgent = new Map(agents.map((a) => [a, hideFor(a)]));
+  for (const [agent, hides] of hideByAgent) {
+    for (const h of hides) {
       const t = target({ action: { kind: MCP_FORMATS[registry[agent]!.mcp.format]!.kind as FileKind, file: h.file, scope: `repo:${h.co.identity ?? h.co.path}`, desired: {}, hide: h.names }, base: h.base, checkout: h.co });
       if (t.action.kind !== "claude") t.action.hide = h.names;
     }
   }
+  const wantedHideFiles = new Set([...hideByAgent.values()].flat().map((h) => h.file));
 
-  // A lever file AgentCFG only ever hid entries in still needs a pass to clear them once the rule is gone.
-  for (const loc of [...ownedLocations(state), ...hiddenLocations(state)]) {
+  // A lever file agentcfg only ever hid entries in still needs a pass to clear them once the rule is gone.
+  const ownedLocs = ownedLocations(state);
+  for (const loc of [...ownedLocs, ...hiddenLocations(state)]) {
     if (targets.has(loc)) continue;
     const [kind, ...rest] = loc.split(":");
     const path = rest.join(":");
+    if (kind !== "claude" && !ownedLocs.includes(loc) && !wantedHideFiles.has(path) && !existsSync(path)) {
+      // a lever file we only held "off" entries in is gone; forget the location instead of recreating it
+      setHidden(state, loc, []);
+      continue;
+    }
     // A deleted checkout leaves a Claude local entry in ~/.claude.json that no longer applies; running
     // `claude mcp` there fails with ENOENT and looks like a missing command. Forget the location instead.
     if (kind === "claude" && path !== "user" && !existsSync(path.slice("local:".length))) {

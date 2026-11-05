@@ -10,8 +10,8 @@ import type { Change, NeedsYou, Unchanged } from "../output.js";
 import { effective } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
 import { saveState, type State } from "../state.js";
-import type { RenderOutcome } from "./outcome.js";
 import { gitPath } from "../worktrees.js";
+import type { RenderOutcome } from "./outcome.js";
 
 export type LinkScope = "all" | string;
 
@@ -233,18 +233,6 @@ export async function planLinks(
       return [a, repoSkills[a]!.filter((s) => !user.has(s) || !kept.has(s))];
     }));
     const atUser = Object.fromEntries(agents.map((a) => [a, new Set(repoSkills[a]!.filter((s) => placed[a]!.includes(s)))]));
-    for (const wt of co.worktrees) {
-      const written = [...desired.values()].filter((l) => inside(wt, l.path));
-      if (!written.length) continue;
-      for (const a of agents) {
-        if (!registry[a]!.requiresProjectTrust || projectTrusted(registry[a]!, wt, env)) continue;
-        if (!written.some((l) => l.agents.includes(a))) continue;
-        plan.needsYou.push({
-          reason_code: "pi_untrusted", agent: a, scope: scopeId,
-          action: `${a} will not load project resources from ${wt} until you trust that folder. Open ${a} there and answer Trust, or start it with --approve.`,
-        });
-      }
-    }
     let checked = true;
     for (const wt of co.worktrees) {
       covered.push(wt);
@@ -262,6 +250,18 @@ export async function planLinks(
         plan.unchanged.push({
           items: [`skill:${basename(p)}`], reason_code: "tracked_path",
           reason: `${p} is tracked by git; ${NAME} released it and never writes tracked paths`,
+        });
+      }
+    }
+    for (const wt of co.worktrees) {
+      const written = [...desired.values()].filter((l) => inside(wt, l.path));
+      if (!written.length) continue;
+      for (const a of agents) {
+        if (!registry[a]!.requiresProjectTrust || projectTrusted(registry[a]!, wt, env)) continue;
+        if (!written.some((l) => l.agents.includes(a))) continue;
+        plan.needsYou.push({
+          reason_code: "pi_untrusted", agent: a, scope: scopeId,
+          action: `${a} will not load project resources from ${wt} until you trust that folder. Open ${a} there and answer Trust, or start it with --approve.`,
         });
       }
     }
