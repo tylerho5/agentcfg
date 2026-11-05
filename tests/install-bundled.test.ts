@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ensureBundledSkill, installDevice } from "../src/install.js";
@@ -46,6 +46,19 @@ describe("install places the bundled skill before the services start", () => {
 });
 
 describe("bundled skill version", () => {
+  it("reports an older copy without a version stamp instead of skipping it", async () => {
+    const f = installFixture();
+    const old = bundled("---\nname: managing-agent-config\ndescription: old\n---\n");
+    await installDevice({ repoUrl: f.bare }, { ...f.deps, bundledSkill: old, version: "1.0.0" });
+    const copy = join(f.home, "skills/managing-agent-config");
+    rmSync(join(copy, ".agentcfg.json"));
+    git(join(f.home, "skills"), "commit", "-qam", "old installation without stamp");
+    git(join(f.home, "skills"), "push", "-q");
+    const upgraded = await installDevice({ repoUrl: f.bare }, { ...f.deps, bundledSkill: bundled("---\nname: managing-agent-config\ndescription: new\n---\n"), version: "2.0.0" });
+    expect(upgraded.needsYou.map((n) => n.reason_code)).toContain("bundled_skill_outdated");
+    expect(readFileSync(join(copy, "SKILL.md"), "utf8")).toContain("description: old");
+  }, 30_000);
+
   it("refreshes an unmodified copy and reports an edited one", async () => {
     const f = installFixture();
     const v1 = bundled("---\nname: managing-agent-config\ndescription: v1\n---\n");

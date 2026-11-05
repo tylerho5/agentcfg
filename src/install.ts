@@ -197,7 +197,11 @@ async function placeBundledSkill(repo: string, deps: InstallDeps, step: Step): P
   const dest = listLibrary(repo).get(BUNDLED_SKILL);
   if (dest) {
     const stamp = readStamp(dest);
-    if (!stamp || stamp.version === version) return;
+    if (!stamp) {
+      step.needsYou.push({ reason_code: "bundled_skill_outdated", action: `${dest} has no version stamp, so ${NAME} cannot check whether it has local edits; update it by hand or delete it, then run ${NAME} install-device again.` });
+      return;
+    }
+    if (stamp.version === version) return;
     if (treeHash(readTree(dest)) !== stamp.hash) {
       step.needsYou.push({
         reason_code: "bundled_skill_outdated",
