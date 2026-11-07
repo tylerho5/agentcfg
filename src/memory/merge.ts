@@ -126,7 +126,7 @@ export async function mergeFetched(
 
   const resolved: string[] = [];
   const fellBack: string[] = [];
-  const merge = await runGit(clone, ["merge", "--no-ff", "--no-commit", "-q", theirsSha]);
+  const merge = await runGit(clone, ["merge", "--no-ff", "--no-commit", "-q", "-X", "no-renames", theirsSha]);
   try {
     const unmerged = (await git(clone, ["diff", "--name-only", "--diff-filter=U", "-z"])).stdout
       .split("\0")
