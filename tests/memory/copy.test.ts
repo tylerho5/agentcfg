@@ -65,7 +65,71 @@ describe("copyIn", () => {
   });
 });
 
+describe("copyIn collisions", () => {
+  const conflict = (n = "") => `.conflicts/pi/home/a/MEMORY.laptop.20261107T153000Z${n}.md`;
+  async function synced(...names: string[]) {
+    const folders = names.map((n) => mapFolder(n));
+    put(cloneFile("MEMORY.md"), "one");
+    await copyOut(clone, ["pi/home/a/MEMORY.md"], [spec], state, env, nowhere);
+    return folders;
+  }
+
+  it.each([
+    ["an agent edit over a remote edit", async () => {
+      const [a] = await synced("a");
+      put(cloneFile("MEMORY.md"), "remote");
+      put(join(a!, "MEMORY.md"), "agent");
+    }, "agent", { [conflict()]: "remote" }],
+    ["a first sync whose native file differs from the clone", async () => {
+      put(cloneFile("MEMORY.md"), "remote");
+      put(join(mapFolder("a"), "MEMORY.md"), "local");
+    }, "local", { [conflict()]: "remote" }],
+    ["a native deletion over a remote edit", async () => {
+      const [a] = await synced("a");
+      put(cloneFile("MEMORY.md"), "remote");
+      rmSync(join(a!, "MEMORY.md"));
+    }, null, { [conflict()]: "remote" }],
+    ["a two-folder winner over a remote edit", async () => {
+      const [a, a2] = await synced("a", "a2");
+      put(cloneFile("MEMORY.md"), "remote");
+      put(join(a!, "MEMORY.md"), "older");
+      put(join(a2!, "MEMORY.md"), "newer");
+      utimesSync(join(a!, "MEMORY.md"), new Date("2026-01-01"), new Date("2026-01-01"));
+    }, "newer", { [conflict()]: "remote", [conflict(".2")]: "older" }],
+  ])("copy in keeps displaced clone content under .conflicts: %s", async (_name, setup, kept, filed) => {
+    await setup();
+    const out = await copyIn(clone, [spec], state, NOW, "laptop");
+    expect(out).toEqual({ changed: ["pi/home/a/MEMORY.md"], conflicts: Object.keys(filed) });
+    expect(read(cloneFile("MEMORY.md"))).toBe(kept);
+    for (const [path, text] of Object.entries(filed)) expect(read(join(clone, path))).toBe(text);
+  });
+
+  it("a collide hook decides what the clone keeps, and copy out brings it to the native file", async () => {
+    const [a] = await synced("a");
+    put(cloneFile("MEMORY.md"), "remote");
+    put(join(a!, "MEMORY.md"), "agent");
+    const seen: unknown[] = [];
+    const collide = async (c: unknown) => (seen.push(c), "merged");
+    expect(await copyIn(clone, [spec], state, NOW, "laptop", collide)).toEqual({ changed: ["pi/home/a/MEMORY.md"], conflicts: [] });
+    expect(seen).toEqual([{ store: "pi", key: "home/a", file: "MEMORY.md", native: "agent", clone: "remote" }]);
+
+    await copyOut(clone, ["pi/home/a/MEMORY.md"], [spec], state, env, nowhere);
+    expect(read(join(a!, "MEMORY.md"))).toBe("merged");
+  });
+});
+
 describe("copyOut", () => {
+  it("a folder mapped for a key already in the clone receives every clone file", async () => {
+    put(cloneFile("MEMORY.md"), "index");
+    put(cloneFile("sub/fact.md"), "fact");
+    const folder = mapFolder("a");
+    const out = await copyOut(clone, [], [spec], state, env, nowhere);
+    expect(out.written.sort()).toEqual([join(folder, "MEMORY.md"), join(folder, "sub/fact.md")]);
+    expect(await copyIn(clone, [spec], state, NOW, "laptop")).toEqual({ changed: [], conflicts: [] });
+    expect((await copyOut(clone, [], [spec], state, env, nowhere)).written).toEqual([]);
+  });
+
+
   it.each([
     ["an edit", () => put(cloneFile("MEMORY.md"), "remote")],
     ["a deletion", () => rmSync(cloneFile("MEMORY.md"))],
