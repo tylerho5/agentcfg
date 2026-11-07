@@ -70,6 +70,13 @@ const hasManifest = (state: MemoryState, folder: string) => {
   return Object.keys(state.manifest).some((m) => m.startsWith(prefix));
 };
 
+export function conflictPath(clone: string, store: string, key: string, file: string, device: string, now: Date): string {
+  const stem = `${[".conflicts", store, ...(key ? [key] : []), file.replace(/\.md$/, "")].join("/")}.${device}.${stamp(now)}`;
+  let rel = `${stem}.md`;
+  for (let n = 2; existsSync(at(clone, rel)); n++) rel = `${stem}.${n}.md`;
+  return rel;
+}
+
 export interface Collision {
   store: string;
   key: string;
@@ -85,9 +92,7 @@ export async function copyIn(
   const changed: string[] = [];
   const conflicts: string[] = [];
   const fileConflict = (store: string, key: string, rel: string, data: Buffer | string) => {
-    const stem = `.conflicts/${store}/${key}/${rel.replace(/\.md$/, "")}.${device}.${stamp(now)}`;
-    let path = `${stem}.md`;
-    for (let n = 2; existsSync(at(clone, path)); n++) path = `${stem}.${n}.md`;
+    const path = conflictPath(clone, store, key, rel, device, now);
     writeAtomic(at(clone, path), Buffer.from(data));
     conflicts.push(path);
   };

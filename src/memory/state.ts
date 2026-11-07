@@ -20,6 +20,7 @@ export interface MemoryState {
   held: string[];
   lastSync: { push?: string; pull?: string; byStore: Record<string, string> };
   mirroredHead?: string;
+  copiedHead?: string;
 }
 
 export const memoryStateFile = () => join(configDir(), "memory.json");
@@ -39,6 +40,7 @@ export function loadMemoryState(file = memoryStateFile()): MemoryState {
     held: raw.held ?? [],
     lastSync: { ...raw.lastSync, byStore: raw.lastSync?.byStore ?? {} },
     ...(raw.mirroredHead !== undefined ? { mirroredHead: raw.mirroredHead } : {}),
+    ...(raw.copiedHead !== undefined ? { copiedHead: raw.copiedHead } : {}),
   };
 }
 

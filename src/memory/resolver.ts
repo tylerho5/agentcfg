@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Runner } from "../exec.js";
 import type { MemoryConfig } from "./config.js";
+import { conflictPath } from "./copy.js";
 import type { ConflictInput, Resolution } from "./merge.js";
 import { RESOLVER_PROMPT } from "./resolver-prompt.js";
 
@@ -53,8 +54,6 @@ export async function resolveConflict(input: ConflictInput, cfg: MemoryConfig["r
   return { kind: "merged", text };
 }
 
-const stamp = (d: Date) => d.toISOString().replace(/\.\d+Z$/, "Z").replace(/[-:]/g, "");
-
 export function applyFallback(clone: string, input: ConflictInput, _device: string, now: Date): string {
   const at = (rel: string) => join(clone, ...rel.split("/"));
   const time = (iso: string) => new Date(iso).getTime() || -Infinity;
@@ -68,9 +67,7 @@ export function applyFallback(clone: string, input: ConflictInput, _device: stri
   else writeFileSync(at(path), kept);
   if (other === null) return "";
 
-  const base = `.conflicts/${path}.${otherDevice}.${stamp(now)}`;
-  let rel = `${base}.md`;
-  for (let n = 2; existsSync(at(rel)); n++) rel = `${base}.${n}.md`;
+  const rel = conflictPath(clone, input.store, input.key, input.file, otherDevice, now);
   mkdirSync(dirname(at(rel)), { recursive: true });
   writeFileSync(at(rel), other);
   return rel;
