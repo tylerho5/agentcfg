@@ -57,6 +57,8 @@ export interface McpWrite {
 export interface McpFileCodec {
   view(text: string | null, owned: Hashes, stamp?: string, hidden?: string[]): McpView;
   write(text: string | null, w: McpWrite): string | null | undefined;
+  // names the file currently holds as per-checkout "off" entries
+  hidden(text: string | null): string[];
   stamp?(text: string | null): string | undefined;
   blockOnHand?: boolean;
 }

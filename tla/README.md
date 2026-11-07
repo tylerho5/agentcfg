@@ -1,6 +1,6 @@
-# Protocol checks
+# Protocol and contract checks
 
-These hand-written models check selected sync protocols. TLC explores every ordering of their steps at the finite sizes in each matrix. Its state totals count model states, not production runs. The mutation checks plant deliberate defects in temporary model copies and require the properties to detect them.
+These hand-written models check selected sync protocols and the contracts they enforce. TLC explores every ordering of their steps at the finite sizes in each matrix; its state totals count model states, not production runs. Lean proves the finite facts those contracts rest on for every input in its bounds. The mutation checks plant deliberate defects in temporary model copies and require the properties to detect them.
 
 | Model | Code guarantee | Boundaries |
 |---|---|---|
@@ -8,6 +8,8 @@ These hand-written models check selected sync protocols. TLC explores every orde
 | `ConnectorConvergence` | Stable connector inventories converge, failed queries preserve state, and a device can remove only a connector it introduced. Observing an existing connector does not confer removal authority. | 1–3 devices/connectors (3 only in stable boundary cases), 0–2 failed queries and inventory changes. Git pull/push succeeds and ownership state persists. |
 | `SkillAdoption` | One adoption keeps at least one complete copy of the skill through the move, a cross-filesystem copy, a refused policy write, a failed link back, a refused ownership save and a crash between any two steps. A copy removes only the destination folder it was creating, a tracked source is never moved, and ownership is recorded only for a link that exists and is reported when it cannot be persisted. | One adoption of one skill per run, or two skills sharing the ownership store; each copy complete, part-way or absent; one failure set and one crash point per run. The sync lock serializes runs. |
 | `FileReplace` | A replace publishes the complete old or the complete new content and never a partial file; a value written between the read and the publish is not discarded; a tracked or unverifiable destination is never written; a finished run leaves no temp file; and a run ends by publishing, reporting no change, or reporting a conflict. | One destination file and one writer under the sync lock; `Shape` selects the `editFile` transaction or the document writers `saveState`/`writeAtomic`; bounded concurrent writes, failures and crashes. The guard verdict is fixed per instance, so path resolution and a git index change are outside the model. |
+| `PolicyPlacement` (`tla/`) | What each agent actually loads in each checkout equals the policy's resolved visibility: a lever agent keeps its user placement and hides the excluded copy, an agent without one is demoted into the checkout, both reach the same native set, a mismatch that cannot be enforced is reported rather than claimed, a `--here` sync never moves user placement or another checkout and keeps a demoted checkout link, a tracked path is released and re-reported while the rules exclude it, and repeated full syncs settle. | 1–3 agents, 1–2 checkouts, 1–2 items, a lever per kind, tracked paths, tracked lever files, untrusted folders, bounded policy edits, full and partial syncs. See the matrix. |
+| `PolicyResolution` (`lean/Model/`) | Proves for every rule set in the bound that visibility is any-matching-give and every-only-must-match and no-matching-deny, that a deny or a retired skill beats grants, that demotion and the per-checkout lever compile to exactly the checkout's resolved set, that the shared family-root guard implies its postcondition, and that a plugin override exists only while a plugin provides the item. | Two agents, two named repos plus user scope, two items, targets with and without `agents`/`repos`, `*` or one literal repo pattern. Every `.lean` file in `lean/` belongs to the one Lake project; `lean/Model/*.statements` is the frozen record. |
 
 An invariant is a property that stays true after every modeled step. A liveness property requires something eventually to happen; the models' fairness assumptions require runnable steps or devices to get a turn. Source mappings, assumptions and omitted branches are in each model's header.
 
@@ -20,6 +22,8 @@ Limits:
 - `SkillAdoption` omits a source change after adopt's re-check and before the rename, a rename onto an existing empty directory, `createDirLink`'s backup and restore leftovers, the policy file's contents, and `linkKey`'s parent-directory normalisation. It does not model a recovery protocol for a crash between the link back and the ownership write; that state is witnessed, not resolved.
 - `FileReplace` models each destination as one whole-content version, not bytes, and takes the guard's verdict as fixed per instance, so symlink resolution and a git index change between the check and the publish are outside it. A write that lands between the re-read and the rename cannot be detected before `rename(2)`, and the model states that gap instead of claiming it away. Encodings, `mkdir`, pid, read-only directories and durability (no fsync or directory-entry recovery) are omitted.
 - Real Windows task execution, Windows capture/render and Codex project MCP loading from a linked worktree remain device checks. The unit tests do not establish those behaviors.
+- `PolicyPlacement` treats "what the agent loads" as a set of item names per (agent, checkout). It models one skill root per agent, not the family/specific root split, and it reduces reports to one per (agent, checkout) pair with no item dimension. Capture, intake, the sync lock, git history and mid-sync write failures are outside it.
+- `PolicyResolution` has no arithmetic: visibility and placement are characteristic functions over a two-item universe. Bundles, `undefinedMcp`, externals other than the plugin provider, and the `skill:<plugin>:<name>` id form are reduced or omitted. `tests/policy/resolution-vectors.test.ts` runs its printed vectors through the TypeScript resolver.
 
 ## Recheck
 
@@ -35,8 +39,15 @@ bash "$SKILL_DIR/scripts/tlc-matrix.sh" "$PWD/tla/SkillAdoption.matrix"
 python3 "$SKILL_DIR/scripts/mutate.py" "$PWD/tla/SkillAdoption.mutations"
 bash "$SKILL_DIR/scripts/tlc-matrix.sh" "$PWD/tla/FileReplace.matrix"
 python3 "$SKILL_DIR/scripts/mutate.py" "$PWD/tla/FileReplace.mutations"
+bash "$SKILL_DIR/scripts/tlc-matrix.sh" "$PWD/tla/PolicyPlacement.matrix"
+python3 "$SKILL_DIR/scripts/mutate.py" "$PWD/tla/PolicyPlacement.mutations"
+bash "$SKILL_DIR/scripts/setup.sh" lean "$PWD/lean"
+bash "$SKILL_DIR/scripts/lean-check.sh" "$PWD/lean"
+python3 "$SKILL_DIR/scripts/mutate.py" "$PWD/lean/Model/PolicyResolution.mutations"
 npm run typecheck
 npm test
 ```
+
+`elan` must be on `PATH` for the Lean commands (on this Mac it lives in `~/.elan/bin`, so prefix them with `PATH="$HOME/.elan/bin:$PATH"`).
 
 Each command must exit zero. Matrix runs must report all runs and reach checks passed; mutations must report all detected with none uncovered. No CI job is added by these models.
