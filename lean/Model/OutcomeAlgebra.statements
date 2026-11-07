@@ -214,28 +214,49 @@
       "valueHash": null
     },
     {
+      "name": "OutcomeAlgebra.Row.agent",
+      "kind": "definition",
+      "type": "OutcomeAlgebra.Row → Nat",
+      "typeHash": "3aa10fb2bb710cb96aa3a3cbd11bac1d71a358cdef8e14739a4b698e24df18ab",
+      "valueHash": "cc3868a0910ecde87c2537c4dffef0a97744c96bd173e07582ee7d077e5edaf1"
+    },
+    {
       "name": "OutcomeAlgebra.Row.attempted",
       "kind": "definition",
       "type": "OutcomeAlgebra.Row → Bool",
       "typeHash": "e75c57f7ba8ec0f43c8b1b0869f3af75997a783d0e7c410b5dc90139b31cbb47",
-      "valueHash": "4bca72262e240d43dc34342f2270589a697c831424d6fb8f314c40b9e3d29077"
+      "valueHash": "8716750236d7a3870957d8174fdb2db6cbf6700f2e954a1ef75b569738d695a6"
     },
     {
       "name": "OutcomeAlgebra.Row.casesOn",
       "kind": "definition",
-      "type": "{motive : OutcomeAlgebra.Row → Sort u} → (t : OutcomeAlgebra.Row) → ((itemId : Nat) → (nativeBefore nativeAfter wanted attempted ok : Bool) → (state : OutcomeAlgebra.RowState) → motive { itemId := itemId, nativeBefore := nativeBefore, nativeAfter := nativeAfter, wanted := wanted, attempted := attempted, ok := ok, state := state }) → motive t",
-      "typeHash": "a8c2ea4767e375d29f58b09eaaf773fac4745fb2858774a3434ea16f17f1ab18",
-      "valueHash": "853fb7e7c5624ab3d3d418b55744f3fe8f5f7066ea778446e4cf35d0dac33b04"
+      "type": "{motive : OutcomeAlgebra.Row → Sort u} → (t : OutcomeAlgebra.Row) → ((layer itemId agent scope : Nat) → (nativeBefore nativeAfter wanted attempted ok : Bool) → (state : OutcomeAlgebra.RowState) → motive { layer := layer, itemId := itemId, agent := agent, scope := scope, nativeBefore := nativeBefore, nativeAfter := nativeAfter, wanted := wanted, attempted := attempted, ok := ok, state := state }) → motive t",
+      "typeHash": "701bac318073167a4e960d413502090d79cb789bafcd7c64140b49e0fc2cc50c",
+      "valueHash": "1967bad3700e8a7e3039a00c4e9eb28b9db2d67adb186eaacf3286fa24143a4c"
     },
     {
       "name": "OutcomeAlgebra.Row.ctorIdx",
       "kind": "definition",
       "type": "OutcomeAlgebra.Row → Nat",
-      "typeHash": "8c87657e723c0057b7946ff3075f8e3a046e1adf80b03a32baceaf5a6b249df3",
+      "typeHash": "03deac84bb6f212cc3fd1b76b3a8dce6e7cb2786e507c893acd1fb5cdafa0a58",
       "valueHash": "d531ea128b6ba403bd0d6c58d52d3eb7a70c83058ee1a1a9316fa6647a693194"
     },
     {
       "name": "OutcomeAlgebra.Row.itemId",
+      "kind": "definition",
+      "type": "OutcomeAlgebra.Row → Nat",
+      "typeHash": "3aa10fb2bb710cb96aa3a3cbd11bac1d71a358cdef8e14739a4b698e24df18ab",
+      "valueHash": "a907681823de00e5215a25e9672f3df1836ddb7dd2ff1a27939ba36c203b1a19"
+    },
+    {
+      "name": "OutcomeAlgebra.Row.key",
+      "kind": "definition",
+      "type": "OutcomeAlgebra.Row → Nat × Nat × Nat × Nat",
+      "typeHash": "71ce4030f73698acd527bd3595a01e0976759130f6aa1ccf20a6a83b6eb2bada",
+      "valueHash": "932c5b395231ba8891588ecfc395a75a840fe2c76e463824be64ae13c41ad730"
+    },
+    {
+      "name": "OutcomeAlgebra.Row.layer",
       "kind": "definition",
       "type": "OutcomeAlgebra.Row → Nat",
       "typeHash": "3aa10fb2bb710cb96aa3a3cbd11bac1d71a358cdef8e14739a4b698e24df18ab",
@@ -244,36 +265,36 @@
     {
       "name": "OutcomeAlgebra.Row.mk",
       "kind": "constructor",
-      "type": "Nat → Bool → Bool → Bool → Bool → Bool → OutcomeAlgebra.RowState → OutcomeAlgebra.Row",
-      "typeHash": "5f57502cc24a3b8d2110a5261568d9710eb4317023f76a7202a366a090c81054",
+      "type": "Nat → Nat → Nat → Nat → Bool → Bool → Bool → Bool → Bool → OutcomeAlgebra.RowState → OutcomeAlgebra.Row",
+      "typeHash": "4df7f8fa9953aa38ffe2d8935c7d93ef1ba973c7ec24c37d25c20127adfed13c",
       "valueHash": null
     },
     {
       "name": "OutcomeAlgebra.Row.mk.inj",
       "kind": "theorem",
-      "type": "∀ {itemId : Nat} {nativeBefore nativeAfter wanted attempted ok : Bool} {state : OutcomeAlgebra.RowState} {itemId_1 : Nat} {nativeBefore_1 nativeAfter_1 wanted_1 attempted_1 ok_1 : Bool} {state_1 : OutcomeAlgebra.RowState}, { itemId := itemId, nativeBefore := nativeBefore, nativeAfter := nativeAfter, wanted := wanted, attempted := attempted, ok := ok, state := state } = { itemId := itemId_1, nativeBefore := nativeBefore_1, nativeAfter := nativeAfter_1, wanted := wanted_1, attempted := attempted_1, ok := ok_1, state := state_1 } → itemId = itemId_1 ∧ nativeBefore = nativeBefore_1 ∧ nativeAfter = nativeAfter_1 ∧ wanted = wanted_1 ∧ attempted = attempted_1 ∧ ok = ok_1 ∧ state = state_1",
-      "typeHash": "5087e1d9e2ad6b4b1649d8572be0e432331244463b9014feda0c0c7ca9fb15b2",
+      "type": "∀ {layer itemId agent scope : Nat} {nativeBefore nativeAfter wanted attempted ok : Bool} {state : OutcomeAlgebra.RowState} {layer_1 itemId_1 agent_1 scope_1 : Nat} {nativeBefore_1 nativeAfter_1 wanted_1 attempted_1 ok_1 : Bool} {state_1 : OutcomeAlgebra.RowState}, { layer := layer, itemId := itemId, agent := agent, scope := scope, nativeBefore := nativeBefore, nativeAfter := nativeAfter, wanted := wanted, attempted := attempted, ok := ok, state := state } = { layer := layer_1, itemId := itemId_1, agent := agent_1, scope := scope_1, nativeBefore := nativeBefore_1, nativeAfter := nativeAfter_1, wanted := wanted_1, attempted := attempted_1, ok := ok_1, state := state_1 } → layer = layer_1 ∧ itemId = itemId_1 ∧ agent = agent_1 ∧ scope = scope_1 ∧ nativeBefore = nativeBefore_1 ∧ nativeAfter = nativeAfter_1 ∧ wanted = wanted_1 ∧ attempted = attempted_1 ∧ ok = ok_1 ∧ state = state_1",
+      "typeHash": "68d0a5cfe57bc8fab0f0e5d4550c99f5f590d76ee75229f71d7e26298079e4b4",
       "valueHash": null
     },
     {
       "name": "OutcomeAlgebra.Row.mk.injEq",
       "kind": "theorem",
-      "type": "∀ (itemId : Nat) (nativeBefore nativeAfter wanted attempted ok : Bool) (state : OutcomeAlgebra.RowState) (itemId_1 : Nat) (nativeBefore_1 nativeAfter_1 wanted_1 attempted_1 ok_1 : Bool) (state_1 : OutcomeAlgebra.RowState), ({ itemId := itemId, nativeBefore := nativeBefore, nativeAfter := nativeAfter, wanted := wanted, attempted := attempted, ok := ok, state := state } = { itemId := itemId_1, nativeBefore := nativeBefore_1, nativeAfter := nativeAfter_1, wanted := wanted_1, attempted := attempted_1, ok := ok_1, state := state_1 }) = (itemId = itemId_1 ∧ nativeBefore = nativeBefore_1 ∧ nativeAfter = nativeAfter_1 ∧ wanted = wanted_1 ∧ attempted = attempted_1 ∧ ok = ok_1 ∧ state = state_1)",
-      "typeHash": "ef5e190cdfaec7b1b57ed751a4ebc72c4a013bf87e6b0b1923a2cd18877e8f00",
+      "type": "∀ (layer itemId agent scope : Nat) (nativeBefore nativeAfter wanted attempted ok : Bool) (state : OutcomeAlgebra.RowState) (layer_1 itemId_1 agent_1 scope_1 : Nat) (nativeBefore_1 nativeAfter_1 wanted_1 attempted_1 ok_1 : Bool) (state_1 : OutcomeAlgebra.RowState), ({ layer := layer, itemId := itemId, agent := agent, scope := scope, nativeBefore := nativeBefore, nativeAfter := nativeAfter, wanted := wanted, attempted := attempted, ok := ok, state := state } = { layer := layer_1, itemId := itemId_1, agent := agent_1, scope := scope_1, nativeBefore := nativeBefore_1, nativeAfter := nativeAfter_1, wanted := wanted_1, attempted := attempted_1, ok := ok_1, state := state_1 }) = (layer = layer_1 ∧ itemId = itemId_1 ∧ agent = agent_1 ∧ scope = scope_1 ∧ nativeBefore = nativeBefore_1 ∧ nativeAfter = nativeAfter_1 ∧ wanted = wanted_1 ∧ attempted = attempted_1 ∧ ok = ok_1 ∧ state = state_1)",
+      "typeHash": "22f02ed0f81c3f07f2e0a6b693f470a6c9c00d4ef5c4944bec793f43fa88118b",
       "valueHash": null
     },
     {
       "name": "OutcomeAlgebra.Row.mk.noConfusion",
       "kind": "definition",
-      "type": "{P : Sort u} → {itemId : Nat} → {nativeBefore nativeAfter wanted attempted ok : Bool} → {state : OutcomeAlgebra.RowState} → {itemId' : Nat} → {nativeBefore' nativeAfter' wanted' attempted' ok' : Bool} → {state' : OutcomeAlgebra.RowState} → { itemId := itemId, nativeBefore := nativeBefore, nativeAfter := nativeAfter, wanted := wanted, attempted := attempted, ok := ok, state := state } = { itemId := itemId', nativeBefore := nativeBefore', nativeAfter := nativeAfter', wanted := wanted', attempted := attempted', ok := ok', state := state' } → (itemId = itemId' → nativeBefore = nativeBefore' → nativeAfter = nativeAfter' → wanted = wanted' → attempted = attempted' → ok = ok' → state = state' → P) → P",
-      "typeHash": "c9b07f840f8dbbc39fdf9a5fbec304d8b2026b1f62f72aa3b6d54594e786835a",
-      "valueHash": "4258d225d90b766d47e016025f4f07ee899ee956fa38e280a58f738e93d4699e"
+      "type": "{P : Sort u} → {layer itemId agent scope : Nat} → {nativeBefore nativeAfter wanted attempted ok : Bool} → {state : OutcomeAlgebra.RowState} → {layer' itemId' agent' scope' : Nat} → {nativeBefore' nativeAfter' wanted' attempted' ok' : Bool} → {state' : OutcomeAlgebra.RowState} → { layer := layer, itemId := itemId, agent := agent, scope := scope, nativeBefore := nativeBefore, nativeAfter := nativeAfter, wanted := wanted, attempted := attempted, ok := ok, state := state } = { layer := layer', itemId := itemId', agent := agent', scope := scope', nativeBefore := nativeBefore', nativeAfter := nativeAfter', wanted := wanted', attempted := attempted', ok := ok', state := state' } → (layer = layer' → itemId = itemId' → agent = agent' → scope = scope' → nativeBefore = nativeBefore' → nativeAfter = nativeAfter' → wanted = wanted' → attempted = attempted' → ok = ok' → state = state' → P) → P",
+      "typeHash": "cedac089a1628c0e25716e0995af7712f26c5528b51aa7be5e8abdbcf227298c",
+      "valueHash": "46c1eb3e71a78326bba8948854208b2be94758083159b402225e0d0461507e14"
     },
     {
       "name": "OutcomeAlgebra.Row.mk.sizeOf_spec",
       "kind": "theorem",
-      "type": "∀ (itemId : Nat) (nativeBefore nativeAfter wanted attempted ok : Bool) (state : OutcomeAlgebra.RowState), sizeOf { itemId := itemId, nativeBefore := nativeBefore, nativeAfter := nativeAfter, wanted := wanted, attempted := attempted, ok := ok, state := state } = 1 + sizeOf itemId + sizeOf nativeBefore + sizeOf nativeAfter + sizeOf wanted + sizeOf attempted + sizeOf ok + sizeOf state",
-      "typeHash": "ad60d2221b5f36f2eeb059035fb356a9639820b4d58eddd4286e892adf38b0d8",
+      "type": "∀ (layer itemId agent scope : Nat) (nativeBefore nativeAfter wanted attempted ok : Bool) (state : OutcomeAlgebra.RowState), sizeOf { layer := layer, itemId := itemId, agent := agent, scope := scope, nativeBefore := nativeBefore, nativeAfter := nativeAfter, wanted := wanted, attempted := attempted, ok := ok, state := state } = 1 + sizeOf layer + sizeOf itemId + sizeOf agent + sizeOf scope + sizeOf nativeBefore + sizeOf nativeAfter + sizeOf wanted + sizeOf attempted + sizeOf ok + sizeOf state",
+      "typeHash": "cb53dfce113d5e3a7681738dbaae91051ce8138d5bc75d76ace32a1d830b9bce",
       "valueHash": null
     },
     {
@@ -281,63 +302,70 @@
       "kind": "definition",
       "type": "OutcomeAlgebra.Row → Bool",
       "typeHash": "e75c57f7ba8ec0f43c8b1b0869f3af75997a783d0e7c410b5dc90139b31cbb47",
-      "valueHash": "cc3868a0910ecde87c2537c4dffef0a97744c96bd173e07582ee7d077e5edaf1"
+      "valueHash": "b4350930af76b9ac40480cccb041d235d804b0d6c145d972f59f418e4c5f8811"
     },
     {
       "name": "OutcomeAlgebra.Row.nativeBefore",
       "kind": "definition",
       "type": "OutcomeAlgebra.Row → Bool",
       "typeHash": "e75c57f7ba8ec0f43c8b1b0869f3af75997a783d0e7c410b5dc90139b31cbb47",
-      "valueHash": "a907681823de00e5215a25e9672f3df1836ddb7dd2ff1a27939ba36c203b1a19"
+      "valueHash": "4bca72262e240d43dc34342f2270589a697c831424d6fb8f314c40b9e3d29077"
     },
     {
       "name": "OutcomeAlgebra.Row.noConfusion",
       "kind": "definition",
       "type": "{P : Sort u} → {t t' : OutcomeAlgebra.Row} → t = t' → OutcomeAlgebra.Row.noConfusionType P t t'",
       "typeHash": "66ca9991df9a24dcaf2b1882cabd1b93e7a92604aa149e7d39deb03728c793de",
-      "valueHash": "28d2dcb45175c8b8e5176dc2f58e074358c53b26e2eb288e0f97fd01496fa9b1"
+      "valueHash": "f7ac8a7a17ea9ea1fea5175776b722264a63ae98b8544637dadcf885d80d9318"
     },
     {
       "name": "OutcomeAlgebra.Row.noConfusionType",
       "kind": "definition",
       "type": "Sort u → OutcomeAlgebra.Row → OutcomeAlgebra.Row → Sort u",
       "typeHash": "dc48e06050641fd56a25c489497884b786b1a1bde3e70032c61d562d97789003",
-      "valueHash": "9e912fe85f12839a2c86c3a4c2dcd23ef7188ce63967c7a8fb86a10683483a7d"
+      "valueHash": "eb9a9813bb99e3c7b6145c2290c487cee5fb793180a646773933c4b22fecde99"
     },
     {
       "name": "OutcomeAlgebra.Row.ok",
       "kind": "definition",
       "type": "OutcomeAlgebra.Row → Bool",
       "typeHash": "e75c57f7ba8ec0f43c8b1b0869f3af75997a783d0e7c410b5dc90139b31cbb47",
-      "valueHash": "b4350930af76b9ac40480cccb041d235d804b0d6c145d972f59f418e4c5f8811"
+      "valueHash": "ea7ec799f3369313f1f3eb6aec197b46258581cfe961b0f18cc7e1d3d6458660"
     },
     {
       "name": "OutcomeAlgebra.Row.rec",
       "kind": "recursor",
-      "type": "{motive : OutcomeAlgebra.Row → Sort u} → ((itemId : Nat) → (nativeBefore nativeAfter wanted attempted ok : Bool) → (state : OutcomeAlgebra.RowState) → motive { itemId := itemId, nativeBefore := nativeBefore, nativeAfter := nativeAfter, wanted := wanted, attempted := attempted, ok := ok, state := state }) → (t : OutcomeAlgebra.Row) → motive t",
-      "typeHash": "690a627d7cf68be4eec3d2f51afa74112f8cd82fc4da56bc64e6f50535caee47",
+      "type": "{motive : OutcomeAlgebra.Row → Sort u} → ((layer itemId agent scope : Nat) → (nativeBefore nativeAfter wanted attempted ok : Bool) → (state : OutcomeAlgebra.RowState) → motive { layer := layer, itemId := itemId, agent := agent, scope := scope, nativeBefore := nativeBefore, nativeAfter := nativeAfter, wanted := wanted, attempted := attempted, ok := ok, state := state }) → (t : OutcomeAlgebra.Row) → motive t",
+      "typeHash": "0bb334249b14224ddec6edfffd2cc9c18c8db796e95727f68f782c8a29c48889",
       "valueHash": null
     },
     {
       "name": "OutcomeAlgebra.Row.recOn",
       "kind": "definition",
-      "type": "{motive : OutcomeAlgebra.Row → Sort u} → (t : OutcomeAlgebra.Row) → ((itemId : Nat) → (nativeBefore nativeAfter wanted attempted ok : Bool) → (state : OutcomeAlgebra.RowState) → motive { itemId := itemId, nativeBefore := nativeBefore, nativeAfter := nativeAfter, wanted := wanted, attempted := attempted, ok := ok, state := state }) → motive t",
-      "typeHash": "a8c2ea4767e375d29f58b09eaaf773fac4745fb2858774a3434ea16f17f1ab18",
-      "valueHash": "7c2918d230fc21ff23695917c8b4362228bb2ac2468d43c5be0cd341db9de49b"
+      "type": "{motive : OutcomeAlgebra.Row → Sort u} → (t : OutcomeAlgebra.Row) → ((layer itemId agent scope : Nat) → (nativeBefore nativeAfter wanted attempted ok : Bool) → (state : OutcomeAlgebra.RowState) → motive { layer := layer, itemId := itemId, agent := agent, scope := scope, nativeBefore := nativeBefore, nativeAfter := nativeAfter, wanted := wanted, attempted := attempted, ok := ok, state := state }) → motive t",
+      "typeHash": "701bac318073167a4e960d413502090d79cb789bafcd7c64140b49e0fc2cc50c",
+      "valueHash": "99cbe5597f74ef616f50d5c3fc2e2d0d1e84c077059a574d678345b7ec40261f"
+    },
+    {
+      "name": "OutcomeAlgebra.Row.scope",
+      "kind": "definition",
+      "type": "OutcomeAlgebra.Row → Nat",
+      "typeHash": "3aa10fb2bb710cb96aa3a3cbd11bac1d71a358cdef8e14739a4b698e24df18ab",
+      "valueHash": "ae1a620641fae873a63ac33ee28cadb792f2481f34275308ca7de213b5ef91b1"
     },
     {
       "name": "OutcomeAlgebra.Row.state",
       "kind": "definition",
       "type": "OutcomeAlgebra.Row → OutcomeAlgebra.RowState",
       "typeHash": "942955b9d67f027f625dfbfcc255c369d4c2f885a71b4b90c8e322dba15da25d",
-      "valueHash": "9ce39d8de9ca4bb4a9220288f00af540207d81a610f510752a9689c65641916e"
+      "valueHash": "b6add3c4f812dfb64a271f712bc234ccdd3adc38ded4bd4fad83b7887a1140e9"
     },
     {
       "name": "OutcomeAlgebra.Row.wanted",
       "kind": "definition",
       "type": "OutcomeAlgebra.Row → Bool",
       "typeHash": "e75c57f7ba8ec0f43c8b1b0869f3af75997a783d0e7c410b5dc90139b31cbb47",
-      "valueHash": "ae1a620641fae873a63ac33ee28cadb792f2481f34275308ca7de213b5ef91b1"
+      "valueHash": "9ce39d8de9ca4bb4a9220288f00af540207d81a610f510752a9689c65641916e"
     },
     {
       "name": "OutcomeAlgebra.RowState",
@@ -697,11 +725,32 @@
       "valueHash": null
     },
     {
+      "name": "OutcomeAlgebra.appliedKeys",
+      "kind": "definition",
+      "type": "List OutcomeAlgebra.Row → List (Nat × Nat × Nat × Nat)",
+      "typeHash": "7ba8fbcf0b85b95569e40f983eb7d6e1d8ab96ac078d8bf70ab1093f732d2e1b",
+      "valueHash": "f1755a762fc432341ea54c67ffc24d2b927bddf227afda7457ee3d60edc2ce01"
+    },
+    {
+      "name": "OutcomeAlgebra.appliedKeys.eq_1",
+      "kind": "theorem",
+      "type": "∀ (rows : List OutcomeAlgebra.Row), OutcomeAlgebra.appliedKeys rows = List.map OutcomeAlgebra.Row.key (List.filter (fun r => decide (r.state = OutcomeAlgebra.RowState.applied)) rows)",
+      "typeHash": "39708713b10fda1695547699eca6e494e41a9ba742c28fa35a55864456a5f870",
+      "valueHash": null
+    },
+    {
+      "name": "OutcomeAlgebra.appliedKeys_filter_sublist",
+      "kind": "theorem",
+      "type": "∀ (p : OutcomeAlgebra.Row → Bool) (l : List OutcomeAlgebra.Row), (OutcomeAlgebra.appliedKeys (List.filter p l)).Sublist (OutcomeAlgebra.appliedKeys l)",
+      "typeHash": "4cbf0f58bbf613d0e2d8f04ac2274d757337c038c37b3cf2918051ec3a577d6c",
+      "valueHash": null
+    },
+    {
       "name": "OutcomeAlgebra.appliedRow",
       "kind": "definition",
       "type": "Bool → Bool → Nat → OutcomeAlgebra.Row",
       "typeHash": "c1b508ae44ab2bfb989dc1d3b884cfbeab3d3cb1837a5f84ee6c9e1cf72ad8b3",
-      "valueHash": "a2d2f60c421d3309ff773f7ceb186691054d797b977ec3517b8b304697f9e13f"
+      "valueHash": "0e2bbc8e6772767933a13bd6ccb0ed886dd8b91887ffd23a8a7cc063dd9542a4"
     },
     {
       "name": "OutcomeAlgebra.applyStep",
@@ -730,6 +779,20 @@
       "type": "List Bool",
       "typeHash": "42f0537e0978a7f01e5b11d68589707594dd57acf16301381fd6228a3e28c115",
       "valueHash": "1a7bddd19dd49c494491ea39178a9a4cfa311f2c1cb59595a9828066f14dfb0d"
+    },
+    {
+      "name": "OutcomeAlgebra.datadogCommand",
+      "kind": "definition",
+      "type": "List OutcomeAlgebra.Row",
+      "typeHash": "e9333e12223109ef7af093f6851c119e7124de9b80021876696448baabf56b81",
+      "valueHash": "998f6b39a816fc8477218cdb1c97f22a6ac47ee8c617c0d41445aa887e73a7e6"
+    },
+    {
+      "name": "OutcomeAlgebra.datadogRender",
+      "kind": "definition",
+      "type": "List OutcomeAlgebra.Row",
+      "typeHash": "e9333e12223109ef7af093f6851c119e7124de9b80021876696448baabf56b81",
+      "valueHash": "931b7ec6f1a311e958a6e85f39de09bd7bd26e8ccc6dba14f8e892948ec4328d"
     },
     {
       "name": "OutcomeAlgebra.doneExit",
@@ -904,7 +967,7 @@
       "kind": "definition",
       "type": "Bool → Bool → Nat → OutcomeAlgebra.Row",
       "typeHash": "c1b508ae44ab2bfb989dc1d3b884cfbeab3d3cb1837a5f84ee6c9e1cf72ad8b3",
-      "valueHash": "9986bc97ed3866caefaf203f0d37ec5e12a532a9e3072824d5ee19a5df57a9c2"
+      "valueHash": "98bf8bbcdda67c0309f3607083d38d2d35b75b3674e2c18fa3865c28c9800b24"
     },
     {
       "name": "OutcomeAlgebra.filter_and_sublist",
@@ -994,15 +1057,15 @@
       "name": "OutcomeAlgebra.instDecidableEqRow.decEq",
       "kind": "definition",
       "type": "(x x_1 : OutcomeAlgebra.Row) → Decidable (x = x_1)",
-      "typeHash": "57141159dded73f13c5d99623b5a13770ec8a5522b39aedd22b473e5b4923a45",
-      "valueHash": "02d0a943b6823fe0619bbfb779231bb6ef87beab5c197390bbf4fb23a6eaa929"
+      "typeHash": "aa2f5a85bd575287c2bdc7d1be57e2da16ca6da37e0dbf41a96590d680c995bd",
+      "valueHash": "0c92a5f8d7746fd5bdecb0677b3f31c334c3cdd7258d28d2791d925eb0b263c9"
     },
     {
       "name": "OutcomeAlgebra.instDecidableEqRow.decEq.match_1",
       "kind": "definition",
-      "type": "(motive : OutcomeAlgebra.Row → OutcomeAlgebra.Row → Sort u_1) → (x x_1 : OutcomeAlgebra.Row) → ((a : Nat) → (a_1 a_2 a_3 a_4 a_5 : Bool) → (a_6 : OutcomeAlgebra.RowState) → (b : Nat) → (b_1 b_2 b_3 b_4 b_5 : Bool) → (b_6 : OutcomeAlgebra.RowState) → motive { itemId := a, nativeBefore := a_1, nativeAfter := a_2, wanted := a_3, attempted := a_4, ok := a_5, state := a_6 } { itemId := b, nativeBefore := b_1, nativeAfter := b_2, wanted := b_3, attempted := b_4, ok := b_5, state := b_6 }) → motive x x_1",
-      "typeHash": "5a9756d6eef43f8d92249bddf1a96e034ff7c1b268cdbdc820c5a22fa5026035",
-      "valueHash": "ed4ae316108fb1706db7668f7a10ec1bac6ab199dd25179909a725eaaee0df0d"
+      "type": "(motive : OutcomeAlgebra.Row → OutcomeAlgebra.Row → Sort u_1) → (x x_1 : OutcomeAlgebra.Row) → ((a a_1 a_2 a_3 : Nat) → (a_4 a_5 a_6 a_7 a_8 : Bool) → (a_9 : OutcomeAlgebra.RowState) → (b b_1 b_2 b_3 : Nat) → (b_4 b_5 b_6 b_7 b_8 : Bool) → (b_9 : OutcomeAlgebra.RowState) → motive { layer := a, itemId := a_1, agent := a_2, scope := a_3, nativeBefore := a_4, nativeAfter := a_5, wanted := a_6, attempted := a_7, ok := a_8, state := a_9 } { layer := b, itemId := b_1, agent := b_2, scope := b_3, nativeBefore := b_4, nativeAfter := b_5, wanted := b_6, attempted := b_7, ok := b_8, state := b_9 }) → motive x x_1",
+      "typeHash": "754a73be23930da4980c9fddb78e2285effcd7014c753bbf3ebb34e14098666c",
+      "valueHash": "1c829d616f43c792f0920bc947c1a8e6b5316cfe545d1a3e8f68bee3a5c804a1"
     },
     {
       "name": "OutcomeAlgebra.instDecidableEqRowState",
@@ -1085,8 +1148,8 @@
       "name": "OutcomeAlgebra.instReprRow.repr",
       "kind": "definition",
       "type": "OutcomeAlgebra.Row → Nat → Format",
-      "typeHash": "a535f5826525c87dc7567d2fba9865494a7b4ea0b248a9d309bae945efd76241",
-      "valueHash": "50f37642a4f0f62a091531bfd6a3e218008620e1f8fb598ffb7370896a298ece"
+      "typeHash": "1888b550926ce98dbd05e7144caa47a7a91cde058fed5f65c2abe6c9110cba40",
+      "valueHash": "bd97a26b1b676fb52b167fe9895faaf55a9f0ae9a7894b05053db5023fbe08f1"
     },
     {
       "name": "OutcomeAlgebra.instReprRowState",
@@ -1191,13 +1254,13 @@
       "kind": "definition",
       "type": "List OutcomeAlgebra.Row → List OutcomeAlgebra.Row → List OutcomeAlgebra.Row",
       "typeHash": "5a1f42b7bf48cffc3b989755d496701358358742b4d8626c1a1090d7485857a5",
-      "valueHash": "4cba544abf01ffd57e12cd1498a6e3d311b19cf972092bef3a5f093dad5c17fa"
+      "valueHash": "e94011792e07a478fbb0983e60e4b35fe0c1617f3138395748259bbe9cb9edc7"
     },
     {
       "name": "OutcomeAlgebra.mergeApplied.eq_1",
       "kind": "theorem",
-      "type": "∀ (mine extra : List OutcomeAlgebra.Row), OutcomeAlgebra.mergeApplied mine extra = mine ++ List.filter (fun e => decide (e.state = OutcomeAlgebra.RowState.applied ∧ ¬e.itemId ∈ OutcomeAlgebra.appliedIds mine)) extra",
-      "typeHash": "fee37efb44e82ca8a23e4ffc5d5a5cc3100957d3b38029190d628924310b4c0a",
+      "type": "∀ (mine extra : List OutcomeAlgebra.Row), OutcomeAlgebra.mergeApplied mine extra = mine ++ List.filter (fun e => decide (e.state = OutcomeAlgebra.RowState.applied ∧ ¬e.key ∈ OutcomeAlgebra.appliedKeys mine)) extra",
+      "typeHash": "e1830b1a97a052b286f2a90369f53c697c1fa66125fce6a46f3f957ae1f58273",
       "valueHash": null
     },
     {
@@ -1205,7 +1268,7 @@
       "kind": "definition",
       "type": "List OutcomeAlgebra.Row → List OutcomeAlgebra.Row → Bool",
       "typeHash": "a0d10d3e28be570665c8f53df1d2f53a8f2451e5ecb057a0b0432c5aff0e9140",
-      "valueHash": "ec7dcde991fb2a1b673568eaf37315b359d6f0796cdeb928649a31f51798a9d4"
+      "valueHash": "b652ba76811d078f80c2d784caeb3e404978f9a7e512e50fde834502f63f6ef1"
     },
     {
       "name": "OutcomeAlgebra.mergeViolations",
@@ -1217,8 +1280,8 @@
     {
       "name": "OutcomeAlgebra.merge_no_duplicate",
       "kind": "theorem",
-      "type": "∀ (mine extra : List OutcomeAlgebra.Row), (OutcomeAlgebra.appliedIds mine ++ OutcomeAlgebra.appliedIds extra).Nodup → (OutcomeAlgebra.appliedIds (OutcomeAlgebra.mergeApplied mine extra)).Nodup",
-      "typeHash": "0478384b7d59e2a45c5a25abe53d2e7fb2bc3d8db72ccd8728d9db67efefd800",
+      "type": "∀ (mine extra : List OutcomeAlgebra.Row), (OutcomeAlgebra.appliedKeys mine).Nodup → (OutcomeAlgebra.appliedKeys extra).Nodup → (OutcomeAlgebra.appliedKeys (OutcomeAlgebra.mergeApplied mine extra)).Nodup",
+      "typeHash": "441bcaaad6ab85d4c98ba8fdff672abe490fac8629ce52b9dad723e51d7ca90e",
       "valueHash": null
     },
     {
@@ -1241,6 +1304,13 @@
       "type": "List Nat → Bool",
       "typeHash": "346399261edbd5e7775fb50a2dd540e44df37cc1be65c13b52bef2421fc9d35b",
       "valueHash": "ee6f65d88d0044cbd1e1cb1311ae6e54594cd93e1c11a53192bf6a99be86197e"
+    },
+    {
+      "name": "OutcomeAlgebra.nodupKeysB",
+      "kind": "definition",
+      "type": "List (Nat × Nat × Nat × Nat) → Bool",
+      "typeHash": "ffe570bbdf2890367c8198dc688e8e112856d9493c1483e335568a63ae712f63",
+      "valueHash": "1fa9d2ef0e1bc9e56c897fef6a7f7ae17b9d25bebd2216553b8bd982f25b8ad4"
     },
     {
       "name": "OutcomeAlgebra.outcomes",
@@ -1268,13 +1338,13 @@
       "kind": "definition",
       "type": "Bool → Bool → Bool → OutcomeAlgebra.Row",
       "typeHash": "31c4e1af9290b1a7f487ebe2960e29a1367c492c7e88eb474cc9f551952adba9",
-      "valueHash": "3df615d8b1a09041abbdc462dc6ea8edcf71a4c06a3b45d8d522b77b36ec5801"
+      "valueHash": "be028b310010940a3705358890dad183f3f45385c5277d7a94ed7e15068a4aa6"
     },
     {
       "name": "OutcomeAlgebra.renderRow.eq_1",
       "kind": "theorem",
       "type": "∀ (before wanted ok : Bool), OutcomeAlgebra.renderRow before wanted ok = if ok = true ∧ before ≠ wanted then { itemId := 0, nativeBefore := before, nativeAfter := wanted, wanted := wanted, attempted := true, ok := true, state := OutcomeAlgebra.RowState.applied } else if ok = true then { itemId := 0, nativeBefore := before, nativeAfter := before, wanted := wanted, attempted := true, ok := true, state := OutcomeAlgebra.RowState.unchanged } else { itemId := 0, nativeBefore := before, nativeAfter := before, wanted := wanted, attempted := true, ok := false, state := OutcomeAlgebra.RowState.failed }",
-      "typeHash": "fe166b57903cbc8e5fdf31426b1a0bf84ba21f9cfaf3f9882c893195a40c6047",
+      "typeHash": "7d3579429ea3e5f50a07c667ad87ccd40a7596c8678345bf247f8d02ed729f30",
       "valueHash": null
     },
     {
@@ -1345,7 +1415,7 @@
       "kind": "definition",
       "type": "List (List OutcomeAlgebra.Row)",
       "typeHash": "3f9420bc63242d9ba0b71e5c8b04014d4dd2a6d39f3f6745df7a621ad91e7248",
-      "valueHash": "2ee085cb8f953d012115e5740e188ce649e2752aab0a29a1bde510c764859bf9"
+      "valueHash": "432580888ecf9ec4817b5d0341edd02dadad0485029f31de707630a4d0ebceed"
     },
     {
       "name": "OutcomeAlgebra.statusLaw",
