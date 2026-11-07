@@ -219,6 +219,23 @@ describe("a repo-scoped deny of an item given at user scope", () => {
     expect(existsSync(join(a, ".agents/skills/x"))).toBe(false);
   });
 
+  it.each([
+    ["mcp:ctx", ".pi/mcp-adapter.json", /cannot clear the off entry/],
+    ["skill:x", ".claude/settings.local.json", /cannot clear x there/],
+  ])("stops reporting a stale hide of %s once the tracked file no longer holds it", async (item, file, message) => {
+    trust(a);
+    trust(b);
+    const deny = `[[rule]]\ndeny = ["${item}"]\nto   = { repos = "github.com/o/a" }\n`;
+    await render(POLICY + deny);
+    git(a, "add", "-f", file);
+    git(a, "commit", "-q", "-m", "track the hide");
+    expect((await render(POLICY)).needsYou.some((n) => message.test(n.action))).toBe(true);
+    write(join(a, file), "{}\n");
+    const after = await render(POLICY);
+    expect(after.needsYou.filter((n) => message.test(n.action))).toEqual([]);
+    expect(Object.keys(after.state.keys).filter((k) => k.startsWith("mcphide:") || k.startsWith("override:"))).toEqual([]);
+  });
+
   it("refuses to claim a hide where the checkout has no lever it can write", async () => {
     trust(a);
     trust(b);
