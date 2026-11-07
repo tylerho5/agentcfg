@@ -189,7 +189,7 @@ export async function watchMain(deps: SyncDeps = {}): Promise<void> {
   claimWatcher(join(configDir(), WATCH_PID));
   const w = startWatch({ paths: () => watchTargets(env), sync: () => sync({ scope: "all", quiet: true }, deps) });
   const ready = memoryReady();
-  const m = isReady(ready) ? startMemoryDaemon({ cfg: ready.cfg, env, sync: () => memorySync(deps) }) : undefined;
+  const m = isReady(ready) ? startMemoryDaemon({ cfg: ready.cfg, reload: () => { const r = memoryReady(); return isReady(r) ? r.cfg : null; }, env, sync: () => memorySync(deps) }) : undefined;
   await new Promise<void>((resolve) => {
     const stop = () => {
       w.close();
