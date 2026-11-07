@@ -335,7 +335,10 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
     return false;
   } finally {
     rmSync(snap.root, { recursive: true, force: true });
-    if (checkpoint && settled) await runGit(repo, ["tag", "-d", backup]).catch(() => undefined);
+    if (checkpoint && settled) {
+      const listed = (await runGit(repo, ["tag", "-l", `${NAME}-replay-backup-*`]).catch(() => null))?.stdout.split("\n").filter(Boolean) ?? [];
+      await runGit(repo, ["tag", "-d", ...new Set([backup, ...listed])]).catch(() => undefined);
+    }
   }
 }
 

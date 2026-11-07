@@ -54,3 +54,18 @@ it.each(["replay succeeds", "replay rolls back"])("no recovery tag survives when
   }
   expect(git(b, "status", "--porcelain")).toBe("");
 }, 30_000);
+
+it("a successful replay removes a recovery tag left by an interrupted one", async () => {
+  const root = tempDir();
+  const { a, b } = pair(root);
+  for (const [clone, item] of [[a, "mcp:one"], [b, "mcp:two"]] as const) {
+    const file = join(clone, "agentcfg.toml");
+    writeFileSync(file, addRule(readFileSync(file, "utf8"), { verb: "deny", items: [item], to: { agents: [`${item}-agent`] } }).text);
+    git(clone, "commit", "-qam", `agentcfg: deny ${item}`);
+  }
+  git(a, "push", "-q");
+  git(b, "tag", `${NAME}-replay-backup-deadbeef0000`, "HEAD");
+
+  expect((await pull(b)).state).toBe("ahead");
+  expect(backups(b)).toEqual([]);
+}, 30_000);
