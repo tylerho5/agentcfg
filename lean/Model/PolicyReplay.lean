@@ -32,7 +32,8 @@ Assumptions:
   (src/repo.ts:157-168) is what decides whether an edit replays as `rule_items` or as the lossy
   `unrule`/`rule` pair. A rule with an explicit id is matched by that id and never paired; the
   model does not distinguish the two, because both end in the same item algebra.
-- `applyOp` locates the current rule by id first and otherwise by the unique rule with the same
+- `applyOp` locates the current rule by id first, then by the pre-edit id the op carries (`oldId`,
+  the id the remote still holds for an id-less rule), and otherwise by the unique rule with the same
   verb and canonical target (`same.length === 1`, src/repo.ts:199). The model assumes the group
   holds one rule on the remote side, so that lookup succeeds and `merge` applies to the group's
   current items whether the id matched or the fallback found them. When the id does not match and
