@@ -3,7 +3,7 @@
    SPDX-License-Identifier: GPL-3.0-only
 
    What this models: one `<dir>/sync.lock` file shared by up to three agentcfg
-   processes. A body is {pid, host, at, owner}, read as a {pid, at, owner}
+   processes. A body is {pid, machine, at, owner}, read as a {pid, at, owner}
    record. A contender creates the file exclusively and enters the protected
    section on success. On EEXIST it reads the body and its age: a lock with no
    readable body lets it compete for the path again, a lock written by a process
@@ -21,55 +21,58 @@
    file, {body} a present one. That keeps every value in a slot the same type
    and gives "no file here" without a sentinel constant.
 
-   Sources followed, committed at 6827bb5:
+   Sources followed (src/repo.ts by function; line numbers are as of the last
+   edit of this spec):
      src/repo.ts:404          STALE_LOCK_MS = 10 minutes, the default StaleMs
      src/repo.ts:405-407      LIVE_LOCK_MAX_MS: the age past which even a
                               running owner's lock is stale -> LiveMax
      src/repo.ts:409-412      LockOptions.dir / staleMs, the latter modelled as
                               the constant StaleMs
-     src/repo.ts:414-419      LockBody {pid, host, at, owner}
+     src/repo.ts:414-419      LockBody {pid, machine, at, owner}
      src/repo.ts:421-424      LockState {body, ageMs}
-     src/repo.ts:426-446      lockState: null when the file cannot be read at all
-                              (430-434); otherwise the body and Date.now() -
-                              body.at (435-437); an unreadable body falls back
-                              to mtime (441-445) and null when even stat fails
-     src/repo.ts:448           readOwner: lockState(file)?.body?.owner ?? null
-     src/repo.ts:450-457      pidRunning: process.kill(pid, 0), EPERM counts as
+     src/repo.ts:426-441      lockState: null only for ENOENT (433); otherwise
+                              the body and Date.now() - body.at (429-431); any
+                              other read error or an unparsable body falls back
+                              to mtime (436-437) and null when even stat fails
+     src/repo.ts:443-464      machineId: random id kept in the machine's temp
+                              dir, so a hostname change does not alter it
+     src/repo.ts:466          readOwner: lockState(file)?.body?.owner ?? null
+     src/repo.ts:468-475      pidRunning: process.kill(pid, 0), EPERM counts as
                               running
-     src/repo.ts:459-473      heldByLiveProcess: host, pid > 0, pid not this
-                              process, ageMs < LIVE_LOCK_MAX_MS, pidRunning
-     src/repo.ts:475           lockIsStale: ageMs >= staleMs && !heldByLiveProcess
-     src/repo.ts:477-501      releaseLock:
-                                480      read the body owner, a different owner
+     src/repo.ts:477-491      heldByLiveProcess: machine id, pid > 0, pid not
+                              this process, ageMs < LIVE_LOCK_MAX_MS, pidRunning
+     src/repo.ts:493          lockIsStale: ageMs >= staleMs && !heldByLiveProcess
+     src/repo.ts:497-519      releaseLock:
+                                498      read the body owner, a different owner
                                          returns at once -> RelRead
-                                481-486  rename sync.lock -> .<owner>.released,
+                                499-504  rename sync.lock -> .<owner>.released,
                                          whatever body is there is what moves,
                                          a failed rename returns -> RelMove
-                                487-495  a moved body naming another owner is
+                                505-512  a moved body naming another owner is
                                          written back with flag "wx"; a lock a
                                          third process created first keeps its
                                          place and restored = false
-                                496-500  the moved copy is unlinked when the
+                                513-518  the moved copy is unlinked when the
                                          restore did not fail
-     src/repo.ts:503-515      withLock: owner token (506), body (507),
-                              acquireLock (509) or "busy", fn (511),
-                              releaseLock in the finally (513)
-     src/repo.ts:517-570      acquireLock:
-                                520-525  create sync.lock with flag "wx"
+     src/repo.ts:521-533      withLock: owner token (524), body (525),
+                              acquireLock (527) or "busy", fn (529),
+                              releaseLock in the finally (531)
+     src/repo.ts:537-588      acquireLock:
+                                538-543  create sync.lock with flag "wx"
                                          (O_CREAT|O_EXCL) -> TryCreate
-                                527-537  EEXIST -> lockState; a null state (the
+                                545-555  EEXIST -> lockState; a null state (the
                                          file vanished) competes for the path
                                          again -> ReadAge, CreateAgain
-                                538      not stale is "busy" -> ReadAge
-                                540-546  rename sync.lock -> .<owner>.stale,
+                                556      not stale is "busy" -> ReadAge
+                                558-564  rename sync.lock -> .<owner>.stale,
                                          ENOENT is "busy" -> ClaimLock
-                                547-557  re-read the claimed file; null or not
+                                566-575  re-read the claimed file; null or not
                                          stale writes the moved text back with
                                          flag "wx" and returns "busy"
                                          -> Recheck, PutBack
-                                558-562  create sync.lock with flag "wx" again,
+                                576-580  create sync.lock with flag "wx" again,
                                          EEXIST is "busy" -> CreateAgain
-                                563-569  finally: unlink the claimed copy
+                                581-587  finally: unlink the claimed copy
      src/sync.ts:274-275      a "busy" return changes nothing and reports
                               sync_busy
      src/commands/import.ts:48-60, src/commands/change.ts:104-115
@@ -106,18 +109,18 @@
 
    Assumptions:
    - Stale age. A lock is stale exactly when Age(body) >= StaleMs and the body
-     is not that of a live process: body.host = LocalHost (every body in the
-     model is written by a contender on this host, so the host test is
+     is not that of a live process: body.machine = LocalMachine (every body in
+     the model is written by a contender on this machine, so the machine test is
      constantly true and is not carried as a variable), body.pid answers,
      body.pid is not the reader's own pid, and Age(body) < LiveMax. LiveMax >
      StaleMs. A body past LiveMax is stale even while its pid answers: that is
      the shipped trade-off for a sync that runs longer than LiveMax, and both
      boundaries are in the matrix.
    - Judgment read and claim rename. The committed code reads the lock state
-     (src/repo.ts:527-538) and then renames it (540-546). The model keeps those
+     (src/repo.ts:545-556) and then renames it (558-564). The model keeps those
      as two steps, ReadAge and ClaimLock, and the rename moves the body that is
      at sync.lock when it runs; that window is what the put-back branch
-     (547-557) exists for. Treating the read and the rename as one atomic step
+     (566-575) exists for. Treating the read and the rename as one atomic step
      would make the put-back branch and its no-clobber write unreachable in the
      model, so it is not folded: the window the two adjacent syscalls leave open
      is modelled, and the body the rename moves can be one another process wrote
@@ -173,9 +176,9 @@
      the handled codes (EEXIST on create, ENOENT on rename, "already gone" on
      unlink, null from lockState) is rethrown in the code and is not a protocol
      step.
-   - lockState's mtime fallback (src/repo.ts:441-445) for a body that is not
+   - lockState's mtime fallback (src/repo.ts:436-440) for a body that is not
      valid JSON: the model's bodies are always readable, so age always comes
-     from body.at. The null return (430-434, 443-445) is modelled as an empty
+     from body.at. The null return (433, 438-439) is modelled as an empty
      slot, which is the branch that competes for the path again.
    - Everything the protected section does (sync, import, change, render), so
      its duration is unmodelled: only Tick decides how long a holder takes,
@@ -262,8 +265,8 @@ Init ==
 \* ---- the staleness predicate (lockState + lockIsStale) --------------------
 Age(b) == now - b.at
 Answers(p) == p \in up
-\* the pid clause: a live owner on this host, other than the reader itself, and
-\* below LiveMax. body.host = LocalHost for every body in the model.
+\* the pid clause: a live owner on this machine, other than the reader itself, and
+\* below LiveMax. body.machine = LocalMachine for every body in the model.
 Live(b, q) == Answers(b.pid) /\ b.pid # q /\ Age(b) < LiveMax
 Stale(b, q) == Age(b) >= StaleMs /\ ~Live(b, q)
 \* An empty slot holds no body: lockState returned null, which reaches the claim
@@ -271,7 +274,7 @@ Stale(b, q) == Age(b) >= StaleMs /\ ~Live(b, q)
 StaleSlot(s, q) == \A b \in s : Stale(b, q)
 
 \* ---- acquire --------------------------------------------------------------
-\* repo.ts:520-525 + 527: create with "wx"; EEXIST goes on to read the age.
+\* repo.ts:538-543 + 545: create with "wx"; EEXIST goes on to read the age.
 TryCreate(p) ==
   /\ pc[p] = "start"
   /\ \/ /\ main = {}
@@ -282,7 +285,7 @@ TryCreate(p) ==
         /\ pc' = [pc EXCEPT ![p] = "read"]
   /\ UNCHANGED <<now, up, claimed, moved, deletions, restores, crashes>>
 
-\* repo.ts:527-538: read the lock state. A null state for a file that vanished
+\* repo.ts:545-556: read the lock state. A null state for a file that vanished
 \* competes for the free path again; a body below StaleMs or held by a live
 \* process is "busy"; only a stale body reaches the claim.
 ReadAge(p) ==
@@ -297,7 +300,7 @@ ReadAge(p) ==
         /\ pc' = [pc EXCEPT ![p] = "idle"]
   /\ UNCHANGED <<now, up, main, claimed, moved, deletions, restores, crashes>>
 
-\* repo.ts:540-546: rename sync.lock to .<owner>.stale. ENOENT (the lock is
+\* repo.ts:558-564: rename sync.lock to .<owner>.stale. ENOENT (the lock is
 \* gone) is "busy". The model keeps one claim copy, so this step waits while
 \* another claimer holds its own copy.
 ClaimLock(p) ==
@@ -312,7 +315,7 @@ ClaimLock(p) ==
         /\ pc' = [pc EXCEPT ![p] = "recheck"]
   /\ UNCHANGED <<now, up, moved, deletions, restores, crashes>>
 
-\* repo.ts:548-549: re-read the claimed file at the clock of the re-read.
+\* repo.ts:566-567: re-read the claimed file at the clock of the re-read.
 Recheck(p) ==
   /\ pc[p] = "recheck"
   /\ \/ /\ claimed # {}
@@ -325,7 +328,7 @@ Recheck(p) ==
         /\ pc' = [pc EXCEPT ![p] = "putBack"]
   /\ UNCHANGED <<now, up, main, claimed, moved, deletions, restores, crashes>>
 
-\* repo.ts:550-556: the claimed body is null or fresh, so another process's live
+\* repo.ts:567-574: the claimed body is null or fresh, so another process's live
 \* lock was claimed: write that text back with "wx". An empty sync.lock takes
 \* it; a lock a third process created first keeps its place. Either way the
 \* caller returns "busy" and the finally (563-569) unlinks the claimed copy.
@@ -345,7 +348,7 @@ PutBack(p) ==
   /\ pc' = [pc EXCEPT ![p] = "idle"]
   /\ UNCHANGED <<now, up, moved, deletions, crashes>>
 
-\* repo.ts:558-562: create the lock again with "wx"; EEXIST is "busy". The
+\* repo.ts:576-580: create the lock again with "wx"; EEXIST is "busy". The
 \* finally unlinks the claimed copy.
 CreateAgain(p) ==
   /\ pc[p] = "createAgain"
@@ -359,20 +362,20 @@ CreateAgain(p) ==
   /\ UNCHANGED <<now, up, moved, deletions, restores, crashes>>
 
 \* ---- the protected section and the release --------------------------------
-\* repo.ts:511 returns from fn: the section is over, the lock is not.
+\* repo.ts:529 returns from fn: the section is over, the lock is not.
 Finish(p) ==
   /\ pc[p] = "inside"
   /\ pc' = [pc EXCEPT ![p] = "relRead"]
   /\ UNCHANGED <<now, up, main, claimed, moved, deletions, restores, crashes>>
 
-\* repo.ts:480: read the owner; a different owner returns at once.
+\* repo.ts:498: read the owner; a different owner returns at once.
 RelRead(p) ==
   /\ pc[p] = "relRead"
   /\ pc' = [pc EXCEPT ![p] =
        IF \E b \in main : b.owner = p THEN "relMove" ELSE "idle"]
   /\ UNCHANGED <<now, up, main, claimed, moved, deletions, restores, crashes>>
 
-\* repo.ts:481-486: rename sync.lock to .<owner>.released. Whatever body is
+\* repo.ts:499-504: rename sync.lock to .<owner>.released. Whatever body is
 \* there is what moves; a failed rename (the lock is gone) ends the release.
 \* The model keeps one moved copy, so this step waits while another releaser
 \* holds its own copy.
@@ -384,7 +387,7 @@ RelMove(p) ==
   /\ pc' = [pc EXCEPT ![p] = "relCheck"]
   /\ UNCHANGED <<now, up, claimed, deletions, restores, crashes>>
 
-\* repo.ts:487-490: re-read the moved body. The caller's own body is destroyed
+\* repo.ts:505-508: re-read the moved body. The caller's own body is destroyed
 \* here, and only here.
 RelCheck(p) ==
   /\ pc[p] = "relCheck"
@@ -402,7 +405,7 @@ RelCheck(p) ==
         /\ UNCHANGED <<moved, deletions>>
   /\ UNCHANGED <<now, up, main, claimed, restores, crashes>>
 
-\* repo.ts:490-500: another owner's body was moved by mistake. Write that text
+\* repo.ts:506-512: another owner's body was moved by mistake. Write that text
 \* back with "wx" and unlink the moved copy; a lock a third process created
 \* first keeps its place, and the moved copy then keeps its own name.
 RelRestore(p) ==
@@ -471,7 +474,7 @@ TypeOK ==
 
 \* At most one process is inside the protected section. This is the property a
 \* takeover after LiveMax gives up: a lock past LiveMax is stale even while its
-\* pid answers (repo.ts:459-475), so the matrix asserts Exclusive only in runs
+\* pid answers (repo.ts:477-493), so the matrix asserts Exclusive only in runs
 \* whose MaxAge < LiveMax, where no live holder can be taken over.
 Exclusive ==
   \A p \in Procs : \A q \in Procs : p # q =>

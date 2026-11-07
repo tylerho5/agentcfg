@@ -6,11 +6,11 @@
 # the witnesses are not vacuous: without the release's rename window no release
 # ever meets a newer owner's lock.
 #
-# Most mutations reverse part of 6827bb5. The put-back overwrite and the
+# Most mutations reverse part of cfae183. The put-back overwrite and the
 # read-then-unlink release are the shapes the file had before that commit.
 
 mutation staleness ignores whether the owner's pid still answers
-# lockIsStale drops heldByLiveProcess (repo.ts:459-475): a lock past the lease is
+# lockIsStale drops heldByLiveProcess (repo.ts:477-493): a lock past the lease is
 # taken over even while the process that wrote it runs, so a second contender
 # enters the section under a live holder.
 detects Exclusive
@@ -19,7 +19,7 @@ only three-contenders
 + Stale(b, q) == Age(b) >= StaleMs
 
 mutation the claim is reached for a lock that read as absent
-# lockState returned null (repo.ts:528-537) and the old path still claimed a
+# lockState returned null (repo.ts:545-555) and the old path still claimed a
 # replacement: the contender renames whatever body appeared in the gap, then
 # enters, so a third process that created in that gap is inside too.
 detects Exclusive
@@ -36,7 +36,7 @@ only three-contenders
 +         /\ pc' = [pc EXCEPT ![p] = "claim"]
 
 mutation the put-back renames over the path instead of creating
-# repo.ts:551-555 writes with flag "wx", so a lock a third process created in the
+# repo.ts:569-573 writes with flag "wx", so a lock a third process created in the
 # gap keeps its place. Renaming the claimed copy over the path discards that
 # lock: a restore writes into a path that already held a body.
 detects RestoreNeverClobbers
@@ -68,7 +68,7 @@ only three-contenders
 +                  moved |-> b.owner]}
 
 mutation the release deletes the file by path after reading its owner
-# The pre-fix release (repo.ts:480-492): read the owner, then unlink sync.lock.
+# The pre-fix release (repo.ts:498-512): read the owner, then unlink sync.lock.
 # A lock another owner wrote between the read and the delete is destroyed.
 detects ReleaseKeepsNewer
 only live-crossed
@@ -93,7 +93,7 @@ only live-crossed
 +   /\ UNCHANGED <<now, up, claimed, restores, crashes>>
 
 mutation the release restores its own body instead of the moved one
-# repo.ts:490 writes the text it moved. Writing the caller's own body instead
+# repo.ts:508 writes the text it moved. Writing the caller's own body instead
 # loses the newer owner's lock that the rename had carried aside.
 detects RestoresFaithful
 only live-crossed
@@ -103,7 +103,7 @@ only live-crossed
 +         /\ main' = {Body(p, now)}
 
 mutation the release restore clobbers a third process's lock
-# repo.ts:490 writes with flag "wx", so a lock a third process created first
+# repo.ts:508 writes with flag "wx", so a lock a third process created first
 # keeps its place and the moved copy keeps its own name. Writing the moved text
 # over that lock replaces a body the releaser did not write.
 detects RestoreNeverClobbers
@@ -157,7 +157,7 @@ only two-contenders
 + Stale(b, q) == FALSE
 
 mutation the release moves the lock in the same step as it reads the owner
-# repo.ts:480 and 481-486 run as one step, so the release never carries aside a
+# repo.ts:498 and 499-504 run as one step, so the release never carries aside a
 # body another owner wrote: the newer-owner race the reach witness needs is gone.
 detects reach:ReleaseMeetsNewer
 only live-crossed
