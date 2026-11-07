@@ -167,6 +167,7 @@ export async function copyIn(
 export async function copyOut(
   clone: string, changed: string[], specs: StoreSpec[], state: MemoryState, env: Env,
   locate: (store: string, key: string) => Promise<string | null>,
+  retryHeld: (key: string) => boolean = () => true,
 ): Promise<{ written: string[]; skipped: string[]; held: string[] }> {
   const written: string[] = [];
   const skipped: string[] = [];
@@ -193,7 +194,7 @@ export async function copyOut(
       const found = keyOf(path.slice(spec.id.length + 1));
       if (found) add(found.key, found.rel);
     }
-    for (const key of heldKeys) if (!todo.has(key)) todo.set(key, new Set());
+    for (const key of heldKeys) if (!todo.has(key) && retryHeld(key)) todo.set(key, new Set());
     for (const [key, folders] of mapped) {
       if (!todo.has(key) && folders.some((f) => !hasManifest(state, f.folder))) todo.set(key, new Set());
     }

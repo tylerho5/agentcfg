@@ -93,19 +93,29 @@ function fileConflict(clone: string, c: Collision, device: string, now: Date): s
   return rel;
 }
 
-function locator(device: Device, cfg: MemoryConfig, env: Env) {
+const CHECKOUTS_TTL_MS = 5 * 60_000;
+const checkouts = new Map<string, { at: number; keys: Promise<Map<string, string>> }>();
+
+function locator(device: Device, cfg: MemoryConfig, env: Env, nowMs: number) {
   const home = env.HOME ?? env.USERPROFILE ?? homedir();
-  let repos: Promise<Map<string, string>> | null = null;
-  const repoRoots = () =>
-    (repos ??= (async () => {
+  const cached = checkouts.get(home);
+  const rebuild = cached === undefined || nowMs - cached.at >= CHECKOUTS_TTL_MS;
+  const repoRoots = () => {
+    const hit = checkouts.get(home);
+    if (hit && nowMs - hit.at < CHECKOUTS_TTL_MS) return hit.keys;
+    const keys = (async () => {
       const out = new Map<string, string>();
       for (const c of await discoverCheckouts(device).catch(() => [])) {
         const key = await projectKey(c.path, home).catch(() => null);
         if (key !== null && !out.has(key)) out.set(key, c.path);
       }
       return out;
-    })());
-  return async (_store: string, key: string): Promise<string | null> => {
+    })();
+    checkouts.set(home, { at: nowMs, keys });
+    return keys;
+  };
+  const isHome = (key: string) => key === "home" || key.startsWith("home/");
+  const locate = async (_store: string, key: string): Promise<string | null> => {
     const parts = key.split("/");
     if (parts.includes("..")) return null;
     let root: string | null;
@@ -115,6 +125,7 @@ function locator(device: Device, cfg: MemoryConfig, env: Env) {
     } else root = (await repoRoots()).get(key) ?? null;
     return root !== null && !isExcluded(root, cfg.excludePaths, env) ? root : null;
   };
+  return { locate, retryHeld: (key: string) => rebuild || isHome(key) };
 }
 
 type Exchange =
@@ -246,12 +257,12 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     const diff = newHead === null ? "" : (await must(clone, ["diff", "--name-only", "--no-renames", "-z", state.copiedHead ?? EMPTY_TREE, newHead])).stdout;
     const paths = [...new Set([...diff.split("\0"), ...copiedIn])]
       .filter((p) => p && p !== "memory.toml" && !p.startsWith(".conflicts/"));
-    const locate = locator(device, cfg, env);
+    const { locate, retryHeld } = locator(device, cfg, env, now().getTime());
     const out = { written: [] as string[], skipped: [] as string[], held: [] as string[] };
     let delivered = true;
     for (const spec of specs) {
       try {
-        const r = await copyOut(clone, paths, [spec], state, env, locate);
+        const r = await copyOut(clone, paths, [spec], state, env, locate, retryHeld);
         out.written.push(...r.written);
         out.skipped.push(...r.skipped);
         out.held.push(...r.held);

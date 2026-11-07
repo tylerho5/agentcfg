@@ -4,12 +4,13 @@ import { normalize } from "node:path";
 import type { Env } from "../agents/registry.js";
 import type { NeedsYou } from "../output.js";
 import type { MemoryConfig } from "./config.js";
-import { isExcluded, projectKey, projectRoot } from "./keys.js";
+import { isExcluded, projectKey } from "./keys.js";
 import { expandPath, type StoreSpec } from "./spec.js";
 import type { FolderEntry, MemoryState } from "./state.js";
-import { listFolders, projectOf } from "./strategies.js";
+import { cachedRoot, listFolders, projectOf } from "./strategies.js";
 
 const UNRESOLVED_AFTER_MS = 10 * 60_000;
+const RECHECK_MS = 5 * 60_000;
 
 export interface Discovery {
   stores: Record<string, FolderEntry[]>;
@@ -20,7 +21,9 @@ async function resolve(
   spec: StoreSpec, folder: string, prior: FolderEntry | undefined, cfg: MemoryConfig, env: Env, home: string,
   rootOf: (p: string) => Promise<string>, now: Date,
 ): Promise<FolderEntry> {
-  const entry: FolderEntry = { store: spec.id, folder, key: null, status: "pending", firstSeen: prior?.firstSeen ?? now.toISOString() };
+  const entry: FolderEntry = {
+    store: spec.id, folder, key: null, status: "pending", firstSeen: prior?.firstSeen ?? now.toISOString(), lastChecked: now.toISOString(),
+  };
   const found = await projectOf(spec, folder, env, undefined, rootOf);
   if (found === null) return entry;
   const root = normalize(await rootOf(found));
@@ -33,12 +36,6 @@ async function resolve(
 
 export async function discover(cfg: MemoryConfig, state: MemoryState, env: Env, now: Date): Promise<Discovery> {
   const home = env.HOME ?? env.USERPROFILE ?? homedir();
-  const roots = new Map<string, Promise<string>>();
-  const rootOf = (p: string) => {
-    let r = roots.get(p);
-    if (!r) roots.set(p, (r = projectRoot(p)));
-    return r;
-  };
   const result: Discovery = { stores: {}, skipped: [...cfg.storeErrors] };
 
   for (const spec of cfg.stores) {
@@ -47,14 +44,18 @@ export async function discover(cfg: MemoryConfig, state: MemoryState, env: Env, 
       const root = expandPath(spec.root, {}, env);
       if (!existsSync(root)) throw new Error(`store root ${root} does not exist`);
       const present = listFolders(spec, env);
+      const known = Object.values(state.folders).filter((f) => f.store === spec.id).length;
+      const listed = known === present.length && present.every((f) => state.folders[`${spec.id}:${f}`] !== undefined);
       const next: Record<string, FolderEntry> = {};
       for (const folder of present) {
         const id = `${spec.id}:${folder}`;
         const prior = state.folders[id];
         if (prior?.status === "mapped" && prior.project !== undefined) {
           next[id] = existsSync(prior.project) ? prior : { ...prior, key: null, status: "gone" };
+        } else if (listed && prior?.lastChecked !== undefined && now.getTime() - Date.parse(prior.lastChecked) < RECHECK_MS) {
+          next[id] = prior;
         } else {
-          next[id] = await resolve(spec, folder, prior, cfg, env, home, rootOf, now);
+          next[id] = await resolve(spec, folder, prior, cfg, env, home, cachedRoot, now);
         }
       }
       for (const id of Object.keys(state.folders)) if (state.folders[id]!.store === spec.id) delete state.folders[id];
