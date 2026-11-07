@@ -93,15 +93,17 @@ central = "device:workstation"
 mirror  = "git@github.com:you/agent-memory.git"
 
 [devices.workstation]
+ssh       = "you@workstation"         # how the other devices reach the hub
 bare_repo = "~/agent-memory.git"
 
 [devices.laptop]
-ssh = "you@workstation"
 
 [resolver]
-command   = ["claude", "-p", "--model", "haiku"]
+command   = ["claude", "-p", "--model", "haiku", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands", "--tools", ""]
 timeout_s = 90
 ```
+
+`memory install` writes that `[resolver]` table into a new `memory.toml`. With no `[resolver]` table, conflicts are not merged by a model and go straight to conflict copies.
 
 | Command | What it does |
 |---|---|
@@ -121,7 +123,7 @@ folders = ["~/.claude/projects/-private-tmp-*/memory"]
 
 To connect another agent's memory, add a `[stores.<id>]` spec to `memory.toml`. A custom store stays off until it has `enabled = true`, so run `memory check-store <id>` until it is clean, then add that line. The bundled `managing-agent-config` skill has a "Connecting a memory store" section an agent can follow.
 
-When two devices change the same fact, the resolver command (Claude Code by default) merges the two versions. If it fails, times out or returns something that is not valid memory markdown, the newer version stays in place and the other is saved under `.conflicts/<store>/<key>/` in the clone. `memory status` lists those copies.
+When two devices change the same fact, the resolver command (Claude Code by default) merges the two versions. Index files (`MEMORY.md`) merge line by line, with no model call. If it fails, times out or returns something that is not valid memory markdown, the newer version stays in place and the other is saved under `.conflicts/<store>/<key>/` in the clone. `memory status` lists those copies.
 
 ## Output
 
