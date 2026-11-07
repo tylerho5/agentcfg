@@ -119,7 +119,7 @@ folders = ["~/.claude/projects/-private-tmp-*/memory"]
 
 `memory install` needs `install` to have run first. `agentcfg watch` runs the memory daemon, which syncs on change, on a poll and on wake. Session hooks also trigger a memory sync.
 
-To connect another agent's memory, add a `[stores.<id>]` spec to `memory.toml` with `enabled = false`, run `memory check-store <id>` until it is clean, then enable it. The bundled `managing-agent-config` skill has a "Connecting a memory store" section an agent can follow.
+To connect another agent's memory, add a `[stores.<id>]` spec to `memory.toml`. A custom store stays off until it has `enabled = true`, so run `memory check-store <id>` until it is clean, then add that line. The bundled `managing-agent-config` skill has a "Connecting a memory store" section an agent can follow.
 
 When two devices change the same fact, the resolver command (Claude Code by default) merges the two versions. If it fails, times out or returns something that is not valid memory markdown, the newer version stays in place and the other is saved under `.conflicts/<store>/<key>/` in the clone. `memory status` lists those copies.
 

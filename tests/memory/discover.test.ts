@@ -12,6 +12,7 @@ central = "device:hub"
 [stores.claude]
 enabled = false
 [stores.pi]
+enabled = true
 root = "${root}/pi/memory"
 folders = "*"
 project = { strategy = "jsonl-field", files = "{root}/../sessions/{name}/*.jsonl", field = "cwd", line = "first" }

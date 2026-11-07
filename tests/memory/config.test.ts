@@ -59,7 +59,7 @@ describe("memory.toml", () => {
       },
       index: "MEMORY.md",
       exclude: [".consolidate-lock", "dreams.jsonl"],
-      enabled: true,
+      enabled: false,
     });
     expect(c.excludePaths).toEqual(["~/.t3/scratch/**", "/tmp/**", "/private/tmp/**", "%TEMP%/**"]);
     expect(c.excludeFolders).toEqual(["~/.claude/projects/-private-tmp-*/memory"]);
@@ -87,9 +87,12 @@ describe("memory.toml", () => {
     expect(parseMemoryConfig(base + '[stores.claude]\nroot = "/x"').stores[0]).toEqual({ ...CLAUDE_SPEC, root: "/x" });
   });
 
-  it("honours enabled = false on a custom store", () => {
-    const pi = SPEC_EXAMPLE.replace("[stores.pi]", "[stores.pi]\nenabled = false");
-    expect(parseMemoryConfig(pi).stores.find((s) => s.id === "pi")?.enabled).toBe(false);
+  it.each([
+    ["is off with no enabled field", "", false],
+    ["is on with enabled = true", "\nenabled = true", true],
+  ])("a custom store %s", (_name, line, enabled) => {
+    const pi = SPEC_EXAMPLE.replace("[stores.pi]", `[stores.pi]${line}`);
+    expect(parseMemoryConfig(pi).stores.find((s) => s.id === "pi")?.enabled).toBe(enabled);
   });
 
   it("a bad store table is reported, not fatal", () => {
