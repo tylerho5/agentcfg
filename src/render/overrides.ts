@@ -201,7 +201,11 @@ export async function planOverrides(
       if (tracked.size) {
         // An entry agentcfg wrote stays in a tracked file until someone edits that file, so a rule that no
         // longer wants it is an enforcement gap, not a change the next sync can make.
-        const stale = readOwned(state, w.file, w.key).filter((entry) => !entries.includes(entry));
+        // Entries already gone from the file are not a gap; the stored record of them is dropped.
+        const owned = readOwned(state, w.file, w.key);
+        const present = await readEntries(w.file, w.key);
+        if (present && owned.some((e) => !present.includes(e))) writeOwned(state, w.file, w.key, owned.filter((e) => present.includes(e)));
+        const stale = owned.filter((entry) => !entries.includes(entry) && (present === null || present.includes(entry)));
         if (entries.length || stale.length) {
           const names = (stale.length ? stale : entries).map((e) => e.replace(/^!/, "")).join(", ");
           plan.needsYou.push({
@@ -256,6 +260,22 @@ export interface AdoptOverridesResult {
   needsYou: NeedsYou[];
 }
 
+function jsonEntries(text: string, key: string): string[] {
+  const doc: unknown = JSON.parse(text);
+  const v = typeof doc === "object" && doc !== null ? (doc as Record<string, unknown>)[key] : undefined;
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string")
+    : typeof v === "object" && v !== null ? Object.keys(v).filter((k) => (v as Record<string, unknown>)[k] === "off") : [];
+}
+
+const readEntries = async (file: string, key: string): Promise<string[] | null> => {
+  try {
+    const text = await readText(file);
+    return text === null ? [] : jsonEntries(text, key);
+  } catch {
+    return null;
+  }
+};
+
 // Pi entries already present become owned; Codex entries outside the region stay hand-written and are only remembered.
 export async function adoptOverrides(actions: OverrideAction[], state: State): Promise<AdoptOverridesResult> {
   const out: AdoptOverridesResult = { changed: [], needsYou: [] };
@@ -266,12 +286,7 @@ export async function adoptOverrides(actions: OverrideAction[], state: State): P
       const text = await readText(a.file);
       if (text === null) continue;
       if (a.kind === "codex") present = disabledOutsideRegion(text);
-      else {
-        const doc: unknown = JSON.parse(text);
-        const v = typeof doc === "object" && doc !== null ? (doc as Record<string, unknown>)[a.key] : undefined;
-        present = Array.isArray(v) ? v.filter((x): x is string => typeof x === "string")
-          : typeof v === "object" && v !== null ? Object.keys(v).filter((k) => (v as Record<string, unknown>)[k] === "off") : [];
-      }
+      else present = jsonEntries(text, a.key);
     } catch (e) {
       out.needsYou.push({ reason_code: "override_failed", action: `Could not read ${a.file} (${e instanceof SyntaxError ? "not valid JSON" : errCode(e)}); fix it, then import again.` });
       continue;

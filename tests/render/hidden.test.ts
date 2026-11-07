@@ -221,6 +221,7 @@ describe("a repo-scoped deny of an item given at user scope", () => {
 
   it.each([
     ["mcp:ctx", ".pi/mcp-adapter.json", /cannot clear the off entry/],
+    ["skill:x", ".claude/settings.local.json", /cannot clear x there/],
   ])("stops reporting a stale hide of %s once the tracked file no longer holds it", async (item, file, message) => {
     trust(a);
     trust(b);
