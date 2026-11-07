@@ -104,19 +104,18 @@ export function startMemoryDaemon(opts: MemoryDaemonOptions): { close: () => voi
     const want = new Set<string>();
     for (const spec of cfg.stores) {
       if (!spec.enabled) continue;
-      let root: string;
       try {
-        root = expandPath(spec.root, {}, env);
+        const root = expandPath(spec.root, {}, env);
+        if (!existsSync(root)) continue;
+        want.add(root);
+        attach(root, !linux, root, spec, root);
+        if (!linux) continue;
+        for (const folder of listFolders(spec, env)) {
+          want.add(folder);
+          attach(folder, false, folder, spec, root);
+        }
       } catch {
-        continue;
-      }
-      if (!existsSync(root)) continue;
-      want.add(root);
-      attach(root, !linux, root, spec, root);
-      if (!linux) continue;
-      for (const folder of listFolders(spec, env)) {
-        want.add(folder);
-        attach(folder, false, folder, spec, root);
+        // retried on the next poll tick
       }
     }
     for (const [path, w] of watchers) {
@@ -136,8 +135,12 @@ export function startMemoryDaemon(opts: MemoryDaemonOptions): { close: () => voi
       clearTimer(debounce);
       intervalMs = baseMs;
     }
-    refresh();
-    await trigger();
+    try {
+      refresh();
+      await trigger();
+    } catch {
+      // the next tick retries
+    }
     schedulePoll();
   };
 

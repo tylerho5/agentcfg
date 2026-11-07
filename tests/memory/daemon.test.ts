@@ -101,6 +101,17 @@ describe("memory daemon triggers", () => {
     d.close();
   });
 
+  it("keeps polling when listing the watched folders throws", async () => {
+    const h = harness("linux");
+    const bad = { id: "claude", root, enabled: true, get folders(): string { throw new Error("boom"); } };
+    let n = 0;
+    const d = start(h, async () => { n++; }, { ...cfg(root), stores: [bad as never] });
+    await h.advance(5000);
+    await h.advance(5000);
+    expect(n).toBe(2);
+    d.close();
+  });
+
   it("a tick gap over twice the interval syncs at once and drops the pending debounce", async () => {
     const h = harness();
     let n = 0;
