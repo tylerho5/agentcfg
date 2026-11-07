@@ -870,6 +870,11 @@ async function finish(ctx: Ctx, device: Device, out: SyncResult, notes: Unchange
     out.stages.journal = "failed";
     notes.push(note("journal_failed", `Could not write ${journalFile()} (${safeMessage(e)})`));
   }
+  if (out.stages.render !== "done") {
+    for (const n of out.needsYou) {
+      if (n.reason_code === "dirty_clone" || n.reason_code === "diverged_clone") n.action = n.action.replace("rendered from the local file and did not ", "did not render, ");
+    }
+  }
   out.status = out.needsYou.some((n) => DEDUPED.has(n.reason_code)) ? "conflict" : out.changed.length ? "applied" : "no_change";
   out.changedText = changedLine(out);
   // Claim a clean check only when the render stage ran; an early refusal checked nothing.
