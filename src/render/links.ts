@@ -82,6 +82,18 @@ export function realish(p: string): string {
 // The key render uses for a link at p: its parent resolved, the link itself not followed.
 export const linkKey = (p: string) => join(realish(dirname(p)), basename(p));
 
+// Paths agentcfg linked once and then released because git tracks them. Remembered so a later rule that
+// excludes the item is reported instead of silently ignored, and dropped once git stops tracking the path.
+const RELEASED = "released:";
+export const releasedAt = (state: State): string[] =>
+  Object.keys(state.keys).filter((k) => k.startsWith(RELEASED)).map((k) => k.slice(RELEASED.length)).sort();
+export const setReleased = (state: State, p: string): void => {
+  state.keys[RELEASED + p] = "1";
+};
+export const clearReleased = (state: State, p: string): void => {
+  delete state.keys[RELEASED + p];
+};
+
 export const inside = (dir: string, p: string) => {
   const rel = relative(dir, p);
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
@@ -221,6 +233,19 @@ export async function planLinks(
     }
   };
 
+  // A partial sync plans no user-scope placement, so a checkout link that inheritance still covers keeps its
+  // place there only while every agent reading its folder may see it in that checkout.
+  const readersSee = (p: string, skill: string): boolean => {
+    const root = realish(dirname(p));
+    for (const co of checkouts) {
+      const wt = co.worktrees.find((w) => inside(w, p));
+      if (!wt) continue;
+      const readers = agents.filter((a) => registry[a]!.skillRoots.project.some((r) => realish(join(wt, r.path)) === root));
+      return readers.length > 0 && readers.every((a) => effective(policy, a, co.identity).skills.includes(skill));
+    }
+    return false;
+  };
+
   const covered: string[] = [];
   const held = new Set<string>();
   if (scope === "all") place("user", null, placed);
@@ -239,18 +264,44 @@ export async function planLinks(
       place(scopeId, wt, sets, atUser);
       const here = [...desired.keys()].filter((p) => inside(wt, p));
       const owned = Object.keys(state.links).filter((p) => inside(wt, p));
-      const tracked = await trackedPaths(wt, [...new Set([...here, ...owned])]);
+      const released = releasedAt(state).filter((p) => inside(wt, p));
+      const tracked = await trackedPaths(wt, [...new Set([...here, ...owned, ...released])]);
       if (!tracked) checked = false;
       for (const p of tracked ?? []) {
+        if (released.includes(p)) continue;
         desired.delete(p);
         held.add(p);
         plan.release.push(p);
-        // release ownership now: the path is part of the repo, not ours to rewrite
+        // release ownership now: the path is part of the repo, not ours to rewrite, but remember it so a
+        // later rule that excludes the item is still reported instead of silently ignored
         delete state.links[p];
+        setReleased(state, p);
         plan.unchanged.push({
           items: [`skill:${basename(p)}`], reason_code: "tracked_path",
           reason: `${p} is tracked by git; ${NAME} released it and never writes tracked paths`,
         });
+      }
+      // A path agentcfg gave up on stays visible to whatever agent reads its folder. While the item's rules
+      // exclude it there, that is an enforcement gap the user has to settle, not silence.
+      for (const p of released) {
+        if (!tracked) {
+          held.add(p);
+          continue;
+        }
+        if (!tracked.has(p)) {
+          clearReleased(state, p);
+          continue;
+        }
+        desired.delete(p);
+        held.add(p);
+        const skill = basename(p);
+        const readers = agents.filter((a) => registry[a]!.skillRoots.project.some((r) => realish(join(wt, r.path)) === realish(dirname(p))));
+        if (readers.some((a) => !effective(policy, a, co.identity).skills.includes(skill))) {
+          plan.needsYou.push({
+            reason_code: "cannot_enforce", scope: scopeId,
+            action: `${p} is tracked by git, so ${NAME} cannot remove it, but the rules exclude skill:${skill} in this checkout. Remove it from the repo or change the rules.`,
+          });
+        }
       }
     }
     for (const wt of co.worktrees) {
@@ -291,7 +342,7 @@ export async function planLinks(
   }
 
   const unlinks: UnlinkAction[] = Object.entries(state.links)
-    .filter(([p]) => !desired.has(p) && !held.has(p) && (scope === "all" || covered.some((w) => inside(w, p))))
+    .filter(([p]) => !desired.has(p) && !held.has(p) && (scope === "all" || (covered.some((w) => inside(w, p)) && !readersSee(p, basename(p)))))
     .map(([path, target]) => ({ kind: "unlink", skill: basename(path), path, target }));
   const links = [...desired.values()].sort((a, b) => a.path.localeCompare(b.path));
   for (const a of plan.actions) {
