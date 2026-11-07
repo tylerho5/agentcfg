@@ -112,6 +112,11 @@
      time; a tracked path is never created, unlinked or rewritten, and its
      ownership is released (links.ts:240-252), and a tracked hide file is never
      written (overrides.ts:201-217, mcp.ts:376-394).
+   - There is no stored record of what agentcfg owns apart from the files, so
+     the stale set of a tracked hide file is computed from the file's contents
+     (HideDiff), as the renderer does. A hand edit of a tracked file followed by
+     a stale record in state, the defect that kept reporting an entry already
+     gone, cannot be expressed here; tests/render/hidden.test.ts covers it.
    - Reports are abstracted to two sets of pairs: repA for a report with no
      checkout (cannot_enforce for a demotion with no per-checkout destination),
      repC for a report naming a checkout (tracked_config, tracked_path,
