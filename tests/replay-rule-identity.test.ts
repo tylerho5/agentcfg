@@ -194,3 +194,17 @@ it("replay refuses an item edit it cannot place among several rules", async () =
   expect(readFileSync(join(b, "agentcfg.toml"), "utf8")).toBe(edit);
   expect(git(b, "status", "--porcelain")).toBe("");
 }, 30_000);
+
+it("replay places a revoke by the rule's pre-edit id when several rules share a verb and target", async () => {
+  const root = tempDir();
+  const seed = `${policy(["mcp:one", "mcp:two"])}\n[[rule]]\ngive = ["mcp:three"]\nto = "everywhere"\n`;
+  const { a, b } = pair(root, seed);
+  revoke(a, { verb: "give", items: ["mcp:three"], to: "everywhere" }, ["mcp:three", "mcp:four"]);
+  git(a, "commit", "-qam", "agentcfg: give mcp:four");
+  git(a, "push", "-q");
+  revoke(b, { verb: "give", items: ["mcp:one", "mcp:two"], to: "everywhere" }, ["mcp:one"]);
+  git(b, "commit", "-qam", "agentcfg: revoke mcp:two");
+
+  expect((await pull(b)).state).not.toBe("diverged");
+  expect(rules(b).map((r) => [...r.items].sort()).sort()).toEqual([["mcp:four", "mcp:three"], ["mcp:one"]]);
+}, 30_000);

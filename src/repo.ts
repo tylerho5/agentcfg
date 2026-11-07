@@ -119,7 +119,7 @@ async function rebaseOwnCommits(repo: string, ref: string): Promise<boolean> {
 type ReplayOp =
   | { kind: "rule"; rule: Rule }
   | { kind: "unrule"; id: string }
-  | { kind: "rule_items"; rule: Rule; added: string[]; removed: string[]; matchGroup: boolean }
+  | { kind: "rule_items"; rule: Rule; added: string[]; removed: string[]; matchGroup: boolean; oldId: string }
   | { kind: "target"; name: string; target: Target }
   | { kind: "mcp"; name: string; def: McpDef }
   | { kind: "skill"; name: string; def: SkillSettings }
@@ -139,7 +139,7 @@ function opsBetween(before: Policy, after: Policy): ReplayOp[] {
   const beforeIds = new Map(before.rules.map((r) => [idOf(r), r]));
   const matched = new Set<string>();
   const itemOps = (old: Rule, r: Rule, id: string) =>
-    ops.push({ kind: "rule_items", rule: { ...r, id }, added: r.items.filter((i) => !old.items.includes(i)), removed: old.items.filter((i) => !r.items.includes(i)), matchGroup: !old.id });
+    ops.push({ kind: "rule_items", rule: { ...r, id }, added: r.items.filter((i) => !old.items.includes(i)), removed: old.items.filter((i) => !r.items.includes(i)), matchGroup: !old.id, oldId: idOf(old) });
   for (const r of after.rules) {
     const id = idOf(r);
     const old = beforeIds.get(id);
@@ -204,7 +204,7 @@ function applyOp(text: string, op: ReplayOp, library: string[], ruleAliases: Map
       const idOf = (r: Rule) => r.id ?? ruleId(r);
       const same = rules.filter((r) => r.verb === op.rule.verb && canon(r.to) === canon(op.rule.to));
       const id = ruleAliases.get(op.rule.id!) ?? op.rule.id;
-      const current = rules.find((r) => idOf(r) === id) ?? (op.matchGroup && same.length === 1 ? same[0] : undefined);
+      const current = rules.find((r) => idOf(r) === id) ?? (op.matchGroup ? rules.find((r) => idOf(r) === op.oldId) : undefined) ?? (op.matchGroup && same.length === 1 ? same[0] : undefined);
       // Several rules with this verb and target leave no way to tell which one the edit belongs to.
       // Refusing parks the device with a reported conflict instead of dropping the revocation.
       if (!current && op.matchGroup && same.length > 1) throw new Error(`cannot place an item edit: ${same.length} rules share its verb and target`);
