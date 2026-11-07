@@ -50,7 +50,9 @@ export async function discover(cfg: MemoryConfig, state: MemoryState, env: Env, 
       for (const folder of present) {
         const id = `${spec.id}:${folder}`;
         const prior = state.folders[id];
-        if (prior?.status === "mapped" && prior.project !== undefined) {
+        if (isExcluded(folder, cfg.excludeFolders, env)) {
+          next[id] = { store: spec.id, folder, key: null, status: "excluded", firstSeen: prior?.firstSeen ?? now.toISOString() };
+        } else if (prior?.status === "mapped" && prior.project !== undefined) {
           next[id] = existsSync(prior.project) ? prior : { ...prior, key: null, status: "gone" };
         } else if (listed && prior?.lastChecked !== undefined && now.getTime() - Date.parse(prior.lastChecked) < RECHECK_MS) {
           next[id] = prior;
@@ -73,7 +75,7 @@ export function unresolvedNeedsYou(state: MemoryState, now: Date): NeedsYou[] {
     .filter((f) => f.status === "pending" && now.getTime() - Date.parse(f.firstSeen) >= UNRESOLVED_AFTER_MS)
     .map((f) => ({
       reason_code: "memory_folder_unresolved",
-      action: `Memory folder ${f.folder} has no known project yet; open a session in its project or map it by hand.`,
+      action: `Memory folder ${f.folder} has no known project yet; open a session in its project, delete the folder, or add it to [exclude].folders in memory.toml.`,
       agent: f.store,
       scope: f.folder,
     }));

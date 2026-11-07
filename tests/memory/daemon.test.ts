@@ -50,6 +50,7 @@ const cfg = (root: string, central: MemoryConfig["central"] = { kind: "device", 
   stores: [{ id: "claude", root, folders: "*/memory", enabled: true } as never],
   storeErrors: [],
   excludePaths: [],
+  excludeFolders: [],
   timing: { pushDebounceMs: 2000, pollSeconds: { hub: 5, remote: 15 } },
 });
 

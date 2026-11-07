@@ -28,6 +28,7 @@ exclude    = [".consolidate-lock", "dreams.jsonl"]
 
 [exclude]
 paths = ["~/.t3/scratch/**", "/tmp/**", "/private/tmp/**", "%TEMP%/**"]
+folders = ["~/.claude/projects/-private-tmp-*/memory"]
 
 [resolver]
 command   = ["pi", "-p", "--no-session", "--no-tools", "--no-extensions", "--provider", "openrouter", "--model", "deepseek/deepseek-v4.1-flash"]   # provider pending the user's choice
@@ -61,6 +62,7 @@ describe("memory.toml", () => {
       enabled: true,
     });
     expect(c.excludePaths).toEqual(["~/.t3/scratch/**", "/tmp/**", "/private/tmp/**", "%TEMP%/**"]);
+    expect(c.excludeFolders).toEqual(["~/.claude/projects/-private-tmp-*/memory"]);
     expect(c.resolver?.command.slice(0, 2)).toEqual(["pi", "-p"]);
     expect(c.resolver?.timeoutS).toBe(90);
     expect(c.timing).toEqual({ pushDebounceMs: 2000, pollSeconds: { hub: 5, remote: 15 } });
@@ -69,6 +71,7 @@ describe("memory.toml", () => {
   it("fills defaults and accepts a remote central", () => {
     const c = parseMemoryConfig('central = "remote:git@host:m.git"');
     expect(c.central).toEqual({ kind: "remote", url: "git@host:m.git" });
+    expect(c.excludeFolders).toEqual([]);
     expect(c.timing).toEqual({ pushDebounceMs: 2000, pollSeconds: { hub: 5, remote: 15 } });
     expect(c.resolver).toBeUndefined();
   });

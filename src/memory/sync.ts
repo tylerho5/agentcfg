@@ -14,7 +14,7 @@ import type { SyncDeps } from "../sync.js";
 import { centralUrl } from "./central.js";
 import type { MemoryConfig } from "./config.js";
 import { conflictPath, copyIn, copyOut, type Collision } from "./copy.js";
-import { discover, unresolvedNeedsYou } from "./discover.js";
+import { discover } from "./discover.js";
 import { isExcluded, projectKey } from "./keys.js";
 import { mergeFetched, mergeIndex, type ConflictInput } from "./merge.js";
 import { isReady, memoryReady, type MemoryReady } from "./ready.js";
@@ -301,7 +301,6 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     needsYou.push(needs("memory_store_skipped", `Memory store ${id} was skipped (${errors.join("; ")}); fix it, then run ${NAME} memory sync`, { agent: id }));
   }
   if (failed) needsYou.push(needs("memory_sync_failed", `Memory sync failed: ${failed}; fix it, then run ${NAME} memory sync`));
-  needsYou.push(...unresolvedNeedsYou(state, now()));
 
   if (pushed || pulled || resolved || fellBack.length || failed) {
     const event: JournalEvent & { pushed: number; pulled: number; resolved: number; fellBack: number } = {

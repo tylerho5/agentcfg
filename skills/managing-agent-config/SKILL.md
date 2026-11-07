@@ -60,3 +60,5 @@ If no strategy fits, set `adapter = "adapters/<id>.mjs"`, a module in the memory
 To learn an unknown system, look at three things: where it writes memory files, how a folder name derives from a project path (compare a few folders to their projects), and where its session files record the working directory.
 
 Add the spec with `enabled = false`, run `agentcfg memory check-store <id>`, and fix the spec until it exits 0. Unresolved folders and `folder_for` round-trip mismatches show under Needs you. The command writes nothing. Then set `enabled = true`.
+
+A folder that never resolves (a deleted project, a scratch directory) shows in `agentcfg memory status`. Delete it, or add a glob for it to `folders` under `[exclude]` in `memory.toml`.
