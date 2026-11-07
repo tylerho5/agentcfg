@@ -19,7 +19,7 @@ import { isExcluded, projectKey } from "./keys.js";
 import { mergeFetched, mergeIndex, type ConflictInput } from "./merge.js";
 import { isReady, memoryReady, type MemoryReady } from "./ready.js";
 import { applyFallback, resolveConflict } from "./resolver.js";
-import { ALL_STORES, loadMemoryState, saveMemoryState } from "./state.js";
+import { loadMemoryState, saveMemoryState } from "./state.js";
 
 export interface MemorySyncDeps extends SyncDeps {
   now?: () => Date;
@@ -266,7 +266,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     const stuck: NeedsYou[] = [];
     for (const spec of specs) {
       try {
-        const base = state.copiedHead[spec.id] ?? state.copiedHead[ALL_STORES] ?? EMPTY_TREE;
+        const base = state.copiedHead[spec.id] ?? EMPTY_TREE;
         const paths = [...new Set([...(await changedSince(base)), ...copiedIn])].filter((p) => p.startsWith(`${spec.id}/`));
         const r = await copyOut(clone, paths, [spec], state, env, locate, retryHeld);
         out.written.push(...r.written);
@@ -288,7 +288,6 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
         skip(spec.id, `copy out failed: ${message(e)}`);
       }
     }
-    if (cfg.storeErrors.length === 0 && cfg.stores.every((s) => !s.enabled || state.copiedHead[s.id] !== undefined)) delete state.copiedHead[ALL_STORES];
     if (out.written.length) changed.push({ operation: "copy_out", item: "memory", summary: `Wrote ${out.written.length} memory file${out.written.length === 1 ? "" : "s"} to native folders` });
     if (out.skipped.length) unchanged.push(note("memory_native_edited", `Native memory files changed during the sync and were left for the next sync: ${out.skipped.join(", ")}`, out.skipped));
     needsYou.push(...stuck);
