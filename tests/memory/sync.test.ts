@@ -14,6 +14,7 @@ import { git, tempDir } from "../helpers/git.js";
 
 const PI_SPEC = `
 [stores.pi]
+enabled = true
 root = "{env:PI_CODING_AGENT_DIR|~/.pi/agent}/memory"
 folders = "*"
 project = { strategy = "jsonl-field", files = "{root}/../sessions/{name}/*.jsonl", field = "cwd", line = "first" }

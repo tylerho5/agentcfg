@@ -108,7 +108,7 @@ export function parseStore(id: string, table: unknown, base?: StoreSpec): StoreS
     folderFor: field("folder_for", parseFolderFor, base?.folderFor ?? MISSING),
     index: field("index", text("index"), base?.index ?? "MEMORY.md"),
     exclude: field("exclude", (v) => strings({ exclude: v }, "exclude"), base?.exclude ?? []),
-    enabled: (table.enabled as boolean | undefined) ?? base?.enabled ?? true,
+    enabled: (table.enabled as boolean | undefined) ?? base?.enabled ?? false,
   };
   if (adapter !== undefined) spec.adapter = adapter;
   return spec;
