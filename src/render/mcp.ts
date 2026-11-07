@@ -385,10 +385,14 @@ export async function planMcp(
       }
       if (tracked.size) {
         if (items.length) need(`tracked\0${a.file}`, { reason_code: "tracked_config", scope: a.scope, action: `${a.file} is tracked. ${NAME} will not write ${items.join(", ")} there; add them through repo review.` });
-        if (staleHide.length) {
+        // Only entries still in the file are a gap; the rest are gone and the stored record is dropped.
+        const present = await readOrNull(a.file).then((t) => CODECS[a.kind].hidden(t)).catch(() => null);
+        const stillHidden = present === null ? staleHide : staleHide.filter((n) => present.includes(n));
+        if (stillHidden.length < staleHide.length) setHidden(state, loc, hideOwned.filter((n) => !staleHide.includes(n) || stillHidden.includes(n)));
+        if (stillHidden.length) {
           need(`tracked-stale-hide\0${a.file}`, {
             reason_code: "cannot_enforce", agent: leverAgent, scope: a.scope,
-            action: `${a.file} is tracked by git, so ${NAME} cannot clear the off entry it wrote for ${staleHide.map((n) => `mcp:${n}`).join(", ")}. ${staleHide.length === 1 ? "It stays" : "They stay"} hidden in ${a.scope} until the file stops being tracked or the rules change.`,
+            action: `${a.file} is tracked by git, so ${NAME} cannot clear the off entry it wrote for ${stillHidden.map((n) => `mcp:${n}`).join(", ")}. ${stillHidden.length === 1 ? "It stays" : "They stay"} hidden in ${a.scope} until the file stops being tracked or the rules change.`,
           });
         }
         if (wantHide.length) {
