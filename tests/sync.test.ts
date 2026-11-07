@@ -328,6 +328,21 @@ describe("sync", () => {
     expect(JSON.parse(readFileSync(piFile, "utf8")).mcpServers).toEqual({});
   });
 
+  it("a dirty clone with an unreadable policy does not claim it rendered", async () => {
+    const bare = remote(DEMO_EVERYWHERE);
+    const a = device("a", bare);
+    a.use();
+    await sync({ scope: "all", quiet: false }, a.deps());
+    rmSync(join(a.clone, "agentcfg.toml"));
+    mkdirSync(join(a.clone, "agentcfg.toml"));
+    const r = await sync({ scope: "all", quiet: false }, a.deps());
+    expect(r.stages.render).not.toBe("done");
+    const actions = r.needsYou.filter((n) => n.reason_code === "dirty_clone").map((n) => n.action);
+    expect(actions).toHaveLength(1);
+    expect(actions[0]).not.toMatch(/rendered/);
+    expect(actions[0]).toMatch(/did not render, pull or push/);
+  });
+
   it("after capturing a removal from the Codex region, a later give still reaches Codex", async () => {
     const policy = `[mcp.discord]\ncommand = "discord-mcp"\n\n[mcp.exa]\ncommand = "exa-mcp"\n\n[targets]\neverywhere = { repos = "*" }\n\n[[rule]]\ngive = ["mcp:discord", "mcp:exa"]\nto = "everywhere"\n`;
     const bare = remote(policy);
