@@ -23,6 +23,23 @@ describe("mergeIndex", () => {
   });
 });
 
+describe("mergeIndex stability", () => {
+  const head = "# Memory\n\n## Prefs\n- [A](a.md)\n";
+  const tail = "\n## Tools\n- [T](t.md)\n";
+  it.each([
+    ["sectioned indexes with one new entry each", `${head}- [B](b.md)\n${tail}`, `${head}- [C](c.md)\n${tail}`],
+    ["extra trailing blank lines", `${head}${tail}\n\n`, `${head}- [C](c.md)\n${tail}\n`],
+  ])("%s", (_n, a, b) => {
+    const all = new Set(["a.md", "b.md", "c.md", "t.md"]);
+    const m1 = mergeIndex(a, b, all);
+    expect(m1).not.toMatch(/\n\n\n/);
+    expect(m1.endsWith("\n") && !m1.endsWith("\n\n")).toBe(true);
+    const m2 = mergeIndex(b, a, all);
+    expect(mergeIndex(m1, m2, all)).toBe(m1);
+    expect(mergeIndex(m1, a, all)).toBe(m1);
+  });
+});
+
 describe("mergeFetched", () => {
   let root: string;
   let a: string;
@@ -142,7 +159,7 @@ describe("mergeFetched", () => {
   });
 
   it("takes the other side when one deleted MEMORY.md", async () => {
-    put(a, `${dir}/MEMORY.md`, "- [Fact](fact.md)\n- [A](a.md)\n");
+    put(a, `${dir}/MEMORY.md`, "- [Fact](fact.md)\n- [A](a.md)\n- [Gone](gone.md)\n");
     put(a, `${dir}/a.md`, "x\n");
     commit(a, "a index");
     g(b, "rm", "-q", `${dir}/MEMORY.md`);
@@ -150,6 +167,19 @@ describe("mergeFetched", () => {
     await merge(never);
     expect(never).not.toHaveBeenCalled();
     expect(readFileSync(join(a, dir, "MEMORY.md"), "utf8")).toBe("- [Fact](fact.md)\n- [A](a.md)\n");
+  });
+
+  it("keeps ours and writes theirs beside it for a conflict outside a project folder", async () => {
+    put(a, "memory.toml", "ours = 1\n");
+    commit(a, "a cfg");
+    put(b, "memory.toml", "theirs = 1\n");
+    commit(b, "b cfg", true);
+    const r = await merge(never);
+    expect(never).not.toHaveBeenCalled();
+    expect(readFileSync(join(a, "memory.toml"), "utf8")).toBe("ours = 1\n");
+    expect(readFileSync(join(a, "memory.toml.theirs"), "utf8")).toBe("theirs = 1\n");
+    expect(r.fellBack).toEqual(["memory.toml.theirs"]);
+    expect(g(a, "status", "--porcelain")).toBe("");
   });
 
   it("merges files in different projects plainly", async () => {
