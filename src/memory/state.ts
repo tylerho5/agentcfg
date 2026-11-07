@@ -1,0 +1,63 @@
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { configDir } from "../device.js";
+import { storeBlock } from "../fsedit.js";
+import type { NeedsYou } from "../output.js";
+
+export interface FolderEntry {
+  store: string;
+  folder: string;
+  key: string | null;
+  status: "mapped" | "pending" | "excluded" | "gone";
+  firstSeen: string;
+  project?: string;
+}
+
+export interface MemoryState {
+  file: string;
+  folders: Record<string, FolderEntry>;
+  manifest: Record<string, string>;
+  held: string[];
+  lastSync: { push?: string; pull?: string; byStore: Record<string, string> };
+  mirroredHead?: string;
+}
+
+export const memoryStateFile = () => join(configDir(), "memory.json");
+
+export function loadMemoryState(file = memoryStateFile()): MemoryState {
+  let raw: Partial<MemoryState> = {};
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) raw = parsed as Partial<MemoryState>;
+  } catch {
+    raw = {};
+  }
+  return {
+    file,
+    folders: raw.folders ?? {},
+    manifest: raw.manifest ?? {},
+    held: raw.held ?? [],
+    lastSync: { ...raw.lastSync, byStore: raw.lastSync?.byStore ?? {} },
+    ...(raw.mirroredHead !== undefined ? { mirroredHead: raw.mirroredHead } : {}),
+  };
+}
+
+export function saveMemoryState(state: MemoryState): NeedsYou | null {
+  const blocked = storeBlock(state.file);
+  if (blocked) return blocked;
+  const { file, ...data } = state;
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify({ version: 1, ...data }, null, 2) + "\n");
+    renameSync(tmp, file);
+  } catch (e) {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      // the write never created it
+    }
+    throw e;
+  }
+  return null;
+}

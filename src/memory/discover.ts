@@ -1,0 +1,79 @@
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { normalize } from "node:path";
+import type { Env } from "../agents/registry.js";
+import type { NeedsYou } from "../output.js";
+import type { MemoryConfig } from "./config.js";
+import { isExcluded, projectKey, projectRoot } from "./keys.js";
+import { expandPath, type StoreSpec } from "./spec.js";
+import type { FolderEntry, MemoryState } from "./state.js";
+import { listFolders, projectOf } from "./strategies.js";
+
+const UNRESOLVED_AFTER_MS = 10 * 60_000;
+
+export interface Discovery {
+  stores: Record<string, FolderEntry[]>;
+  skipped: { id: string; error: string }[];
+}
+
+async function resolve(
+  spec: StoreSpec, folder: string, prior: FolderEntry | undefined, cfg: MemoryConfig, env: Env, home: string,
+  rootOf: (p: string) => Promise<string>, now: Date,
+): Promise<FolderEntry> {
+  const entry: FolderEntry = { store: spec.id, folder, key: null, status: "pending", firstSeen: prior?.firstSeen ?? now.toISOString() };
+  const found = await projectOf(spec, folder, env, undefined, rootOf);
+  if (found === null) return entry;
+  const root = normalize(await rootOf(found));
+  entry.project = root;
+  const key = isExcluded(root, cfg.excludePaths, env) ? null : await projectKey(root, home);
+  if (key === null) return { ...entry, status: "excluded" };
+  if (!existsSync(root)) return { ...entry, status: "gone" };
+  return { ...entry, key, status: "mapped" };
+}
+
+export async function discover(cfg: MemoryConfig, state: MemoryState, env: Env, now: Date): Promise<Discovery> {
+  const home = env.HOME ?? env.USERPROFILE ?? homedir();
+  const roots = new Map<string, Promise<string>>();
+  const rootOf = (p: string) => {
+    let r = roots.get(p);
+    if (!r) roots.set(p, (r = projectRoot(p)));
+    return r;
+  };
+  const result: Discovery = { stores: {}, skipped: [...cfg.storeErrors] };
+
+  for (const spec of cfg.stores) {
+    if (!spec.enabled) continue;
+    try {
+      const root = expandPath(spec.root, {}, env);
+      if (!existsSync(root)) throw new Error(`store root ${root} does not exist`);
+      const present = listFolders(spec, env);
+      const next: Record<string, FolderEntry> = {};
+      for (const folder of present) {
+        const id = `${spec.id}:${folder}`;
+        const prior = state.folders[id];
+        if (prior?.status === "mapped" && prior.project !== undefined) {
+          next[id] = existsSync(prior.project) ? prior : { ...prior, key: null, status: "gone" };
+        } else {
+          next[id] = await resolve(spec, folder, prior, cfg, env, home, rootOf, now);
+        }
+      }
+      for (const id of Object.keys(state.folders)) if (state.folders[id]!.store === spec.id) delete state.folders[id];
+      Object.assign(state.folders, next);
+      result.stores[spec.id] = Object.values(next);
+    } catch (e) {
+      result.skipped.push({ id: spec.id, error: (e as Error).message });
+    }
+  }
+  return result;
+}
+
+export function unresolvedNeedsYou(state: MemoryState, now: Date): NeedsYou[] {
+  return Object.values(state.folders)
+    .filter((f) => f.status === "pending" && now.getTime() - Date.parse(f.firstSeen) >= UNRESOLVED_AFTER_MS)
+    .map((f) => ({
+      reason_code: "memory_folder_unresolved",
+      action: `Memory folder ${f.folder} has no known project yet; open a session in its project or map it by hand.`,
+      agent: f.store,
+      scope: f.folder,
+    }));
+}
