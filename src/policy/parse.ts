@@ -41,17 +41,44 @@ function field<K extends Kind>(
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const URL_LIKE = /^[a-z][a-z0-9+.-]*:\/\//i;
-const SECRET_WORD = /token|key|secret|password|auth|credential|cookie/i;
+// Names that mark a credential. Shared with the repo-URL redaction in `install.ts` so a name the classifier
+// knows is never printed.
+export const CREDENTIAL_WORDS = ["token", "key", "secret", "password", "auth", "credential", "cookie"];
+const SECRET_WORD = new RegExp(CREDENTIAL_WORDS.join("|"), "i");
 const AUTH_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie)$/i;
 
 const opaqueSegment = (seg: string) => seg.length >= 20 && /[A-Za-z]/.test(seg) && /\d/.test(seg);
 
-// A URL carries a credential when it has userinfo, a query string or an opaque path segment.
+const credentialName = (name: string) => SECRET_WORD.test(name) || AUTH_HEADER.test(name);
+
+// "name=value" pairs whose name is credential-marked, in a query string or a fragment.
+const credentialParams = (text: string): boolean =>
+  text.split(/[&;]/).some((p) => {
+    const eq = p.indexOf("=");
+    return eq > 0 && eq < p.length - 1 && credentialName(p.slice(0, eq));
+  });
+
+// An assignment name is a credential when its last `_`, `-` or `.` segment ends in a credential word, so
+// `API_KEY` and `GITHUB_TOKEN` count and `KEYSTORE_PATH`, `AUTH_MODE` and `AUTHOR` do not.
+const ASSIGNMENT_CREDENTIAL_NAME = new RegExp(`(?:${CREDENTIAL_WORDS.join("|")})$`, "i");
+const assignmentName = (name: string) =>
+  ASSIGNMENT_CREDENTIAL_NAME.test(name.split(/[_.-]/).pop()!) || AUTH_HEADER.test(name);
+
+// A KEY=VALUE token: `--env API_KEY=...`, `-e GITHUB_TOKEN=...` or a positional assignment.
+const assignmentCredential = (value: string): boolean => {
+  const eq = value.indexOf("=");
+  return eq > 0 && eq < value.length - 1 && assignmentName(value.slice(0, eq));
+};
+
+// A URL carries a credential when it has userinfo, a query string, an opaque path segment or a
+// credential-bearing fragment (OAuth puts its token there).
 export function urlCredential(value: string): boolean {
   if (!URL_LIKE.test(value)) return false;
   try {
     const u = new URL(value);
-    return Boolean(u.username || u.password) || u.search.length > 1 || u.pathname.split("/").some(opaqueSegment);
+    const fragment = u.hash.replace(/^#/, "");
+    return Boolean(u.username || u.password) || u.search.length > 1 || u.pathname.split("/").some(opaqueSegment) ||
+      credentialParams(fragment) || fragment.split("/").some(opaqueSegment);
   } catch {
     return false;
   }
@@ -59,14 +86,14 @@ export function urlCredential(value: string): boolean {
 
 const headerCredential = (value: string): boolean => {
   const m = /^([A-Za-z][A-Za-z0-9_-]*)\s*:\s*\S/.exec(value.trim());
-  return m !== null && (AUTH_HEADER.test(m[1]!) || SECRET_WORD.test(m[1]!));
+  return m !== null && credentialName(m[1]!);
 };
 
 const flagCredential = (name: string, value: string | undefined): boolean => {
   if (SECRET_WORD.test(name) && value !== undefined && value !== "") return true;
   if (value === undefined) return false;
-  if (/^headers?$/i.test(name)) return headerCredential(value) || urlCredential(value);
-  return urlCredential(value);
+  if (/^headers?$/i.test(name)) return headerCredential(value) || urlCredential(value) || assignmentCredential(value);
+  return urlCredential(value) || assignmentCredential(value);
 };
 
 // A credential a hand edit or another device could bring into the synced policy.
@@ -81,7 +108,7 @@ export function inlineCredential(def: { url?: string; args?: string[] }): boolea
       if (flagCredential(m[1]!, value)) return true;
       continue;
     }
-    if (headerCredential(a) || urlCredential(a)) return true;
+    if (headerCredential(a) || urlCredential(a) || assignmentCredential(a)) return true;
   }
   return false;
 }
@@ -93,6 +120,13 @@ export const isAbsolutePath = (v: string): boolean => {
   return eq > 0 && isAbsolutePath(v.slice(eq + 1));
 };
 
+// A TOML parser message quotes the offending lines, which may hold a credential; keep the line number only
+// (the same rule as `parseTomlText` for native files).
+const tomlError = (e: unknown): string => {
+  const line = (e as { line?: unknown }).line;
+  return `invalid TOML${typeof line === "number" ? ` (line ${line})` : ""}`;
+};
+
 export function parsePolicy(text: string, libraryNames: string[]): { policy: Policy; errors: PolicyError[] } {
   const policy = emptyPolicy();
   const errors: PolicyError[] = [];
@@ -102,7 +136,7 @@ export function parsePolicy(text: string, libraryNames: string[]): { policy: Pol
   try {
     doc = parseToml(text) as Table;
   } catch (e) {
-    err(POLICY_FILE, `invalid TOML: ${(e as Error).message}`);
+    err(POLICY_FILE, tomlError(e));
     return { policy, errors };
   }
 
