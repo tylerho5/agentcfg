@@ -85,15 +85,19 @@ describe("discover", () => {
     expect(state.folders[`pi:${folder("--b--")}`]).toMatchObject({ status });
   });
 
-  it("an excluded or gone path is never mapped", async () => {
+  it("an excluded or gone path, or a folder matching [exclude].folders, is never mapped", async () => {
     makeFolder("--ex--", project("scratch/x"));
     makeFolder("--gone--", join(home, "missing"));
     makeFolder("--out--", "/elsewhere/out");
+    makeFolder("--skip--", project("skip"));
+    cfg = { ...cfg, excludeFolders: [`${dir}/pi/memory/--sk*`] };
     await discover(cfg, state, env, T0);
     const status = (n: string) => state.folders[Object.keys(state.folders).find((k) => k.endsWith(n))!]!;
     expect(status("--ex--")).toMatchObject({ status: "excluded", key: null });
     expect(status("--gone--")).toMatchObject({ status: "gone", key: null });
     expect(status("--out--")).toMatchObject({ status: "excluded", key: null });
+    expect(status("--skip--")).toMatchObject({ status: "excluded", key: null });
+    expect(status("--skip--").project).toBeUndefined();
   });
 
   it("a mapped folder whose project is deleted turns gone, and one whose folder is deleted is dropped", async () => {

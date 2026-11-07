@@ -8,6 +8,7 @@ import { centralUrl } from "../../src/memory/central.js";
 import { parseMemoryConfig } from "../../src/memory/config.js";
 import { loadMemoryState } from "../../src/memory/state.js";
 import { resetProjectCache } from "../../src/memory/strategies.js";
+import { memoryStatus } from "../../src/memory/status.js";
 import { memorySync, type MemorySyncDeps } from "../../src/memory/sync.js";
 import { git, tempDir } from "../helpers/git.js";
 
@@ -304,6 +305,16 @@ describe("memorySync", { timeout: 30_000 }, () => {
     expect(r.needsYou).toEqual([]);
     expect(committedMarkers(b.clone)).toEqual([]);
     expect(read(join(claudeNative(b, "proj"), "x.md"))).toBe(MERGED);
+  });
+
+  it("an unresolved folder is reported by memory status, not by sync", async () => {
+    const { a } = pair();
+    mkdirSync(join(a.home, ".pi/agent/memory/--nowhere--"), { recursive: true });
+    const t0 = Date.parse("2026-01-01T00:00:00Z");
+    const later = () => new Date(t0 + 11 * 60_000);
+    await a.sync({ now: () => new Date(t0) });
+    expect(codes(await a.sync({ now: later }))).toEqual([]);
+    expect(codes(await memoryStatus({ clock: later }))).toEqual(["memory_folder_unresolved"]);
   });
 
   it("one store's bad spec does not stop the other", async () => {

@@ -110,6 +110,13 @@ timeout_s = 90
 | `memory status` | Show stores, held memory, unresolved folders and conflict copies (exit 1 when any need you) |
 | `memory check-store <id>` | Show how one store's spec resolves its folders, and write nothing |
 
+A memory folder whose project cannot be found for 10 minutes shows in `memory status`. Delete the folder, or list it in `memory.toml` so it is never resolved:
+
+```toml
+[exclude]
+folders = ["~/.claude/projects/-private-tmp-*/memory"]
+```
+
 `memory install` needs `install` to have run first. `agentcfg watch` runs the memory daemon, which syncs on change, on a poll and on wake. Session hooks also trigger a memory sync.
 
 To connect another agent's memory, add a `[stores.<id>]` spec to `memory.toml` with `enabled = false`, run `memory check-store <id>` until it is clean, then enable it. The bundled `managing-agent-config` skill has a "Connecting a memory store" section an agent can follow.

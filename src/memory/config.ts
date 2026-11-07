@@ -11,6 +11,7 @@ export interface MemoryConfig {
   stores: StoreSpec[];
   storeErrors: { id: string; error: string }[];
   excludePaths: string[];
+  excludeFolders: string[];
   resolver?: { command: string[]; timeoutS: number };
   timing: { pushDebounceMs: number; pollSeconds: { hub: number; remote: number } };
 }
@@ -59,6 +60,7 @@ export function parseMemoryConfig(text: string): MemoryConfig {
   for (const [id, table] of Object.entries(tables)) if (id !== "claude") attempt(id, table);
 
   const exclude = isTable(t.exclude) && isStrings(t.exclude.paths) ? t.exclude.paths : DEFAULT_EXCLUDE_PATHS;
+  const excludeFolders = isTable(t.exclude) && isStrings(t.exclude.folders) ? t.exclude.folders : [];
   const r = t.resolver;
   const resolver = isTable(r) && isStrings(r.command) && r.command.length > 0
     ? { command: r.command, timeoutS: num(r.timeout_s, 90) }
@@ -73,6 +75,7 @@ export function parseMemoryConfig(text: string): MemoryConfig {
     stores,
     storeErrors,
     excludePaths: exclude,
+    excludeFolders,
     ...(resolver ? { resolver } : {}),
     timing: {
       pushDebounceMs: num(timing.push_debounce_ms, 2000),
