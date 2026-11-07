@@ -36,6 +36,16 @@ export async function repoIdentity(dir: string, opts?: GitOptions): Promise<stri
   throw failure(args, r);
 }
 
+export async function remoteIdentity(dir: string, opts?: GitOptions): Promise<string | null> {
+  const origin = await repoIdentity(dir, opts);
+  if (origin) return origin;
+  const list = await runGit(dir, ["remote"], opts);
+  const first = list.status === 0 ? list.stdout.split(/\r?\n/).find(Boolean) : undefined;
+  if (!first) return null;
+  const url = await runGit(dir, ["config", "--get", `remote.${first}.url`], opts);
+  return url.status === 0 && url.stdout ? normalizeRemote(url.stdout) : null;
+}
+
 export function repoMatches(pattern: string, identity: string | null): boolean {
   const p = pattern.trim();
   if (p === "*") return true;
