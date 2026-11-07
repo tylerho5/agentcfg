@@ -1,0 +1,29 @@
+central = "device:workstation"            # or "remote:git@github.com:you/agent-memory.git"
+mirror  = "git@github.com:you/agent-memory.git"
+
+[devices.pro]
+
+[devices.workstation]
+ssh       = "workstation"                  # host as reachable from other devices
+bare_repo = "~/agent-memory.git"
+
+# [stores.claude] is built in and on; a table here only overrides fields.
+
+[stores.pi]                             # this user's custom pi memory extension
+root       = "{env:PI_CODING_AGENT_DIR|~/.pi/agent}/memory"
+folders    = "*"
+project    = { strategy = "jsonl-field", files = "{root}/../sessions/{name}/*.jsonl", field = "cwd", line = "first" }
+folder_for = { template = "{root}/{slug}", slug = { replace = [["^[/\\\\]", ""], ["[/\\\\:]", "-"]], prefix = "--", suffix = "--" } }
+index      = "MEMORY.md"
+exclude    = [".consolidate-lock", "dreams.jsonl"]
+
+[exclude]
+paths = ["~/.t3/scratch/**", "/tmp/**", "/private/tmp/**", "%TEMP%/**"]
+
+[resolver]
+command   = ["pi", "-p", "--no-session", "--no-tools", "--no-extensions", "--provider", "openrouter", "--model", "deepseek/deepseek-v4.1-flash"]   # provider pending the user's choice
+timeout_s = 90
+
+[timing]
+push_debounce_ms = 2000
+poll_seconds     = { hub = 5, remote = 15 }

@@ -1,0 +1,145 @@
+import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { basename, isAbsolute, join, normalize } from "node:path";
+import { pathToFileURL } from "node:url";
+import type { Env } from "../agents/registry.js";
+import { runCommand, type Runner } from "../exec.js";
+import { globPaths } from "./glob.js";
+import { expandPath, type SlugRule, type StoreSpec } from "./spec.js";
+
+interface Adapter {
+  projectOf?: (folder: string) => string | null | Promise<string | null>;
+  folderFor?: (projectRoot: string) => string | Promise<string>;
+}
+
+const identity = async (p: string) => p;
+const norm = (p: string) => normalize(p).replace(/\\/g, "/").replace(/\/+$/, "");
+const rootDir = (spec: StoreSpec, env: Env) => expandPath(spec.root, {}, env);
+
+const valueCache = new Map<string, string>();
+export const resetProjectCache = () => valueCache.clear();
+
+export function applySlug(rule: SlugRule, path: string): string {
+  let out = path;
+  for (const [pattern, replacement] of rule.replace) out = out.replace(new RegExp(pattern, "g"), replacement);
+  return `${rule.prefix ?? ""}${out}${rule.suffix ?? ""}`;
+}
+
+export function listFolders(spec: StoreSpec, env: Env): string[] {
+  const isDir = (p: string) => {
+    try {
+      return statSync(p).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  return globPaths(`${rootDir(spec, env)}/${spec.folders}`).filter(isDir);
+}
+
+function* lines(file: string): Generator<string> {
+  const fd = openSync(file, "r");
+  try {
+    const buf = Buffer.alloc(65536);
+    let carry = "";
+    for (let n = readSync(fd, buf, 0, buf.length, null); n > 0; n = readSync(fd, buf, 0, buf.length, null)) {
+      const parts = (carry + buf.toString("utf8", 0, n)).split("\n");
+      carry = parts.pop()!;
+      yield* parts;
+    }
+    if (carry) yield carry;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function fieldOf(file: string, field: string, first: boolean): string | null {
+  const key = `${field}\0${file}`;
+  const cached = valueCache.get(key);
+  if (cached !== undefined) return cached;
+  try {
+    for (const line of lines(file)) {
+      let value: unknown;
+      try {
+        value = (JSON.parse(line) as Record<string, unknown> | null)?.[field];
+      } catch {
+        value = undefined;
+      }
+      if (typeof value === "string" && value !== "") {
+        valueCache.set(key, value);
+        return value;
+      }
+      if (first) return null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function loadAdapter(spec: StoreSpec, env: Env): Promise<Adapter> {
+  const repo = env.AGENTCFG_MEMORY_REPO;
+  if (!repo && !isAbsolute(spec.adapter!)) throw new Error("AGENTCFG_MEMORY_REPO is not set");
+  const file = isAbsolute(spec.adapter!) ? spec.adapter! : join(repo!, spec.adapter!);
+  return (await import(pathToFileURL(file).href)) as Adapter;
+}
+
+async function runForStdout(run: Runner, argv: string[]): Promise<string | null> {
+  const [cmd, ...args] = argv;
+  const r = await run(cmd!, args);
+  return r.status === 0 && r.stdout.trim() !== "" ? r.stdout.trim() : null;
+}
+
+export async function projectOf(
+  spec: StoreSpec,
+  folder: string,
+  env: Env,
+  run: Runner = runCommand,
+  rootOf: (p: string) => Promise<string> = identity,
+): Promise<string | null> {
+  if (spec.adapter) {
+    const mod = await loadAdapter(spec, env);
+    if (typeof mod.projectOf !== "function") throw new Error(`adapter ${spec.adapter} does not export projectOf`);
+    return (await mod.projectOf(folder)) ?? null;
+  }
+  const vars = { root: rootDir(spec, env), folder, name: basename(folder) };
+  const p = spec.project;
+  if (p.strategy === "command") return runForStdout(run, p.run.map((a) => expandPath(a, vars, env)));
+  if (p.strategy === "file") {
+    try {
+      return readFileSync(expandPath(p.path, vars, env), "utf8").trim() || null;
+    } catch {
+      return null;
+    }
+  }
+  const files = globPaths(expandPath(p.files, vars, env));
+  if (p.match !== "folder") {
+    for (const f of files) {
+      const v = fieldOf(f, p.field, p.line === "first");
+      if (v !== null) return v;
+    }
+    return null;
+  }
+  const seen = new Set<string>();
+  for (const f of files) {
+    const v = fieldOf(f, p.field, p.line === "first");
+    if (v === null || seen.has(v)) continue;
+    seen.add(v);
+    if (norm(await folderFor(spec, await rootOf(v), env, run)) === norm(folder)) return v;
+  }
+  return null;
+}
+
+export async function folderFor(spec: StoreSpec, projectRoot: string, env: Env, run: Runner = runCommand): Promise<string> {
+  if (spec.adapter) {
+    const mod = await loadAdapter(spec, env);
+    if (typeof mod.folderFor !== "function") throw new Error(`adapter ${spec.adapter} does not export folderFor`);
+    return mod.folderFor(projectRoot);
+  }
+  const root = rootDir(spec, env);
+  const f = spec.folderFor;
+  if ("strategy" in f) {
+    const out = await runForStdout(run, f.run.map((a) => expandPath(a, { root, project: projectRoot }, env)));
+    if (out === null) throw new Error("folder_for command failed or printed nothing");
+    return out;
+  }
+  return expandPath(f.template, { root, slug: applySlug(f.slug, projectRoot) }, env);
+}
