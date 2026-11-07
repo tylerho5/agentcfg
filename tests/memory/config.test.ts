@@ -76,6 +76,13 @@ describe("memory.toml", () => {
     expect(c.resolver).toBeUndefined();
   });
 
+  it.each([
+    ['["~/work/**"]', ["~/.t3/scratch/**", "/tmp/**", "/private/tmp/**", "%TEMP%/**", "~/work/**"]],
+    ['["~/work/**", "!/tmp/**"]', ["~/.t3/scratch/**", "/private/tmp/**", "%TEMP%/**", "~/work/**"]],
+  ])("[exclude].paths %s adds to the defaults, and ! drops one", (paths, want) => {
+    expect(parseMemoryConfig(`central = "remote:x"\n[exclude]\npaths = ${paths}`).excludePaths).toEqual(want);
+  });
+
   it.each(["", 'central = "workstation"', "central = 3"])("throws when central is missing or malformed (%j)", (text) => {
     expect(() => parseMemoryConfig(text)).toThrow(/central/);
   });
