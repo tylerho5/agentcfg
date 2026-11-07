@@ -5,7 +5,7 @@ import { CREDENTIAL_WORDS } from "./policy/parse.js";
 // The names are the classifier's, plus the password synonym `passwd` and the `sig` of a presigned URL, so a
 // name the classifier knows is always masked.
 const REDACTED_NAME = `(?:${[...CREDENTIAL_WORDS, "passwd", "sig"].join("|")})`;
-const NAME_PARAM = new RegExp(`([?&#][^=&#\\s]*${REDACTED_NAME}[^=&#\\s]*=)[^&#\\s]*`, "gi");
+const NAME_PARAM = new RegExp(`([?&;#][^=&;#\\s]*${REDACTED_NAME}[^=&;#\\s]*=)[^&;#\\s]*`, "gi");
 const OPAQUE_FRAGMENT = /#(?=[A-Za-z0-9._~-]*[A-Za-z])(?=[A-Za-z0-9._~-]*[0-9])[A-Za-z0-9._~-]{20,}/g;
 
 // Diagnostics receive free text, not a parsed URL, so this is three textual passes.
