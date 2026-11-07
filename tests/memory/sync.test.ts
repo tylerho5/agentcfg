@@ -1,0 +1,280 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Runner } from "../../src/exec.js";
+import { NAME } from "../../src/name.js";
+import { centralUrl } from "../../src/memory/central.js";
+import { parseMemoryConfig } from "../../src/memory/config.js";
+import { loadMemoryState } from "../../src/memory/state.js";
+import { resetProjectCache } from "../../src/memory/strategies.js";
+import { memorySync, type MemorySyncDeps } from "../../src/memory/sync.js";
+import { git, tempDir } from "../helpers/git.js";
+
+const PI_SPEC = `
+[stores.pi]
+root = "{env:PI_CODING_AGENT_DIR|~/.pi/agent}/memory"
+folders = "*"
+project = { strategy = "jsonl-field", files = "{root}/../sessions/{name}/*.jsonl", field = "cwd", line = "first" }
+folder_for = { template = "{root}/{slug}", slug = { replace = [["^[/\\\\\\\\]", ""], ["[/\\\\\\\\:]", "-"]], prefix = "--", suffix = "--" } }
+exclude = [".consolidate-lock", "dreams.jsonl"]
+`;
+const BROKEN_PI = `
+[stores.pi]
+root = "{env:PI_CODING_AGENT_DIR|~/.pi/agent}/memory"
+folders = "*"
+`;
+const RESOLVER = `
+[resolver]
+command = ["stub-resolver"]
+timeout_s = 5
+`;
+const MERGED = "---\nname: x\ndescription: merged\n---\nmerged\n";
+const fact = (body: string) => `---\nname: x\ndescription: d\n---\n${body}\n`;
+const stub: Runner = async () => ({ status: 0, stdout: MERGED, stderr: "" });
+
+const ENV_KEYS = ["HOME", "USERPROFILE", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
+let saved: Record<string, string | undefined>;
+let root: string;
+
+const put = (file: string, text: string) => {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, text);
+};
+const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : null);
+const g = (cwd: string, ...args: string[]) =>
+  execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
+
+function bareRepo(name: string, toml?: string): string {
+  const bare = join(root, `${name}.git`);
+  git(root, "init", "-q", "--bare", "-b", "main", bare);
+  if (toml !== undefined) {
+    const seed = join(root, `${name}-seed`);
+    git(root, "clone", "-q", bare, seed);
+    git(seed, "checkout", "-q", "-B", "main");
+    writeFileSync(join(seed, "memory.toml"), toml);
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "seed");
+    git(seed, "push", "-q", "-u", "origin", "main");
+  }
+  return bare;
+}
+
+interface Dev {
+  name: string;
+  home: string;
+  clone: string;
+  claude: (project: string) => string;
+  pi: (project: string) => string;
+  project: (name: string) => string;
+  sync: (extra?: Partial<MemorySyncDeps>) => ReturnType<typeof memorySync>;
+}
+
+function device(name: string, bare: string): Dev {
+  const home = join(root, `home-${name}`);
+  const clone = join(home, "memory");
+  const claudeDir = join(home, ".claude");
+  const piDir = join(home, ".pi/agent");
+  mkdirSync(join(claudeDir, "projects"), { recursive: true });
+  mkdirSync(join(piDir, "memory"), { recursive: true });
+  git(root, "clone", "-q", bare, clone);
+  put(
+    join(home, ".config", NAME, "device.toml"),
+    `device = "${name}"\nrepo = ${JSON.stringify(join(home, "skills"))}\nmemory_repo = ${JSON.stringify(clone)}\n`,
+  );
+  const vars = { HOME: home, USERPROFILE: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, "gitconfig") };
+  const env = { ...process.env, ...vars, CLAUDE_CONFIG_DIR: claudeDir, PI_CODING_AGENT_DIR: piDir };
+  const claudeSlug = (p: string) => p.replace(/[^A-Za-z0-9]/g, "-");
+  const piSlug = (p: string) => `--${p.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
+  return {
+    name,
+    home,
+    clone,
+    project: (p) => {
+      const dir = join(home, p);
+      mkdirSync(dir, { recursive: true });
+      return dir;
+    },
+    claude: (project) => {
+      const slugDir = join(claudeDir, "projects", claudeSlug(project));
+      put(join(slugDir, "s.jsonl"), JSON.stringify({ cwd: project }) + "\n");
+      mkdirSync(join(slugDir, "memory"), { recursive: true });
+      return join(slugDir, "memory");
+    },
+    pi: (project) => {
+      const slug = piSlug(project);
+      put(join(piDir, "sessions", slug, "s.jsonl"), JSON.stringify({ cwd: project }) + "\n");
+      mkdirSync(join(piDir, "memory", slug), { recursive: true });
+      return join(piDir, "memory", slug);
+    },
+    sync: (extra = {}) => {
+      Object.assign(process.env, vars);
+      resetProjectCache();
+      return memorySync({ env, run: stub, ...extra });
+    },
+  };
+}
+
+const claudeNative = (d: Dev, p: string) =>
+  join(d.home, ".claude/projects", join(d.home, p).replace(/[^A-Za-z0-9]/g, "-"), "memory");
+const committedMarkers = (clone: string) => {
+  const revs = g(clone, "rev-list", "--all").split("\n").filter(Boolean);
+  return revs.flatMap((rev) => {
+    try {
+      return g(clone, "grep", "-l", "<<<<<<<", rev).split("\n").filter(Boolean);
+    } catch {
+      return [];
+    }
+  });
+};
+const codes = (r: { needsYou: { reason_code: string }[] }) => r.needsYou.map((n) => n.reason_code);
+
+beforeEach(() => {
+  saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+  root = tempDir();
+});
+
+afterEach(() => {
+  for (const [k, v] of Object.entries(saved)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+describe("centralUrl", () => {
+  const HUB = (bare: string) => `central = "device:ribosome"\n[devices.ribosome]\nssh = "ribosome"\nbare_repo = '${bare}'\n[devices.pro]\n`;
+  it.each([
+    ["the hub expands its local bare repo", HUB("~/agent-memory.git"), "ribosome", "/h/agent-memory.git"],
+    ["a peer keeps a home-relative bare repo", HUB("~/agent-memory.git"), "pro", "ribosome:~/agent-memory.git"],
+    ["a peer gets a Windows bare path with a space", HUB("C:\\Users\\Tyler Ho\\agent-memory.git"), "pro", "ribosome:C:/Users/Tyler Ho/agent-memory.git"],
+    ["remote mode uses the URL", `central = "remote:git@github.com:o/m.git"\n`, "pro", "git@github.com:o/m.git"],
+  ])("centralUrl: %s", (_n, toml, self, want) => {
+    expect(centralUrl(parseMemoryConfig(toml), self, { HOME: "/h" })).toBe(want);
+  });
+});
+
+describe("memorySync", { timeout: 30_000 }, () => {
+  const remoteToml = (bare: string, extra = PI_SPEC) => `central = "remote:${bare}"\n[devices.a]\n[devices.b]\n${extra}${RESOLVER}`;
+
+  function pair(extra?: string) {
+    const bare = join(root, "central.git");
+    bareRepo("central", remoteToml(bare, extra));
+    return { bare, a: device("a", bare), b: device("b", bare) };
+  }
+
+  it("remote mode: a fact saved on one device reaches the other's native folder after one sync each", async () => {
+    const { a, b } = pair();
+    const projA = a.project("proj");
+    b.project("proj");
+    put(join(a.claude(projA), "x.md"), fact("from a"));
+    put(join(a.pi(projA), "MEMORY.md"), "- [X](x.md)\n");
+
+    const ra = await a.sync();
+    expect(ra.needsYou).toEqual([]);
+    expect(ra.status).toBe("applied");
+    expect(g(a.clone, "log", "-1", "--format=%an %cn")).toBe("a a");
+
+    const rb = await b.sync();
+    expect(rb.needsYou).toEqual([]);
+    expect(read(join(claudeNative(b, "proj"), "x.md"))).toBe(fact("from a"));
+    const piB = join(b.home, ".pi/agent/memory", `--${join(b.home, "proj").replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
+    expect(read(join(piB, "MEMORY.md"))).toBe("- [X](x.md)\n");
+    expect(loadMemoryState(join(b.home, ".config", NAME, "memory.json")).manifest[join(piB, "MEMORY.md")]).toBeDefined();
+  });
+
+  it("hub mode: the hub syncs against its local bare repo and mirrors to the mirror remote", async () => {
+    const bare = join(root, "hub.git");
+    const mirror = bareRepo("mirror");
+    bareRepo("hub", `central = "device:hub"\nmirror = "${mirror}"\n[devices.hub]\nssh = "hub"\nbare_repo = "${bare}"\n${PI_SPEC}`);
+    const hub = device("hub", bare);
+    const proj = hub.project("proj");
+    put(join(hub.claude(proj), "x.md"), fact("hub"));
+
+    const r = await hub.sync();
+    expect(r.needsYou).toEqual([]);
+    const head = g(bare, "rev-parse", "main");
+    expect(g(bare, "show", "main:claude/home/proj/x.md") + "\n").toBe(fact("hub"));
+    expect(g(mirror, "rev-parse", "main")).toBe(head);
+    expect(loadMemoryState(join(hub.home, ".config", NAME, "memory.json")).mirroredHead).toBe(head);
+  });
+
+  it("concurrent edits to one fact converge on both devices", async () => {
+    const { a, b } = pair();
+    const projA = a.project("proj");
+    const projB = b.project("proj");
+    put(join(a.claude(projA), "x.md"), fact("v1"));
+    await a.sync();
+    await b.sync();
+    const nativeA = join(claudeNative(a, "proj"), "x.md");
+    const nativeB = join(b.claude(projB), "x.md");
+    expect(read(nativeB)).toBe(fact("v1"));
+
+    put(nativeA, fact("edit on a"));
+    put(nativeB, fact("edit on b"));
+    for (let i = 0; i < 2; i++) {
+      expect((await a.sync()).needsYou).toEqual([]);
+      expect((await b.sync()).needsYou).toEqual([]);
+    }
+    expect(read(nativeA)).toBe(MERGED);
+    expect(read(nativeB)).toBe(MERGED);
+  });
+
+  it("a rejected push is retried from fetch", async () => {
+    const { bare, a } = pair();
+    const proj = a.project("proj");
+    put(join(a.claude(proj), "x.md"), fact("a"));
+    const other = join(root, "other");
+    git(root, "clone", "-q", bare, other);
+    let calls = 0;
+    const beforePush = async () => {
+      if (calls++ > 0) return;
+      put(join(other, "claude/home/proj/y.md"), fact("b"));
+      git(other, "add", "-A");
+      git(other, "commit", "-q", "-m", "b");
+      git(other, "push", "-q", "origin", "HEAD:main");
+    };
+
+    const r = await a.sync({ beforePush });
+    expect(r.needsYou).toEqual([]);
+    expect(calls).toBe(2);
+    expect(g(bare, "ls-tree", "-r", "--name-only", "main").split("\n")).toEqual(
+      expect.arrayContaining(["claude/home/proj/x.md", "claude/home/proj/y.md"]),
+    );
+    expect(read(join(claudeNative(a, "proj"), "y.md"))).toBe(fact("b"));
+  });
+
+  it("a clone left mid-merge is aborted and re-merged without committing markers", async () => {
+    const { a, b } = pair();
+    const projA = a.project("proj");
+    b.project("proj");
+    put(join(a.claude(projA), "x.md"), fact("v1"));
+    await a.sync();
+    await b.sync();
+    put(join(claudeNative(a, "proj"), "x.md"), fact("v2 from a"));
+    await a.sync();
+
+    put(join(b.clone, "claude/home/proj/x.md"), fact("v3 in b's clone"));
+    g(b.clone, "-c", "user.name=b", "-c", "user.email=b@x", "commit", "-qam", "b local");
+    g(b.clone, "fetch", "-q", "origin");
+    expect(() => g(b.clone, "-c", "user.name=b", "-c", "user.email=b@x", "merge", "-q", "origin/main")).toThrow();
+    expect(existsSync(join(b.clone, ".git/MERGE_HEAD"))).toBe(true);
+    expect(read(join(b.clone, "claude/home/proj/x.md"))).toContain("<<<<<<<");
+
+    const r = await b.sync();
+    expect(r.needsYou).toEqual([]);
+    expect(committedMarkers(b.clone)).toEqual([]);
+    expect(read(join(claudeNative(b, "proj"), "x.md"))).toBe(MERGED);
+  });
+
+  it("one store's bad spec does not stop the other", async () => {
+    const { a, b } = pair(BROKEN_PI);
+    const projA = a.project("proj");
+    b.project("proj");
+    put(join(a.claude(projA), "x.md"), fact("claude only"));
+
+    const ra = await a.sync();
+    expect(codes(ra)).toEqual(["memory_store_skipped"]);
+    await b.sync();
+    expect(read(join(claudeNative(b, "proj"), "x.md"))).toBe(fact("claude only"));
+  });
+});

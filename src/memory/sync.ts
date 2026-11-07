@@ -1,0 +1,284 @@
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
+import type { Env } from "../agents/registry.js";
+import { needs, note, result } from "../commands/common.js";
+import { discoverCheckouts, type Device } from "../device.js";
+import { runCommand, type Runner } from "../exec.js";
+import { failure, runGit, type GitResult } from "../git.js";
+import { appendJournal, utc, type JournalEvent } from "../journal.js";
+import { NAME } from "../name.js";
+import type { Change, NeedsYou, Result, Unchanged } from "../output.js";
+import { classifyRemote, remoteReasonLine, withLock } from "../repo.js";
+import type { SyncDeps } from "../sync.js";
+import { centralUrl } from "./central.js";
+import type { MemoryConfig } from "./config.js";
+import { copyIn, copyOut, type Collision } from "./copy.js";
+import { discover, unresolvedNeedsYou } from "./discover.js";
+import { isExcluded, projectKey } from "./keys.js";
+import { mergeFetched, type ConflictInput } from "./merge.js";
+import { isReady, memoryReady, type MemoryReady } from "./ready.js";
+import { applyFallback, resolveConflict } from "./resolver.js";
+import { loadMemoryState, saveMemoryState } from "./state.js";
+
+export interface MemorySyncDeps extends SyncDeps {
+  now?: () => Date;
+  beforePush?: () => Promise<void>;
+}
+
+const FETCH_TIMEOUT_MS = 30_000;
+const PUSH_TIMEOUT_MS = 30_000;
+const PUSH_RETRIES = 3;
+const CENTRAL = "refs/remotes/origin/main";
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const stamp = (now: Date) => now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+const at = (base: string, rel: string) => join(base, ...rel.split("/"));
+
+async function must(clone: string, args: string[]): Promise<GitResult> {
+  const r = await runGit(clone, args);
+  if (r.status !== 0) throw failure(args, r);
+  return r;
+}
+
+async function network(clone: string, args: string[], timeoutMs: number): Promise<GitResult> {
+  return runGit(clone, args, { timeoutMs }).catch((e: unknown) => ({ status: -1, stdout: "", stderr: message(e) }));
+}
+
+async function head(clone: string, ref = "HEAD"): Promise<string | null> {
+  const r = await runGit(clone, ["rev-parse", "-q", "--verify", `${ref}^{commit}`]);
+  return r.status === 0 ? r.stdout : null;
+}
+
+const count = async (clone: string, range: string, ...flags: string[]) =>
+  Number((await must(clone, ["rev-list", "--count", ...flags, range])).stdout);
+
+async function recoverMerge(clone: string): Promise<void> {
+  const path = (await must(clone, ["rev-parse", "--git-path", "MERGE_HEAD"])).stdout;
+  if (!existsSync(isAbsolute(path) ? path : join(clone, path))) return;
+  if ((await runGit(clone, ["merge", "--abort"])).status !== 0) await must(clone, ["reset", "-q", "--merge"]);
+}
+
+async function identify(clone: string, device: string): Promise<void> {
+  await must(clone, ["config", "user.name", device]);
+  await must(clone, ["config", "user.email", `${device}@${NAME}`]);
+}
+
+async function commitAll(clone: string, msg: string): Promise<void> {
+  await must(clone, ["add", "-A"]);
+  const staged = await runGit(clone, ["diff", "--cached", "--quiet"]);
+  if (staged.status === 0) return;
+  if (staged.status !== 1) throw failure(["diff"], staged);
+  await must(clone, ["commit", "-q", "--no-verify", "-m", msg]);
+}
+
+async function pointOrigin(clone: string, url: string): Promise<void> {
+  const cur = await runGit(clone, ["remote", "get-url", "origin"]);
+  if (cur.status !== 0) await must(clone, ["remote", "add", "origin", url]);
+  else if (cur.stdout !== url) await must(clone, ["remote", "set-url", "origin", url]);
+}
+
+function fileConflict(clone: string, c: Collision, device: string, now: Date): string {
+  const stem = `.conflicts/${c.store}/${c.key}/${c.file.replace(/\.md$/, "")}.${device}.${stamp(now)}`;
+  let rel = `${stem}.md`;
+  for (let n = 2; existsSync(at(clone, rel)); n++) rel = `${stem}.${n}.md`;
+  mkdirSync(dirname(at(clone, rel)), { recursive: true });
+  writeFileSync(at(clone, rel), c.clone);
+  return rel;
+}
+
+function locator(device: Device, cfg: MemoryConfig, env: Env) {
+  const home = env.HOME ?? env.USERPROFILE ?? homedir();
+  let repos: Promise<Map<string, string>> | null = null;
+  const repoRoots = () =>
+    (repos ??= (async () => {
+      const out = new Map<string, string>();
+      for (const c of await discoverCheckouts(device).catch(() => [])) {
+        const key = await projectKey(c.path, home).catch(() => null);
+        if (key !== null && !out.has(key)) out.set(key, c.path);
+      }
+      return out;
+    })());
+  return async (_store: string, key: string): Promise<string | null> => {
+    const parts = key.split("/");
+    if (parts.includes("..")) return null;
+    let root: string | null;
+    if (parts[0] === "home") {
+      const p = join(home, ...parts.slice(1));
+      root = existsSync(p) ? p : null;
+    } else root = (await repoRoots()).get(key) ?? null;
+    return root !== null && !isExcluded(root, cfg.excludePaths, env) ? root : null;
+  };
+}
+
+type Exchange =
+  | { state: "ok"; pushed: number; resolved: string[]; fellBack: string[] }
+  | { state: "offline" | "failed"; reason: string; resolved: string[]; fellBack: string[] };
+
+async function exchange(
+  clone: string,
+  resolve: (c: ConflictInput) => ReturnType<typeof resolveConflict>,
+  fallback: (c: ConflictInput) => string,
+  beforePush?: () => Promise<void>,
+): Promise<Exchange> {
+  const resolved: string[] = [];
+  const fellBack: string[] = [];
+  const stop = (r: GitResult, rejected = false): Exchange => {
+    const reason = r.stderr.trim() || `git exited ${r.status}`;
+    return { state: !rejected && classifyRemote(reason) === "offline" ? "offline" : "failed", reason, resolved, fellBack };
+  };
+  let rejected: GitResult | null = null;
+  for (let attempt = 0; attempt <= PUSH_RETRIES; attempt++) {
+    const fetched = await network(clone, ["fetch", "-q", "origin"], FETCH_TIMEOUT_MS);
+    if (fetched.status !== 0) return stop(fetched);
+    if ((await head(clone, CENTRAL)) !== null) {
+      if ((await head(clone)) === null) await must(clone, ["checkout", "-q", "-B", "main", CENTRAL]);
+      const merged = await mergeFetched(clone, CENTRAL, resolve, fallback);
+      resolved.push(...merged.resolved);
+      fellBack.push(...merged.fellBack.filter(Boolean));
+    }
+    if ((await head(clone)) === null) return { state: "ok", pushed: 0, resolved, fellBack };
+    const ahead = (await head(clone, CENTRAL)) === null ? await count(clone, "HEAD") : await count(clone, `${CENTRAL}..HEAD`);
+    if (ahead === 0) return { state: "ok", pushed: 0, resolved, fellBack };
+    await beforePush?.();
+    const pushed = await network(clone, ["push", "-q", "origin", "HEAD:refs/heads/main"], PUSH_TIMEOUT_MS);
+    if (pushed.status === 0) return { state: "ok", pushed: ahead, resolved, fellBack };
+    if (classifyRemote(pushed.stderr) !== "non_fast_forward") return stop(pushed);
+    rejected = pushed;
+  }
+  return stop(rejected!, true);
+}
+
+async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
+  const { device, repo: clone, cfg } = ready;
+  const now = deps.now ?? deps.clock ?? (() => new Date());
+  const env: Env = { ...(deps.env ?? process.env), AGENTCFG_MEMORY_REPO: clone };
+  const run: Runner = deps.run ?? runCommand;
+  const self = device.device;
+  const state = loadMemoryState();
+  const changed: Change[] = [];
+  const unchanged: Unchanged[] = [];
+  const needsYou: NeedsYou[] = [];
+  const fellBack: string[] = [];
+  let resolved = 0;
+  let pushed = 0;
+  let pulled = 0;
+  let oldHead: string | null = null;
+  let failed: string | null = null;
+  let offline = false;
+
+  try {
+    await recoverMerge(clone);
+    await identify(clone, self);
+    const found = await discover(cfg, state, env, now());
+    for (const s of found.skipped) {
+      needsYou.push(needs("memory_store_skipped", `Memory store ${s.id} was skipped (${s.error}); fix it in ${join(clone, "memory.toml")}`, { agent: s.id }));
+    }
+    const skipped = new Set(found.skipped.map((s) => s.id));
+    const specs = cfg.stores.filter((s) => s.enabled && !skipped.has(s.id));
+
+    oldHead = await head(clone);
+    const collide = async (c: Collision): Promise<string | null> => {
+      const last = await runGit(clone, ["log", "-1", "--format=%an|%aI", "--", `${c.store}/${c.key}/${c.file}`]);
+      const cut = last.stdout.lastIndexOf("|");
+      const known = last.status === 0 && cut > 0;
+      const input: ConflictInput = {
+        store: c.store, key: c.key, file: c.file, base: null, ours: c.native, theirs: c.clone,
+        oursDevice: self, theirsDevice: known ? last.stdout.slice(0, cut) : "unknown",
+        oursTime: now().toISOString(), theirsTime: known ? last.stdout.slice(cut + 1) : now().toISOString(),
+      };
+      const res = await resolveConflict(input, cfg.resolver, run);
+      if (res.kind === "merged") return res.text;
+      if (res.kind === "deleted") return null;
+      fellBack.push(fileConflict(clone, c, input.theirsDevice, now()));
+      return c.native;
+    };
+    const copied = await copyIn(clone, specs, state, now(), self, collide);
+    fellBack.push(...copied.conflicts);
+    await commitAll(clone, `${NAME}: memory from ${self}`);
+    const localHead = await head(clone);
+
+    await pointOrigin(clone, centralUrl(cfg, self, env));
+    const ex = await exchange(
+      clone,
+      (input) => resolveConflict(input, cfg.resolver, run),
+      (input) => applyFallback(clone, input, self, now()),
+      deps.beforePush,
+    );
+    resolved = ex.resolved.length;
+    fellBack.push(...ex.fellBack);
+    const newHead = await head(clone);
+    if (newHead !== null && newHead !== localHead) pulled = await count(clone, localHead ? `${localHead}..HEAD` : "HEAD", "--no-merges");
+    const ts = utc(now());
+    if (ex.state === "ok") {
+      pushed = ex.pushed;
+      state.lastSync.pull = ts;
+      state.lastSync.push = ts;
+      for (const s of specs) state.lastSync.byStore[s.id] = ts;
+    } else if (ex.state === "offline") {
+      offline = true;
+      unchanged.push(note("memory_central_unreachable", `The central memory store could not be reached (${remoteReasonLine(ex.reason)}); local memory commits stay in ${clone} and the next sync retries`));
+    } else {
+      failed = `could not exchange memory with the central store (${remoteReasonLine(ex.reason)})`;
+    }
+
+    const diff = newHead === null ? "" : (await must(clone, ["diff", "--name-only", "--no-renames", "-z", oldHead ?? EMPTY_TREE, newHead])).stdout;
+    const paths = [...new Set([...diff.split("\0"), ...copied.changed, ...copied.conflicts])]
+      .filter((p) => p && p !== "memory.toml" && !p.startsWith(".conflicts/"));
+    const out = await copyOut(clone, paths, specs, state, env, locator(device, cfg, env));
+    if (out.written.length) changed.push({ operation: "copy_out", item: "memory", summary: `Wrote ${out.written.length} memory file${out.written.length === 1 ? "" : "s"} to native folders` });
+    if (out.skipped.length) unchanged.push(note("memory_native_edited", `Native memory files changed during the sync and were left for the next sync: ${out.skipped.join(", ")}`, out.skipped));
+    if (out.held.length) unchanged.push(note("memory_held", `Memory for projects not on this device stays in the clone: ${out.held.join(", ")}`, out.held));
+    if (pushed) changed.push({ operation: "push", item: "memory", summary: `Pushed ${pushed} memory commit${pushed === 1 ? "" : "s"} to the central store` });
+    if (fellBack.length) unchanged.push(note("memory_conflict_copy", `Conflicting memory was kept as conflict copies: ${fellBack.join(", ")}`, fellBack));
+
+    if (ex.state === "ok" && cfg.central.kind === "device" && cfg.central.device === self && cfg.mirror) {
+      const bare = centralUrl(cfg, self, env);
+      const main = await head(bare, "refs/heads/main");
+      if (main !== null && main !== state.mirroredHead) {
+        const r = await network(bare, ["push", "-q", "--mirror", cfg.mirror], PUSH_TIMEOUT_MS);
+        if (r.status === 0) state.mirroredHead = main;
+        else unchanged.push(note("memory_mirror_failed", `Could not mirror ${bare} (${remoteReasonLine(r.stderr)}); the next sync retries`));
+      }
+    }
+  } catch (e) {
+    failed = message(e);
+  }
+
+  try {
+    const blocked = saveMemoryState(state);
+    if (blocked) needsYou.push(blocked);
+  } catch (e) {
+    failed ??= `could not save ${state.file} (${message(e)})`;
+  }
+  if (failed) needsYou.push(needs("memory_sync_failed", `Memory sync failed: ${failed}; fix it, then run ${NAME} memory sync`));
+  needsYou.push(...unresolvedNeedsYou(state, now()));
+
+  if (pushed || pulled || resolved || fellBack.length || failed) {
+    const event: JournalEvent & { pushed: number; pulled: number; resolved: number; fellBack: number } = {
+      timestamp: utc(now()), event: "memory_sync", item: "memory", agent: "all", scope: `device:${self}`, layer: "memory",
+      before: oldHead ?? "", after: (await head(clone).catch(() => null)) ?? "",
+      reason_code: failed ? "memory_sync_failed" : offline ? "memory_central_unreachable" : null,
+      pushed, pulled, resolved, fellBack: fellBack.length,
+    };
+    const blocked = appendJournal([event]);
+    if (blocked) needsYou.push(blocked);
+  }
+
+  return result(changed.length ? "applied" : "no_change", {
+    changed, unchanged, needsYou,
+    effectNote: "Memory files only. No agent config changed.",
+    ...(changed.length ? {} : { changedText: "Nothing." }),
+    next: failed ? [`Run ${NAME} memory sync again once fixed`] : [],
+  });
+}
+
+export async function memorySync(deps: MemorySyncDeps = {}): Promise<Result> {
+  const ready = memoryReady();
+  if (!isReady(ready)) return ready;
+  const r = await withLock(() => pass(ready, deps), { name: "memory.lock" }).catch((e: unknown) =>
+    result("no_change", { changedText: "Nothing.", needsYou: [needs("memory_sync_failed", `Memory sync failed: ${message(e)}; fix it, then run ${NAME} memory sync`)] }));
+  if (r === "busy") return result("no_change", { changedText: "Nothing.", unchanged: [note("memory_sync_busy", "Another memory sync is running; this one did nothing")] });
+  return r;
+}
