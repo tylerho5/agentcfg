@@ -2,6 +2,9 @@ import { existsSync, readFileSync, statSync, watch as fsWatch, type FSWatcher } 
 import { basename, dirname, join } from "node:path";
 import { activeAgents, builtinAgents, DEFAULT_ACTIVE, loadRegistry, type AgentDef, type Env } from "../agents/registry.js";
 import { configDir, discoverCheckouts, expandHome, listLibrary } from "../device.js";
+import { startMemoryDaemon } from "../memory/daemon.js";
+import { isReady, memoryReady } from "../memory/ready.js";
+import { memorySync } from "../memory/sync.js";
 import { SETTLE_MS } from "../intake.js";
 import { POLICY_FILE } from "../name.js";
 import { parsePolicy } from "../policy/parse.js";
@@ -185,9 +188,12 @@ export async function watchMain(deps: SyncDeps = {}): Promise<void> {
   // Replaces the watcher an earlier install started: wscript detaches it from its task, so schtasks /End misses it.
   claimWatcher(join(configDir(), WATCH_PID));
   const w = startWatch({ paths: () => watchTargets(env), sync: () => sync({ scope: "all", quiet: true }, deps) });
+  const ready = memoryReady();
+  const m = isReady(ready) ? startMemoryDaemon({ cfg: ready.cfg, env, sync: () => memorySync(deps) }) : undefined;
   await new Promise<void>((resolve) => {
     const stop = () => {
       w.close();
+      m?.close();
       resolve();
     };
     process.once("SIGINT", stop);

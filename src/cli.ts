@@ -13,6 +13,8 @@ import { installedLaunch, spawnDetached } from "./hooks/launch.js";
 import { watchMain } from "./hooks/watch.js";
 import { installDevice } from "./install.js";
 import { checkStore } from "./memory/check.js";
+import { isReady, memoryReady } from "./memory/ready.js";
+import { memorySync } from "./memory/sync.js";
 import { NAME } from "./name.js";
 import { exitCode, renderJson, renderText, type Result } from "./output.js";
 import { sync, type SyncDeps } from "./sync.js";
@@ -132,7 +134,11 @@ async function hook([kind, ...rest]: string[], deps: SyncDeps): Promise<void> {
       await gitHookBounded(rest, cwd, deps.env, { launch: deps.launch ?? installedLaunch() });
     } else if (kind === "git-render") {
       await gitHook(rest, cwd, deps.env);
-    } else if (kind === "sync") await sync({ scope: "all", quiet: true }, deps);
+    } else if (kind === "sync") {
+      const jobs: Promise<unknown>[] = [sync({ scope: "all", quiet: true }, deps)];
+      if (isReady(memoryReady())) jobs.push(memorySync(deps));
+      await Promise.allSettled(jobs);
+    }
     else if (kind) spawnDetached(installedLaunch(), ["hook", "sync"]);
   } catch {
     // a hook never reports failure; status shows what the last sync did
