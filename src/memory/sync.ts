@@ -31,6 +31,7 @@ const PUSH_TIMEOUT_MS = 30_000;
 const PUSH_RETRIES = 3;
 const CENTRAL = "refs/remotes/origin/main";
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const REPORT_COPY_OUT_FAILURES_AFTER = 3;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const at = (base: string, rel: string) => join(base, ...rel.split("/"));
@@ -262,6 +263,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     };
     const { locate, retryHeld } = locator(device, cfg, env, now().getTime());
     const out = { written: [] as string[], skipped: [] as string[], held: [] as string[], failed: [] as string[] };
+    const stuck: NeedsYou[] = [];
     for (const spec of specs) {
       try {
         const base = state.copiedHead[spec.id] ?? state.copiedHead[ALL_STORES] ?? EMPTY_TREE;
@@ -270,8 +272,18 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
         out.written.push(...r.written);
         out.skipped.push(...r.skipped);
         out.held.push(...r.held);
-        out.failed.push(...r.failed);
-        if (r.failed.length === 0 && newHead !== null) state.copiedHead[spec.id] = newHead;
+        const prior = state.copyOutFailures[spec.id] ?? {};
+        const counts: Record<string, number> = {};
+        for (const { file, error } of r.failed) {
+          counts[file] = (prior[file] ?? 0) + 1;
+          if (counts[file] < REPORT_COPY_OUT_FAILURES_AFTER) out.failed.push(file);
+          else stuck.push(needs("memory_copy_out_failed", `Memory file ${file} could not be written on ${counts[file]} syncs in a row (${error}); make it writable or close what holds it, then run ${NAME} memory sync`, { agent: spec.id, scope: file }));
+        }
+        if (r.failed.length) state.copyOutFailures[spec.id] = counts;
+        else {
+          delete state.copyOutFailures[spec.id];
+          if (newHead !== null) state.copiedHead[spec.id] = newHead;
+        }
       } catch (e) {
         skip(spec.id, `copy out failed: ${message(e)}`);
       }
@@ -279,6 +291,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     if (cfg.storeErrors.length === 0 && cfg.stores.every((s) => !s.enabled || state.copiedHead[s.id] !== undefined)) delete state.copiedHead[ALL_STORES];
     if (out.written.length) changed.push({ operation: "copy_out", item: "memory", summary: `Wrote ${out.written.length} memory file${out.written.length === 1 ? "" : "s"} to native folders` });
     if (out.skipped.length) unchanged.push(note("memory_native_edited", `Native memory files changed during the sync and were left for the next sync: ${out.skipped.join(", ")}`, out.skipped));
+    needsYou.push(...stuck);
     if (out.failed.length) unchanged.push(note("memory_copy_out_failed", `Could not write these native memory files; the next sync retries: ${out.failed.join(", ")}`, out.failed));
     if (out.held.length) unchanged.push(note("memory_held", `Memory for projects not on this device stays in the clone: ${out.held.join(", ")}`, out.held));
     if (pushed) changed.push({ operation: "push", item: "memory", summary: `Pushed ${pushed} memory commit${pushed === 1 ? "" : "s"} to the central store` });

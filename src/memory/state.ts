@@ -22,6 +22,7 @@ export interface MemoryState {
   lastSync: { push?: string; pull?: string; byStore: Record<string, string> };
   mirroredHead?: string;
   copiedHead: Record<string, string>;
+  copyOutFailures: Record<string, Record<string, number>>;
 }
 
 export const ALL_STORES = "*";
@@ -43,6 +44,7 @@ export function loadMemoryState(file = memoryStateFile()): MemoryState {
     held: raw.held ?? [],
     lastSync: { ...raw.lastSync, byStore: raw.lastSync?.byStore ?? {} },
     ...(raw.mirroredHead !== undefined ? { mirroredHead: raw.mirroredHead } : {}),
+    copyOutFailures: raw.copyOutFailures ?? {},
     copiedHead: typeof raw.copiedHead === "string" ? { [ALL_STORES]: raw.copiedHead } : raw.copiedHead ?? {},
   };
 }
