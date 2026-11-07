@@ -1,0 +1,112 @@
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { beforeEach, describe, expect, it } from "vitest";
+import { parseMemoryConfig, type MemoryConfig } from "../../src/memory/config.js";
+import { discover, unresolvedNeedsYou } from "../../src/memory/discover.js";
+import { loadMemoryState, saveMemoryState, type MemoryState } from "../../src/memory/state.js";
+import { resetProjectCache } from "../../src/memory/strategies.js";
+import { tempDir } from "../helpers/git.js";
+
+const PI_TOML = (root: string) => `
+central = "device:hub"
+[stores.claude]
+enabled = false
+[stores.pi]
+root = "${root}/pi/memory"
+folders = "*"
+project = { strategy = "jsonl-field", files = "{root}/../sessions/{name}/*.jsonl", field = "cwd", line = "first" }
+folder_for = { template = "{root}/{slug}", slug = { replace = [["^[/\\\\\\\\]", ""], ["[/\\\\\\\\:]", "-"]], prefix = "--", suffix = "--" } }
+`;
+
+let dir: string;
+let home: string;
+let env: Record<string, string>;
+let cfg: MemoryConfig;
+let state: MemoryState;
+const T0 = new Date("2026-01-01T00:00:00Z");
+const later = (min: number) => new Date(T0.getTime() + min * 60_000);
+
+const folder = (name: string) => join(dir, "pi/memory", name);
+function makeFolder(name: string, cwd?: string) {
+  mkdirSync(folder(name), { recursive: true });
+  if (cwd) {
+    mkdirSync(join(dir, "pi/sessions", name), { recursive: true });
+    writeFileSync(join(dir, "pi/sessions", name, "s.jsonl"), JSON.stringify({ cwd }) + "\n");
+  }
+}
+const project = (name: string) => {
+  const p = join(home, name);
+  mkdirSync(p, { recursive: true });
+  return p;
+};
+
+beforeEach(() => {
+  resetProjectCache();
+  dir = tempDir();
+  home = join(dir, "home");
+  mkdirSync(join(home), { recursive: true });
+  mkdirSync(join(dir, "pi/memory"), { recursive: true });
+  env = { HOME: home, USERPROFILE: home };
+  cfg = { ...parseMemoryConfig(PI_TOML(dir)), excludePaths: [`${home}/scratch/**`] };
+  state = loadMemoryState(join(dir, "memory.json"));
+});
+
+describe("discover", () => {
+  it("a folder that appears between two scans is mapped on the second", async () => {
+    expect((await discover(cfg, state, env, T0)).stores.pi).toEqual([]);
+    makeFolder("--a--", project("a"));
+    const r = await discover(cfg, state, env, later(1));
+    expect(r.stores.pi).toMatchObject([{ folder: folder("--a--"), key: "home/a", status: "mapped", project: join(home, "a") }]);
+  });
+
+  it("a folder without a session file is pending, then mapped once the file exists, and is reported only after 10 minutes", async () => {
+    makeFolder("--b--");
+    await discover(cfg, state, env, T0);
+    expect(Object.values(state.folders)[0]).toMatchObject({ status: "pending", key: null });
+    expect(unresolvedNeedsYou(state, later(9))).toEqual([]);
+    expect(unresolvedNeedsYou(state, later(10))).toMatchObject([{ reason_code: "memory_folder_unresolved" }]);
+
+    makeFolder("--b--", project("b"));
+    await discover(cfg, state, env, later(11));
+    expect(Object.values(state.folders)[0]).toMatchObject({ status: "mapped", key: "home/b", firstSeen: T0.toISOString() });
+    expect(unresolvedNeedsYou(state, later(30))).toEqual([]);
+  });
+
+  it("an excluded or gone path is never mapped", async () => {
+    makeFolder("--ex--", project("scratch/x"));
+    makeFolder("--gone--", join(home, "missing"));
+    makeFolder("--out--", "/elsewhere/out");
+    await discover(cfg, state, env, T0);
+    const status = (n: string) => state.folders[Object.keys(state.folders).find((k) => k.endsWith(n))!]!;
+    expect(status("--ex--")).toMatchObject({ status: "excluded", key: null });
+    expect(status("--gone--")).toMatchObject({ status: "gone", key: null });
+    expect(status("--out--")).toMatchObject({ status: "excluded", key: null });
+  });
+
+  it("a mapped folder whose project is deleted turns gone, and one whose folder is deleted is dropped", async () => {
+    makeFolder("--a--", project("a"));
+    makeFolder("--c--", project("c"));
+    await discover(cfg, state, env, T0);
+    rmSync(join(home, "a"), { recursive: true });
+    rmSync(folder("--c--"), { recursive: true });
+    await discover(cfg, state, env, later(1));
+    expect(Object.values(state.folders)).toMatchObject([{ folder: folder("--a--"), status: "gone", key: null }]);
+  });
+
+  it("a store whose root is missing is skipped and the other store still maps", async () => {
+    cfg = { ...cfg, stores: [{ ...cfg.stores[0]!, id: "claude", root: join(dir, "nope"), enabled: true }, ...cfg.stores.filter((s) => s.id === "pi")] };
+    makeFolder("--a--", project("a"));
+    const r = await discover(cfg, state, env, T0);
+    expect(r.skipped).toMatchObject([{ id: "claude" }]);
+    expect(r.stores.pi).toHaveLength(1);
+  });
+});
+
+it("state round-trips through save and load, and a corrupt file loads empty", () => {
+  state.manifest["pi/home/a/MEMORY.md"] = "abc";
+  state.held.push("pi/home/a");
+  expect(saveMemoryState(state)).toBeNull();
+  expect(loadMemoryState(state.file)).toMatchObject({ manifest: state.manifest, held: ["pi/home/a"] });
+  writeFileSync(state.file, "{nope");
+  expect(loadMemoryState(state.file)).toMatchObject({ folders: {}, manifest: {}, held: [] });
+});
