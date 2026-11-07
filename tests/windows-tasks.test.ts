@@ -57,6 +57,16 @@ describe("windows tasks", () => {
     expect(readFileSync(join(home, ".config/agentcfg/sync.task.xml"), "utf16le")).toMatch(/<Interval>PT20M<\/Interval>/);
     expect(readFileSync(join(home, ".config/agentcfg/watch.task.xml"), "utf16le")).toContain("<LogonTrigger>");
     expect(readFileSync(join(home, ".config/agentcfg/sync.vbs"), "utf8")).toContain("/opt/a/cli.js");
+    const sync = readFileSync(join(home, ".config/agentcfg/sync.vbs"), "utf8");
+    expect(sync).toContain(", 0, false");
+    expect(sync).not.toContain("Loop");
+  });
+
+  it("relaunches the watcher after it exits", async () => {
+    const { run } = fake();
+    await installServices(launch, { run, platform: "win32", state: loadState(), uid: 501 });
+    const vbs = readFileSync(join(home, ".config/agentcfg/watch.vbs"), "utf8");
+    expect(vbs).toMatch(/Do[\s\S]*cli\.js[\s\S]*, 0, true[\s\S]*Sleep 30000[\s\S]*Loop/);
   });
 
   it("loads the tasks again only when they change", async () => {

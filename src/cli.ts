@@ -123,9 +123,10 @@ const COMMANDS: CommandSpec[] = [
         },
       },
       {
-        name: "check-store", args: "<id>", description: "Show how a memory store's spec resolves its folders, and write nothing",
-        handler: async (inv, [id]) => {
-          const { folders, ...result } = await checkStore(id!, inv.deps);
+        name: "check-store", args: "<id>", options: [["--config <path>", "Check a memory.toml before installing, instead of the installed repo's"]],
+        description: "Show how a memory store's spec resolves its folders, and write nothing",
+        handler: async (inv, [id], o) => {
+          const { folders, ...result } = await checkStore(id!, inv.deps, o.config as string | undefined);
           return { result, json: folders ? { folders } : {} };
         },
       },
