@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import type { Env } from "../agents/registry.js";
@@ -16,7 +16,7 @@ import type { MemoryConfig } from "./config.js";
 import { conflictPath, copyIn, copyOut, type Collision } from "./copy.js";
 import { discover, unresolvedNeedsYou } from "./discover.js";
 import { isExcluded, projectKey } from "./keys.js";
-import { mergeFetched, type ConflictInput } from "./merge.js";
+import { mergeFetched, mergeIndex, type ConflictInput } from "./merge.js";
 import { isReady, memoryReady, type MemoryReady } from "./ready.js";
 import { applyFallback, resolveConflict } from "./resolver.js";
 import { loadMemoryState, saveMemoryState } from "./state.js";
@@ -34,6 +34,14 @@ const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const at = (base: string, rel: string) => join(base, ...rel.split("/"));
+
+function filesIn(dir: string): string[] {
+  try {
+    return readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name);
+  } catch {
+    return [];
+  }
+}
 
 async function must(clone: string, args: string[]): Promise<GitResult> {
   const r = await runGit(clone, args);
@@ -177,6 +185,13 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     oldHead = await head(clone);
     if (state.copiedHead !== undefined && (await head(clone, state.copiedHead)) === null) delete state.copiedHead;
     const collide = async (c: Collision): Promise<string | null> => {
+      if (c.file === specs.find((s) => s.id === c.store)?.index) {
+        const dirs = [
+          at(clone, `${c.store}/${c.key}`),
+          ...Object.values(state.folders).filter((f) => f.store === c.store && f.key === c.key && f.status === "mapped").map((f) => f.folder),
+        ];
+        return mergeIndex(c.native ?? "", c.clone, new Set(dirs.flatMap(filesIn)));
+      }
       const last = await runGit(clone, ["log", "-1", "--format=%an|%aI", "--", `${c.store}/${c.key}/${c.file}`]);
       const cut = last.stdout.lastIndexOf("|");
       const known = last.status === 0 && cut > 0;
