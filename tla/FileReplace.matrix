@@ -1,0 +1,89 @@
+# Matrix for tlc-matrix.sh over FileReplace.tla.
+#
+# Block 1 holds the safety properties of the single-file replace transaction
+# and the reach witnesses that make them non-vacuous. Block 2 holds the one
+# liveness property, which TLC checks separately so a safety counter-example is
+# not masked by a lasso. Every run here is expected to pass; see
+# FileReplace.mutations for the bugs each property must catch.
+#
+# Versions is the set of complete contents, ContentAtStart the destination's
+# content before the first run, ModeAtStart its mode, Shape the writer under
+# test ("edit" is editFile, "store" is saveState and writeAtomic),
+# GuardVerdict the answer the guard gets, AdvWrites the number of concurrent
+# external rewrites, Fails the failure sites that may throw, CrashBudget the
+# number of kills.
+#
+# One AdvWrites > 0 instance covers all three adversary windows, because TLC
+# explores every interleaving: the reach witnesses AdvBeforeRead,
+# AdvDuringRead and AdvAfterPublish each come from the adv-one run and prove a
+# write actually lands in each window.
+
+# ---- safety: an atomic replace that never lands a stale read ----------------
+spec FileReplace.tla
+check INVARIANTS TypeOK AtomicContent NoLostUpdate TrackedNeverWritten UnknownNeverWritten
+check INVARIANTS NoStrayTempOnFinish NoWriteWithoutChange
+# the re-read found the destination changed and the attempt dropped its temp
+reach RereadMismatch | adv-one
+# the guard answered tracked, and the run was refused without a write
+reach TrackedSeen | tracked
+# the guard answered unknown (git missing, timed out or failed): fail closed
+reach UnknownSeen | unknown
+# the temp write threw and the run reports a failure
+reach TempWriteFailed | tempwrite-fails
+# a completed publish kept the destination's mode through chmod
+reach KeptMode | no-adversary
+# the concurrent write landed before the attempt read the destination
+reach AdvBeforeRead | adv-one
+# ... between the read and the re-read, the window the re-read closes
+reach AdvDuringRead | adv-one
+# ... after the publish
+reach AdvAfterPublish | adv-one
+# the transform asked for the file's removal and the rm ran
+reach Deleted | no-adversary
+# a later run published after an earlier run failed
+reach RecoveredAfterFailure | tempwrite-fails
+# the destination was absent, so stat gave no mode and the chmod was skipped
+reach NoModeToKeep | create
+# one run, one destination version, no adversary, nothing fails
+run no-adversary | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0
+# the boundary where the destination does not exist yet: a create
+run create | Versions={v0,v1} ContentAtStart="absent" ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0
+# one concurrent write, which may land in any of the three windows
+run adv-one | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0
+# two concurrent writes: a mismatched attempt and a second write after the retry
+run adv-two | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=2 Fails={} CrashBudget=0
+# a destination git tracks: the guard refuses before the attempt loop
+run tracked | Versions={v0} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="tracked" AdvWrites=1 Fails={} CrashBudget=0
+# a guard that could not run: git missing, timed out or failed
+run unknown | Versions={v0} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="unknown" AdvWrites=1 Fails={} CrashBudget=0
+# each injected failure alone, nothing else in the environment
+run tempwrite-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={"tmpwrite"} CrashBudget=0
+run chmod-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={"chmod"} CrashBudget=0
+run hook-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={"hook"} CrashBudget=0
+run reread-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={"reread"} CrashBudget=0
+run rename-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={"rename"} CrashBudget=0
+# every failure site at once, with a concurrent write
+run all-failures | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={"tmpwrite","chmod","hook","reread","rename"} CrashBudget=0
+# a killed process: the one run that never finishes, exempt from the temp check
+run crash-mid-run | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=1
+# a device store file: owned.json has no .git above it, so the guard is untracked
+run store-edit | Versions={v0} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0
+# saveState and writeAtomic: no read, no re-read, temp then rename
+run store-writer | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0
+# a device-store write fails: writeAtomic's catch removes the temp, saveState has none
+run store-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="untracked" AdvWrites=0 Fails={"tmpwrite","rename"} CrashBudget=0
+# storeBlock hands saveState a block for a tracked store: it writes nothing
+run store-blocked | Versions={v0} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="tracked" AdvWrites=1 Fails={} CrashBudget=0
+# a concurrent write against a document writer, which never re-reads
+run store-adv | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0
+
+# ---- liveness: a run finishes or reports a conflict, it never loops --------
+# CrashBudget is 0 here: a kill is the one event that stops a run without
+# finishing it, and no fairness claim covers the environment killing a process.
+spec FileReplace.tla
+check PROPERTIES BoundedRetry
+run live-no-failure | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0
+run live-adv-one | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0
+run live-tempwrite-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={"tmpwrite"} CrashBudget=0
+run live-refused | Versions={v0} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="tracked" AdvWrites=0 Fails={} CrashBudget=0
+run live-store | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0
