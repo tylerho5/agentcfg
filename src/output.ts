@@ -98,7 +98,7 @@ export function renderText(r: Result): string {
     `Changed: ${changed}`,
     ...effectLines(r),
     `Unchanged: ${unchanged}`,
-    `Needs you: ${orNothing(r.needsYou.map((n) => n.action))}`,
+    `Needs you: ${orNothing([...new Set(r.needsYou.map((n) => n.action))])}`,
     `Next: ${orNothing(r.next)}`,
   ].join("\n") + "\n";
 }

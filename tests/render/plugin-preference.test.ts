@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { discoverCheckouts, type Device } from "../../src/device.js";
+import { renderText } from "../../src/output.js";
 import { parsePolicy } from "../../src/policy/parse.js";
 import { applyLinks, planLinks } from "../../src/render/links.js";
 import { applyOverrides, planOverrides } from "../../src/render/overrides.js";
@@ -101,6 +102,14 @@ describe("use_plugin renders a plugin preference only where a plugin provides th
     expect(needsYou.find((n) => n.reason_code === "dependency_missing")?.action).toContain("skill:gh-stack");
     // Nothing replaces the copy, so the personal copy must stay visible.
     expect(claudeSees("gh-stack")).toBe(true);
+  });
+
+  it("prints the missing-plugin sentence once across checkouts", async () => {
+    checkout("code/b", "git@github.com:o/b.git");
+    const { needsYou } = await render(`${GIVE}[[rule]]\nuse_plugin = ["skill:gh-stack"]\nto = "everywhere"\n`);
+    expect(needsYou.filter((n) => n.reason_code === "dependency_missing")).toHaveLength(2);
+    const text = renderText({ status: "applied", changed: [], effect: [], unchanged: [], needsYou, next: [] });
+    expect(text.split("no [external] plugin entry provides it").length - 1).toBe(1);
   });
 
   it("prefers the plugin copy once an entry provides it", async () => {
