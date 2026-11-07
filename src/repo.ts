@@ -468,6 +468,7 @@ export const LIVE_LOCK_MAX_MS = 60 * 60_000;
 export interface LockOptions {
   dir?: string;
   staleMs?: number;
+  name?: string;
 }
 
 interface LockBody {
@@ -579,7 +580,7 @@ function releaseLock(file: string, owner: string): void {
 
 export async function withLock<T>(fn: () => Promise<T> | T, opts: LockOptions = {}): Promise<T | "busy"> {
   const dir = opts.dir ?? configDir();
-  const file = join(dir, "sync.lock");
+  const file = join(dir, opts.name ?? "sync.lock");
   const owner = randomBytes(8).toString("hex");
   const body = JSON.stringify({ pid: process.pid, machine: machineId(), at: Date.now(), owner } satisfies LockBody);
   mkdirSync(dir, { recursive: true });
