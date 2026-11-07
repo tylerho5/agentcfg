@@ -1,0 +1,187 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mergeFetched, mergeIndex, type ConflictInput, type Resolution } from "../../src/memory/merge.js";
+import { tempDir } from "../helpers/git.js";
+
+const g = (cwd: string, ...args: string[]) =>
+  execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+  }).trim();
+
+describe("mergeIndex", () => {
+  it.each([
+    ["drops an exact duplicate", "- [A](a.md)\n- [B](b.md)\n", "- [B](b.md)\n", ["a.md", "b.md"], "- [A](a.md)\n- [B](b.md)\n"],
+    ["adds a line only in theirs", "- [A](a.md)\n", "- [A](a.md)\n- [C](c.md)\n", ["a.md", "c.md"], "- [A](a.md)\n- [C](c.md)\n"],
+    ["drops a line whose file is gone", "- [A](a.md)\n- [B](b.md)\n", "- [A](a.md)\n", ["a.md"], "- [A](a.md)\n"],
+    ["keeps headings and link-less lines", "# Memory\n\n* note\n- [A](a.md)\n", "- [A](a.md)\n", ["a.md"], "# Memory\n\n* note\n- [A](a.md)\n"],
+  ])("%s", (_n, ours, theirs, existing, want) => {
+    expect(mergeIndex(ours, theirs, new Set(existing))).toBe(want);
+  });
+});
+
+describe("mergeFetched", () => {
+  let root: string;
+  let a: string;
+  let b: string;
+  const dir = "claude/github.com/o/r";
+  const put = (clone: string, rel: string, body: string) => {
+    const p = join(clone, rel);
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, body);
+  };
+  const commit = (clone: string, msg: string, push = false) => {
+    g(clone, "add", "-A");
+    g(clone, "commit", "-q", "-m", msg);
+    if (push) g(clone, "push", "-q", "origin", "main");
+  };
+  const merge = (resolve: (c: ConflictInput) => Promise<Resolution>, fallback = (_c: ConflictInput) => ".conflicts/x.md") => {
+    g(a, "fetch", "-q", "origin");
+    return mergeFetched(a, "origin/main", resolve, fallback);
+  };
+  const never = vi.fn(async (): Promise<Resolution> => ({ kind: "deleted" }));
+
+  beforeEach(() => {
+    never.mockClear();
+    root = tempDir();
+    const bare = join(root, "bare.git");
+    g(root, "init", "-q", "--bare", "-b", "main", bare);
+    const seed = join(root, "seed");
+    g(root, "init", "-q", "-b", "main", seed);
+    g(seed, "remote", "add", "origin", bare);
+    g(seed, "config", "user.name", "seed");
+    g(seed, "config", "user.email", "s@e.com");
+    put(seed, `${dir}/fact.md`, "base\n");
+    put(seed, `${dir}/other.md`, "other\n");
+    put(seed, `${dir}/MEMORY.md`, "- [Fact](fact.md)\n- [Other](other.md)\n");
+    commit(seed, "seed", true);
+    for (const [name, path] of [["a", (a = join(root, "a"))], ["b", (b = join(root, "b"))]] as const) {
+      g(root, "clone", "-q", bare, path);
+      g(path, "config", "user.name", name);
+      g(path, "config", "user.email", `${name}@e.com`);
+    }
+  });
+
+  it("sends a fact edited on both sides to the resolver and commits its output", async () => {
+    put(a, `${dir}/fact.md`, "ours\n");
+    commit(a, "a edit");
+    put(b, `${dir}/fact.md`, "theirs\n");
+    commit(b, "b edit", true);
+    const resolve = vi.fn(async (): Promise<Resolution> => ({ kind: "merged", text: "both\n" }));
+    const r = await merge(resolve);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    const input = (resolve.mock.calls[0] as unknown as [ConflictInput])[0];
+    expect(input).toMatchObject({
+      store: "claude", key: "github.com/o/r", file: "fact.md",
+      base: "base\n", ours: "ours\n", theirs: "theirs\n", oursDevice: "a", theirsDevice: "b",
+    });
+    expect(input.oursTime).toMatch(/^\d{4}-\d\d-\d\dT/);
+    expect(readFileSync(join(a, dir, "fact.md"), "utf8")).toBe("both\n");
+    expect(r.resolved).toEqual([`${dir}/fact.md`]);
+    expect(g(a, "log", "-1", "--format=%s")).toBe("agentcfg: memory merge from origin/main");
+    expect(g(a, "status", "--porcelain")).toBe("");
+    expect(g(a, "rev-parse", "HEAD")).toBe(r.commit);
+  });
+
+  it("lists the path a fallback wrote", async () => {
+    put(a, `${dir}/fact.md`, "ours\n");
+    commit(a, "a edit");
+    put(b, `${dir}/fact.md`, "theirs\n");
+    commit(b, "b edit", true);
+    const fallback = vi.fn((c: ConflictInput) => {
+      put(a, `.conflicts/claude/${c.key}/fact.md.b.1.md`, c.theirs ?? "");
+      put(a, `${dir}/fact.md`, c.ours ?? "");
+      return `.conflicts/claude/${c.key}/fact.md.b.1.md`;
+    });
+    const r = await merge(async () => ({ kind: "fallback", reason: "timeout" }), fallback);
+    expect(fallback).toHaveBeenCalledTimes(1);
+    expect(r.fellBack).toEqual([".conflicts/claude/github.com/o/r/fact.md.b.1.md"]);
+    expect(g(a, "ls-files", ".conflicts")).toContain("fact.md.b.1.md");
+    expect(g(a, "status", "--porcelain")).toBe("");
+  });
+
+  it("passes null for a side that deleted the fact, and honours a deleted resolution", async () => {
+    put(a, `${dir}/fact.md`, "ours\n");
+    commit(a, "a edit");
+    g(b, "rm", "-q", `${dir}/fact.md`);
+    commit(b, "b delete", true);
+    const resolve = vi.fn(async (): Promise<Resolution> => ({ kind: "deleted" }));
+    await merge(resolve);
+    const input = (resolve.mock.calls[0] as unknown as [ConflictInput])[0];
+    expect(input).toMatchObject({ ours: "ours\n", theirs: null, theirsDevice: "b" });
+    expect(existsSync(join(a, dir, "fact.md"))).toBe(false);
+    expect(g(a, "status", "--porcelain")).toBe("");
+  });
+
+  it("merges MEMORY.md mechanically without calling the resolver", async () => {
+    put(a, `${dir}/mine.md`, "m\n");
+    put(a, `${dir}/MEMORY.md`, "- [Fact](fact.md)\n- [Other](other.md)\n- [Mine](mine.md)\n");
+    commit(a, "a index");
+    put(b, `${dir}/theirs.md`, "t\n");
+    put(b, `${dir}/MEMORY.md`, "- [Fact](fact.md)\n- [Other](other.md)\n- [Theirs](theirs.md)\n");
+    commit(b, "b index", true);
+    await merge(never);
+    expect(never).not.toHaveBeenCalled();
+    expect(readFileSync(join(a, dir, "MEMORY.md"), "utf8")).toBe(
+      "- [Fact](fact.md)\n- [Other](other.md)\n- [Mine](mine.md)\n- [Theirs](theirs.md)\n",
+    );
+  });
+
+  it("drops index lines for a file deleted on the other side", async () => {
+    put(a, `${dir}/MEMORY.md`, "- [Fact](fact.md)\n- [Other](other.md)\n- [New](new.md)\n");
+    put(a, `${dir}/new.md`, "n\n");
+    commit(a, "a index");
+    g(b, "rm", "-q", `${dir}/other.md`);
+    put(b, `${dir}/MEMORY.md`, "- [Fact](fact.md)\n");
+    commit(b, "b drop", true);
+    await merge(never);
+    expect(readFileSync(join(a, dir, "MEMORY.md"), "utf8")).toBe("- [Fact](fact.md)\n- [New](new.md)\n");
+  });
+
+  it("takes the other side when one deleted MEMORY.md", async () => {
+    put(a, `${dir}/MEMORY.md`, "- [Fact](fact.md)\n- [A](a.md)\n");
+    put(a, `${dir}/a.md`, "x\n");
+    commit(a, "a index");
+    g(b, "rm", "-q", `${dir}/MEMORY.md`);
+    commit(b, "b delete", true);
+    await merge(never);
+    expect(never).not.toHaveBeenCalled();
+    expect(readFileSync(join(a, dir, "MEMORY.md"), "utf8")).toBe("- [Fact](fact.md)\n- [A](a.md)\n");
+  });
+
+  it("merges files in different projects plainly", async () => {
+    put(a, "claude/github.com/o/x/one.md", "1\n");
+    commit(a, "a");
+    put(b, "claude/github.com/o/y/two.md", "2\n");
+    commit(b, "b", true);
+    const r = await merge(never);
+    expect(never).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ resolved: [], fellBack: [] });
+    expect(existsSync(join(a, "claude/github.com/o/y/two.md"))).toBe(true);
+    expect(g(a, "log", "-1", "--format=%s")).toBe("agentcfg: memory merge from origin/main");
+  });
+
+  it("fast-forwards when local has no new commits", async () => {
+    put(b, `${dir}/new.md`, "n\n");
+    commit(b, "b", true);
+    const r = await merge(never);
+    expect(r).toMatchObject({ resolved: [], fellBack: [] });
+    expect(g(a, "rev-parse", "HEAD")).toBe(g(b, "rev-parse", "HEAD"));
+    expect(r.commit).toBe(g(a, "rev-parse", "HEAD"));
+  });
+
+  it("aborts the merge when the resolver throws", async () => {
+    put(a, `${dir}/fact.md`, "ours\n");
+    commit(a, "a edit");
+    put(b, `${dir}/fact.md`, "theirs\n");
+    commit(b, "b edit", true);
+    const head = g(a, "rev-parse", "HEAD");
+    await expect(merge(async () => { throw new Error("boom"); })).rejects.toThrow("boom");
+    expect(g(a, "rev-parse", "HEAD")).toBe(head);
+    expect(existsSync(join(a, ".git/MERGE_HEAD"))).toBe(false);
+    expect(readFileSync(join(a, dir, "fact.md"), "utf8")).toBe("ours\n");
+  });
+});
