@@ -25,15 +25,13 @@ export interface MemoryState {
   copyOutFailures: Record<string, Record<string, number>>;
 }
 
-export const ALL_STORES = "*";
-
 export const memoryStateFile = () => join(configDir(), "memory.json");
 
 export function loadMemoryState(file = memoryStateFile()): MemoryState {
-  let raw: Partial<Omit<MemoryState, "copiedHead">> & { copiedHead?: string | Record<string, string> } = {};
+  let raw: Partial<MemoryState> = {};
   try {
     const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) raw = parsed as typeof raw;
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) raw = parsed as Partial<MemoryState>;
   } catch {
     raw = {};
   }
@@ -45,7 +43,7 @@ export function loadMemoryState(file = memoryStateFile()): MemoryState {
     lastSync: { ...raw.lastSync, byStore: raw.lastSync?.byStore ?? {} },
     ...(raw.mirroredHead !== undefined ? { mirroredHead: raw.mirroredHead } : {}),
     copyOutFailures: raw.copyOutFailures ?? {},
-    copiedHead: typeof raw.copiedHead === "string" ? { [ALL_STORES]: raw.copiedHead } : raw.copiedHead ?? {},
+    copiedHead: raw.copiedHead ?? {},
   };
 }
 
