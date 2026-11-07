@@ -19,7 +19,7 @@ import { isExcluded, projectKey } from "./keys.js";
 import { mergeFetched, mergeIndex, type ConflictInput } from "./merge.js";
 import { isReady, memoryReady, type MemoryReady } from "./ready.js";
 import { applyFallback, resolveConflict } from "./resolver.js";
-import { loadMemoryState, saveMemoryState } from "./state.js";
+import { ALL_STORES, loadMemoryState, saveMemoryState } from "./state.js";
 
 export interface MemorySyncDeps extends SyncDeps {
   now?: () => Date;
@@ -194,7 +194,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     const specs = cfg.stores.filter((s) => s.enabled && !storeErrors.has(s.id));
 
     oldHead = await head(clone);
-    if (state.copiedHead !== undefined && (await head(clone, state.copiedHead)) === null) delete state.copiedHead;
+    for (const [id, sha] of Object.entries(state.copiedHead)) if ((await head(clone, sha)) === null) delete state.copiedHead[id];
     const collide = async (c: Collision): Promise<string | null> => {
       if (c.file === specs.find((s) => s.id === c.store)?.index) {
         const dirs = [
@@ -254,25 +254,29 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
       failed = `could not exchange memory with the central store (${remoteReasonLine(ex.reason)})`;
     }
 
-    const diff = newHead === null ? "" : (await must(clone, ["diff", "--name-only", "--no-renames", "-z", state.copiedHead ?? EMPTY_TREE, newHead])).stdout;
-    const paths = [...new Set([...diff.split("\0"), ...copiedIn])]
-      .filter((p) => p && p !== "memory.toml" && !p.startsWith(".conflicts/"));
+    const diffs = new Map<string, Promise<string[]>>();
+    const changedSince = (base: string) => {
+      if (newHead === null) return Promise.resolve([]);
+      if (!diffs.has(base)) diffs.set(base, must(clone, ["diff", "--name-only", "--no-renames", "-z", base, newHead]).then((r) => r.stdout.split("\0")));
+      return diffs.get(base)!;
+    };
     const { locate, retryHeld } = locator(device, cfg, env, now().getTime());
     const out = { written: [] as string[], skipped: [] as string[], held: [] as string[], failed: [] as string[] };
-    let delivered = true;
     for (const spec of specs) {
       try {
+        const base = state.copiedHead[spec.id] ?? state.copiedHead[ALL_STORES] ?? EMPTY_TREE;
+        const paths = [...new Set([...(await changedSince(base)), ...copiedIn])].filter((p) => p.startsWith(`${spec.id}/`));
         const r = await copyOut(clone, paths, [spec], state, env, locate, retryHeld);
         out.written.push(...r.written);
         out.skipped.push(...r.skipped);
         out.held.push(...r.held);
         out.failed.push(...r.failed);
+        if (r.failed.length === 0 && newHead !== null) state.copiedHead[spec.id] = newHead;
       } catch (e) {
-        delivered = false;
         skip(spec.id, `copy out failed: ${message(e)}`);
       }
     }
-    if (delivered && out.failed.length === 0 && newHead !== null) state.copiedHead = newHead;
+    if (cfg.storeErrors.length === 0 && cfg.stores.every((s) => !s.enabled || state.copiedHead[s.id] !== undefined)) delete state.copiedHead[ALL_STORES];
     if (out.written.length) changed.push({ operation: "copy_out", item: "memory", summary: `Wrote ${out.written.length} memory file${out.written.length === 1 ? "" : "s"} to native folders` });
     if (out.skipped.length) unchanged.push(note("memory_native_edited", `Native memory files changed during the sync and were left for the next sync: ${out.skipped.join(", ")}`, out.skipped));
     if (out.failed.length) unchanged.push(note("memory_copy_out_failed", `Could not write these native memory files; the next sync retries: ${out.failed.join(", ")}`, out.failed));
