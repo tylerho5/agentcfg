@@ -8,7 +8,7 @@ import { normalizeRemote } from "./identity.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, type Change, type Effect, type NeedsYou } from "./output.js";
 import { addRule, defineItem, upsertTarget } from "./policy/edit.js";
-import { isAbsolutePath, inlineCredential, parsePolicy } from "./policy/parse.js";
+import { isAbsolutePath, inlineCredential, parsePolicy, urlCredential } from "./policy/parse.js";
 import { explain, visible } from "./policy/resolve.js";
 import type { McpDef, Policy, Target } from "./policy/types.js";
 import { trackedPaths } from "./render/links.js";
@@ -105,8 +105,8 @@ function safeValue(d: McpDef, f: (typeof FIELDS)[number]): string {
   if (f === "env") return (d.env ?? []).join(", ");
   if (!d.url) return "";
   try {
-    const u = new URL(d.url);
-    return u.search || u.username ? "[redacted]" : d.url;
+    const url = new URL(d.url);
+    return url.search || url.username || url.password || urlCredential(url.href) ? "[redacted]" : d.url;
   } catch {
     return "[redacted]";
   }

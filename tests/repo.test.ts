@@ -2,6 +2,7 @@ import { mkdirSync, utimesSync, writeFileSync, readFileSync, existsSync } from "
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { classifyRemote, commitAndPush, pull, remoteReasonLine, withLock } from "../src/repo.js";
+import { NAME } from "../src/name.js";
 import { denyPublickey, git, tempDir } from "./helpers/git.js";
 
 function setup() {
@@ -115,9 +116,9 @@ describe("commitAndPush", () => {
   it("rejected push is rebased onto the remote and retried", async () => {
     const { a, b, remote } = setup();
     write(a, "fa.txt", "a");
-    await commitAndPush(a, "from a");
+    await commitAndPush(a, `${NAME}: from a`);
     write(b, "fb.txt", "b");
-    const r = await commitAndPush(b, "from b");
+    const r = await commitAndPush(b, `${NAME}: from b`);
     expect(r.pushed).toBe(true);
     const files = git(remote, "ls-tree", "-r", "--name-only", "main").split("\n");
     expect(files).toEqual(expect.arrayContaining(["fa.txt", "fb.txt"]));
@@ -127,7 +128,7 @@ describe("commitAndPush", () => {
     const { a, b, remote } = setup();
     write(a, "fa.txt", "a");
     write(b, "fb.txt", "b");
-    const [ra, rb] = await Promise.all([commitAndPush(a, "from a"), commitAndPush(b, "from b")]);
+    const [ra, rb] = await Promise.all([commitAndPush(a, `${NAME}: from a`), commitAndPush(b, `${NAME}: from b`)]);
     expect(ra.pushed).toBe(true);
     expect(rb.pushed).toBe(true);
     const files = git(remote, "ls-tree", "-r", "--name-only", "main").split("\n");
@@ -137,9 +138,9 @@ describe("commitAndPush", () => {
   it("aborts the rebase and reports when the retry conflicts", async () => {
     const { a, b, remote } = setup();
     write(a, "agentcfg.toml", "a\n");
-    await commitAndPush(a, "a edit");
+    await commitAndPush(a, `${NAME}: a edit`);
     write(b, "agentcfg.toml", "b\n");
-    const r = await commitAndPush(b, "b edit");
+    const r = await commitAndPush(b, `${NAME}: b edit`);
     expect(r.pushed).toBe(false);
     expect(r.reason).toMatch(/conflict/i);
     expect(existsSync(join(b, ".git", "rebase-merge"))).toBe(false);

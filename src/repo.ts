@@ -9,6 +9,7 @@ import { NAME, POLICY_FILE } from "./name.js";
 import { addRule, defineItem, removeRule, ruleId, setExport, upsertTarget } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
 import type { McpDef, Policy, Rule, SkillSettings, Target } from "./policy/types.js";
+import { redactUrl } from "./redact.js";
 
 export type PullState = "ok" | "dirty" | "ahead" | "diverged" | "offline" | "fetch_failed";
 export interface PullResult {
@@ -119,7 +120,7 @@ async function rebaseOwnCommits(repo: string, ref: string): Promise<boolean> {
 type ReplayOp =
   | { kind: "rule"; rule: Rule }
   | { kind: "unrule"; id: string }
-  | { kind: "rule_items"; rule: Rule; added: string[]; removed: string[] }
+  | { kind: "rule_items"; rule: Rule; added: string[]; removed: string[]; matchGroup: boolean; oldId: string }
   | { kind: "target"; name: string; target: Target }
   | { kind: "mcp"; name: string; def: McpDef }
   | { kind: "skill"; name: string; def: SkillSettings }
@@ -131,20 +132,47 @@ const sortKeys = (v: unknown): unknown =>
 const canon = (v: unknown) => JSON.stringify(sortKeys(v));
 const ruleKey = (r: Rule) => canon({ verb: r.verb, items: [...r.items].sort(), to: r.to });
 
+const ruleGroup = (r: Rule) => canon({ verb: r.verb, to: r.to });
+
 function opsBetween(before: Policy, after: Policy): ReplayOp[] {
   const ops: ReplayOp[] = [];
   const idOf = (r: Rule) => r.id ?? ruleId(r);
   const beforeIds = new Map(before.rules.map((r) => [idOf(r), r]));
-  const afterIds = new Set(after.rules.map(idOf));
+  const matched = new Set<string>();
+  const itemOps = (old: Rule, r: Rule, id: string) =>
+    ops.push({ kind: "rule_items", rule: { ...r, id }, added: r.items.filter((i) => !old.items.includes(i)), removed: old.items.filter((i) => !r.items.includes(i)), matchGroup: !old.id, oldId: idOf(old) });
   for (const r of after.rules) {
-    const old = beforeIds.get(idOf(r));
-    if (!old) ops.push({ kind: "rule", rule: r });
-    else if (ruleKey(old) !== ruleKey(r)) {
-      if (old.verb !== r.verb || canon(old.to) !== canon(r.to)) throw new Error("cannot replay a changed rule target");
-      ops.push({ kind: "rule_items", rule: { ...r, id: idOf(r) }, added: r.items.filter((i) => !old.items.includes(i)), removed: old.items.filter((i) => !r.items.includes(i)) });
-    }
+    const id = idOf(r);
+    const old = beforeIds.get(id);
+    if (!old) continue;
+    matched.add(id);
+    if (ruleKey(old) === ruleKey(r)) continue;
+    if (old.verb !== r.verb || canon(old.to) !== canon(r.to)) throw new Error("cannot replay a changed rule target");
+    itemOps(old, r, id);
   }
-  for (const r of before.rules) if (!afterIds.has(idOf(r))) ops.push({ kind: "unrule", id: idOf(r) });
+  // A rule with no explicit id is addressed by a content-derived id, so editing its items changes
+  // its id and reads as a removal plus an addition. A revoke does exactly that: it removes the rule
+  // and re-adds the remainder with a fresh explicit id (src/commands/items.ts). Pair the two when the
+  // verb and target leave no other candidate, so the edit composes with the remote's items instead
+  // of replacing the rule. A rule that carries an explicit id is matched by it and never paired.
+  const unpairedBefore = before.rules.filter((r) => !matched.has(idOf(r)));
+  const unpairedAfter = after.rules.filter((r) => !matched.has(idOf(r)));
+  const paired = new Set<Rule>();
+  for (const old of unpairedBefore) {
+    if (old.id) continue;
+    const group = ruleGroup(old);
+    const olds = unpairedBefore.filter((r) => !r.id && ruleGroup(r) === group);
+    const news = unpairedAfter.filter((r) => ruleGroup(r) === group);
+    if (olds.length !== 1 || news.length !== 1) continue;
+    paired.add(old).add(news[0]!);
+    itemOps(old, news[0]!, idOf(news[0]!));
+  }
+  for (const r of unpairedAfter) if (!paired.has(r)) ops.push({ kind: "rule", rule: r });
+  for (const r of unpairedBefore) {
+    if (paired.has(r)) continue;
+    if (r.id) ops.push({ kind: "unrule", id: r.id });
+    else itemOps(r, { ...r, items: [] }, idOf(r));
+  }
   for (const [name, target] of Object.entries(after.targets)) {
     if (canon(before.targets[name]) !== canon(target)) ops.push({ kind: "target", name, target });
   }
@@ -165,16 +193,28 @@ function opsBetween(before: Policy, after: Policy): ReplayOp[] {
   return ops;
 }
 
-function applyOp(text: string, op: ReplayOp, library: string[]): string {
+function applyOp(text: string, op: ReplayOp, library: string[], ruleAliases: Map<string, string>): string {
   switch (op.kind) {
     case "rule": return addRule(text, op.rule).text;
-    case "unrule": return parsePolicy(text, library).policy.rules.some((r) => (r.id ?? ruleId(r)) === op.id) ? removeRule(text, op.id) : text;
+    case "unrule": {
+      const id = ruleAliases.get(op.id) ?? op.id;
+      return parsePolicy(text, library).policy.rules.some((r) => (r.id ?? ruleId(r)) === id) ? removeRule(text, id) : text;
+    }
     case "rule_items": {
-      const current = parsePolicy(text, library).policy.rules.find((r) => (r.id ?? ruleId(r)) === op.rule.id);
+      const rules = parsePolicy(text, library).policy.rules;
+      const idOf = (r: Rule) => r.id ?? ruleId(r);
+      const same = rules.filter((r) => r.verb === op.rule.verb && canon(r.to) === canon(op.rule.to));
+      const id = ruleAliases.get(op.rule.id!) ?? op.rule.id;
+      const current = rules.find((r) => idOf(r) === id) ?? (op.matchGroup ? rules.find((r) => idOf(r) === op.oldId) : undefined) ?? (op.matchGroup && same.length === 1 ? same[0] : undefined);
+      // Several rules with this verb and target leave no way to tell which one the edit belongs to.
+      // Refusing parks the device with a reported conflict instead of dropping the revocation.
+      if (!current && op.matchGroup && same.length > 1) throw new Error(`cannot place an item edit: ${same.length} rules share its verb and target`);
       if (!current && !op.added.length) return text;
-      const items = [...new Set([...(current?.items ?? []).filter((i) => !op.removed.includes(i)), ...op.added])];
-      const base = current ? removeRule(text, op.rule.id!) : text;
-      return items.length ? addRule(base, { ...op.rule, items }).text : base;
+      const items = [...new Set([...current?.items.filter((i) => !op.removed.includes(i)) ?? [], ...op.added])];
+      const base = current ? removeRule(text, idOf(current)) : text;
+      const resultId = current?.id ?? op.rule.id!;
+      if (op.matchGroup && items.length) ruleAliases.set(op.rule.id!, resultId);
+      return items.length ? addRule(base, { ...op.rule, id: resultId, items }).text : base;
     }
     case "target": return upsertTarget(text, op.name, op.target);
     case "mcp": return defineItem(text, `mcp:${op.name}`, op.def);
@@ -241,6 +281,7 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
 
   const library = [...new Set([...listLibrary(repo).keys(), ...(await libraryAt(repo, ref))])];
   let text = remoteText;
+  const ruleAliases = new Map<string, string>();
   for (const c of commits) {
     const before = (await show(repo, `${c}^:${POLICY_FILE}`)) ?? "# policy\n";
     const after = await show(repo, `${c}:${POLICY_FILE}`);
@@ -257,7 +298,7 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
     }
     for (const op of ops) {
       try {
-        text = applyOp(text, op, library);
+        text = applyOp(text, op, library, ruleAliases);
       } catch {
         return false;
       }
@@ -295,7 +336,10 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
     return false;
   } finally {
     rmSync(snap.root, { recursive: true, force: true });
-    if (checkpoint && settled) await runGit(repo, ["tag", "-d", backup]).catch(() => undefined);
+    if (checkpoint && settled) {
+      const listed = (await runGit(repo, ["tag", "-l", `${NAME}-replay-backup-*`]).catch(() => null))?.stdout.split("\n").filter(Boolean) ?? [];
+      await runGit(repo, ["tag", "-d", ...new Set([backup, ...listed])]).catch(() => undefined);
+    }
   }
 }
 
@@ -321,7 +365,8 @@ export function classifyRemote(reason = ""): RemoteFailure {
 export function remoteReasonLine(reason = ""): string {
   const lines = reason.split("\n").map((l) => l.trim()).filter(Boolean);
   const line = lines.find((l) => /\[(remote )?rejected\]/i.test(l)) ?? lines.find((l) => /^(fatal|error):/i.test(l)) ?? lines[0] ?? "unknown reason";
-  return line.replace(/^(!\s*|fatal:\s*|error:\s*)/i, "");
+  // git quotes the whole remote URL, and a query or fragment can carry a credential.
+  return redactUrl(line.replace(/^(!\s*|fatal:\s*|error:\s*)/i, ""));
 }
 
 export function pushFailureAction(kind: Exclude<RemoteFailure, "offline">, short: string, reason: string | undefined, repo: string, retry: string): { reason_code: string; action: string } {
@@ -346,11 +391,25 @@ async function push(repo: string): Promise<GitResult> {
   return runGit(repo, args, { timeoutMs: PUSH_TIMEOUT_MS });
 }
 
+// R41: only a clone whose local-only commits are all agentcfg's own may be rebased or replayed.
+// null means the local-only commits cannot be named (no upstream), so the rebase is left to fail on its own.
+async function localCommitsAreOwn(repo: string): Promise<boolean | null> {
+  const ref = await upstreamRef(repo);
+  if (!ref) return null;
+  const r = await runGit(repo, ["log", "--format=%s", `${ref}..HEAD`]);
+  if (r.status !== 0) return null;
+  return r.stdout.split("\n").filter(Boolean).every((s) => s.startsWith(OWN_COMMIT_PREFIX));
+}
+
 async function pushWithRetry(repo: string): Promise<{ pushed: boolean; reason?: string }> {
   try {
     let r = await push(repo);
     if (r.status === 0) return { pushed: true };
     if (!REJECTED.test(r.stderr)) return { pushed: false, reason: r.stderr.trim() || `push exited ${r.status}` };
+
+    if ((await localCommitsAreOwn(repo)) === false) {
+      return { pushed: false, reason: `${remoteReasonLine(r.stderr)}; local commits are not agentcfg's own, so they were not rebased` };
+    }
 
     const rebase = await runGit(repo, ["pull", "--rebase", "--autostash"], { timeoutMs: FETCH_TIMEOUT_MS });
     if (rebase.status !== 0) {
