@@ -1,0 +1,94 @@
+# Mutations for mutate.py. Each one swaps a piece of PolicyResolution.lean for a plausible
+# bug in the resolver or in a placement strategy. The text after `- ` must occur exactly once
+# in the model; `+ ` lines replace it. mutate.py reports the declarations that fail on each.
+
+# The `onlys` gate blocks only when every only rule fails, i.e. any matching only rule suffices.
+# Caught by #guard (badVisible 3).isEmpty, theorem visible_iff and the vector guard.
+mutation only gate uses any matching only instead of all
+detects (badVisible 3).isEmpty
+-   !decide (HasFailingOnly rules item a s)
++   !decide (HasFailingOnly rules item a s ∧
++     ¬ ∃ q ∈ rules, q.verb = Verb.only ∧ q.item = item ∧ targetMatches q a s = true)
+
+# `onlys` filtered by matching before the all-check, so `failing` is always empty.
+# Caught by all_only, any_give and #guard (badVisible 3).isEmpty.
+mutation onlys filtered by matching before the all check
+detects all_only
+-   ∃ r ∈ rules, r.verb = Verb.only ∧ r.item = item ∧ targetMatches r a s = false
++   ∃ r ∈ rules, r.verb = Verb.only ∧ r.item = item ∧ targetMatches r a s = false ∧
++     targetMatches r a s = true
+
+# A deny that only applies when no give matches. Caught by theorem visible_iff, #guard
+# (badVisible 3).isEmpty and the reach guard (the search no longer reaches the state it needs).
+mutation deny only applies when no give matches
+detects (badVisible 3).isEmpty
+-   decide (HasGive rules item a s) && onlysPass rules item a s && !decide (HasDeny rules item a s)
++   decide (HasGive rules item a s) && onlysPass rules item a s &&
++     (!decide (HasDeny rules item a s) || decide (HasGive rules item a s))
+
+# Retired skills stay visible. Caught by retired_invisible and by #guard (badVisible 3).isEmpty.
+mutation retired skills visible
+detects retired_invisible
+-   if p.retired item then false else visible p.rules item a s
++   visible p.rules item a s
+
+# Demotion only for an item every checkout hides, so a checkout that hides an item another
+# checkout resolves keeps serving it. Caught by demoted_keeps_user_visible and by
+# #guard (badPlacement 3).isEmpty.
+mutation demotion hides only items every checkout hides
+detects demoted_keeps_user_visible
+-   fun i => userResolved p a i && !(cs.all fun c => repoResolved p a c i)
++   fun i => userResolved p a i && !(cs.any fun c => repoResolved p a c i)
+
+# Demotion from one checkout, so an item that checkout hides is dropped from the user placement
+# even where another checkout resolves it. Caught by demoted_keeps_user_visible and by
+# #guard (badPlacement 3).isEmpty.
+mutation demotion from a single checkout
+detects demoted_keeps_user_visible
+-   fun i => userResolved p a i && !(cs.all fun c => repoResolved p a c i)
++   fun i => userResolved p a i && !(repoResolved p a .r0 i)
+
+# Demotion forgets to re-place the checkout copy. Caught by demoted_keeps_user_visible,
+# strategies_agree and by #guard (badPlacement 3).isEmpty.
+mutation demotion forgets the checkout copy
+detects demoted_keeps_user_visible
+-   fun i => placed p a cs i || (repoResolved p a c i && !(placed p a cs i))
++   fun i => placed p a cs i
+
+# The family root takes the link when one reader sees the item. Caught by shared_root_safe and
+# by #guard badFamily.isEmpty.
+mutation family root written when one reader sees the item
+detects shared_root_safe
+-   decide (seers rd pl i = rd) ||
++   !(seers rd pl i).isEmpty ||
+
+# The plugin override is written without a provider, which hides the personal copy and leaves no
+# copy at all. Caught by no_plugin_no_hide and by #guard badPlugin.isEmpty.
+mutation plugin override written without a provider
+detects no_plugin_no_hide
+- def pluginOverrideWritten (hasProvider : Bool) : Bool := hasProvider
++ def pluginOverrideWritten (_hasProvider : Bool) : Bool := true
+
+# The target's agents list is ignored. Caught by #guard vectors.all (fun v => ...).
+mutation target agents list ignored
+detects (vectors.all)
+-   (match r.agents with
+-    | none => true
+-    | some as => as.contains a) &&
++   true &&
+
+# A missing repos field stops matching instead of meaning ["*"].
+# Caught by #guard vectors.all (fun v => ...).
+mutation missing repos does not mean every repo
+detects (vectors.all)
+-    | none => true
+-    | some ps => ps.any fun p => patMatches p s)
++    | none => false
++    | some ps => ps.any fun p => patMatches p s)
+
+# A star pattern stops matching user scope. Caught by #guard vectors.all (fun v => ...).
+mutation star pattern misses user scope
+detects (vectors.all)
+-   | .star, _ => true
++   | .star, .user => false
++   | .star, .repo _ => true
