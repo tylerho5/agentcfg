@@ -1,0 +1,139 @@
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { LIVE_LOCK_MAX_MS, machineId, STALE_LOCK_MS, withLock } from "../src/repo.js";
+import { tempDir } from "./helpers/git.js";
+
+const HOLDER = join(dirname(fileURLToPath(import.meta.url)), "helpers", "hold-lock.mjs");
+const WAIT_MS = 10_000;
+
+const waitFor = (file: string) => {
+  const deadline = Date.now() + WAIT_MS;
+  while (!existsSync(file)) {
+    if (Date.now() > deadline) throw new Error(`timeout waiting for ${file}`);
+  }
+};
+
+const lockBody = (owner: string, { ageMs, pid = process.ppid, machine = machineId() }: { ageMs: number; pid?: number; machine?: string }) =>
+  JSON.stringify({ pid, machine, at: Date.now() - ageMs, owner });
+
+// Exits before it returns, so its pid belongs to no running process.
+const deadPid = () => spawnSync(process.execPath, ["-e", ""]).pid!;
+
+const runHolder = (args: string[]) => {
+  const child = spawn(process.execPath, [HOLDER, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  let err = "";
+  child.stdout!.on("data", (c) => (out += String(c)));
+  child.stderr!.on("data", (c) => (err += String(c)));
+  const done = new Promise<{ code: number | null; out: string; err: string }>((resolve) =>
+    child.on("exit", (code) => resolve({ code, out, err })),
+  );
+  return { child, done };
+};
+
+const stop = (child: ChildProcess) => {
+  if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+};
+
+describe("sync lock lease", () => {
+  it("does not take over a lock whose owner is still running", async () => {
+    const dir = join(tempDir(), "cfg");
+    const holding = join(dir, "..", "holding");
+    const go = join(dir, "..", "go");
+    mkdirSync(dir, { recursive: true });
+    const { child, done } = runHolder([dir, "hold", holding, go]);
+    try {
+      waitFor(holding);
+      // The holder has been inside the section for longer than the lease it took it with.
+      await new Promise((r) => setTimeout(r, 30));
+      expect(await withLock(() => "stole it", { dir, staleMs: 5 })).toBe("busy");
+      writeFileSync(go, "go");
+      expect(await done).toMatchObject({ code: 0, out: "held" });
+    } finally {
+      stop(child);
+    }
+    expect(existsSync(join(dir, "sync.lock"))).toBe(false);
+  });
+
+  it("keeps a live owner's lock held after the hostname changes", async () => {
+    const dir = join(tempDir(), "cfg");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "sync.lock");
+    // the lock names the machine by its id, so a hostname that changed since the write does not matter
+    writeFileSync(file, lockBody("live", { ageMs: STALE_LOCK_MS + 60_000 }));
+    expect(await withLock(() => "stole it", { dir, staleMs: STALE_LOCK_MS })).toBe("busy");
+  });
+
+  it.each([
+    ["a crashed owner", { ageMs: STALE_LOCK_MS + 60_000, pid: deadPid() }],
+    ["an owner past the one-hour cap", { ageMs: LIVE_LOCK_MAX_MS + 60_000 }],
+    ["an owner on another machine", { ageMs: STALE_LOCK_MS + 60_000, machine: "another-machine" }],
+  ])("takes over a lock %s can no longer renew", async (_label, lock: { ageMs: number; pid?: number; machine?: string }) => {
+    const dir = join(tempDir(), "cfg");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "sync.lock"), lockBody("gone", lock));
+    expect(await withLock(() => "ran", { dir, staleMs: STALE_LOCK_MS })).toBe("ran");
+  });
+
+  it.each([
+    ["stale", STALE_LOCK_MS + 60_000, "ran"],
+    ["fresh", 0, "busy"],
+  ])("judges a %s unreadable lock by mtime", async (_label, ageMs, expected) => {
+    const dir = join(tempDir(), "cfg");
+    const file = join(dir, "sync.lock");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, "unreadable");
+    const at = new Date(Date.now() - ageMs);
+    utimesSync(file, at, at);
+    chmodSync(file, 0);
+    try {
+      expect(await withLock(() => "ran", { dir, staleMs: STALE_LOCK_MS })).toBe(expected);
+    } finally {
+      if (existsSync(file)) chmodSync(file, 0o600);
+    }
+  });
+
+  it("does not take over a lock it read as gone", async () => {
+    const dir = join(tempDir(), "cfg");
+    const file = join(dir, "sync.lock");
+    mkdirSync(dir, { recursive: true });
+    // A live owner's lock, which the contender's read reports as gone, as it is between a release
+    // and the next owner's create. The zero lease makes every lock takeable on age alone, so only
+    // the absent read keeps this contender out; carrying the file aside is the takeover itself.
+    const live = lockBody("owner", { ageMs: 0 });
+    writeFileSync(file, live);
+    const { child, done } = runHolder([dir, "vanish"]);
+    try {
+      const { code, out } = await done;
+      expect(code).toBe(0);
+      expect(JSON.parse(out)).toEqual({ result: "busy", renamed: false });
+    } finally {
+      stop(child);
+    }
+    expect(readFileSync(file, "utf8")).toBe(live);
+  });
+
+  it("releases without deleting a newer owner's lock", async () => {
+    const dir = join(tempDir(), "cfg");
+    const ready = join(dir, "..", "ready");
+    const go = join(dir, "..", "go");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "sync.lock");
+    const { child, done } = runHolder([dir, "barrier", ready, go]);
+    try {
+      waitFor(ready);
+      // A newer owner took the lock after the old owner read it and before it deleted it.
+      const newer = lockBody("newer", { ageMs: 0 });
+      writeFileSync(file, newer);
+      writeFileSync(go, "go");
+      expect(await done).toMatchObject({ code: 0, out: "released" });
+    } finally {
+      stop(child);
+    }
+    expect(existsSync(file)).toBe(true);
+    expect(JSON.parse(readFileSync(file, "utf8")).owner).toBe("newer");
+  });
+});

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { configDir, listLibrary } from "./device.js";
 import { failure, GitError, runGit, type GitOptions, type GitResult } from "./git.js";
@@ -9,6 +9,7 @@ import { NAME, POLICY_FILE } from "./name.js";
 import { addRule, defineItem, removeRule, ruleId, setExport, upsertTarget } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
 import type { McpDef, Policy, Rule, SkillSettings, Target } from "./policy/types.js";
+import { redactUrl } from "./redact.js";
 
 export type PullState = "ok" | "dirty" | "ahead" | "diverged" | "offline" | "fetch_failed";
 export interface PullResult {
@@ -119,7 +120,7 @@ async function rebaseOwnCommits(repo: string, ref: string): Promise<boolean> {
 type ReplayOp =
   | { kind: "rule"; rule: Rule }
   | { kind: "unrule"; id: string }
-  | { kind: "rule_items"; rule: Rule; added: string[]; removed: string[] }
+  | { kind: "rule_items"; rule: Rule; added: string[]; removed: string[]; matchGroup: boolean; oldId: string }
   | { kind: "target"; name: string; target: Target }
   | { kind: "mcp"; name: string; def: McpDef }
   | { kind: "skill"; name: string; def: SkillSettings }
@@ -131,20 +132,47 @@ const sortKeys = (v: unknown): unknown =>
 const canon = (v: unknown) => JSON.stringify(sortKeys(v));
 const ruleKey = (r: Rule) => canon({ verb: r.verb, items: [...r.items].sort(), to: r.to });
 
+const ruleGroup = (r: Rule) => canon({ verb: r.verb, to: r.to });
+
 function opsBetween(before: Policy, after: Policy): ReplayOp[] {
   const ops: ReplayOp[] = [];
   const idOf = (r: Rule) => r.id ?? ruleId(r);
   const beforeIds = new Map(before.rules.map((r) => [idOf(r), r]));
-  const afterIds = new Set(after.rules.map(idOf));
+  const matched = new Set<string>();
+  const itemOps = (old: Rule, r: Rule, id: string) =>
+    ops.push({ kind: "rule_items", rule: { ...r, id }, added: r.items.filter((i) => !old.items.includes(i)), removed: old.items.filter((i) => !r.items.includes(i)), matchGroup: !old.id, oldId: idOf(old) });
   for (const r of after.rules) {
-    const old = beforeIds.get(idOf(r));
-    if (!old) ops.push({ kind: "rule", rule: r });
-    else if (ruleKey(old) !== ruleKey(r)) {
-      if (old.verb !== r.verb || canon(old.to) !== canon(r.to)) throw new Error("cannot replay a changed rule target");
-      ops.push({ kind: "rule_items", rule: { ...r, id: idOf(r) }, added: r.items.filter((i) => !old.items.includes(i)), removed: old.items.filter((i) => !r.items.includes(i)) });
-    }
+    const id = idOf(r);
+    const old = beforeIds.get(id);
+    if (!old) continue;
+    matched.add(id);
+    if (ruleKey(old) === ruleKey(r)) continue;
+    if (old.verb !== r.verb || canon(old.to) !== canon(r.to)) throw new Error("cannot replay a changed rule target");
+    itemOps(old, r, id);
   }
-  for (const r of before.rules) if (!afterIds.has(idOf(r))) ops.push({ kind: "unrule", id: idOf(r) });
+  // A rule with no explicit id is addressed by a content-derived id, so editing its items changes
+  // its id and reads as a removal plus an addition. A revoke does exactly that: it removes the rule
+  // and re-adds the remainder with a fresh explicit id (src/commands/items.ts). Pair the two when the
+  // verb and target leave no other candidate, so the edit composes with the remote's items instead
+  // of replacing the rule. A rule that carries an explicit id is matched by it and never paired.
+  const unpairedBefore = before.rules.filter((r) => !matched.has(idOf(r)));
+  const unpairedAfter = after.rules.filter((r) => !matched.has(idOf(r)));
+  const paired = new Set<Rule>();
+  for (const old of unpairedBefore) {
+    if (old.id) continue;
+    const group = ruleGroup(old);
+    const olds = unpairedBefore.filter((r) => !r.id && ruleGroup(r) === group);
+    const news = unpairedAfter.filter((r) => ruleGroup(r) === group);
+    if (olds.length !== 1 || news.length !== 1) continue;
+    paired.add(old).add(news[0]!);
+    itemOps(old, news[0]!, idOf(news[0]!));
+  }
+  for (const r of unpairedAfter) if (!paired.has(r)) ops.push({ kind: "rule", rule: r });
+  for (const r of unpairedBefore) {
+    if (paired.has(r)) continue;
+    if (r.id) ops.push({ kind: "unrule", id: r.id });
+    else itemOps(r, { ...r, items: [] }, idOf(r));
+  }
   for (const [name, target] of Object.entries(after.targets)) {
     if (canon(before.targets[name]) !== canon(target)) ops.push({ kind: "target", name, target });
   }
@@ -165,16 +193,28 @@ function opsBetween(before: Policy, after: Policy): ReplayOp[] {
   return ops;
 }
 
-function applyOp(text: string, op: ReplayOp, library: string[]): string {
+function applyOp(text: string, op: ReplayOp, library: string[], ruleAliases: Map<string, string>): string {
   switch (op.kind) {
     case "rule": return addRule(text, op.rule).text;
-    case "unrule": return parsePolicy(text, library).policy.rules.some((r) => (r.id ?? ruleId(r)) === op.id) ? removeRule(text, op.id) : text;
+    case "unrule": {
+      const id = ruleAliases.get(op.id) ?? op.id;
+      return parsePolicy(text, library).policy.rules.some((r) => (r.id ?? ruleId(r)) === id) ? removeRule(text, id) : text;
+    }
     case "rule_items": {
-      const current = parsePolicy(text, library).policy.rules.find((r) => (r.id ?? ruleId(r)) === op.rule.id);
+      const rules = parsePolicy(text, library).policy.rules;
+      const idOf = (r: Rule) => r.id ?? ruleId(r);
+      const same = rules.filter((r) => r.verb === op.rule.verb && canon(r.to) === canon(op.rule.to));
+      const id = ruleAliases.get(op.rule.id!) ?? op.rule.id;
+      const current = rules.find((r) => idOf(r) === id) ?? (op.matchGroup ? rules.find((r) => idOf(r) === op.oldId) : undefined) ?? (op.matchGroup && same.length === 1 ? same[0] : undefined);
+      // Several rules with this verb and target leave no way to tell which one the edit belongs to.
+      // Refusing parks the device with a reported conflict instead of dropping the revocation.
+      if (!current && op.matchGroup && same.length > 1) throw new Error(`cannot place an item edit: ${same.length} rules share its verb and target`);
       if (!current && !op.added.length) return text;
-      const items = [...new Set([...(current?.items ?? []).filter((i) => !op.removed.includes(i)), ...op.added])];
-      const base = current ? removeRule(text, op.rule.id!) : text;
-      return items.length ? addRule(base, { ...op.rule, items }).text : base;
+      const items = [...new Set([...current?.items.filter((i) => !op.removed.includes(i)) ?? [], ...op.added])];
+      const base = current ? removeRule(text, idOf(current)) : text;
+      const resultId = current?.id ?? op.rule.id!;
+      if (op.matchGroup && items.length) ruleAliases.set(op.rule.id!, resultId);
+      return items.length ? addRule(base, { ...op.rule, id: resultId, items }).text : base;
     }
     case "target": return upsertTarget(text, op.name, op.target);
     case "mcp": return defineItem(text, `mcp:${op.name}`, op.def);
@@ -241,6 +281,7 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
 
   const library = [...new Set([...listLibrary(repo).keys(), ...(await libraryAt(repo, ref))])];
   let text = remoteText;
+  const ruleAliases = new Map<string, string>();
   for (const c of commits) {
     const before = (await show(repo, `${c}^:${POLICY_FILE}`)) ?? "# policy\n";
     const after = await show(repo, `${c}:${POLICY_FILE}`);
@@ -257,7 +298,7 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
     }
     for (const op of ops) {
       try {
-        text = applyOp(text, op, library);
+        text = applyOp(text, op, library, ruleAliases);
       } catch {
         return false;
       }
@@ -295,7 +336,10 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
     return false;
   } finally {
     rmSync(snap.root, { recursive: true, force: true });
-    if (checkpoint && settled) await runGit(repo, ["tag", "-d", backup]).catch(() => undefined);
+    if (checkpoint && settled) {
+      const listed = (await runGit(repo, ["tag", "-l", `${NAME}-replay-backup-*`]).catch(() => null))?.stdout.split("\n").filter(Boolean) ?? [];
+      await runGit(repo, ["tag", "-d", ...new Set([backup, ...listed])]).catch(() => undefined);
+    }
   }
 }
 
@@ -321,7 +365,8 @@ export function classifyRemote(reason = ""): RemoteFailure {
 export function remoteReasonLine(reason = ""): string {
   const lines = reason.split("\n").map((l) => l.trim()).filter(Boolean);
   const line = lines.find((l) => /\[(remote )?rejected\]/i.test(l)) ?? lines.find((l) => /^(fatal|error):/i.test(l)) ?? lines[0] ?? "unknown reason";
-  return line.replace(/^(!\s*|fatal:\s*|error:\s*)/i, "");
+  // git quotes the whole remote URL, and a query or fragment can carry a credential.
+  return redactUrl(line.replace(/^(!\s*|fatal:\s*|error:\s*)/i, ""));
 }
 
 export function pushFailureAction(kind: Exclude<RemoteFailure, "offline">, short: string, reason: string | undefined, repo: string, retry: string): { reason_code: string; action: string } {
@@ -346,11 +391,25 @@ async function push(repo: string): Promise<GitResult> {
   return runGit(repo, args, { timeoutMs: PUSH_TIMEOUT_MS });
 }
 
+// R41: only a clone whose local-only commits are all agentcfg's own may be rebased or replayed.
+// null means the local-only commits cannot be named (no upstream), so the rebase is left to fail on its own.
+async function localCommitsAreOwn(repo: string): Promise<boolean | null> {
+  const ref = await upstreamRef(repo);
+  if (!ref) return null;
+  const r = await runGit(repo, ["log", "--format=%s", `${ref}..HEAD`]);
+  if (r.status !== 0) return null;
+  return r.stdout.split("\n").filter(Boolean).every((s) => s.startsWith(OWN_COMMIT_PREFIX));
+}
+
 async function pushWithRetry(repo: string): Promise<{ pushed: boolean; reason?: string }> {
   try {
     let r = await push(repo);
     if (r.status === 0) return { pushed: true };
     if (!REJECTED.test(r.stderr)) return { pushed: false, reason: r.stderr.trim() || `push exited ${r.status}` };
+
+    if ((await localCommitsAreOwn(repo)) === false) {
+      return { pushed: false, reason: `${remoteReasonLine(r.stderr)}; local commits are not agentcfg's own, so they were not rebased` };
+    }
 
     const rebase = await runGit(repo, ["pull", "--rebase", "--autostash"], { timeoutMs: FETCH_TIMEOUT_MS });
     if (rebase.status !== 0) {
@@ -402,6 +461,9 @@ export async function commitAndPush(repo: string, message: string, paths?: strin
 }
 
 export const STALE_LOCK_MS = 10 * 60_000;
+// A lock this old is taken over even when its pid still answers: a sync that has run this long, or a
+// pid the system handed to an unrelated process, must not park the device forever.
+export const LIVE_LOCK_MAX_MS = 60 * 60_000;
 
 export interface LockOptions {
   dir?: string;
@@ -410,30 +472,108 @@ export interface LockOptions {
 
 interface LockBody {
   pid: number;
-  host: string;
+  machine: string;
   at: number;
   owner: string;
 }
 
-const readOwner = (file: string): string | null => {
+interface LockState {
+  body: LockBody | null;
+  ageMs: number;
+}
+
+// The lock as it reads now, or null when there is no file to take over. An unreadable body is judged by mtime.
+const lockState = (file: string): LockState | null => {
   try {
-    return (JSON.parse(readFileSync(file, "utf8")) as LockBody).owner ?? null;
+    const text = readFileSync(file, "utf8");
+    const body = JSON.parse(text) as LockBody;
+    if (body && typeof body === "object" && typeof body.at === "number") return { body, ageMs: Date.now() - body.at };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    // unreadable body: fall back to mtime
+  }
+  try {
+    return { body: null, ageMs: Date.now() - statSync(file).mtimeMs };
   } catch {
     return null;
   }
 };
 
-function lockAgeMs(file: string): number {
+// Random id kept in the per-machine temp dir, so a roamed config dir does not carry it to another
+// machine and a hostname change does not alter it.
+export function machineId(): string {
+  const file = join(tmpdir(), `${NAME}-machine-id`);
+  const read = () => readFileSync(file, "utf8").trim();
   try {
-    const at = (JSON.parse(readFileSync(file, "utf8")) as LockBody).at;
-    if (typeof at === "number") return Date.now() - at;
+    return read();
   } catch {
-    // unreadable body: fall back to mtime
+    // not created yet
   }
+  const id = randomBytes(16).toString("hex");
   try {
-    return Date.now() - statSync(file).mtimeMs;
+    writeFileSync(file, id, { flag: "wx" });
+    return id;
   } catch {
-    return Infinity;
+    try {
+      return read();
+    } catch {
+      return id;
+    }
+  }
+}
+
+const readOwner = (file: string): string | null => lockState(file)?.body?.owner ?? null;
+
+const pidRunning = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+// A lock written by a process that still runs on this machine is held, whatever its age: taking it
+// over would put a second writer inside the section. A body from another machine, or from this process
+// itself (an earlier release that failed), can only be judged by age.
+const heldByLiveProcess = (state: LockState): boolean => {
+  const body = state.body;
+  return (
+    body !== null &&
+    body.machine === machineId() &&
+    typeof body.pid === "number" &&
+    body.pid > 0 &&
+    body.pid !== process.pid &&
+    state.ageMs < LIVE_LOCK_MAX_MS &&
+    pidRunning(body.pid)
+  );
+};
+
+const lockIsStale = (state: LockState, staleMs: number): boolean => state.ageMs >= staleMs && !heldByLiveProcess(state);
+
+// Takes the lock file out of the way with one rename, then deletes only a body this call wrote. A
+// newer owner's lock is put back, so an old owner can never delete it.
+function releaseLock(file: string, owner: string): void {
+  if (readOwner(file) !== owner) return;
+  const moved = `${file}.${owner}.released`;
+  try {
+    renameSync(file, moved);
+  } catch {
+    return; // already released or taken over
+  }
+  let restored = true;
+  try {
+    // another owner's lock replaced ours between the read and the rename: restore it, never clobbering
+    if (readOwner(moved) !== owner) writeFileSync(file, readFileSync(moved, "utf8"), { flag: "wx" });
+  } catch {
+    // a third process re-created the lock first: its file stays, and the newer body keeps its own name
+    restored = false;
+  }
+  if (!restored) return;
+  try {
+    unlinkSync(moved);
+  } catch {
+    // already gone
   }
 }
 
@@ -441,53 +581,67 @@ export async function withLock<T>(fn: () => Promise<T> | T, opts: LockOptions = 
   const dir = opts.dir ?? configDir();
   const file = join(dir, "sync.lock");
   const owner = randomBytes(8).toString("hex");
-  const body = JSON.stringify({ pid: process.pid, host: hostname(), at: Date.now(), owner } satisfies LockBody);
+  const body = JSON.stringify({ pid: process.pid, machine: machineId(), at: Date.now(), owner } satisfies LockBody);
   mkdirSync(dir, { recursive: true });
-
-  try {
-    writeFileSync(file, body, { flag: "wx" });
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-    if (lockAgeMs(file) < (opts.staleMs ?? STALE_LOCK_MS)) return "busy";
-    const claimed = `${file}.${owner}.stale`;
-    try {
-      renameSync(file, claimed);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return "busy";
-      throw err;
-    }
-    try {
-      if (lockAgeMs(claimed) < (opts.staleMs ?? STALE_LOCK_MS)) {
-        // claimed a fresh lock another process had just taken over: put it back
-        try {
-          renameSync(claimed, file);
-        } catch {
-          // the lock was already re-created; stay out of the way
-        }
-        return "busy";
-      }
-      writeFileSync(file, body, { flag: "wx" });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "EEXIST") return "busy";
-      throw err;
-    } finally {
-      try {
-        unlinkSync(claimed);
-      } catch {
-        // already gone
-      }
-    }
-  }
-
+  if (!acquireLock(file, owner, body, opts.staleMs ?? STALE_LOCK_MS)) return "busy";
   try {
     return await fn();
   } finally {
-    if (readOwner(file) === owner) {
+    releaseLock(file, owner);
+  }
+}
+
+// True when this call created the lock. A contender never waits: it either creates the file, takes
+// over a lock it read as stale, or reports busy.
+function acquireLock(file: string, owner: string, body: string, staleMs: number): boolean {
+  try {
+    writeFileSync(file, body, { flag: "wx" });
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+  }
+
+  const held = lockState(file);
+  if (held === null) {
+    // the lock vanished while we read it: compete for the free path instead of claiming a replacement
+    try {
+      writeFileSync(file, body, { flag: "wx" });
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+      throw err;
+    }
+  }
+  if (!lockIsStale(held, staleMs)) return false;
+
+  const claimed = `${file}.${owner}.stale`;
+  try {
+    renameSync(file, claimed);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw err;
+  }
+  try {
+    const taken = lockState(claimed);
+    if (taken === null || !lockIsStale(taken, staleMs)) {
+      // claimed a lock another process had just taken over: put it back without displacing a newer one
       try {
-        unlinkSync(file);
+        writeFileSync(file, readFileSync(claimed, "utf8"), { flag: "wx" });
       } catch {
-        // already gone
+        // a third process re-created the lock first; it keeps the section
       }
+      return false;
+    }
+    writeFileSync(file, body, { flag: "wx" });
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw err;
+  } finally {
+    try {
+      unlinkSync(claimed);
+    } catch {
+      // already gone
     }
   }
 }
