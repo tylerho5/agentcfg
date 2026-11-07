@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Runner } from "../../src/exec.js";
@@ -259,6 +259,27 @@ describe("memorySync", { timeout: 30_000 }, () => {
     }
     expect(read(nativeA)).toBe(MERGED);
     expect(read(nativeB)).toBe(MERGED);
+  });
+
+  it("an edit made after a fallback kept the other device's deletion stays in place", async () => {
+    const { a, b } = pair();
+    const fallback: Runner = async () => ({ status: 1, stdout: "", stderr: "" });
+    const ca = a.claude(a.project("proj"));
+    const cb = b.claude(b.project("proj"));
+    put(join(ca, "x.md"), fact("v1"));
+    await a.sync({ run: fallback });
+    await b.sync({ run: fallback });
+    put(join(cb, "x.md"), fact("edit b1"));
+    await b.sync({ run: fallback });
+    rmSync(join(ca, "x.md"));
+    const later = Date.now() + 60_000;
+    await a.sync({ run: fallback, now: () => new Date(later) });
+    expect(g(a.clone, "ls-files", ".conflicts")).toMatch(/proj\/x\.b\./);
+
+    put(join(cb, "x.md"), fact("edit b2"));
+    await b.sync({ run: fallback, now: () => new Date(later + 60_000) });
+    expect(read(join(cb, "x.md"))).toBe(fact("edit b2"));
+    expect(g(b.clone, "show", "HEAD:claude/home/proj/x.md") + "\n").toBe(fact("edit b2"));
   });
 
   it("a rejected push is retried from fetch", async () => {
