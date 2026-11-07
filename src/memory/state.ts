@@ -21,16 +21,18 @@ export interface MemoryState {
   held: string[];
   lastSync: { push?: string; pull?: string; byStore: Record<string, string> };
   mirroredHead?: string;
-  copiedHead?: string;
+  copiedHead: Record<string, string>;
 }
+
+export const ALL_STORES = "*";
 
 export const memoryStateFile = () => join(configDir(), "memory.json");
 
 export function loadMemoryState(file = memoryStateFile()): MemoryState {
-  let raw: Partial<MemoryState> = {};
+  let raw: Partial<Omit<MemoryState, "copiedHead">> & { copiedHead?: string | Record<string, string> } = {};
   try {
     const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) raw = parsed as Partial<MemoryState>;
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) raw = parsed as typeof raw;
   } catch {
     raw = {};
   }
@@ -41,7 +43,7 @@ export function loadMemoryState(file = memoryStateFile()): MemoryState {
     held: raw.held ?? [],
     lastSync: { ...raw.lastSync, byStore: raw.lastSync?.byStore ?? {} },
     ...(raw.mirroredHead !== undefined ? { mirroredHead: raw.mirroredHead } : {}),
-    ...(raw.copiedHead !== undefined ? { copiedHead: raw.copiedHead } : {}),
+    copiedHead: typeof raw.copiedHead === "string" ? { [ALL_STORES]: raw.copiedHead } : raw.copiedHead ?? {},
   };
 }
 

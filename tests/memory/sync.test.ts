@@ -330,6 +330,30 @@ describe("memorySync", { timeout: 30_000 }, () => {
     expect(read(join(claudeNative(b, "proj"), "x.md"))).toBe(fact("claude only"));
   });
 
+  it("memory pulled while a store's spec was broken reaches that store once the spec is fixed", async () => {
+    const { a, b } = pair();
+    const piA = a.pi(a.project("proj"));
+    const piB = b.pi(b.project("proj"));
+    put(join(piA, "MEMORY.md"), "- [X](x.md)\n");
+    await a.sync();
+    await b.sync();
+    expect(read(join(piB, "MEMORY.md"))).toBe("- [X](x.md)\n");
+    put(join(piA, "y.md"), fact("y"));
+    await a.sync();
+
+    const setToml = (text: string) => {
+      writeFileSync(join(b.clone, "memory.toml"), text);
+      g(b.clone, "-c", "user.name=b", "-c", "user.email=b@x", "commit", "-qam", "toml");
+    };
+    const good = read(join(b.clone, "memory.toml"))!;
+    setToml(good.replace(PI_SPEC, BROKEN_PI));
+    expect(codes(await b.sync())).toEqual(["memory_store_skipped"]);
+    expect(read(join(piB, "y.md"))).toBeNull();
+    setToml(good);
+    expect((await b.sync()).needsYou).toEqual([]);
+    expect(read(join(piB, "y.md"))).toBe(fact("y"));
+  });
+
   it("a native file copy out cannot write is left for the next pass while the rest of the store goes on", async () => {
     const { a, b } = pair();
     const claudeA = a.claude(a.project("proj"));
