@@ -168,11 +168,11 @@ export async function copyOut(
   clone: string, changed: string[], specs: StoreSpec[], state: MemoryState, env: Env,
   locate: (store: string, key: string) => Promise<string | null>,
   retryHeld: (key: string) => boolean = () => true,
-): Promise<{ written: string[]; skipped: string[]; held: string[]; failed: string[] }> {
+): Promise<{ written: string[]; skipped: string[]; held: string[]; failed: { file: string; error: string }[] }> {
   const written: string[] = [];
   const skipped: string[] = [];
   const held: string[] = [];
-  const failed: string[] = [];
+  const failed: { file: string; error: string }[] = [];
   for (const spec of specs) {
     if (!spec.enabled) continue;
     const storeDir = join(clone, spec.id);
@@ -241,8 +241,8 @@ export async function copyOut(
             try {
               if (cloneHash === null) rmSync(file);
               else writeAtomic(file, readFileSync(cloneFile));
-            } catch {
-              failed.push(file);
+            } catch (e) {
+              failed.push({ file, error: e instanceof Error ? e.message : String(e) });
               continue;
             }
             if (cloneHash === null) delete state.manifest[file];

@@ -382,6 +382,32 @@ describe("memorySync", { timeout: 30_000 }, () => {
     expect(read(join(claudeB, "y.md"))).toBe(fact("y"));
   });
 
+  it("a native file copy out fails to write on three passes in a row is reported under needs_you and still retried", async () => {
+    const { a, b } = pair();
+    const claudeA = a.claude(a.project("proj"));
+    b.project("proj");
+    put(join(claudeA, "x.md"), fact("x"));
+    await a.sync();
+    await b.sync();
+    put(join(claudeA, "y.md"), fact("y"));
+    await a.sync();
+
+    const claudeB = claudeNative(b, "proj");
+    const y = join(claudeB, "y.md");
+    chmodSync(claudeB, 0o555);
+    try {
+      for (let i = 0; i < 2; i++) expect((await b.sync()).needsYou).toEqual([]);
+      const r = await b.sync();
+      expect(codes(r)).toEqual(["memory_copy_out_failed"]);
+      expect(r.needsYou[0]!.action).toContain(y);
+    } finally {
+      chmodSync(claudeB, 0o755);
+    }
+    expect((await b.sync()).needsYou).toEqual([]);
+    expect(read(y)).toBe(fact("y"));
+    expect((await b.sync()).needsYou).toEqual([]);
+  });
+
   it("an unreachable central keeps the local commit and reports it without a journal event", async () => {
     const bare = bareRepo("central", `central = "remote:http://127.0.0.1:1/memory.git"\n[devices.a]\n${PI_SPEC}`);
     const a = device("a", bare);
