@@ -330,33 +330,32 @@ describe("memorySync", { timeout: 30_000 }, () => {
     expect(read(join(claudeNative(b, "proj"), "x.md"))).toBe(fact("claude only"));
   });
 
-  it("a store whose copy out fails is skipped, and its pulled facts arrive on the next pass", async () => {
+  it("a native file copy out cannot write is left for the next pass while the rest of the store goes on", async () => {
     const { a, b } = pair();
-    const projA = a.project("proj");
-    const projB = b.project("proj");
-    const claudeA = a.claude(projA);
-    const piA = a.pi(projA);
+    const claudeA = a.claude(a.project("proj"));
+    const otherA = a.claude(a.project("other"));
+    b.project("proj");
+    b.project("other");
     put(join(claudeA, "x.md"), fact("v1"));
-    put(join(piA, "x.md"), fact("v1"));
     await a.sync();
     await b.sync();
-    put(join(claudeA, "y.md"), fact("claude y"));
-    put(join(piA, "y.md"), fact("pi y"));
+    put(join(claudeA, "y.md"), fact("y"));
+    put(join(otherA, "w.md"), fact("w"));
     await a.sync();
 
     const claudeB = claudeNative(b, "proj");
-    const piB = join(b.home, ".pi/agent/memory", `--${projB.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
     chmodSync(claudeB, 0o555);
     try {
       const r = await b.sync();
-      expect(r.needsYou.map((n) => [n.reason_code, n.agent])).toEqual([["memory_store_skipped", "claude"]]);
-      expect(read(join(piB, "y.md"))).toBe(fact("pi y"));
+      expect(r.needsYou).toEqual([]);
+      expect(r.unchanged.find((u) => u.reason_code === "memory_copy_out_failed")?.items).toEqual([join(claudeB, "y.md")]);
+      expect(read(join(claudeNative(b, "other"), "w.md"))).toBe(fact("w"));
       expect(read(join(claudeB, "y.md"))).toBeNull();
     } finally {
       chmodSync(claudeB, 0o755);
     }
     expect((await b.sync()).needsYou).toEqual([]);
-    expect(read(join(claudeB, "y.md"))).toBe(fact("claude y"));
+    expect(read(join(claudeB, "y.md"))).toBe(fact("y"));
   });
 
   it("an unreachable central keeps the local commit and reports it without a journal event", async () => {
