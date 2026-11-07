@@ -141,7 +141,7 @@ describe("copyOut", () => {
     cloneChange();
     put(join(folder, "MEMORY.md"), "agent");
     const out = await copyOut(clone, ["pi/home/a/MEMORY.md"], [spec], state, env, nowhere);
-    expect(out).toEqual({ written: [], skipped: [join(folder, "MEMORY.md")], held: [] });
+    expect(out).toEqual({ written: [], skipped: [join(folder, "MEMORY.md")], held: [], failed: [] });
     expect(read(join(folder, "MEMORY.md"))).toBe("agent");
 
     expect((await copyIn(clone, [spec], state, NOW, "laptop")).changed).toEqual(["pi/home/a/MEMORY.md"]);
@@ -175,7 +175,7 @@ describe("copyOut", () => {
     let present = false;
     const locate = async (store: string, key: string) => (present && store === "pi" && key === "home/b" ? root : null);
 
-    expect(await copyOut(clone, ["pi/home/b/fact.md"], [spec], state, env, locate)).toEqual({ written: [], skipped: [], held: ["pi/home/b"] });
+    expect(await copyOut(clone, ["pi/home/b/fact.md"], [spec], state, env, locate)).toEqual({ written: [], skipped: [], held: ["pi/home/b"], failed: [] });
     expect(state.held).toEqual(["pi/home/b"]);
     await copyOut(clone, [], [spec], state, env, locate);
     expect(state.held).toEqual(["pi/home/b"]);

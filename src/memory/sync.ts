@@ -258,7 +258,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     const paths = [...new Set([...diff.split("\0"), ...copiedIn])]
       .filter((p) => p && p !== "memory.toml" && !p.startsWith(".conflicts/"));
     const { locate, retryHeld } = locator(device, cfg, env, now().getTime());
-    const out = { written: [] as string[], skipped: [] as string[], held: [] as string[] };
+    const out = { written: [] as string[], skipped: [] as string[], held: [] as string[], failed: [] as string[] };
     let delivered = true;
     for (const spec of specs) {
       try {
@@ -266,14 +266,16 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
         out.written.push(...r.written);
         out.skipped.push(...r.skipped);
         out.held.push(...r.held);
+        out.failed.push(...r.failed);
       } catch (e) {
         delivered = false;
         skip(spec.id, `copy out failed: ${message(e)}`);
       }
     }
-    if (delivered && newHead !== null) state.copiedHead = newHead;
+    if (delivered && out.failed.length === 0 && newHead !== null) state.copiedHead = newHead;
     if (out.written.length) changed.push({ operation: "copy_out", item: "memory", summary: `Wrote ${out.written.length} memory file${out.written.length === 1 ? "" : "s"} to native folders` });
     if (out.skipped.length) unchanged.push(note("memory_native_edited", `Native memory files changed during the sync and were left for the next sync: ${out.skipped.join(", ")}`, out.skipped));
+    if (out.failed.length) unchanged.push(note("memory_copy_out_failed", `Could not write these native memory files; the next sync retries: ${out.failed.join(", ")}`, out.failed));
     if (out.held.length) unchanged.push(note("memory_held", `Memory for projects not on this device stays in the clone: ${out.held.join(", ")}`, out.held));
     if (pushed) changed.push({ operation: "push", item: "memory", summary: `Pushed ${pushed} memory commit${pushed === 1 ? "" : "s"} to the central store` });
     if (fellBack.length) unchanged.push(note("memory_conflict_copy", `Conflicting memory was kept as conflict copies: ${fellBack.join(", ")}`, fellBack));
