@@ -183,7 +183,7 @@ describe("capture", () => {
 
   it("redacts credentials in a normalized URL in conflict output", async () => {
     const text = `[mcp.remote]\nurl = "https://example.com/clean"\n` + BASE;
-    write(piUser(), JSON.stringify({ mcpServers: { remote: { url: "https:example.com?token=hunter2" } } }));
+    write(piUser(), JSON.stringify({ mcpServers: { remote: { url: "https:example.com/clean#access_token=hunter2" } } }));
     const out = await run(text);
     expect(out.conflicts).toEqual([expect.objectContaining({
       reason_code: "definition_conflict", field: "url", harness_value: "[redacted]",
