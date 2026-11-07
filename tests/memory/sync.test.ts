@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Runner } from "../../src/exec.js";
@@ -180,6 +180,35 @@ describe("memorySync", { timeout: 30_000 }, () => {
     const piB = join(b.home, ".pi/agent/memory", `--${join(b.home, "proj").replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
     expect(read(join(piB, "MEMORY.md"))).toBe("- [X](x.md)\n");
     expect(loadMemoryState(join(b.home, ".config", NAME, "memory.json")).manifest[join(piB, "MEMORY.md")]).toBeDefined();
+  });
+
+  function lateJoin(bFiles: Record<string, string>) {
+    const bare = join(root, "central.git");
+    bareRepo("central", remoteToml(bare));
+    const a = device("a", bare);
+    const claudeA = a.claude(a.project("proj"));
+    put(join(claudeA, "x.md"), fact("x"));
+    put(join(claudeA, "y.md"), fact("y"));
+    put(join(claudeA, "MEMORY.md"), "- [X](x.md)\n- [Y](y.md)\n");
+    return {
+      a, claudeA,
+      joinB: async () => {
+        await a.sync();
+        const b = device("b", bare);
+        const claudeB = b.claude(b.project("proj"));
+        for (const [f, text] of Object.entries(bFiles)) put(join(claudeB, f), text);
+        return { b, claudeB };
+      },
+    };
+  }
+
+  it("a device that joins after memory exists receives it, and its own memory reaches the others", async () => {
+    const { a, claudeA, joinB } = lateJoin({ "z.md": fact("z") });
+    const { b, claudeB } = await joinB();
+    for (let i = 0; i < 2; i++) expect((await b.sync()).needsYou).toEqual([]);
+    await a.sync();
+    expect(readdirSync(claudeB).sort()).toEqual(["MEMORY.md", "x.md", "y.md", "z.md"]);
+    expect(read(join(claudeA, "z.md"))).toBe(fact("z"));
   });
 
   it("hub mode: the hub syncs against its local bare repo and mirrors to the mirror remote", async () => {
