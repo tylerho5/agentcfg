@@ -175,10 +175,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     const specs = cfg.stores.filter((s) => s.enabled && !storeErrors.has(s.id));
 
     oldHead = await head(clone);
-    if (state.copiedHead === undefined || (await head(clone, state.copiedHead)) === null) {
-      if (oldHead === null) delete state.copiedHead;
-      else state.copiedHead = oldHead;
-    }
+    if (state.copiedHead !== undefined && (await head(clone, state.copiedHead)) === null) delete state.copiedHead;
     const collide = async (c: Collision): Promise<string | null> => {
       const last = await runGit(clone, ["log", "-1", "--format=%an|%aI", "--", `${c.store}/${c.key}/${c.file}`]);
       const cut = last.stdout.lastIndexOf("|");
