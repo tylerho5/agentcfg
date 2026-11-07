@@ -84,7 +84,13 @@ deriving DecidableEq, Repr, BEq
 policy wanted, whether a write was attempted, whether it reported success, and
 the state it reported. -/
 structure Row where
+  /-- Production's `layer` (`policy`, `config`, ...), as a tag. -/
+  layer : Nat := 0
   itemId : Nat
+  /-- Production's `agent`, as a tag. -/
+  agent : Nat := 0
+  /-- Production's `scope`, as a tag. -/
+  scope : Nat := 0
   nativeBefore : Bool
   nativeAfter : Bool
   wanted : Bool
@@ -117,6 +123,13 @@ def journalOf (rows : List Row) : List Nat :=
 def appliedIds (rows : List Row) : List Nat :=
   (rows.filter (fun r => r.state = .applied)).map (fun r => r.itemId)
 
+/-- The merge key of `change.ts:433`: `layer|item|agent|scope`. -/
+def Row.key (r : Row) : Nat × Nat × Nat × Nat := (r.layer, r.itemId, r.agent, r.scope)
+
+/-- Spec helper: the merge keys of the applied rows, in order. -/
+def appliedKeys (rows : List Row) : List (Nat × Nat × Nat × Nat) :=
+  (rows.filter (fun r => r.state = .applied)).map Row.key
+
 /-- Number of applied rows. -/
 def appliedCount (rows : List Row) : Nat := (rows.filter (fun r => r.state = .applied)).length
 
@@ -124,12 +137,12 @@ def appliedCount (rows : List Row) : Nat := (rows.filter (fun r => r.state = .ap
 
 /-- The command's own rows, then the render rows for items the command did not
 already report (`change.ts:436-437`). The production key is
-`layer|item|agent|scope`; the model keys on the item ID alone. Production's `seen`
+`layer|item|agent|scope`, which `Row.key` carries. Production's `seen`
 set is built from every kept row, applied or not, so it also drops a render row
 for an item the command reported unchanged; the model drops a render row only
 when `mine` already has it as applied. -/
 def mergeApplied (mine extra : List Row) : List Row :=
-  mine ++ extra.filter (fun e => decide (e.state = .applied ∧ e.itemId ∉ appliedIds mine))
+  mine ++ extra.filter (fun e => decide (e.state = .applied ∧ e.key ∉ appliedKeys mine))
 
 /-! ## Status and exit of a composed run (`src/sync.ts:874`) -/
 
@@ -238,14 +251,17 @@ def journalOk (rows : List Row) : Bool :=
   nodupB (journalOf rows) &&
   rows.all (fun r => !(r.state == .applied) || (journalOf rows).contains r.itemId)
 
-/-- L9–L10 as a check: mine's applied IDs survive, merged IDs come from mine or
-extra, no repeats, and extra's new applied IDs are added. -/
+/-- `true` when the key list has no repeats. -/
+def nodupKeysB (ks : List (Nat × Nat × Nat × Nat)) : Bool := ks.eraseDups.length == ks.length
+
+/-- L9–L10 as a check: mine's applied keys survive, merged keys come from mine or
+extra, no repeats, and extra's new applied keys are added. -/
 def mergeOk (mine extra : List Row) : Bool :=
-  let merged := appliedIds (mergeApplied mine extra)
-  (appliedIds mine).all (fun id => merged.contains id) &&
-  merged.all (fun id => (appliedIds mine).contains id || (appliedIds extra).contains id) &&
-  nodupB merged &&
-  (appliedIds extra).all (fun id => (appliedIds mine).contains id || merged.contains id)
+  let merged := appliedKeys (mergeApplied mine extra)
+  (appliedKeys mine).all (fun k => merged.contains k) &&
+  merged.all (fun k => (appliedKeys mine).contains k || (appliedKeys extra).contains k) &&
+  nodupKeysB merged &&
+  (appliedKeys extra).all (fun k => (appliedKeys mine).contains k || merged.contains k)
 
 /-! ## Composed runs and searches -/
 
@@ -258,6 +274,15 @@ def failedRow (before wanted : Bool) (id : Nat) : Row := { renderRow before want
 /-- A partial run: one applied row (ID 0) and one failed row (ID 1). -/
 def partialRun : List Row :=
   [appliedRow false true 0, failedRow true false 1]
+
+/-- `deny mcp:discord --agent claude` on a policy giving discord everywhere: the
+command's `policy` and `config` rows for claude (agent 0), then render rows for
+claude, codex (1) and pi (2). -/
+def discordCommand : List Row :=
+  [{ appliedRow false true 7 with layer := 0 }, { appliedRow false true 7 with layer := 1 }]
+
+def discordRender : List Row :=
+  [0, 1, 2].map fun a => { appliedRow false true 7 with layer := 1, agent := a }
 
 /-- Row lists the journal and merge laws search over. -/
 def runs : List (List Row) :=
@@ -313,6 +338,10 @@ def dryViolations : List (Machine × Bool) :=
 
 #eval mergeViolations.map fun (m, e) => (appliedIds m, appliedIds e)
 #guard mergeViolations.isEmpty
+
+-- The discord merge keeps the command's two rows and adds the codex and pi rows.
+#guard (appliedKeys (mergeApplied discordCommand discordRender)).length == 4
+#guard (mergeApplied discordCommand discordRender).map (·.agent) == [0, 0, 1, 2]
 
 #eval dryViolations.length
 #guard dryViolations.isEmpty
@@ -434,18 +463,32 @@ theorem appliedIds_filter_sublist (p : Row → Bool) (l : List Row) :
   rw [List.filter_filter]
   exact List.Sublist.map (fun r => r.itemId) (filter_and_sublist (fun r => r.state = .applied) p l)
 
-/-- L10: merging adds no repeated applied item ID when neither input repeats one. -/
+/-- Dropping rows keeps a sublist of the applied keys, in order. -/
+theorem appliedKeys_filter_sublist (p : Row → Bool) (l : List Row) :
+    (appliedKeys (l.filter p)).Sublist (appliedKeys l) := by
+  simp only [appliedKeys]
+  rw [List.filter_filter]
+  exact List.Sublist.map Row.key (filter_and_sublist (fun r => r.state = .applied) p l)
+
+/-- L10: merging adds no repeated applied key when neither input repeats one. A
+real item command emits a `policy` and a `config` row for one item, so the keys
+differ by layer while the item IDs repeat. -/
 theorem merge_no_duplicate (mine extra : List Row)
-    (h : (appliedIds mine ++ appliedIds extra).Nodup) :
-    (appliedIds (mergeApplied mine extra)).Nodup := by
-  have hsub : (appliedIds (mergeApplied mine extra)).Sublist
-      (appliedIds mine ++ appliedIds extra) := by
-    have h1 : appliedIds (mergeApplied mine extra) =
-        appliedIds mine ++ appliedIds (extra.filter fun e => decide (e.state = .applied ∧ e.itemId ∉ appliedIds mine)) := by
-      simp [mergeApplied, appliedIds, List.filter_append, List.map_append]
-    rw [h1]
-    exact List.Sublist.append (List.Sublist.refl _) (appliedIds_filter_sublist _ extra)
-  exact hsub.nodup h
+    (hm : (appliedKeys mine).Nodup) (he : (appliedKeys extra).Nodup) :
+    (appliedKeys (mergeApplied mine extra)).Nodup := by
+  have h1 : appliedKeys (mergeApplied mine extra) =
+      appliedKeys mine ++ appliedKeys (extra.filter fun e => decide (e.state = .applied ∧ e.key ∉ appliedKeys mine)) := by
+    simp [mergeApplied, appliedKeys, List.filter_append, List.map_append]
+  have hsub : (appliedKeys (extra.filter fun e => decide (e.state = .applied ∧ e.key ∉ appliedKeys mine))).Sublist
+      (appliedKeys extra) := appliedKeys_filter_sublist _ extra
+  rw [h1, List.nodup_append]
+  refine ⟨hm, hsub.nodup he, ?_⟩
+  intro k hk k' hk' heq
+  subst heq
+  simp only [appliedKeys, List.mem_map, List.mem_filter, decide_eq_true_eq] at hk'
+  obtain ⟨r, hr, hrk⟩ := hk'
+  have h2 := of_decide_eq_true hr.1.2
+  exact h2.2 (hrk ▸ hk)
 
 theorem status_conflict_wins (anyApplied : Bool) :
     statusOf true anyApplied = .conflict := by

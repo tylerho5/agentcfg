@@ -52,8 +52,8 @@ detects journal_once
 
 mutation merging drops the command's own applied rows
 detects merge_retains_applied
--   mine ++ extra.filter (fun e => decide (e.state = .applied ∧ e.itemId ∉ appliedIds mine))
-+   extra.filter (fun e => decide (e.state = .applied ∧ e.itemId ∉ appliedIds mine))
+-   mine ++ extra.filter (fun e => decide (e.state = .applied ∧ e.key ∉ appliedKeys mine))
++   extra.filter (fun e => decide (e.state = .applied ∧ e.key ∉ appliedKeys mine))
 
 mutation statusOf lets completed work override a conflict
 detects status_conflict_wins
