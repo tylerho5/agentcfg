@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import type { Env } from "../agents/registry.js";
 import { runCommand, type Runner } from "../exec.js";
 import { globPaths } from "./glob.js";
-import { projectRoot } from "./keys.js";
+import { projectRoot, samePath } from "./keys.js";
 import { expandPath, type SlugRule, type StoreSpec } from "./spec.js";
 
 interface Adapter {
@@ -13,7 +13,6 @@ interface Adapter {
 }
 
 const identity = async (p: string) => p;
-const norm = (p: string) => normalize(p).replace(/\\/g, "/").replace(/\/+$/, "");
 const rootDir = (spec: StoreSpec, env: Env) => expandPath(spec.root, {}, env);
 
 const valueCache = new Map<string, string>();
@@ -22,6 +21,14 @@ export const resetProjectCache = () => {
   valueCache.clear();
   rootCache.clear();
 };
+
+export interface DiscoverPass {
+  globs: Map<string, string[]>;
+  fields: Map<string, string | null>;
+  folders: Map<string, Promise<string>>;
+}
+
+export const newPass = (): DiscoverPass => ({ globs: new Map(), fields: new Map(), folders: new Map() });
 
 export function cachedRoot(path: string): Promise<string> {
   let r = rootCache.get(path);
@@ -105,6 +112,7 @@ export async function projectOf(
   env: Env,
   run: Runner = runCommand,
   rootOf: (p: string) => Promise<string> = identity,
+  pass?: DiscoverPass,
 ): Promise<string | null> {
   if (spec.adapter) {
     const mod = await loadAdapter(spec, env);
@@ -121,20 +129,37 @@ export async function projectOf(
       return null;
     }
   }
-  const files = globPaths(expandPath(p.files, vars, env));
+  const pattern = expandPath(p.files, vars, env);
+  const files = pass?.globs.get(pattern) ?? globPaths(pattern);
+  pass?.globs.set(pattern, files);
+  const field = (f: string) => {
+    if (!pass) return fieldOf(f, p.field, p.line === "first");
+    const key = `${p.field}\0${p.line}\0${f}`;
+    if (!pass.fields.has(key)) pass.fields.set(key, fieldOf(f, p.field, p.line === "first"));
+    return pass.fields.get(key)!;
+  };
   if (p.match !== "folder") {
     for (const f of files) {
-      const v = fieldOf(f, p.field, p.line === "first");
+      const v = field(f);
       if (v !== null) return v;
     }
     return null;
   }
+  const folderOf = (v: string) => {
+    const key = `${spec.id}\0${v}`;
+    let out = pass?.folders.get(key);
+    if (!out) {
+      out = rootOf(v).then((r) => folderFor(spec, r, env, run));
+      pass?.folders.set(key, out);
+    }
+    return out;
+  };
   const seen = new Set<string>();
   for (const f of files) {
-    const v = fieldOf(f, p.field, p.line === "first");
+    const v = field(f);
     if (v === null || seen.has(v)) continue;
     seen.add(v);
-    if (norm(await folderFor(spec, await rootOf(v), env, run)) === norm(folder)) return v;
+    if (samePath(normalize(await folderOf(v)), normalize(folder))) return v;
   }
   return null;
 }
