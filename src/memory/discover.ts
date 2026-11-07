@@ -7,7 +7,7 @@ import type { MemoryConfig } from "./config.js";
 import { isExcluded, projectKey } from "./keys.js";
 import { expandPath, type StoreSpec } from "./spec.js";
 import type { FolderEntry, MemoryState } from "./state.js";
-import { cachedRoot, listFolders, projectOf } from "./strategies.js";
+import { cachedRoot, listFolders, newPass, projectOf, type DiscoverPass } from "./strategies.js";
 
 const UNRESOLVED_AFTER_MS = 10 * 60_000;
 const RECHECK_MS = 5 * 60_000;
@@ -19,12 +19,12 @@ export interface Discovery {
 
 async function resolve(
   spec: StoreSpec, folder: string, prior: FolderEntry | undefined, cfg: MemoryConfig, env: Env, home: string,
-  rootOf: (p: string) => Promise<string>, now: Date,
+  rootOf: (p: string) => Promise<string>, now: Date, pass: DiscoverPass,
 ): Promise<FolderEntry> {
   const entry: FolderEntry = {
     store: spec.id, folder, key: null, status: "pending", firstSeen: prior?.firstSeen ?? now.toISOString(), lastChecked: now.toISOString(),
   };
-  const found = await projectOf(spec, folder, env, undefined, rootOf);
+  const found = await projectOf(spec, folder, env, undefined, rootOf, pass);
   if (found === null) return entry;
   const root = normalize(await rootOf(found));
   entry.project = root;
@@ -37,6 +37,7 @@ async function resolve(
 export async function discover(cfg: MemoryConfig, state: MemoryState, env: Env, now: Date): Promise<Discovery> {
   const home = env.HOME ?? env.USERPROFILE ?? homedir();
   const result: Discovery = { stores: {}, skipped: [...cfg.storeErrors] };
+  const pass = newPass();
 
   for (const spec of cfg.stores) {
     if (!spec.enabled) continue;
@@ -57,7 +58,7 @@ export async function discover(cfg: MemoryConfig, state: MemoryState, env: Env, 
         } else if (listed && prior?.lastChecked !== undefined && now.getTime() - Date.parse(prior.lastChecked) < RECHECK_MS) {
           next[id] = prior;
         } else {
-          next[id] = await resolve(spec, folder, prior, cfg, env, home, cachedRoot, now);
+          next[id] = await resolve(spec, folder, prior, cfg, env, home, cachedRoot, now, pass);
         }
       }
       for (const id of Object.keys(state.folders)) if (state.folders[id]!.store === spec.id) delete state.folders[id];

@@ -67,6 +67,16 @@ describe("project strategies", () => {
     expect(await projectOf(s, join(dir, "root", "nope"), env)).toBeNull();
   });
 
+  it("match=folder compares a Windows folder path without regard to case", async () => {
+    writeFileSync(join(dir, "root", "f", "a.jsonl"), '{"cwd":"C:\\\\Users\\\\x"}\n');
+    const s = spec(
+      { strategy: "jsonl-field", files: `${join(dir, "root", "f")}/*.jsonl`, field: "cwd", line: "first", match: "folder" },
+      { folderFor: { strategy: "command", run: ["slug"] } },
+    );
+    const run: Runner = async () => ({ status: 0, stdout: "C:\\Store\\C--Users-x", stderr: "" });
+    expect(await projectOf(s, "c:\\store\\c--Users-x", env, run)).toBe("C:\\Users\\x");
+  });
+
   it("command strategy uses stdout and returns null on non-zero exit", async () => {
     const s = spec({ strategy: "command", run: ["where", "{name}"] });
     const ok: Runner = async (cmd, args) => ({ status: 0, stdout: `${cmd} ${args.join(",")}\n`, stderr: "" });
