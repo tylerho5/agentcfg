@@ -33,3 +33,30 @@ Create every new skill with `agentcfg new <name>`, then write its `SKILL.md` at 
 ## Reading results
 
 Each command prints five lines: Changed, Effect, Unchanged, Needs you, Next. Exit code 0 is done, 1 is done but needs the user, 2 is refused, 3 is a conflict. A plan that needs `--yes` exits 2: show the plan to the user and rerun with `--yes` only after they agree. Relay "Needs you" lines to the user as written.
+
+## Connecting a memory store
+
+Claude Code's memory syncs with no setup. Any other agent's memory is a store spec: a `[stores.<id>]` table in `memory.toml` at the root of the user's memory repo. Edit that file by hand. A spec answers five questions:
+
+- `root`: where the store's folders live, e.g. `"{env:PI_CODING_AGENT_DIR|~/.pi/agent}/memory"`. `~` and `{env:NAME|fallback}` expand.
+- `folders`: which paths under the root are one project's memory folder (`*`, or `*/memory`).
+- `project`: how a folder's project path is found. `jsonl-field` reads a field from a JSON-lines file (`files`, `field`, `line = "first"` or `"any"`). `file` reads a path from a file in the folder. `command` runs `run = [...]` and reads the path from stdout. `{root}`, `{folder}` and `{name}` expand in these.
+- `folder_for`: where a new project's folder goes, as `template` plus a `slug` rule (regex `replace` pairs, `prefix`, `suffix`), or `strategy = "command"`.
+- `index` (default `MEMORY.md`) and `exclude` (files that never sync).
+
+Worked example, a pi memory extension that keeps `<root>/--home-me-app--/` per project:
+
+```toml
+[stores.pi]
+root       = "{env:PI_CODING_AGENT_DIR|~/.pi/agent}/memory"
+folders    = "*"
+project    = { strategy = "jsonl-field", files = "{root}/../sessions/{name}/*.jsonl", field = "cwd", line = "first" }
+folder_for = { template = "{root}/{slug}", slug = { replace = [["^[/\\\\]", ""], ["[/\\\\:]", "-"]], prefix = "--", suffix = "--" } }
+exclude    = [".consolidate-lock", "dreams.jsonl"]
+```
+
+If no strategy fits, set `adapter = "adapters/<id>.mjs"`, a module in the memory repo that exports `projectOf(folder)` and `folderFor(projectRoot)`.
+
+To learn an unknown system, look at three things: where it writes memory files, how a folder name derives from a project path (compare a few folders to their projects), and where its session files record the working directory.
+
+Add the spec with `enabled = false`, run `agentcfg memory check-store <id>`, and fix the spec until it exits 0. Unresolved folders and `folder_for` round-trip mismatches show under Needs you. The command writes nothing. Then set `enabled = true`.

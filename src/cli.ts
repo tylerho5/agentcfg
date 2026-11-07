@@ -12,6 +12,7 @@ import { gitHook, gitHookBounded } from "./hooks/git.js";
 import { installedLaunch, spawnDetached } from "./hooks/launch.js";
 import { watchMain } from "./hooks/watch.js";
 import { installDevice } from "./install.js";
+import { checkStore } from "./memory/check.js";
 import { NAME } from "./name.js";
 import { exitCode, renderJson, renderText, type Result } from "./output.js";
 import { sync, type SyncDeps } from "./sync.js";
@@ -104,6 +105,19 @@ const COMMANDS: CommandSpec[] = [
     description: "Write a first policy from this machine's current state", handler: (inv, _a, o) => importCommand(inv, !!o.force),
   },
   { name: "install-device", args: "<repo-url>", description: "Set up this device from your skills repo", handler: (inv, [url]) => installDevice({ repoUrl: url!, dryRun: inv.flags.dryRun }, inv.deps) },
+  {
+    name: "memory",
+    description: "Sync agent memory between devices",
+    subcommands: [
+      {
+        name: "check-store", args: "<id>", description: "Show how a memory store's spec resolves its folders, and write nothing",
+        handler: async (inv, [id]) => {
+          const { folders, ...result } = await checkStore(id!, inv.deps);
+          return { result, json: folders ? { folders } : {} };
+        },
+      },
+    ],
+  },
   { name: "watch", description: "Watch agent config and skill folders and sync on change", raw: (_a, deps) => watchMain(deps) },
   { name: "hook", args: "[args...]", description: "Entry point for agent and git hooks", hidden: true, raw: hook },
 ];
