@@ -1,0 +1,10 @@
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll } from "vitest";
+
+// Tests that forget to fake HOME, or whose body outlives its afterEach restore, land here instead of the real home.
+const home = realpathSync(mkdtempSync(join(tmpdir(), "agentcfg-home-")));
+writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = agentcfg test\n\temail = test@example.com\n");
+Object.assign(process.env, { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, ".config") });
+afterAll(() => rmSync(home, { recursive: true, force: true }));
