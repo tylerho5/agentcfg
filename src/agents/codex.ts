@@ -241,6 +241,7 @@ export const codexMcpCodec: McpFileCodec = {
       edited: part !== undefined && codexPartHash(part) !== stamp && codexRawPartHash(part) !== stamp,
     };
   },
+  hidden: (text) => readDisabledPart(text ?? ""),
   stamp(text) {
     const part = text === null ? undefined : readCodexRegion(text)[MCP_PART];
     return part === undefined ? undefined : codexPartHash(part);

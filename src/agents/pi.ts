@@ -67,6 +67,7 @@ export const jsonMcpCodec: McpFileCodec = {
     for (const n of hidden ?? []) if (offStub(readMcpJson(text)[n])) delete current[n];
     return { current, owned };
   },
+  hidden: (text) => Object.entries(readMcpJson(text)).filter(([, def]) => offStub(def)).map(([n]) => n),
   write: (text, w) => editMcpJson(text, Object.fromEntries(w.set.map((n) => [n, w.desired[n]!])), w.remove, w.hide),
 };
 
