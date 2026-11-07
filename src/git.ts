@@ -18,7 +18,10 @@ export interface GitResult {
   stderr: string;
 }
 
-const STRIPPED_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"];
+const STRIPPED_ENV = [
+  "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+  "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
+];
 
 const NETWORK = new Set(["fetch", "pull", "push", "clone", "ls-remote"]);
 

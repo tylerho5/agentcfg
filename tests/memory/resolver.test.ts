@@ -75,7 +75,7 @@ describe("applyFallback", () => {
   it("keeps the newer side in place and files the other", () => {
     const rel = applyFallback(clone, input, "pro", now);
     expect(readFileSync(path("claude", "proj", "pref.md"), "utf8")).toBe(input.theirs);
-    expect(rel).toBe(".conflicts/claude/proj/pref.md.pro.20261107T153000Z.md");
+    expect(rel).toBe(".conflicts/claude/proj/pref.pro.20261107T153000Z.md");
     expect(readFileSync(path(...rel.split("/")), "utf8")).toBe(input.ours);
   });
 

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Runner } from "../../src/exec.js";
@@ -276,5 +276,47 @@ describe("memorySync", { timeout: 30_000 }, () => {
     expect(codes(ra)).toEqual(["memory_store_skipped"]);
     await b.sync();
     expect(read(join(claudeNative(b, "proj"), "x.md"))).toBe(fact("claude only"));
+  });
+
+  it("a store whose copy out fails is skipped, and its pulled facts arrive on the next pass", async () => {
+    const { a, b } = pair();
+    const projA = a.project("proj");
+    const projB = b.project("proj");
+    const claudeA = a.claude(projA);
+    const piA = a.pi(projA);
+    put(join(claudeA, "x.md"), fact("v1"));
+    put(join(piA, "x.md"), fact("v1"));
+    await a.sync();
+    await b.sync();
+    put(join(claudeA, "y.md"), fact("claude y"));
+    put(join(piA, "y.md"), fact("pi y"));
+    await a.sync();
+
+    const claudeB = claudeNative(b, "proj");
+    const piB = join(b.home, ".pi/agent/memory", `--${projB.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
+    chmodSync(claudeB, 0o555);
+    try {
+      const r = await b.sync();
+      expect(r.needsYou.map((n) => [n.reason_code, n.agent])).toEqual([["memory_store_skipped", "claude"]]);
+      expect(read(join(piB, "y.md"))).toBe(fact("pi y"));
+      expect(read(join(claudeB, "y.md"))).toBeNull();
+    } finally {
+      chmodSync(claudeB, 0o755);
+    }
+    expect((await b.sync()).needsYou).toEqual([]);
+    expect(read(join(claudeB, "y.md"))).toBe(fact("claude y"));
+  });
+
+  it("an unreachable central keeps the local commit and reports it without a journal event", async () => {
+    const bare = bareRepo("central", `central = "remote:http://127.0.0.1:1/memory.git"\n[devices.a]\n${PI_SPEC}`);
+    const a = device("a", bare);
+    put(join(a.claude(a.project("proj")), "x.md"), fact("offline"));
+
+    const r = await a.sync();
+    expect(r.status).toBe("no_change");
+    expect(r.needsYou).toEqual([]);
+    expect(r.unchanged.map((u) => u.reason_code)).toContain("memory_central_unreachable");
+    expect(g(a.clone, "show", "HEAD:claude/home/proj/x.md") + "\n").toBe(fact("offline"));
+    expect(existsSync(join(a.home, ".config", NAME, "journal.jsonl"))).toBe(false);
   });
 });
