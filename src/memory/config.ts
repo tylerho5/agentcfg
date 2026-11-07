@@ -59,7 +59,9 @@ export function parseMemoryConfig(text: string): MemoryConfig {
   else attempt("claude", tables.claude, CLAUDE_SPEC);
   for (const [id, table] of Object.entries(tables)) if (id !== "claude") attempt(id, table);
 
-  const exclude = isTable(t.exclude) && isStrings(t.exclude.paths) ? t.exclude.paths : DEFAULT_EXCLUDE_PATHS;
+  const listed = isTable(t.exclude) && isStrings(t.exclude.paths) ? t.exclude.paths : [];
+  const dropped = new Set(listed.filter((p) => p.startsWith("!")).map((p) => p.slice(1)));
+  const exclude = [...new Set([...DEFAULT_EXCLUDE_PATHS, ...listed])].filter((p) => !p.startsWith("!") && !dropped.has(p));
   const excludeFolders = isTable(t.exclude) && isStrings(t.exclude.folders) ? t.exclude.folders : [];
   const r = t.resolver;
   const resolver = isTable(r) && isStrings(r.command) && r.command.length > 0
