@@ -72,6 +72,19 @@ describe("discover", () => {
     expect(unresolvedNeedsYou(state, later(30))).toEqual([]);
   });
 
+  it.each([
+    ["is not re-resolved within 5 minutes", 4, false, "pending"],
+    ["is re-resolved after 5 minutes", 5, false, "mapped"],
+    ["is re-resolved at once when the store gains a folder", 1, true, "mapped"],
+  ])("a pending folder %s", async (_name, min, addFolder, status) => {
+    makeFolder("--b--");
+    await discover(cfg, state, env, T0);
+    makeFolder("--b--", project("b"));
+    if (addFolder) makeFolder("--c--");
+    await discover(cfg, state, env, later(min));
+    expect(state.folders[`pi:${folder("--b--")}`]).toMatchObject({ status });
+  });
+
   it("an excluded or gone path is never mapped", async () => {
     makeFolder("--ex--", project("scratch/x"));
     makeFolder("--gone--", join(home, "missing"));

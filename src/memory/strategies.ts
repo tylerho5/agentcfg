@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import type { Env } from "../agents/registry.js";
 import { runCommand, type Runner } from "../exec.js";
 import { globPaths } from "./glob.js";
+import { projectRoot } from "./keys.js";
 import { expandPath, type SlugRule, type StoreSpec } from "./spec.js";
 
 interface Adapter {
@@ -16,7 +17,17 @@ const norm = (p: string) => normalize(p).replace(/\\/g, "/").replace(/\/+$/, "")
 const rootDir = (spec: StoreSpec, env: Env) => expandPath(spec.root, {}, env);
 
 const valueCache = new Map<string, string>();
-export const resetProjectCache = () => valueCache.clear();
+const rootCache = new Map<string, Promise<string>>();
+export const resetProjectCache = () => {
+  valueCache.clear();
+  rootCache.clear();
+};
+
+export function cachedRoot(path: string): Promise<string> {
+  let r = rootCache.get(path);
+  if (!r) rootCache.set(path, (r = projectRoot(path)));
+  return r;
+}
 
 export function applySlug(rule: SlugRule, path: string): string {
   let out = path;

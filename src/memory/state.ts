@@ -10,6 +10,7 @@ export interface FolderEntry {
   key: string | null;
   status: "mapped" | "pending" | "excluded" | "gone";
   firstSeen: string;
+  lastChecked?: string;
   project?: string;
 }
 
