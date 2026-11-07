@@ -227,12 +227,17 @@ async function copyVerified(from: string, to: string) {
     }
     return rows.sort();
   };
+  // The copy lands under a name of its own and is renamed into place, so the destination is only
+  // ever touched by that rename. A folder that appears while the copy runs is left alone.
+  const tmp = `${to}.${NAME}-copy-${process.pid}.tmp`;
+  await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
   try {
-    await cp(from, to, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true, preserveTimestamps: true });
-    const [a, b] = await Promise.all([list(from), list(to)]);
+    await cp(from, tmp, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true, preserveTimestamps: true });
+    const [a, b] = await Promise.all([list(from), list(tmp)]);
     if (a.join("\n") !== b.join("\n")) throw new Error(`copy of ${from} did not verify`);
+    await rename(tmp, to);
   } catch (e) {
-    await rm(to, { recursive: true, force: true }).catch(() => undefined);
+    await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
     throw e;
   }
 }

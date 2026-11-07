@@ -1,0 +1,87 @@
+# Matrix for tlc-matrix.sh over ReplayTransaction.tla.
+#
+# Every run checks one group of properties, because a run stops at its first
+# violation. ReplayTransaction.tla's header names the source lines, the
+# assumptions and the branches it omits.
+#
+# Contract checked here: the replay transaction keeps the branch, the recovery
+# tag and the locally changed non-policy paths consistent across every injected
+# failure and crash; a push never carries a half-restored clone; the replay
+# reached from a failed push retry never runs for a clone whose local-only
+# commits are not agentcfg's own; and a clean run pushes its replay commit.
+#
+# Constants. Runs are labelled commits=<n>-<case>. Commits is the local-only
+# commit count (1-3), Foreign the indices whose subject lacks the
+# `agentcfg: ` prefix, BadAt a commit whose ops fail to replay (0 = none),
+# Differing the non-policy paths changed on both sides with different content,
+# FailAt the rewrite step whose command throws ("none" = no failure), CrashAt the
+# step after which the process dies ("none" = no crash), RollbackFails and
+# RebaseFails the two failure injections of the rollback and the push retry,
+# LibPaths the locally changed non-policy paths the snapshot covers, and
+# Deleted the paths in LibPaths the local commits deleted.
+#
+# Commits enters the model through Foreign, BadAt and the op-replay loop, so
+# commits=2 and commits=3 exercise a multi-commit list rather than a different
+# graph shape. LibPaths={p1,p2} is the smallest instance where a restore can be
+# half done; Deleted={p1} the smallest where a snapshot entry is a deletion.
+
+# ---- no injection: the replay settles, on every path that reaches it --------
+spec ReplayTransaction.tla
+check INVARIANTS TypeOK Recoverable LibraryIntact NoPartialPush NoForeignRewrite TagLifecycle
+# the second pass, which only a failed `pull --rebase` reaches
+reach SecondPass | commits=1-retry-replay
+run commits=1-happy | Commits=1 Foreign={} BadAt=0 Differing={} FailAt="none" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1} Deleted={}
+run commits=2-happy | Commits=2 Foreign={} BadAt=0 Differing={} FailAt="none" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1,p2} Deleted={}
+run commits=3-happy | Commits=3 Foreign={} BadAt=0 Differing={} FailAt="none" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1,p2} Deleted={}
+run commits=2-deleted-path | Commits=2 Foreign={} BadAt=0 Differing={} FailAt="none" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1,p2} Deleted={p1}
+run commits=1-push-retry | Commits=1 Foreign={} BadAt=0 Differing={} FailAt="push" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1} Deleted={}
+run commits=1-retry-replay | Commits=1 Foreign={} BadAt=0 Differing={} FailAt="push" CrashAt="none" RollbackFails=FALSE RebaseFails=TRUE LibPaths={p1} Deleted={}
+
+# ---- one throw per run: the rollback path ----------------------------------
+spec ReplayTransaction.tla
+check INVARIANTS TypeOK Recoverable LibraryIntact NoPartialPush NoForeignRewrite TagLifecycle
+# the catch ran and its rollback put the branch back at the original HEAD
+reach RollbackSettled | commits=1-fail-commit
+run commits=1-fail-tag | Commits=1 Foreign={} BadAt=0 Differing={} FailAt="tag" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1} Deleted={}
+run commits=1-fail-reset | Commits=1 Foreign={} BadAt=0 Differing={} FailAt="reset" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1} Deleted={}
+run commits=1-fail-restore | Commits=1 Foreign={} BadAt=0 Differing={} FailAt="restore" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1} Deleted={}
+run commits=1-fail-write | Commits=1 Foreign={} BadAt=0 Differing={} FailAt="write" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1} Deleted={}
+run commits=1-fail-commit | Commits=1 Foreign={} BadAt=0 Differing={} FailAt="commit" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1} Deleted={}
+run commits=2-fail-commit | Commits=2 Foreign={} BadAt=0 Differing={} FailAt="commit" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1,p2} Deleted={p2}
+run commits=1-fail-push | Commits=1 Foreign={} BadAt=0 Differing={} FailAt="push" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1} Deleted={}
+
+# ---- one crash per run: no catch, no finally --------------------------------
+spec ReplayTransaction.tla
+check INVARIANTS TypeOK Recoverable LibraryIntact NoPartialPush NoForeignRewrite TagLifecycle
+# the tag is the only thing holding the original HEAD after the reset
+reach TagHeld | commits=2-crash-reset
+# a restore killed mid-loop leaves a path away from its local content
+reach HalfRestored | commits=2-crash-restore
+run commits=2-crash-tag | Commits=2 Foreign={} BadAt=0 Differing={} FailAt="none" CrashAt="tag" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1,p2} Deleted={}
+run commits=2-crash-reset | Commits=2 Foreign={} BadAt=0 Differing={} FailAt="none" CrashAt="reset" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1,p2} Deleted={}
+run commits=2-crash-restore | Commits=2 Foreign={} BadAt=0 Differing={} FailAt="none" CrashAt="restore" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1,p2} Deleted={}
+run commits=2-crash-write | Commits=2 Foreign={} BadAt=0 Differing={} FailAt="none" CrashAt="write" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1,p2} Deleted={}
+run commits=2-crash-commit | Commits=2 Foreign={} BadAt=0 Differing={} FailAt="none" CrashAt="commit" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1,p2} Deleted={}
+
+# ---- the rollback also fails, and the retry path sees a foreign commit ------
+spec ReplayTransaction.tla
+check INVARIANTS TypeOK Recoverable LibraryIntact NoPartialPush NoForeignRewrite TagLifecycle
+run commits=1-rollback-fails | Commits=1 Foreign={} BadAt=0 Differing={} FailAt="commit" CrashAt="none" RollbackFails=TRUE RebaseFails=FALSE LibPaths={p1} Deleted={}
+run commits=1-reset-rollback-fails | Commits=1 Foreign={} BadAt=0 Differing={} FailAt="reset" CrashAt="none" RollbackFails=TRUE RebaseFails=FALSE LibPaths={p1} Deleted={}
+# a foreign commit never reaches the second pass, even with a failed rebase
+run commits=1-foreign-retry | Commits=1 Foreign={1} BadAt=0 Differing={} FailAt="push" CrashAt="none" RollbackFails=FALSE RebaseFails=TRUE LibPaths={p1} Deleted={}
+run commits=1-foreign-push | Commits=1 Foreign={1} BadAt=0 Differing={} FailAt="none" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1} Deleted={}
+
+# ---- the two refusals: a both-sides path conflict and a bad op --------------
+spec ReplayTransaction.tla
+check INVARIANTS TypeOK Recoverable LibraryIntact NoPartialPush NoForeignRewrite TagLifecycle
+run commits=2-bad-op | Commits=2 Foreign={} BadAt=2 Differing={} FailAt="none" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1} Deleted={}
+run commits=1-differing-path | Commits=1 Foreign={} BadAt=0 Differing={p1} FailAt="none" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1} Deleted={}
+
+# ---- liveness: a clean run pushes its replay commit ------------------------
+spec ReplayTransaction.tla
+check PROPERTIES ReplaySettles
+run commits=1-happy | Commits=1 Foreign={} BadAt=0 Differing={} FailAt="none" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1} Deleted={}
+run commits=2-happy | Commits=2 Foreign={} BadAt=0 Differing={} FailAt="none" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1,p2} Deleted={}
+run commits=3-happy | Commits=3 Foreign={} BadAt=0 Differing={} FailAt="none" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1,p2} Deleted={}
+run commits=2-deleted-path | Commits=2 Foreign={} BadAt=0 Differing={} FailAt="none" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1,p2} Deleted={p1}

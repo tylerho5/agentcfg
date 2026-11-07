@@ -1,0 +1,33 @@
+# Mutations for mutate.py. Each one swaps a piece of PolicyReplay.lean for a
+# plausible bug. The text after `- ` must occur exactly once in the model;
+# `+ ` lines replace it. mutate.py reports the declarations that fail on each.
+
+mutation merge ignores the removal floor
+- def merge (remote : ItemSet) (d : Delta) : ItemSet := (remote \ d.removed) ∪ d.added
++ def merge (remote : ItemSet) (d : Delta) : ItemSet := remote ∪ d.added
+
+mutation merge discards the remote's items
+- def merge (remote : ItemSet) (d : Delta) : ItemSet := (remote \ d.removed) ∪ d.added
++ def merge (remote : ItemSet) (d : Delta) : ItemSet := d.added
+
+mutation merge discards the local additions
+- def merge (remote : ItemSet) (d : Delta) : ItemSet := (remote \ d.removed) ∪ d.added
++ def merge (remote : ItemSet) (d : Delta) : ItemSet := remote \ d.removed
+
+mutation merge adds only the items the remote already lacks
+- def merge (remote : ItemSet) (d : Delta) : ItemSet := (remote \ d.removed) ∪ d.added
++ def merge (remote : ItemSet) (d : Delta) : ItemSet := (remote \ d.removed) ∪ (d.added \ remote)
+
+mutation pairing rule removed, every id-less edit unpaired
+-   if beforeCandidates = 1 ∧ afterCandidates = 1 then d else unpairedDelta d
++   unpairedDelta d
+
+mutation merged item list repeats the added items
+- def mergeList (all : List Item) (remote : ItemSet) (d : Delta) : List Item :=
+-   (merge remote d).toList all
++ def mergeList (all : List Item) (remote : ItemSet) (d : Delta) : List Item :=
++   (remote \ d.removed).toList all ++ (d.added.toList all ++ d.added.toList all)
+
+mutation pre-fix fallback applies the removal instead of no-oping it
+- def fallbackMerge (remote : ItemSet) (d : Delta) : ItemSet := merge remote (unpairedDelta d)
++ def fallbackMerge (remote : ItemSet) (d : Delta) : ItemSet := merge remote d

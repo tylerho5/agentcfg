@@ -1,0 +1,2303 @@
+{
+  "format": 1,
+  "toolchain": "leanprover/lean4:v4.34.1",
+  "module": "Model.PolicyResolution",
+  "declarations": [
+    {
+      "name": "PolicyResolution.Agent",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Agent.a0",
+      "kind": "constructor",
+      "type": "PolicyResolution.Agent",
+      "typeHash": "786f33bc0bc9aec03b8a46eb9dd528160d1a449e41516b127de8a8e000c0f16c",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Agent.a0.elim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Agent → Sort u} → (t : PolicyResolution.Agent) → t.ctorIdx = 0 → motive PolicyResolution.Agent.a0 → motive t",
+      "typeHash": "0ffd15bf8cd2e7559126537e4ff4e4f21f6e88619f81b8671ace4e6599fc89bb",
+      "valueHash": "6958fcac50f878f25841e1faecd7c3fe778224ac90348363c183acd8d68468e6"
+    },
+    {
+      "name": "PolicyResolution.Agent.a0.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf PolicyResolution.Agent.a0 = 1",
+      "typeHash": "801bc01bd6d55d523047e048225cbb4b080b2e76cb6a89b0098310f15e9004d0",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Agent.a1",
+      "kind": "constructor",
+      "type": "PolicyResolution.Agent",
+      "typeHash": "786f33bc0bc9aec03b8a46eb9dd528160d1a449e41516b127de8a8e000c0f16c",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Agent.a1.elim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Agent → Sort u} → (t : PolicyResolution.Agent) → t.ctorIdx = 1 → motive PolicyResolution.Agent.a1 → motive t",
+      "typeHash": "f1a2b141e636f9e77aad75def5ea03e2a7cff7f945c9b486cd870e4b75f47f85",
+      "valueHash": "326e947d2172b0b687d2a4030ab0b2294342c8feec44e4c7037d0ecf2fe4da2b"
+    },
+    {
+      "name": "PolicyResolution.Agent.a1.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf PolicyResolution.Agent.a1 = 1",
+      "typeHash": "448301b739eb4d42daa2ae5a8eaa6245aaebf3038dde7761d529d6c3108afe2e",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Agent.casesOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Agent → Sort u} → (t : PolicyResolution.Agent) → motive PolicyResolution.Agent.a0 → motive PolicyResolution.Agent.a1 → motive t",
+      "typeHash": "58a68b632672575303b219a5b7838b0f7e52959d67fbf83917bb8d82b14fc0f2",
+      "valueHash": "937e205ec9ece6c93f61b300eb2e89d370bb001367a8a803511f1842123319f5"
+    },
+    {
+      "name": "PolicyResolution.Agent.ctorElim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Agent → Sort u} → (ctorIdx : Nat) → (t : PolicyResolution.Agent) → ctorIdx = t.ctorIdx → PolicyResolution.Agent.ctorElimType ctorIdx → motive t",
+      "typeHash": "e9f5b5cd5dd5155f71e2715fdb5f7486bc6a61a788ddaaf35f0b675b96237819",
+      "valueHash": "52a716e8d017a94228b746844297e5f4350a108cdd370a64e1f6d1570c928b4d"
+    },
+    {
+      "name": "PolicyResolution.Agent.ctorElimType",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Agent → Sort u} → Nat → Sort (max 1 u)",
+      "typeHash": "fff2c3cff186397951dd1f3f6a1d3117398c7c936522c4b1fe3c8db9974c421c",
+      "valueHash": "e44322992db4bc9f1da72e6d2926b2260be99d77081567e16708cf062f3dff59"
+    },
+    {
+      "name": "PolicyResolution.Agent.ctorIdx",
+      "kind": "definition",
+      "type": "PolicyResolution.Agent → Nat",
+      "typeHash": "4f5948873b8a2a33948302a80d824df899b43a086547f3de2a3721241abed1c2",
+      "valueHash": "f6793b86623a8f272c722fb7aab421bd3aa83bacebf3706cd8f84305b0a0e1b7"
+    },
+    {
+      "name": "PolicyResolution.Agent.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort v✝} → {x y : PolicyResolution.Agent} → x = y → PolicyResolution.Agent.noConfusionType P x y",
+      "typeHash": "443a8d7378cb3855338e26a459698478347fd5c4bf4249f2c3355d148e5b1bec",
+      "valueHash": "e75e920a6b8fc7a5696dcec8c649a1a2ded16fe081221263b833e552dbb57617"
+    },
+    {
+      "name": "PolicyResolution.Agent.noConfusionType",
+      "kind": "definition",
+      "type": "Sort v✝ → PolicyResolution.Agent → PolicyResolution.Agent → Sort v✝",
+      "typeHash": "89aea64cc7cccd2403ccfe231e97d606da875b31cc1b1950dbe54d3775d45459",
+      "valueHash": "f4e37dccc754503e9e51a767ae37391e8d56a19f9b10efc0b0f45934aa0a5550"
+    },
+    {
+      "name": "PolicyResolution.Agent.ofNat",
+      "kind": "definition",
+      "type": "Nat → PolicyResolution.Agent",
+      "typeHash": "a75a5e966f3391499532a525711c8ed71f53c8f76112fb15fc085649690d8a26",
+      "valueHash": "f7a181de45d253f2b0b384a755ff6bb61a415aa913680e427ad11d2196f4d450"
+    },
+    {
+      "name": "PolicyResolution.Agent.ofNat_ctorIdx",
+      "kind": "theorem",
+      "type": "∀ (x : PolicyResolution.Agent), PolicyResolution.Agent.ofNat x.ctorIdx = x",
+      "typeHash": "104af0deb1390fe01354d9c94a9fea0bd760dfc91e816c51aa50270224327e88",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Agent.rec",
+      "kind": "recursor",
+      "type": "{motive : PolicyResolution.Agent → Sort u} → motive PolicyResolution.Agent.a0 → motive PolicyResolution.Agent.a1 → (t : PolicyResolution.Agent) → motive t",
+      "typeHash": "96b391031c6f23a97b736f8f92d29148f67164044689a789c6b05990eff30fa4",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Agent.recOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Agent → Sort u} → (t : PolicyResolution.Agent) → motive PolicyResolution.Agent.a0 → motive PolicyResolution.Agent.a1 → motive t",
+      "typeHash": "58a68b632672575303b219a5b7838b0f7e52959d67fbf83917bb8d82b14fc0f2",
+      "valueHash": "937e205ec9ece6c93f61b300eb2e89d370bb001367a8a803511f1842123319f5"
+    },
+    {
+      "name": "PolicyResolution.Agent.tag",
+      "kind": "definition",
+      "type": "PolicyResolution.Agent → String",
+      "typeHash": "8503d81aca670e9b1e386d374694c3bcdb194f23e3fca5af24b40a82b1d32e0a",
+      "valueHash": "aafbdf8b9b669f1fd3315550d5b44d23d9037c1bf04cbad81c1563d1f5c75f95"
+    },
+    {
+      "name": "PolicyResolution.HasDeny",
+      "kind": "definition",
+      "type": "List PolicyResolution.Rule → PolicyResolution.Item → PolicyResolution.Agent → PolicyResolution.Scope → Prop",
+      "typeHash": "eb8b607a811c2f29ca238da7cf61e1294eb3e0846b282c5d664c55b00a1fbe03",
+      "valueHash": "3c133d0124a1096bf37b114d22501f8e09c5f54496028fb2429e512d5150b6e0"
+    },
+    {
+      "name": "PolicyResolution.HasFailingOnly",
+      "kind": "definition",
+      "type": "List PolicyResolution.Rule → PolicyResolution.Item → PolicyResolution.Agent → PolicyResolution.Scope → Prop",
+      "typeHash": "eb8b607a811c2f29ca238da7cf61e1294eb3e0846b282c5d664c55b00a1fbe03",
+      "valueHash": "79a3d079cd2af85eb0f457e7ced396c8e58308654f06f7f3a0699f1544fdda74"
+    },
+    {
+      "name": "PolicyResolution.HasGive",
+      "kind": "definition",
+      "type": "List PolicyResolution.Rule → PolicyResolution.Item → PolicyResolution.Agent → PolicyResolution.Scope → Prop",
+      "typeHash": "eb8b607a811c2f29ca238da7cf61e1294eb3e0846b282c5d664c55b00a1fbe03",
+      "valueHash": "1133b5e99eb0158a3e9739d014d0818587321bd56df0a3f29cdd94f14b0080d3"
+    },
+    {
+      "name": "PolicyResolution.Item",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Item.casesOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Item → Sort u} → (t : PolicyResolution.Item) → motive PolicyResolution.Item.itA → motive PolicyResolution.Item.itB → motive t",
+      "typeHash": "4c4a37eeebcf8c94fe78f3d80501c80cf29cbe7a4dfd15aaaf9dd0178dec383b",
+      "valueHash": "ce553e49c89e88ad757247274273f818f1452e4663c9e30d8f9c5116c962369f"
+    },
+    {
+      "name": "PolicyResolution.Item.ctorElim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Item → Sort u} → (ctorIdx : Nat) → (t : PolicyResolution.Item) → ctorIdx = t.ctorIdx → PolicyResolution.Item.ctorElimType ctorIdx → motive t",
+      "typeHash": "07f19db544069322bfd576f46af1bf9ab7a0921a90cffbc79919d0dcfc442da9",
+      "valueHash": "706eda6a999b9c79ad27f6551ba49106944aa2b6207aad9dfb97b73b158a1b5d"
+    },
+    {
+      "name": "PolicyResolution.Item.ctorElimType",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Item → Sort u} → Nat → Sort (max 1 u)",
+      "typeHash": "46f84b22003266052dc248916dd50347e1acc66cfc279bef543954440ed2fbf6",
+      "valueHash": "8d9d5af68a12caea1b07bc3bec641a544a78eb88af40c549873207f1f239f687"
+    },
+    {
+      "name": "PolicyResolution.Item.ctorIdx",
+      "kind": "definition",
+      "type": "PolicyResolution.Item → Nat",
+      "typeHash": "9970576a31d7a52761e8447a154ee9c71cf6d7db3ca34f980d40e224ed1d8bae",
+      "valueHash": "45d18ef589b081c4a5d86cc335b7c28f5ca4b4693120046e66ab5ba495d55741"
+    },
+    {
+      "name": "PolicyResolution.Item.itA",
+      "kind": "constructor",
+      "type": "PolicyResolution.Item",
+      "typeHash": "fbfeca0250f7e147d42c2ab45560b04001230392398ae1031304c62822bf3514",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Item.itA.elim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Item → Sort u} → (t : PolicyResolution.Item) → t.ctorIdx = 0 → motive PolicyResolution.Item.itA → motive t",
+      "typeHash": "9167666237a3a4ba1393b3196e0ddf74dcc54f671c9b9f83584048b06f1d2b93",
+      "valueHash": "aa6991c23371feeb4f921108fee25f5c55f9b89d8b47daae20db4879d62b7bba"
+    },
+    {
+      "name": "PolicyResolution.Item.itA.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf PolicyResolution.Item.itA = 1",
+      "typeHash": "63f55299686767bfb9a71fd4d0fcaccc20c734610275fee067ac85efec9736f8",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Item.itB",
+      "kind": "constructor",
+      "type": "PolicyResolution.Item",
+      "typeHash": "fbfeca0250f7e147d42c2ab45560b04001230392398ae1031304c62822bf3514",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Item.itB.elim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Item → Sort u} → (t : PolicyResolution.Item) → t.ctorIdx = 1 → motive PolicyResolution.Item.itB → motive t",
+      "typeHash": "e0f944c500886b51bd8c0fcaead17b98db5c0d1b481f5afd2951032c13fae752",
+      "valueHash": "8172a07960157d2e01ead6095db53bdd98b8b09ad54dbba10d4789b049f81893"
+    },
+    {
+      "name": "PolicyResolution.Item.itB.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf PolicyResolution.Item.itB = 1",
+      "typeHash": "55c4a20215af4fabb75d3e235732b59a4ef3a684ca57cf7352a29673cce9ce89",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Item.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort v✝} → {x y : PolicyResolution.Item} → x = y → PolicyResolution.Item.noConfusionType P x y",
+      "typeHash": "0c6e0886941551f28700af88c64adafb34f6578c4dcfe2ec8ab5a0d1671e3505",
+      "valueHash": "7e438ed211fea3f9dffb2007fa6cd1e1b2bde7de8b6ab5745f699fe18184d15f"
+    },
+    {
+      "name": "PolicyResolution.Item.noConfusionType",
+      "kind": "definition",
+      "type": "Sort v✝ → PolicyResolution.Item → PolicyResolution.Item → Sort v✝",
+      "typeHash": "f048b938466a7fa0494a46e3e73d3a4af0d30e43821a0d77205967dffff920f1",
+      "valueHash": "4ae76673b380e0d8c31ac569009f4f28e600b05782efb3d24d5ab6559be2c9e4"
+    },
+    {
+      "name": "PolicyResolution.Item.ofNat",
+      "kind": "definition",
+      "type": "Nat → PolicyResolution.Item",
+      "typeHash": "1a893e5288013d555735f11ff68e0e7bf253429c9220c63df9987ce4badd2b5c",
+      "valueHash": "d16999c7ca318e90b71c85149db21f23531380f32e5725d62e7d826262506732"
+    },
+    {
+      "name": "PolicyResolution.Item.ofNat_ctorIdx",
+      "kind": "theorem",
+      "type": "∀ (x : PolicyResolution.Item), PolicyResolution.Item.ofNat x.ctorIdx = x",
+      "typeHash": "3a16089c08a9c2c20fbd16c97f6399e70afaaf27db27ea907a5976238b2c2062",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Item.rec",
+      "kind": "recursor",
+      "type": "{motive : PolicyResolution.Item → Sort u} → motive PolicyResolution.Item.itA → motive PolicyResolution.Item.itB → (t : PolicyResolution.Item) → motive t",
+      "typeHash": "f415a50b450451773725843c736a2a79630f9b589ba441681de3ae2db8910438",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Item.recOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Item → Sort u} → (t : PolicyResolution.Item) → motive PolicyResolution.Item.itA → motive PolicyResolution.Item.itB → motive t",
+      "typeHash": "4c4a37eeebcf8c94fe78f3d80501c80cf29cbe7a4dfd15aaaf9dd0178dec383b",
+      "valueHash": "ce553e49c89e88ad757247274273f818f1452e4663c9e30d8f9c5116c962369f"
+    },
+    {
+      "name": "PolicyResolution.Item.tag",
+      "kind": "definition",
+      "type": "PolicyResolution.Item → String",
+      "typeHash": "b79a7de8b8726683256a261170fa98588c5f8409777e37faaf38506d982c455b",
+      "valueHash": "a7a908ad7602a920290ee3fe0aadd978ff68ee3783a7f393e8da9e658dc3f67b"
+    },
+    {
+      "name": "PolicyResolution.ItemSet",
+      "kind": "definition",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": "95713c7c503075e8197d9f33e6eb37ee1bfa4f36975be8aaee1b336d708cd6f7"
+    },
+    {
+      "name": "PolicyResolution.ItemSet.agree",
+      "kind": "definition",
+      "type": "PolicyResolution.ItemSet → PolicyResolution.ItemSet → Bool",
+      "typeHash": "f44cc71c7c050e13b5a07f932f82d13a0bea19686ab192b3c382e9d3704aeb47",
+      "valueHash": "9316ebe846964bbfdf5a6d48ca92e7b275a56fffcc4009b63daaa539eb8b7ac0"
+    },
+    {
+      "name": "PolicyResolution.ItemSet.agree.eq_1",
+      "kind": "theorem",
+      "type": "∀ (s t : PolicyResolution.ItemSet), s.agree t = PolicyResolution.allItems.all fun i => s i == t i",
+      "typeHash": "354cf8dd123173c36729a1f982d96001ed06b371944ed7678eaeb5d24b824cb4",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.OptListAgent.tag",
+      "kind": "definition",
+      "type": "Option (List PolicyResolution.Agent) → String",
+      "typeHash": "702e745e9c0a5549bff98c7db57646902dec053586c7f7fae1a754b11cc47929",
+      "valueHash": "4eb6686523346cbcadadcf9f5df029a2efca99f597a123a77952b25735f9b349"
+    },
+    {
+      "name": "PolicyResolution.OptListPat.tag",
+      "kind": "definition",
+      "type": "Option (List PolicyResolution.Pat) → String",
+      "typeHash": "651d26cd8a48e5a1d5a4384af94b6195f985ad08035054514b8c87ca1084a950",
+      "valueHash": "948389e5f2d8eed249d11ae799f99ec5d60b491c6477427a0f084af95d96bc17"
+    },
+    {
+      "name": "PolicyResolution.P1",
+      "kind": "definition",
+      "type": "List PolicyResolution.Rule → PolicyResolution.Agent → PolicyResolution.Scope → Bool",
+      "typeHash": "27cd4b0f61796ee89de24bd98e200eda9e0f80c4a744583db236ca966bec0fc0",
+      "valueHash": "d0ea968ac8c92581e8f8e4f07ab8fc4b3e1899a3a72e46905d3ca8e9035504f3"
+    },
+    {
+      "name": "PolicyResolution.P2",
+      "kind": "definition",
+      "type": "List PolicyResolution.Rule → PolicyResolution.Agent → PolicyResolution.Scope → Bool",
+      "typeHash": "27cd4b0f61796ee89de24bd98e200eda9e0f80c4a744583db236ca966bec0fc0",
+      "valueHash": "7b0c6a7133c066db5a6bb8d6497072d95c8be2c77a1fa7f8ddd1021cd2719a32"
+    },
+    {
+      "name": "PolicyResolution.P3",
+      "kind": "definition",
+      "type": "List PolicyResolution.Rule → PolicyResolution.Agent → PolicyResolution.Scope → Bool",
+      "typeHash": "27cd4b0f61796ee89de24bd98e200eda9e0f80c4a744583db236ca966bec0fc0",
+      "valueHash": "fc66064e93a873d27b673fcf0b33ff33568022ff9d48699d985b74698d4dd3e4"
+    },
+    {
+      "name": "PolicyResolution.P3retired",
+      "kind": "definition",
+      "type": "List PolicyResolution.Rule → PolicyResolution.Agent → PolicyResolution.Scope → Bool",
+      "typeHash": "27cd4b0f61796ee89de24bd98e200eda9e0f80c4a744583db236ca966bec0fc0",
+      "valueHash": "3ec260e6b7bcd34c366963c13885ec0eb040c8db689c3d0ca71777e5f5a777e9"
+    },
+    {
+      "name": "PolicyResolution.P4",
+      "kind": "definition",
+      "type": "PolicyResolution.Policy → PolicyResolution.Agent → List PolicyResolution.Repo → Bool",
+      "typeHash": "29af7ab0a14e4169b92e3acd31e3dbce14e2f5be55302ad8e0d5b7d247dd9364",
+      "valueHash": "5877aadbb407ea1da10c79d66b095e967cb3e5f413483e2a45332f69e04652fe"
+    },
+    {
+      "name": "PolicyResolution.P5",
+      "kind": "definition",
+      "type": "PolicyResolution.Policy → PolicyResolution.Agent → List PolicyResolution.Repo → Bool",
+      "typeHash": "29af7ab0a14e4169b92e3acd31e3dbce14e2f5be55302ad8e0d5b7d247dd9364",
+      "valueHash": "50e23a089d40c248ce36be2259afa4ae2349c065ffbf2fc28e59e126aa415e57"
+    },
+    {
+      "name": "PolicyResolution.P6",
+      "kind": "definition",
+      "type": "List PolicyResolution.Agent → PolicyResolution.Placement → PolicyResolution.Item → Bool",
+      "typeHash": "caa78fee672aff8d2195785642e0a8aa552b0c49fa3cce8cad3366025344ae11",
+      "valueHash": "7aa6277a8283a082c689cedd5d1a759bcbb8e2d8552951f55d03e7c3f0afbae6"
+    },
+    {
+      "name": "PolicyResolution.P7",
+      "kind": "definition",
+      "type": "Bool → PolicyResolution.ItemSet → PolicyResolution.Item → Bool",
+      "typeHash": "f82b7ca61c9f6c54f35c8ebd7dd9fe931d521427047ccfb5d0c3509f80c4c2c1",
+      "valueHash": "cd7793f7ada5e0768ac58c5ed3fabf9182ee112e2051a98ffe58049c5695cbe7"
+    },
+    {
+      "name": "PolicyResolution.Pat",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Pat.casesOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Pat → Sort u} → (t : PolicyResolution.Pat) → motive PolicyResolution.Pat.star → ((r : PolicyResolution.Repo) → motive (PolicyResolution.Pat.named r)) → motive t",
+      "typeHash": "b1a8f79af5fc274b96fd80b04d3ab6b3f24641e7399ee2a40e638562fc46ccfa",
+      "valueHash": "b7a5133ac89230fef4f1aad889e0a922a0884ddeca7303a8ca8415317c51db41"
+    },
+    {
+      "name": "PolicyResolution.Pat.ctorElim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Pat → Sort u} → (ctorIdx : Nat) → (t : PolicyResolution.Pat) → ctorIdx = t.ctorIdx → PolicyResolution.Pat.ctorElimType ctorIdx → motive t",
+      "typeHash": "b3626fe61dd3de93cbb592c9ed7516272cfb914e3d074b05fd745cac2f716e82",
+      "valueHash": "3bc655f470ba3ea502649b25b72553a2ac0d7d6d2d57a136fa439d45cbae1f8d"
+    },
+    {
+      "name": "PolicyResolution.Pat.ctorElimType",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Pat → Sort u} → Nat → Sort (max 1 u)",
+      "typeHash": "74e35c82d7436b8f3f673f24a6ad6acd491b064e942944f5a6192b0daa69dcd9",
+      "valueHash": "a56e45317a2ad45270a2d0fea1e8105d392411b970b494cd784d1f9293b75cfe"
+    },
+    {
+      "name": "PolicyResolution.Pat.ctorIdx",
+      "kind": "definition",
+      "type": "PolicyResolution.Pat → Nat",
+      "typeHash": "d3374cf523c0c6257d6aca6910a3e28dcbfdd06c2cf3af8804d347c5a1c44679",
+      "valueHash": "c0edd633d3a4a7649342549d76631b303b2b08ed5fc2dc5f6d088eb388101919"
+    },
+    {
+      "name": "PolicyResolution.Pat.named",
+      "kind": "constructor",
+      "type": "PolicyResolution.Repo → PolicyResolution.Pat",
+      "typeHash": "2175ffa4a70f237e448e365c673eefc5d6dde1ecfd57ed37c5a5c432e14177a9",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Pat.named.elim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Pat → Sort u} → (t : PolicyResolution.Pat) → t.ctorIdx = 1 → ((r : PolicyResolution.Repo) → motive (PolicyResolution.Pat.named r)) → motive t",
+      "typeHash": "61ac2b6ebcf6619e8c0443433ad17c534460ba8ee1467cec4edac308512abd0f",
+      "valueHash": "0b31af4e65c43596988c4e9a5b8429be9f21091434465f7c94569c8b334af4e8"
+    },
+    {
+      "name": "PolicyResolution.Pat.named.inj",
+      "kind": "theorem",
+      "type": "∀ {r r_1 : PolicyResolution.Repo}, PolicyResolution.Pat.named r = PolicyResolution.Pat.named r_1 → r = r_1",
+      "typeHash": "bad598ea34db3916cbb92ee76f62abf70970e8e38cad46e491ec3dc400d32839",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Pat.named.injEq",
+      "kind": "theorem",
+      "type": "∀ (r r_1 : PolicyResolution.Repo), (PolicyResolution.Pat.named r = PolicyResolution.Pat.named r_1) = (r = r_1)",
+      "typeHash": "7742265f8d8eda25aa72679dc983f72468c83c777af2252a183804246ddf002a",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Pat.named.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {r r' : PolicyResolution.Repo} → PolicyResolution.Pat.named r = PolicyResolution.Pat.named r' → (r = r' → P) → P",
+      "typeHash": "3d04de076200ee51bb47c416e2e38537a850f4b1fbf7eab11f5fe29302dbfc5c",
+      "valueHash": "22b3f5ec2ffc5881802a074edc840b4cfccc6a12faf7822f1a12dfab792eb9d3"
+    },
+    {
+      "name": "PolicyResolution.Pat.named.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (r : PolicyResolution.Repo), sizeOf (PolicyResolution.Pat.named r) = 1 + sizeOf r",
+      "typeHash": "af0b3930f3cf89ac75b06ae6b47cc757bb61479259a2b12bd7b89132e2575a43",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Pat.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : PolicyResolution.Pat} → t = t' → PolicyResolution.Pat.noConfusionType P t t'",
+      "typeHash": "26c901f033a3f141a2b6e8a02c398d137c4a336b065c4222d536b6af88a70899",
+      "valueHash": "793ff1d1ec06d204ceca559ef012e4744af3e2bf98d0965defa2e2b9e812fd37"
+    },
+    {
+      "name": "PolicyResolution.Pat.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → PolicyResolution.Pat → PolicyResolution.Pat → Sort u",
+      "typeHash": "47e0c2a7b97f1b14ae9264a1245477e4a1099d68d86cf91e296d36fca7de8d29",
+      "valueHash": "4d4c85daa4940400c8c5e35b73c8bd6ef3b4c2ac1081fb218655a73276b0777d"
+    },
+    {
+      "name": "PolicyResolution.Pat.rec",
+      "kind": "recursor",
+      "type": "{motive : PolicyResolution.Pat → Sort u} → motive PolicyResolution.Pat.star → ((r : PolicyResolution.Repo) → motive (PolicyResolution.Pat.named r)) → (t : PolicyResolution.Pat) → motive t",
+      "typeHash": "2dcaa82fd4ebb5d07d01b62fb76f82ac5c173e5f9507b93ffbefcf374936b174",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Pat.recOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Pat → Sort u} → (t : PolicyResolution.Pat) → motive PolicyResolution.Pat.star → ((r : PolicyResolution.Repo) → motive (PolicyResolution.Pat.named r)) → motive t",
+      "typeHash": "b1a8f79af5fc274b96fd80b04d3ab6b3f24641e7399ee2a40e638562fc46ccfa",
+      "valueHash": "047433409ace5c5d6d4e05f1fb03dad10ccf3d1a867f932c8aae16d156ae5173"
+    },
+    {
+      "name": "PolicyResolution.Pat.star",
+      "kind": "constructor",
+      "type": "PolicyResolution.Pat",
+      "typeHash": "04c89d6ee0eddf6ea08222677426eedd64ba2365913ed59323128b136e7d2893",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Pat.star.elim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Pat → Sort u} → (t : PolicyResolution.Pat) → t.ctorIdx = 0 → motive PolicyResolution.Pat.star → motive t",
+      "typeHash": "cb36beab7da0c34735f7c293de1dd8e45c22d804cdf7c077379708d251015300",
+      "valueHash": "c903f4946f1d5db9d0b29796eb5ad4a4acb1e3d363ad6e9a2a713f02d2fac9d2"
+    },
+    {
+      "name": "PolicyResolution.Pat.star.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf PolicyResolution.Pat.star = 1",
+      "typeHash": "4cd9c0f510e12697a802735cd77469e41abbdf065d4a40f4a59fc9ccad26830c",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Pat.tag",
+      "kind": "definition",
+      "type": "PolicyResolution.Pat → String",
+      "typeHash": "5f56878d2ae3f550342a24a3578dcdb633d7825b33c022c5495c54bbff10552d",
+      "valueHash": "93e8b0ae19c7c25835cf02d4611c4f0886e0fe4f39aa75acb70830f136077b7d"
+    },
+    {
+      "name": "PolicyResolution.Placement",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Placement.atUser",
+      "kind": "definition",
+      "type": "PolicyResolution.Placement → PolicyResolution.Agent → PolicyResolution.Item → Bool",
+      "typeHash": "349a9f702177dd5d1b56700188a196a72b746258b543aaa8052414e5d2c51ca3",
+      "valueHash": "10a0e9e59325e09dce76bf66e14a71210f29d76bf28c4cb883c00937ce8c34e9"
+    },
+    {
+      "name": "PolicyResolution.Placement.casesOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Placement → Sort u} → (t : PolicyResolution.Placement) → ((sets atUser : PolicyResolution.Agent → PolicyResolution.Item → Bool) → motive { sets := sets, atUser := atUser }) → motive t",
+      "typeHash": "76a858b3ed9264e4ba71ffd5fc5e92f8de0d259d424e8f73adfa01646aae5c61",
+      "valueHash": "740a0fd964b36a3533b2773084149885b3b49ec349e66a98139c0517f3eb5398"
+    },
+    {
+      "name": "PolicyResolution.Placement.ctorIdx",
+      "kind": "definition",
+      "type": "PolicyResolution.Placement → Nat",
+      "typeHash": "6dd38cfdc7ab215f605f075e5396a0eb94846c835ae00025ea7806f4311dd097",
+      "valueHash": "c8d75a5c1e7aba1d9f46febf6680a2385475c16c6a450b76034527a4e9964198"
+    },
+    {
+      "name": "PolicyResolution.Placement.mk",
+      "kind": "constructor",
+      "type": "(PolicyResolution.Agent → PolicyResolution.Item → Bool) → (PolicyResolution.Agent → PolicyResolution.Item → Bool) → PolicyResolution.Placement",
+      "typeHash": "69c47cd380320f90a6fb191b7866baf652cf40d0b3153fbc40a1db3cb90ff48f",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Placement.mk.inj",
+      "kind": "theorem",
+      "type": "∀ {sets atUser sets_1 atUser_1 : PolicyResolution.Agent → PolicyResolution.Item → Bool}, { sets := sets, atUser := atUser } = { sets := sets_1, atUser := atUser_1 } → sets = sets_1 ∧ atUser = atUser_1",
+      "typeHash": "dc6d556d1a27b2b3a1baad9fe1412fb5c9251cb4f1d5ed91b25cece7c9896da5",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Placement.mk.injEq",
+      "kind": "theorem",
+      "type": "∀ (sets atUser sets_1 atUser_1 : PolicyResolution.Agent → PolicyResolution.Item → Bool), ({ sets := sets, atUser := atUser } = { sets := sets_1, atUser := atUser_1 }) = (sets = sets_1 ∧ atUser = atUser_1)",
+      "typeHash": "685cf28151e18f54c64f77e0c8d505a2f636743d53cf92e80c7f1fefd8b48c5f",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Placement.mk.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {sets atUser sets' atUser' : PolicyResolution.Agent → PolicyResolution.Item → Bool} → { sets := sets, atUser := atUser } = { sets := sets', atUser := atUser' } → (sets = sets' → atUser = atUser' → P) → P",
+      "typeHash": "53da0d9793b9c22ad40deafe988dc46c7ecac3c0f340acbe7ea7856f32c66674",
+      "valueHash": "317018aea57977c1f6ed41c36b4f40b9e69d5f24d5f538199ccbb944f349ff16"
+    },
+    {
+      "name": "PolicyResolution.Placement.mk.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (sets atUser : PolicyResolution.Agent → PolicyResolution.Item → Bool), sizeOf { sets := sets, atUser := atUser } = 1",
+      "typeHash": "f6a8750fdbeebd6979ec2b83227a1e2d19fb8994fe754cbf1293a2c1a1fd53dc",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Placement.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : PolicyResolution.Placement} → t = t' → PolicyResolution.Placement.noConfusionType P t t'",
+      "typeHash": "fdf9e2679268e0b8b08c54a667657865b763e284e6bcf7f418bfc4ce03a33371",
+      "valueHash": "6e4b8bf9f90a5f9eeff9ad1b3c53735afa514904f22a78da79aeae96bbda616e"
+    },
+    {
+      "name": "PolicyResolution.Placement.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → PolicyResolution.Placement → PolicyResolution.Placement → Sort u",
+      "typeHash": "59dc128765f8bef8af7398f7bb31f37f069de267060254e23bddc412d8d6c5a8",
+      "valueHash": "4e259aaaf9bd4461d757cf84e9befc90503e62dd86bcfb4a41f65336a2752dad"
+    },
+    {
+      "name": "PolicyResolution.Placement.rec",
+      "kind": "recursor",
+      "type": "{motive : PolicyResolution.Placement → Sort u} → ((sets atUser : PolicyResolution.Agent → PolicyResolution.Item → Bool) → motive { sets := sets, atUser := atUser }) → (t : PolicyResolution.Placement) → motive t",
+      "typeHash": "ae87a938249e21fdd1b374c5e9e7c95ce594185a586ce9b42486e97d0bd39fa1",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Placement.recOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Placement → Sort u} → (t : PolicyResolution.Placement) → ((sets atUser : PolicyResolution.Agent → PolicyResolution.Item → Bool) → motive { sets := sets, atUser := atUser }) → motive t",
+      "typeHash": "76a858b3ed9264e4ba71ffd5fc5e92f8de0d259d424e8f73adfa01646aae5c61",
+      "valueHash": "d28cf3b121302f2adba7cb188445d453ccaff6b1963e6093a1dd6d9e18b1d6ac"
+    },
+    {
+      "name": "PolicyResolution.Placement.sets",
+      "kind": "definition",
+      "type": "PolicyResolution.Placement → PolicyResolution.Agent → PolicyResolution.Item → Bool",
+      "typeHash": "349a9f702177dd5d1b56700188a196a72b746258b543aaa8052414e5d2c51ca3",
+      "valueHash": "25a4e0236a75a71ec7a8903f7c2bc94a85425d7e0cf05e297a0fe808a5b7cc39"
+    },
+    {
+      "name": "PolicyResolution.Policy",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Policy.casesOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Policy → Sort u} → (t : PolicyResolution.Policy) → ((rules : List PolicyResolution.Rule) → (retired : PolicyResolution.ItemSet) → motive { rules := rules, retired := retired }) → motive t",
+      "typeHash": "f7b17f5e7f679e79d5a9e323cbedad57524948b55612de643f1cbda28e012ff6",
+      "valueHash": "8cec20af178907362472077eded13a453b15ab4fbfc3b5f7e3b36b5df3dde990"
+    },
+    {
+      "name": "PolicyResolution.Policy.ctorIdx",
+      "kind": "definition",
+      "type": "PolicyResolution.Policy → Nat",
+      "typeHash": "0d4ef6ba038bc66a44b525433380e56c5984e991a65fe47b06007833764920d6",
+      "valueHash": "12ea22a3b7272be245dc2a21d4eeaf31a5d7ed0d1134069997b9b1334b1ef37c"
+    },
+    {
+      "name": "PolicyResolution.Policy.mk",
+      "kind": "constructor",
+      "type": "List PolicyResolution.Rule → PolicyResolution.ItemSet → PolicyResolution.Policy",
+      "typeHash": "243516777fec2aa158e20a41e22ff751a4243841a47e81af901c59723bc59f90",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Policy.mk.inj",
+      "kind": "theorem",
+      "type": "∀ {rules : List PolicyResolution.Rule} {retired : PolicyResolution.ItemSet} {rules_1 : List PolicyResolution.Rule} {retired_1 : PolicyResolution.ItemSet}, { rules := rules, retired := retired } = { rules := rules_1, retired := retired_1 } → rules = rules_1 ∧ retired = retired_1",
+      "typeHash": "ce5f501bda7d9c71d0c4a48277c37c8e4a687b5aab1d9fc91c277a191be29400",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Policy.mk.injEq",
+      "kind": "theorem",
+      "type": "∀ (rules : List PolicyResolution.Rule) (retired : PolicyResolution.ItemSet) (rules_1 : List PolicyResolution.Rule) (retired_1 : PolicyResolution.ItemSet), ({ rules := rules, retired := retired } = { rules := rules_1, retired := retired_1 }) = (rules = rules_1 ∧ retired = retired_1)",
+      "typeHash": "04ac57db0401dd28e96f6f088876a97a97bde5ea7864a46ed771d750f5453244",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Policy.mk.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {rules : List PolicyResolution.Rule} → {retired : PolicyResolution.ItemSet} → {rules' : List PolicyResolution.Rule} → {retired' : PolicyResolution.ItemSet} → { rules := rules, retired := retired } = { rules := rules', retired := retired' } → (rules = rules' → retired = retired' → P) → P",
+      "typeHash": "0a4fe27c25dbc0865b732123bf385fe476ac7fdac3d28f708513d343d4f74dcc",
+      "valueHash": "9b3252cef1f7956d04376b082f37f203875edc69898cf4b9d5b3800219d3ab72"
+    },
+    {
+      "name": "PolicyResolution.Policy.mk.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (rules : List PolicyResolution.Rule) (retired : PolicyResolution.ItemSet), sizeOf { rules := rules, retired := retired } = 1 + sizeOf rules",
+      "typeHash": "2167663f27bc20a0f086226e57e916c2d59debf4351c81a1152aa42ded8cd59b",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Policy.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : PolicyResolution.Policy} → t = t' → PolicyResolution.Policy.noConfusionType P t t'",
+      "typeHash": "0c41c35fa0bc6bf4fabedbd15006c445556cc39b5dcf75b3ab9203cc86f23cfd",
+      "valueHash": "fade1e7347eec3148fadf787157b79aba7c0eb21bb97ece85c6dd856d9834058"
+    },
+    {
+      "name": "PolicyResolution.Policy.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → PolicyResolution.Policy → PolicyResolution.Policy → Sort u",
+      "typeHash": "4b7f37175db654e101ebc44dd46774303719490c5774fc060f7890f9c1948597",
+      "valueHash": "3c278e2a3f37db2f9ff295b314a329394a643a478093f3269f586e8d6b07c92f"
+    },
+    {
+      "name": "PolicyResolution.Policy.rec",
+      "kind": "recursor",
+      "type": "{motive : PolicyResolution.Policy → Sort u} → ((rules : List PolicyResolution.Rule) → (retired : PolicyResolution.ItemSet) → motive { rules := rules, retired := retired }) → (t : PolicyResolution.Policy) → motive t",
+      "typeHash": "ce106799cf42dbf02c4883a8f920e3f59dd3df9ec1d5ea46f2f633e22afb0eb6",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Policy.recOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Policy → Sort u} → (t : PolicyResolution.Policy) → ((rules : List PolicyResolution.Rule) → (retired : PolicyResolution.ItemSet) → motive { rules := rules, retired := retired }) → motive t",
+      "typeHash": "f7b17f5e7f679e79d5a9e323cbedad57524948b55612de643f1cbda28e012ff6",
+      "valueHash": "83dda312927275c2f99ddfeacbbb5744d2f9be8e66527a071dfc5c12a8179eda"
+    },
+    {
+      "name": "PolicyResolution.Policy.retired",
+      "kind": "definition",
+      "type": "PolicyResolution.Policy → PolicyResolution.ItemSet",
+      "typeHash": "e21440ba3cc74ed2b13c7517561b916f702a458c0db63a2cdef963efa5f87f55",
+      "valueHash": "63d3a90e3fbc17aa43da560f53fa0323086cc8ebf12ad877ffeb581a049d0794"
+    },
+    {
+      "name": "PolicyResolution.Policy.rules",
+      "kind": "definition",
+      "type": "PolicyResolution.Policy → List PolicyResolution.Rule",
+      "typeHash": "05230081305a24afb4dea27a553bda4a5dca23658164379415ab58b9b62fb1fe",
+      "valueHash": "88bea0c5a26a2dd15580ed665db00330f9a98491bb5859c761ac252e8fe53e3b"
+    },
+    {
+      "name": "PolicyResolution.Repo",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Repo.casesOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Repo → Sort u} → (t : PolicyResolution.Repo) → motive PolicyResolution.Repo.r0 → motive PolicyResolution.Repo.r1 → motive t",
+      "typeHash": "b2166e70f10ae7ff016d37c3e009a2437058f34289ef8cfb0c506d04d60c6715",
+      "valueHash": "8426636b7d8bacf0ca5c7167e48972c34ca0a2b68cd434ce33848e0e4e18a9fc"
+    },
+    {
+      "name": "PolicyResolution.Repo.ctorElim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Repo → Sort u} → (ctorIdx : Nat) → (t : PolicyResolution.Repo) → ctorIdx = t.ctorIdx → PolicyResolution.Repo.ctorElimType ctorIdx → motive t",
+      "typeHash": "a220c18140183999c2da992d9ca0a7b9ebdf812e9770c67179a7331225366cd3",
+      "valueHash": "1965d987bf3e66e3aa44cffbfbddae3ad32339970937bd146bdb394c21bcd3a7"
+    },
+    {
+      "name": "PolicyResolution.Repo.ctorElimType",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Repo → Sort u} → Nat → Sort (max 1 u)",
+      "typeHash": "f5e2a76c346c366322613639e61b4cd9c0cfcb95d25e52a30207cc686a971d9d",
+      "valueHash": "79da080fa553c9a3b100a4990caa6d56ee452370df4920a338c58625611dbb97"
+    },
+    {
+      "name": "PolicyResolution.Repo.ctorIdx",
+      "kind": "definition",
+      "type": "PolicyResolution.Repo → Nat",
+      "typeHash": "8fafdce9f22f3bb483267b48c257078f65da1598ea3ede4e6b0e0be13d5ee67d",
+      "valueHash": "00318dc0816236cfd37e945797dbd42111674e0c569d44ce103f98011fad30c8"
+    },
+    {
+      "name": "PolicyResolution.Repo.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort v✝} → {x y : PolicyResolution.Repo} → x = y → PolicyResolution.Repo.noConfusionType P x y",
+      "typeHash": "99995af06eb87fe1551c1e783fd592e8330023d56801f1b370d1627a0000ead3",
+      "valueHash": "02cdc00177b9c7831e70643f9e1044a389fe1b57791b5dfe00b0762a62dca959"
+    },
+    {
+      "name": "PolicyResolution.Repo.noConfusionType",
+      "kind": "definition",
+      "type": "Sort v✝ → PolicyResolution.Repo → PolicyResolution.Repo → Sort v✝",
+      "typeHash": "f94b6bea79239ecd77b068444f917c57d8fa992e008ec2b9aabeaf1471a03b7d",
+      "valueHash": "bdea11c05d2b67d20961121b1b0c4c7772ec070102ef72e1628e8c6d2d96df6e"
+    },
+    {
+      "name": "PolicyResolution.Repo.ofNat",
+      "kind": "definition",
+      "type": "Nat → PolicyResolution.Repo",
+      "typeHash": "97fa7b7ba6911afaf98558ba2c5d744e2d51f52b9c59aea6a75fb9a20a75f051",
+      "valueHash": "4025ac1b477b8a6c052f4723e5ce6355157a22c50749492af3d4947606c72534"
+    },
+    {
+      "name": "PolicyResolution.Repo.ofNat_ctorIdx",
+      "kind": "theorem",
+      "type": "∀ (x : PolicyResolution.Repo), PolicyResolution.Repo.ofNat x.ctorIdx = x",
+      "typeHash": "e74056b215b291c886e9fe2578e0ba85ad4ba55756c5d8d13bd429f351a3be5b",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Repo.r0",
+      "kind": "constructor",
+      "type": "PolicyResolution.Repo",
+      "typeHash": "48ff0ef1fa0a97e1a416792544644c176952389a707606f25bb743e666a09547",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Repo.r0.elim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Repo → Sort u} → (t : PolicyResolution.Repo) → t.ctorIdx = 0 → motive PolicyResolution.Repo.r0 → motive t",
+      "typeHash": "3b4b392280e55512d7331b4d0a49f5030023afe9da5b994becd23abd9f73a613",
+      "valueHash": "874c9b3c5922ade39d0270d3091a2b1f7dab63dd3de1721b758abcfd1afab7ed"
+    },
+    {
+      "name": "PolicyResolution.Repo.r0.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf PolicyResolution.Repo.r0 = 1",
+      "typeHash": "e0f4219ca8f8568f10c59790765045bbe8e390a3e1a6e8f11de4cffea74bef23",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Repo.r1",
+      "kind": "constructor",
+      "type": "PolicyResolution.Repo",
+      "typeHash": "48ff0ef1fa0a97e1a416792544644c176952389a707606f25bb743e666a09547",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Repo.r1.elim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Repo → Sort u} → (t : PolicyResolution.Repo) → t.ctorIdx = 1 → motive PolicyResolution.Repo.r1 → motive t",
+      "typeHash": "832645ed833856cbb97eeefa0e60a0356df61d791f1ce36459fe86e265f0325f",
+      "valueHash": "80b1838288f2278b25d0102bd0262194f319077314d91bbd868febb18efee50f"
+    },
+    {
+      "name": "PolicyResolution.Repo.r1.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf PolicyResolution.Repo.r1 = 1",
+      "typeHash": "41a3f42eaa7e8d305712eccc6f605a56129987f9506b4020692b7bbfb347daab",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Repo.rec",
+      "kind": "recursor",
+      "type": "{motive : PolicyResolution.Repo → Sort u} → motive PolicyResolution.Repo.r0 → motive PolicyResolution.Repo.r1 → (t : PolicyResolution.Repo) → motive t",
+      "typeHash": "004e89a850780463c373870a0a48176a96d6ec9b72560fdbc8cc6d84c7eb536f",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Repo.recOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Repo → Sort u} → (t : PolicyResolution.Repo) → motive PolicyResolution.Repo.r0 → motive PolicyResolution.Repo.r1 → motive t",
+      "typeHash": "b2166e70f10ae7ff016d37c3e009a2437058f34289ef8cfb0c506d04d60c6715",
+      "valueHash": "8426636b7d8bacf0ca5c7167e48972c34ca0a2b68cd434ce33848e0e4e18a9fc"
+    },
+    {
+      "name": "PolicyResolution.Repo.tag",
+      "kind": "definition",
+      "type": "PolicyResolution.Repo → String",
+      "typeHash": "7bd98782834c4922fadec53c5713ebcd48434fd9a254e0ec80900638e3fe76e6",
+      "valueHash": "3b1ecd342fc259070c77979d95ab60bcd9981e1da6431cd4d66fb5e3fdbe9165"
+    },
+    {
+      "name": "PolicyResolution.Rule",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Rule.agents",
+      "kind": "definition",
+      "type": "PolicyResolution.Rule → Option (List PolicyResolution.Agent)",
+      "typeHash": "25f63f1d5ebdae9456a490e2832cd0ced0910d94a589589b5f1f1d57f393f12f",
+      "valueHash": "0fff5a32cc266fd4bb23791fc85be3008006c6181a3a8afc0d8ec24e36259273"
+    },
+    {
+      "name": "PolicyResolution.Rule.canon",
+      "kind": "definition",
+      "type": "PolicyResolution.Rule → String",
+      "typeHash": "ba9a2fbc05f0738d37bd0463ef73d1595b6b54e6aa0df1a9e12d98172001cff2",
+      "valueHash": "1748d87c729bc4a4eebdb8b94c0137b990f22b90a4bd8d025b1406eb3afcf122"
+    },
+    {
+      "name": "PolicyResolution.Rule.casesOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Rule → Sort u} → (t : PolicyResolution.Rule) → ((verb : PolicyResolution.Verb) → (item : PolicyResolution.Item) → (agents : Option (List PolicyResolution.Agent)) → (repos : Option (List PolicyResolution.Pat)) → motive { verb := verb, item := item, agents := agents, repos := repos }) → motive t",
+      "typeHash": "f9c068a97d59a3beae5df255f1d40955d5c805f0762f08deac831f350eaaf6f3",
+      "valueHash": "37fa406784f910e32a72c4531538719e3c6ee8c038330503dd52d442418b4ceb"
+    },
+    {
+      "name": "PolicyResolution.Rule.ctorIdx",
+      "kind": "definition",
+      "type": "PolicyResolution.Rule → Nat",
+      "typeHash": "1f8e83bfbcbd2091ac7502456b7cc1524a1b9372700b606540401fb4516500d2",
+      "valueHash": "ac9a3d4c5793169db6e2cb78634af073123078d01cf0cc99f29021a99bdf5c57"
+    },
+    {
+      "name": "PolicyResolution.Rule.item",
+      "kind": "definition",
+      "type": "PolicyResolution.Rule → PolicyResolution.Item",
+      "typeHash": "8e95b8c1c484728f8b9696a367f67f4a9b231b913b61708eff24b5445f26e216",
+      "valueHash": "de99bf9acd3824ecec8913e7dbcd739f71a834ffa8f7747166e8558c8c0c6184"
+    },
+    {
+      "name": "PolicyResolution.Rule.mk",
+      "kind": "constructor",
+      "type": "PolicyResolution.Verb → PolicyResolution.Item → Option (List PolicyResolution.Agent) → Option (List PolicyResolution.Pat) → PolicyResolution.Rule",
+      "typeHash": "c48dc140960b26c62f8fbf103904f1a52257be49ef7204fc421e795d96cc76fd",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Rule.mk.inj",
+      "kind": "theorem",
+      "type": "∀ {verb : PolicyResolution.Verb} {item : PolicyResolution.Item} {agents : Option (List PolicyResolution.Agent)} {repos : Option (List PolicyResolution.Pat)} {verb_1 : PolicyResolution.Verb} {item_1 : PolicyResolution.Item} {agents_1 : Option (List PolicyResolution.Agent)} {repos_1 : Option (List PolicyResolution.Pat)}, { verb := verb, item := item, agents := agents, repos := repos } = { verb := verb_1, item := item_1, agents := agents_1, repos := repos_1 } → verb = verb_1 ∧ item = item_1 ∧ agents = agents_1 ∧ repos = repos_1",
+      "typeHash": "45cc0cda2a5fe9fb118be64807e6510ad66b8977a1e41dfc845809eef9e7d837",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Rule.mk.injEq",
+      "kind": "theorem",
+      "type": "∀ (verb : PolicyResolution.Verb) (item : PolicyResolution.Item) (agents : Option (List PolicyResolution.Agent)) (repos : Option (List PolicyResolution.Pat)) (verb_1 : PolicyResolution.Verb) (item_1 : PolicyResolution.Item) (agents_1 : Option (List PolicyResolution.Agent)) (repos_1 : Option (List PolicyResolution.Pat)), ({ verb := verb, item := item, agents := agents, repos := repos } = { verb := verb_1, item := item_1, agents := agents_1, repos := repos_1 }) = (verb = verb_1 ∧ item = item_1 ∧ agents = agents_1 ∧ repos = repos_1)",
+      "typeHash": "25f19ffcf0016a9abc87d79b64e38c93f84297bb4d181cf69631068136eed44e",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Rule.mk.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {verb : PolicyResolution.Verb} → {item : PolicyResolution.Item} → {agents : Option (List PolicyResolution.Agent)} → {repos : Option (List PolicyResolution.Pat)} → {verb' : PolicyResolution.Verb} → {item' : PolicyResolution.Item} → {agents' : Option (List PolicyResolution.Agent)} → {repos' : Option (List PolicyResolution.Pat)} → { verb := verb, item := item, agents := agents, repos := repos } = { verb := verb', item := item', agents := agents', repos := repos' } → (verb = verb' → item = item' → agents = agents' → repos = repos' → P) → P",
+      "typeHash": "1499fbcd7d0c65c7b03e77966954ac6b7a16aa1d5ce049b87f99f57258cd0301",
+      "valueHash": "eaf91cc875617023948a82bbaebb5a2c607441218aaf9fc6d1469e40715635e9"
+    },
+    {
+      "name": "PolicyResolution.Rule.mk.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (verb : PolicyResolution.Verb) (item : PolicyResolution.Item) (agents : Option (List PolicyResolution.Agent)) (repos : Option (List PolicyResolution.Pat)), sizeOf { verb := verb, item := item, agents := agents, repos := repos } = 1 + sizeOf verb + sizeOf item + sizeOf agents + sizeOf repos",
+      "typeHash": "aebe91be0ea182fae92f58196808100a231f5e470426049a7a154d03a3c4c3db",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Rule.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : PolicyResolution.Rule} → t = t' → PolicyResolution.Rule.noConfusionType P t t'",
+      "typeHash": "8dd282fb37efe008fc765936426b812029b2cdf43263abe7edd31129b9c26f26",
+      "valueHash": "8dcbbb8a782995cd4593809c8a5d54e900e857fcbffb84d30deabfd9264ebc54"
+    },
+    {
+      "name": "PolicyResolution.Rule.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → PolicyResolution.Rule → PolicyResolution.Rule → Sort u",
+      "typeHash": "26f986f960b045cd11ac2e1a5ac9b10e59ae9e320ad177fe74f4a7f91401b064",
+      "valueHash": "3b17dc0570eaa3bce8e3cff2be86fc40f9104b64c58b5817231c3e04e6e592ba"
+    },
+    {
+      "name": "PolicyResolution.Rule.rec",
+      "kind": "recursor",
+      "type": "{motive : PolicyResolution.Rule → Sort u} → ((verb : PolicyResolution.Verb) → (item : PolicyResolution.Item) → (agents : Option (List PolicyResolution.Agent)) → (repos : Option (List PolicyResolution.Pat)) → motive { verb := verb, item := item, agents := agents, repos := repos }) → (t : PolicyResolution.Rule) → motive t",
+      "typeHash": "c46113371bb5d1039c5f249bc5ad1b639f3409fd581b299bfa5397f92f9cc51b",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Rule.recOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Rule → Sort u} → (t : PolicyResolution.Rule) → ((verb : PolicyResolution.Verb) → (item : PolicyResolution.Item) → (agents : Option (List PolicyResolution.Agent)) → (repos : Option (List PolicyResolution.Pat)) → motive { verb := verb, item := item, agents := agents, repos := repos }) → motive t",
+      "typeHash": "f9c068a97d59a3beae5df255f1d40955d5c805f0762f08deac831f350eaaf6f3",
+      "valueHash": "92d68fcd1071f423a533d0a72023f6cf11a5bdcaea999a61af54fafefd92b4b8"
+    },
+    {
+      "name": "PolicyResolution.Rule.repos",
+      "kind": "definition",
+      "type": "PolicyResolution.Rule → Option (List PolicyResolution.Pat)",
+      "typeHash": "28823b3386b51eeeb5740e3bb03de4e98c1fd92f18b417a13265818d4f2509fb",
+      "valueHash": "f204c48769cb272b037c91d48a2261560db56bc4ec8b21fe019f623a2afc1cce"
+    },
+    {
+      "name": "PolicyResolution.Rule.verb",
+      "kind": "definition",
+      "type": "PolicyResolution.Rule → PolicyResolution.Verb",
+      "typeHash": "77c70d3c6544877eadfa75c2de695adbcc84cf0e022af32768f3cb56cb5212a2",
+      "valueHash": "1596ead32e55ec73cbe10d768e66a4172d605ee4530df4c8c311c7bda8a0af4d"
+    },
+    {
+      "name": "PolicyResolution.Scope",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Scope.casesOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Scope → Sort u} → (t : PolicyResolution.Scope) → motive PolicyResolution.Scope.user → ((r : PolicyResolution.Repo) → motive (PolicyResolution.Scope.repo r)) → motive t",
+      "typeHash": "fe18e9b6699706ffd67f37e587b3193e3d68aaa004aef162ca4b550cc0513d06",
+      "valueHash": "df9c248bc20acd04bbf76bc18719925a065094bf3aa830a2d5379b9977530493"
+    },
+    {
+      "name": "PolicyResolution.Scope.ctorElim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Scope → Sort u} → (ctorIdx : Nat) → (t : PolicyResolution.Scope) → ctorIdx = t.ctorIdx → PolicyResolution.Scope.ctorElimType ctorIdx → motive t",
+      "typeHash": "8a7f37ccf377d7b9ee9ac91b08a72879634825a2e002653360903e68cc9d12ec",
+      "valueHash": "19551c2609f03d14cb7370f1e2bad1e672022050a9812725a5f80f4475f42773"
+    },
+    {
+      "name": "PolicyResolution.Scope.ctorElimType",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Scope → Sort u} → Nat → Sort (max 1 u)",
+      "typeHash": "819190b97e83d33f483fc6cd197e910ae364c1c8677ad3f366ea6ab696e376fa",
+      "valueHash": "74f4f4f7cd76503da6c47c4e2d3ae6860197d27f969e7dfbed888f307d2691d7"
+    },
+    {
+      "name": "PolicyResolution.Scope.ctorIdx",
+      "kind": "definition",
+      "type": "PolicyResolution.Scope → Nat",
+      "typeHash": "f7247389ce55bd300c939b10d57401216577fcd0bff2d55200becf842f3354ac",
+      "valueHash": "0f9a66a1ef9a76bc7a9fd197836cd49a1bc026953e9501bf985bdbbcf075a4ff"
+    },
+    {
+      "name": "PolicyResolution.Scope.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : PolicyResolution.Scope} → t = t' → PolicyResolution.Scope.noConfusionType P t t'",
+      "typeHash": "63b60d4d760791b76748242330506c42d49267de8f45607e454bda1c709e8fe7",
+      "valueHash": "e803aa1dd08d81f8efa271d7cde58c258e9e96b8b6a2574ad9f893147fa5016f"
+    },
+    {
+      "name": "PolicyResolution.Scope.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → PolicyResolution.Scope → PolicyResolution.Scope → Sort u",
+      "typeHash": "929f088f3f610ba1f24960229e0525e4f3ea209550d2839ee8c54b6a46cdcd22",
+      "valueHash": "21e2b4c55bc8903e65425e3f737119f7e7429cfd4a604726b340c7f714a35ba6"
+    },
+    {
+      "name": "PolicyResolution.Scope.rec",
+      "kind": "recursor",
+      "type": "{motive : PolicyResolution.Scope → Sort u} → motive PolicyResolution.Scope.user → ((r : PolicyResolution.Repo) → motive (PolicyResolution.Scope.repo r)) → (t : PolicyResolution.Scope) → motive t",
+      "typeHash": "32f3b3539aaa3a082c1612af1f9bee4ef9d8baeb4637a57402915a7fd3144d4d",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Scope.recOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Scope → Sort u} → (t : PolicyResolution.Scope) → motive PolicyResolution.Scope.user → ((r : PolicyResolution.Repo) → motive (PolicyResolution.Scope.repo r)) → motive t",
+      "typeHash": "fe18e9b6699706ffd67f37e587b3193e3d68aaa004aef162ca4b550cc0513d06",
+      "valueHash": "2bf1943fc7d3d621cf041fd0c2600fd6f1f70cd0b79175d07f9d0462ea9acf56"
+    },
+    {
+      "name": "PolicyResolution.Scope.repo",
+      "kind": "constructor",
+      "type": "PolicyResolution.Repo → PolicyResolution.Scope",
+      "typeHash": "b4844930901c379d4f8b84c443b6633061b7e60aee5f75cc34449b29bf9fb4bb",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Scope.repo.elim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Scope → Sort u} → (t : PolicyResolution.Scope) → t.ctorIdx = 1 → ((r : PolicyResolution.Repo) → motive (PolicyResolution.Scope.repo r)) → motive t",
+      "typeHash": "508857c2a618c21cf34b0bf6264732ca5b622628082ec3be4afb20d22cba1abf",
+      "valueHash": "a4182bb89dc37fd6e8408aba07f0e92c26c72ed89e95a162deb4394a23a39331"
+    },
+    {
+      "name": "PolicyResolution.Scope.repo.inj",
+      "kind": "theorem",
+      "type": "∀ {r r_1 : PolicyResolution.Repo}, PolicyResolution.Scope.repo r = PolicyResolution.Scope.repo r_1 → r = r_1",
+      "typeHash": "3c0295ebcecb7db9a94dad99a3cfdf96ea1f199d8a314974bf0f9cc23e67f601",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Scope.repo.injEq",
+      "kind": "theorem",
+      "type": "∀ (r r_1 : PolicyResolution.Repo), (PolicyResolution.Scope.repo r = PolicyResolution.Scope.repo r_1) = (r = r_1)",
+      "typeHash": "4eddc3cc1190c1aa778ad778f2178670fd919f30bd73672fe9874bf4b62772d0",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Scope.repo.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {r r' : PolicyResolution.Repo} → PolicyResolution.Scope.repo r = PolicyResolution.Scope.repo r' → (r = r' → P) → P",
+      "typeHash": "2d8c3deef079754c7690022aa80a8b57c556970f9ecb9bf9162d7b6c110e7665",
+      "valueHash": "b98c19e576168e901c2211a963169809e1b565913ca86ad13721d691e124fbb3"
+    },
+    {
+      "name": "PolicyResolution.Scope.repo.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (r : PolicyResolution.Repo), sizeOf (PolicyResolution.Scope.repo r) = 1 + sizeOf r",
+      "typeHash": "6b04bb8001b0e71859ff57ca224e313fe4462dbae7c1db974f74516486166e94",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Scope.tag",
+      "kind": "definition",
+      "type": "PolicyResolution.Scope → String",
+      "typeHash": "48617f6c197c978ffcada89f51462cfdb75c2b499b5c6c6af4f9d2d9f7dc81b3",
+      "valueHash": "6a358d6afa25aac74e6a81f5a513364c8a30823f0bc9eadcfa68f30e33f3cf47"
+    },
+    {
+      "name": "PolicyResolution.Scope.user",
+      "kind": "constructor",
+      "type": "PolicyResolution.Scope",
+      "typeHash": "3c7a21bcbb278bddd36c8fcbda5ea48a190fa403bddde546aeb099307e1dd11f",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Scope.user.elim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Scope → Sort u} → (t : PolicyResolution.Scope) → t.ctorIdx = 0 → motive PolicyResolution.Scope.user → motive t",
+      "typeHash": "7437134e01e96fe521cf8fbc9e2bf20b8d70a159ea3a47e9f9b5e5098af39a4d",
+      "valueHash": "9b5d7a8c3431e1a0cb002813151323d385b3008039f45a52453ba0506500a7a5"
+    },
+    {
+      "name": "PolicyResolution.Scope.user.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf PolicyResolution.Scope.user = 1",
+      "typeHash": "add0d04cca6612c39aa0b928ab2bbe708c05bc22e36986b44e2009ebb73d43bd",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Vector",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Vector.agent",
+      "kind": "definition",
+      "type": "PolicyResolution.Vector → PolicyResolution.Agent",
+      "typeHash": "1326cdf15df193b5fc4e77d653a21a116b1f26a21e99b99e78e9aa7cd8dfc36e",
+      "valueHash": "288e677e172868a6ca1621fa5861e2f7dddf5b06cacbf16ce5459ce0cea92fb8"
+    },
+    {
+      "name": "PolicyResolution.Vector.casesOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Vector → Sort u} → (t : PolicyResolution.Vector) → ((name : String) → (rules : List PolicyResolution.Rule) → (retired : PolicyResolution.ItemSet) → (item : PolicyResolution.Item) → (agent : PolicyResolution.Agent) → (scope : PolicyResolution.Scope) → (expected : Bool) → motive { name := name, rules := rules, retired := retired, item := item, agent := agent, scope := scope, expected := expected }) → motive t",
+      "typeHash": "79706be370774d1212b090a86e8cd0a509e0273740be647eba5a1fc41f5eed9d",
+      "valueHash": "badcdd224ebc86850a05a4c5f7567a119c37dc078a55dbf0f22724033d0c1a64"
+    },
+    {
+      "name": "PolicyResolution.Vector.ctorIdx",
+      "kind": "definition",
+      "type": "PolicyResolution.Vector → Nat",
+      "typeHash": "56f9621a07d282c98c7d84eea59c03e36edd1506431be12964c82a71de294ac3",
+      "valueHash": "203b08237ee7e338c59dbe83600a37896cb6e7b1ec8b88ba5bba51270f6869c9"
+    },
+    {
+      "name": "PolicyResolution.Vector.expected",
+      "kind": "definition",
+      "type": "PolicyResolution.Vector → Bool",
+      "typeHash": "bb360f8f9756232e5b2ef1a5e58df4d5e60c6e8866671046016e51599efb8435",
+      "valueHash": "59a322f0c50c1f5d0b37472ba0445a4c329e22b789611fe3a813462aaae9db42"
+    },
+    {
+      "name": "PolicyResolution.Vector.item",
+      "kind": "definition",
+      "type": "PolicyResolution.Vector → PolicyResolution.Item",
+      "typeHash": "2acf1d3b9781b08028388abd442aa27af1a626f25772b030f1864b4f1f38d721",
+      "valueHash": "d19d36bf08d8019d5cf19156526e3ca72ec0bf7ae25049c43e39e7860760dbc1"
+    },
+    {
+      "name": "PolicyResolution.Vector.mk",
+      "kind": "constructor",
+      "type": "String → List PolicyResolution.Rule → PolicyResolution.ItemSet → PolicyResolution.Item → PolicyResolution.Agent → PolicyResolution.Scope → Bool → PolicyResolution.Vector",
+      "typeHash": "bfd231509aa9040ec40a91e178179b7c4c7ad89d42e7ca4c16795b6cbf133785",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Vector.mk.inj",
+      "kind": "theorem",
+      "type": "∀ {name : String} {rules : List PolicyResolution.Rule} {retired : PolicyResolution.ItemSet} {item : PolicyResolution.Item} {agent : PolicyResolution.Agent} {scope : PolicyResolution.Scope} {expected : Bool} {name_1 : String} {rules_1 : List PolicyResolution.Rule} {retired_1 : PolicyResolution.ItemSet} {item_1 : PolicyResolution.Item} {agent_1 : PolicyResolution.Agent} {scope_1 : PolicyResolution.Scope} {expected_1 : Bool}, { name := name, rules := rules, retired := retired, item := item, agent := agent, scope := scope, expected := expected } = { name := name_1, rules := rules_1, retired := retired_1, item := item_1, agent := agent_1, scope := scope_1, expected := expected_1 } → name = name_1 ∧ rules = rules_1 ∧ retired = retired_1 ∧ item = item_1 ∧ agent = agent_1 ∧ scope = scope_1 ∧ expected = expected_1",
+      "typeHash": "2eed0bf0e12b670f5f0b9f9e07986efada2770c7ad17ddeee0fdaaf4dc4639e6",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Vector.mk.injEq",
+      "kind": "theorem",
+      "type": "∀ (name : String) (rules : List PolicyResolution.Rule) (retired : PolicyResolution.ItemSet) (item : PolicyResolution.Item) (agent : PolicyResolution.Agent) (scope : PolicyResolution.Scope) (expected : Bool) (name_1 : String) (rules_1 : List PolicyResolution.Rule) (retired_1 : PolicyResolution.ItemSet) (item_1 : PolicyResolution.Item) (agent_1 : PolicyResolution.Agent) (scope_1 : PolicyResolution.Scope) (expected_1 : Bool), ({ name := name, rules := rules, retired := retired, item := item, agent := agent, scope := scope, expected := expected } = { name := name_1, rules := rules_1, retired := retired_1, item := item_1, agent := agent_1, scope := scope_1, expected := expected_1 }) = (name = name_1 ∧ rules = rules_1 ∧ retired = retired_1 ∧ item = item_1 ∧ agent = agent_1 ∧ scope = scope_1 ∧ expected = expected_1)",
+      "typeHash": "c4d895605704479f95756f99807aa6ebacdf75ec9be20c9b3e725103d65e94b8",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Vector.mk.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {name : String} → {rules : List PolicyResolution.Rule} → {retired : PolicyResolution.ItemSet} → {item : PolicyResolution.Item} → {agent : PolicyResolution.Agent} → {scope : PolicyResolution.Scope} → {expected : Bool} → {name' : String} → {rules' : List PolicyResolution.Rule} → {retired' : PolicyResolution.ItemSet} → {item' : PolicyResolution.Item} → {agent' : PolicyResolution.Agent} → {scope' : PolicyResolution.Scope} → {expected' : Bool} → { name := name, rules := rules, retired := retired, item := item, agent := agent, scope := scope, expected := expected } = { name := name', rules := rules', retired := retired', item := item', agent := agent', scope := scope', expected := expected' } → (name = name' → rules = rules' → retired = retired' → item = item' → agent = agent' → scope = scope' → expected = expected' → P) → P",
+      "typeHash": "78465f2529eaed1482ecd9688172e81fd7c23b28bc273bac910f072222fdfd55",
+      "valueHash": "f5e96595f68d6e71b30cf946e8b8477d45d12c79889cb2c1adc419e13c34b5d3"
+    },
+    {
+      "name": "PolicyResolution.Vector.mk.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (name : String) (rules : List PolicyResolution.Rule) (retired : PolicyResolution.ItemSet) (item : PolicyResolution.Item) (agent : PolicyResolution.Agent) (scope : PolicyResolution.Scope) (expected : Bool), sizeOf { name := name, rules := rules, retired := retired, item := item, agent := agent, scope := scope, expected := expected } = 1 + sizeOf name + sizeOf rules + sizeOf item + sizeOf agent + sizeOf scope + sizeOf expected",
+      "typeHash": "0f036f9747232fd5e151bed58ffebcb94fb3355067797d1faa3bd2eca29eca0e",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Vector.name",
+      "kind": "definition",
+      "type": "PolicyResolution.Vector → String",
+      "typeHash": "2fae5efda11404e90f114b0aa3d641bcfcc905fa0fc8d517bcb7c20e001c1163",
+      "valueHash": "94173a8ff15bca65740f0eab46408f5189722712018c603bd73be850ae841c92"
+    },
+    {
+      "name": "PolicyResolution.Vector.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : PolicyResolution.Vector} → t = t' → PolicyResolution.Vector.noConfusionType P t t'",
+      "typeHash": "08beb49cc6bcd26c02a271b5e2c8847fc10a9d9297c24f9ca5dce94bfabb6eff",
+      "valueHash": "b9b23acbe7e8aaefe26f60ac4f533875aa49bfba220eacdf9588eaefc19b62ba"
+    },
+    {
+      "name": "PolicyResolution.Vector.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → PolicyResolution.Vector → PolicyResolution.Vector → Sort u",
+      "typeHash": "1de31d29240f8b23c5508e1902eddd02ae1fdd3f87d8fd5e18b6b24243b14237",
+      "valueHash": "8ef238c01b0f3f4713e7f754dfa79621147b6fe798d4bd4fe4165e00dcba7200"
+    },
+    {
+      "name": "PolicyResolution.Vector.rec",
+      "kind": "recursor",
+      "type": "{motive : PolicyResolution.Vector → Sort u} → ((name : String) → (rules : List PolicyResolution.Rule) → (retired : PolicyResolution.ItemSet) → (item : PolicyResolution.Item) → (agent : PolicyResolution.Agent) → (scope : PolicyResolution.Scope) → (expected : Bool) → motive { name := name, rules := rules, retired := retired, item := item, agent := agent, scope := scope, expected := expected }) → (t : PolicyResolution.Vector) → motive t",
+      "typeHash": "cebc7f4d84391aee256cfd3864aff94e0da8b1ddffe015997cd3f85df835075b",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Vector.recOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Vector → Sort u} → (t : PolicyResolution.Vector) → ((name : String) → (rules : List PolicyResolution.Rule) → (retired : PolicyResolution.ItemSet) → (item : PolicyResolution.Item) → (agent : PolicyResolution.Agent) → (scope : PolicyResolution.Scope) → (expected : Bool) → motive { name := name, rules := rules, retired := retired, item := item, agent := agent, scope := scope, expected := expected }) → motive t",
+      "typeHash": "79706be370774d1212b090a86e8cd0a509e0273740be647eba5a1fc41f5eed9d",
+      "valueHash": "99f74076b1a1cd602f4d668e6cc03a72e5eac2e336b184231249b0b4351f61dc"
+    },
+    {
+      "name": "PolicyResolution.Vector.retired",
+      "kind": "definition",
+      "type": "PolicyResolution.Vector → PolicyResolution.ItemSet",
+      "typeHash": "9228c726f47e905afc706323fb72c6772db098b65547d0396326cc41c40ce58e",
+      "valueHash": "946eebda8cf8bbf043a2eaa6b15dec7c5565633c249a3de84a690d53de3a6496"
+    },
+    {
+      "name": "PolicyResolution.Vector.rules",
+      "kind": "definition",
+      "type": "PolicyResolution.Vector → List PolicyResolution.Rule",
+      "typeHash": "1020867054d114c908c2564ac8f670262362cc9d3c7aa08d7fb17fafee778bdb",
+      "valueHash": "d3d0ed2682f183f6daff63d7b97e9c436f8e720e49aa3f01845226bf6ba17f83"
+    },
+    {
+      "name": "PolicyResolution.Vector.scope",
+      "kind": "definition",
+      "type": "PolicyResolution.Vector → PolicyResolution.Scope",
+      "typeHash": "b8dcf25cb25533fb0ed398186032071214f7d0565ca0eba86951c7ff996dfea9",
+      "valueHash": "3fcecc51dfaf39f3f8d6f2fe21c5601604006008c8c64728b37a89957b018bca"
+    },
+    {
+      "name": "PolicyResolution.Verb",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Verb.casesOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Verb → Sort u} → (t : PolicyResolution.Verb) → motive PolicyResolution.Verb.give → motive PolicyResolution.Verb.only → motive PolicyResolution.Verb.deny → motive PolicyResolution.Verb.use_plugin → motive t",
+      "typeHash": "4836963d139d99d3930f4665bba38137a2ff75b3b693977c2ae3a756f058ec7c",
+      "valueHash": "0d7eaebde0069abc448fe68318a37c220c358bf31f42263d3b904033e6dab649"
+    },
+    {
+      "name": "PolicyResolution.Verb.ctorElim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Verb → Sort u} → (ctorIdx : Nat) → (t : PolicyResolution.Verb) → ctorIdx = t.ctorIdx → PolicyResolution.Verb.ctorElimType ctorIdx → motive t",
+      "typeHash": "e682fc2777b47dc8cc55c3756e6285c9be565d109a6f43a719d6abedaed81f17",
+      "valueHash": "012630ece5572ff2a7ff80d04efc8201b3072a9fee6480983f62239c4f337859"
+    },
+    {
+      "name": "PolicyResolution.Verb.ctorElimType",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Verb → Sort u} → Nat → Sort (max 1 u)",
+      "typeHash": "98af1ecfc3088549392b9f18ede0db51c76a596c8378eada27aec93d6e07bf29",
+      "valueHash": "ccb466f7a0ec40921576771a4a7a717b34f4b903b33ffd9fca62fd73178be5d5"
+    },
+    {
+      "name": "PolicyResolution.Verb.ctorIdx",
+      "kind": "definition",
+      "type": "PolicyResolution.Verb → Nat",
+      "typeHash": "62828074c2981fbcafd5f693cd4714b3e8448c6aeb5f8ef418e0396bce86e4cf",
+      "valueHash": "c0ac6f53b939bcc31cb2807f0759b9e33578ddf1d96cd08090ecbc966061f07e"
+    },
+    {
+      "name": "PolicyResolution.Verb.deny",
+      "kind": "constructor",
+      "type": "PolicyResolution.Verb",
+      "typeHash": "e85e46ca444e785a397858060aa6693af6748d5613a67995b8cdfa332afda2dd",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Verb.deny.elim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Verb → Sort u} → (t : PolicyResolution.Verb) → t.ctorIdx = 2 → motive PolicyResolution.Verb.deny → motive t",
+      "typeHash": "2158d437af4ac864057f89d4d2691a747bea301a43fc1eb211129617b06c3211",
+      "valueHash": "8e72addd8a4ed4e20b087a52c795d079dc7b83a5ecb5ab57a9444b3a86a73b5d"
+    },
+    {
+      "name": "PolicyResolution.Verb.deny.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf PolicyResolution.Verb.deny = 1",
+      "typeHash": "11812f22b65e01065494605526a98af72a03f80007f580c66041f2335ce340a3",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Verb.give",
+      "kind": "constructor",
+      "type": "PolicyResolution.Verb",
+      "typeHash": "e85e46ca444e785a397858060aa6693af6748d5613a67995b8cdfa332afda2dd",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Verb.give.elim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Verb → Sort u} → (t : PolicyResolution.Verb) → t.ctorIdx = 0 → motive PolicyResolution.Verb.give → motive t",
+      "typeHash": "dd03d17fd5613b03356c9e4a10f2fa22ec64a9d9661b9d45fad5635cfd74ddb5",
+      "valueHash": "eab399f4fc6a3aff0694887b16f6f8cefac7d79571e3bb4860788cb5e7cbae6d"
+    },
+    {
+      "name": "PolicyResolution.Verb.give.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf PolicyResolution.Verb.give = 1",
+      "typeHash": "f26a911afe343c2f06f566b0f4892b7ebf2018d6595a09e7427d781a0c08737e",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Verb.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort v✝} → {x y : PolicyResolution.Verb} → x = y → PolicyResolution.Verb.noConfusionType P x y",
+      "typeHash": "609553fb8dd7cddb7aff013239b9ee42fe5c71012d56232fd93db0a65d886ff9",
+      "valueHash": "4a3530ba1fef801f3c55d6f812c4df55c757d8c4beb223c4312dcb36ccfd6c16"
+    },
+    {
+      "name": "PolicyResolution.Verb.noConfusionType",
+      "kind": "definition",
+      "type": "Sort v✝ → PolicyResolution.Verb → PolicyResolution.Verb → Sort v✝",
+      "typeHash": "0befb0cc7b16bd1228bbb384ebf350a016e0d32b9438c4771c21a7c29d79e72e",
+      "valueHash": "02e622cfffcc49f4c1c1e324f5d0626d4926bb19048fcbde519d94c8d533051f"
+    },
+    {
+      "name": "PolicyResolution.Verb.ofNat",
+      "kind": "definition",
+      "type": "Nat → PolicyResolution.Verb",
+      "typeHash": "c4fd07c7ff57add644a5d6baa4c32084205561b76e86c8e0c7db881f61f45f82",
+      "valueHash": "ee2a5cba4cfcbb47be62584394b8b150e6a3e8e55352b1a7aceecc6887216889"
+    },
+    {
+      "name": "PolicyResolution.Verb.ofNat_ctorIdx",
+      "kind": "theorem",
+      "type": "∀ (x : PolicyResolution.Verb), PolicyResolution.Verb.ofNat x.ctorIdx = x",
+      "typeHash": "ebd1089eb121acb762841e1a86cb63f36ed8c29d8c3bfc8f51f4cae3330c45f1",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Verb.only",
+      "kind": "constructor",
+      "type": "PolicyResolution.Verb",
+      "typeHash": "e85e46ca444e785a397858060aa6693af6748d5613a67995b8cdfa332afda2dd",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Verb.only.elim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Verb → Sort u} → (t : PolicyResolution.Verb) → t.ctorIdx = 1 → motive PolicyResolution.Verb.only → motive t",
+      "typeHash": "e364c3a60d524df883c872b5d0113aa3a2946b9114528b11ee1c357b8e7a7566",
+      "valueHash": "a8b3f241be1525dcd0c945d7ec59d450495e59fa5d384fb9135dade47db045a1"
+    },
+    {
+      "name": "PolicyResolution.Verb.only.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf PolicyResolution.Verb.only = 1",
+      "typeHash": "dfc3875c0b72ea445474b2d84c3c24056b22f5368c92a54430f965a21203aada",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Verb.rec",
+      "kind": "recursor",
+      "type": "{motive : PolicyResolution.Verb → Sort u} → motive PolicyResolution.Verb.give → motive PolicyResolution.Verb.only → motive PolicyResolution.Verb.deny → motive PolicyResolution.Verb.use_plugin → (t : PolicyResolution.Verb) → motive t",
+      "typeHash": "4872ca561e071f0b3f342dc9d43db2f426c62d8330702886b399940eb0811613",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Verb.recOn",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Verb → Sort u} → (t : PolicyResolution.Verb) → motive PolicyResolution.Verb.give → motive PolicyResolution.Verb.only → motive PolicyResolution.Verb.deny → motive PolicyResolution.Verb.use_plugin → motive t",
+      "typeHash": "4836963d139d99d3930f4665bba38137a2ff75b3b693977c2ae3a756f058ec7c",
+      "valueHash": "0d7eaebde0069abc448fe68318a37c220c358bf31f42263d3b904033e6dab649"
+    },
+    {
+      "name": "PolicyResolution.Verb.tag",
+      "kind": "definition",
+      "type": "PolicyResolution.Verb → String",
+      "typeHash": "ac94d6c55c86e5701e88233bb0551303605e3b3095f2d7a9f674e677d08ea93a",
+      "valueHash": "d862953de728050ca54eb29b47166a45052cef32d9fa0bc276aaec1a224131de"
+    },
+    {
+      "name": "PolicyResolution.Verb.use_plugin",
+      "kind": "constructor",
+      "type": "PolicyResolution.Verb",
+      "typeHash": "e85e46ca444e785a397858060aa6693af6748d5613a67995b8cdfa332afda2dd",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.Verb.use_plugin.elim",
+      "kind": "definition",
+      "type": "{motive : PolicyResolution.Verb → Sort u} → (t : PolicyResolution.Verb) → t.ctorIdx = 3 → motive PolicyResolution.Verb.use_plugin → motive t",
+      "typeHash": "a18dc8cbe19fec75a032c6c4694ed14bbd188e03313490df18ec48e9f9276398",
+      "valueHash": "46704563fbac447376a702f3c2411c93bb987b8a6da1463e861b60f223ef201e"
+    },
+    {
+      "name": "PolicyResolution.Verb.use_plugin.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf PolicyResolution.Verb.use_plugin = 1",
+      "typeHash": "ba1368e299b920787406581ca81421a597a3d534170e61914d9d785bd5996994",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.allAgents",
+      "kind": "definition",
+      "type": "List PolicyResolution.Agent",
+      "typeHash": "a74e1c09140e5f7620f82a383e3dc223e8809a3e9bcd27a534153496b6f2f92a",
+      "valueHash": "601bed63dc0bd9f69b56f93944a3261b794756c744b65bec081b719dc1d5b6fa"
+    },
+    {
+      "name": "PolicyResolution.allItems",
+      "kind": "definition",
+      "type": "List PolicyResolution.Item",
+      "typeHash": "279b8c955bb5fca6bbf337387468c3acd834caf4527eb0d13d9a0f70a38cdca2",
+      "valueHash": "2c99d6b431e4a44c7f7108ef3d731cf43a28da3b7af3b10719891aad70bd1ec9"
+    },
+    {
+      "name": "PolicyResolution.allRepos",
+      "kind": "definition",
+      "type": "List PolicyResolution.Repo",
+      "typeHash": "21c52d78649d7edbabf62543f8c37d3d9f9fc44a10ad84031cd303ff68e1a8c5",
+      "valueHash": "22b7aef3a3702c5a64612ac9fffbd384db1c90e38fe154ba85eb5237d486f0d8"
+    },
+    {
+      "name": "PolicyResolution.allScopes",
+      "kind": "definition",
+      "type": "List PolicyResolution.Scope",
+      "typeHash": "02bf357bcc494b3f09470bf298481ed4f7dc02dc721ddf49f6edea5609161a22",
+      "valueHash": "ba7aac0146f19db7cb5a4072553aba59f6e6d45b770bef5fcf8335c2bb3e0f19"
+    },
+    {
+      "name": "PolicyResolution.all_only",
+      "kind": "theorem",
+      "type": "∀ (rules : List PolicyResolution.Rule) (item : PolicyResolution.Item) (a : PolicyResolution.Agent) (s : PolicyResolution.Scope), (∃ r, r ∈ rules ∧ r.verb = PolicyResolution.Verb.only ∧ r.item = item ∧ PolicyResolution.targetMatches r a s = true) → (∃ r, r ∈ rules ∧ r.verb = PolicyResolution.Verb.only ∧ r.item = item ∧ PolicyResolution.targetMatches r a s = false) → PolicyResolution.HasGive rules item a s → PolicyResolution.visible rules item a s = false",
+      "typeHash": "a3bdbc93995fe845c070a1a8a68cd15c22cc5676ecdb085fd6cbf8060cd754e5",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.anyRule",
+      "kind": "definition",
+      "type": "List PolicyResolution.Rule → PolicyResolution.Verb → PolicyResolution.Item → PolicyResolution.Agent → PolicyResolution.Scope → Bool → Bool",
+      "typeHash": "9addb7e033afdb34ed0bd3c0afb4bb5b507e95980d5bf51242e47f32ffe99575",
+      "valueHash": "77e26d3438d260bb490a06586775c2504ce9c616ad6ab636872d96aa030a8825"
+    },
+    {
+      "name": "PolicyResolution.any_give",
+      "kind": "theorem",
+      "type": "∀ (rules : List PolicyResolution.Rule) (item : PolicyResolution.Item) (a : PolicyResolution.Agent) (s : PolicyResolution.Scope), PolicyResolution.HasGive rules item a s → (∀ (r : PolicyResolution.Rule), r ∈ rules → r.verb = PolicyResolution.Verb.only → r.item = item → PolicyResolution.targetMatches r a s = true) → (∀ (r : PolicyResolution.Rule), r ∈ rules → r.verb = PolicyResolution.Verb.deny → r.item = item → PolicyResolution.targetMatches r a s = false) → PolicyResolution.visible rules item a s = true",
+      "typeHash": "fdb513dea678459fe2a4645fdd16867604f8e1fbfc95c3ad89c4b65d67030169",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.badFamily",
+      "kind": "definition",
+      "type": "List (List PolicyResolution.Agent × Nat × Nat × PolicyResolution.Item)",
+      "typeHash": "6f7a65849ebfd61676fa02ba0e7ffc4f607d89434f119dae61f4539e5a4b95c6",
+      "valueHash": "ea09794e7f4bef6866e9cb1ca3c8104b32d4172fb8f7dc41ba911021aa2926c6"
+    },
+    {
+      "name": "PolicyResolution.badFamily.match_1",
+      "kind": "definition",
+      "type": "(motive : PolicyResolution.Agent → PolicyResolution.Item → Sort u_1) → (b : PolicyResolution.Agent) → (j : PolicyResolution.Item) → (Unit → motive PolicyResolution.Agent.a0 PolicyResolution.Item.itA) → (Unit → motive PolicyResolution.Agent.a0 PolicyResolution.Item.itB) → (Unit → motive PolicyResolution.Agent.a1 PolicyResolution.Item.itA) → (Unit → motive PolicyResolution.Agent.a1 PolicyResolution.Item.itB) → motive b j",
+      "typeHash": "58cc2b29a327a6f5d6d30370f67166b9ae0b8f87505b632607709d056a8286b1",
+      "valueHash": "1f4c36be6edd3f7c3f8a6200759f84a5c9eaf7553915cb20cac7af04196a932a"
+    },
+    {
+      "name": "PolicyResolution.badNonmatchingGive",
+      "kind": "definition",
+      "type": "List (List PolicyResolution.Rule × PolicyResolution.Agent × PolicyResolution.Scope)",
+      "typeHash": "3f01b22b83bbef328e94be203eca4dccbc95057df4cae32b50c96b0f77b40b53",
+      "valueHash": "33f45110402863daed461def536ad602844f1e4fe09b37094497a91069c5571b"
+    },
+    {
+      "name": "PolicyResolution.badPlacement",
+      "kind": "definition",
+      "type": "Nat → List (List PolicyResolution.Rule × List PolicyResolution.Repo × PolicyResolution.Agent)",
+      "typeHash": "d01bbe2229afe25d7c4773a9ac7e17a859c4298a3c3e2e75ff321b626e95fe31",
+      "valueHash": "c618199f7bb2ba04ab61c47b5697166aea7bc3e4964b0dd4fb69e53e2b2d849b"
+    },
+    {
+      "name": "PolicyResolution.badPlugin",
+      "kind": "definition",
+      "type": "List (Bool × Nat × PolicyResolution.Item)",
+      "typeHash": "4c4e6c15c7911d8ba2f42e8c141843bc5133d29d3a3414d41a875495ab840e0f",
+      "valueHash": "6343ae7a9f49d2839f4182b38814075e9a5e86cdad2b42eb0cb921be4a6686f7"
+    },
+    {
+      "name": "PolicyResolution.badVisible",
+      "kind": "definition",
+      "type": "Nat → List (List PolicyResolution.Rule × PolicyResolution.Agent × PolicyResolution.Scope)",
+      "typeHash": "63f31ec9819e1f53f9b09ff0052f040f2c62162ba38d52355745d35c2e21b4e5",
+      "valueHash": "b65f046ce910a7ff8c563771137df89afe64c8a0825909896999751422d9281e"
+    },
+    {
+      "name": "PolicyResolution.bit",
+      "kind": "definition",
+      "type": "Nat → Nat → Bool",
+      "typeHash": "d3dc2a9b3c39e34370c27d546b41d9b9155c9c722c833bb6f3c3c1e4922ec694",
+      "valueHash": "bbf7251fe52fb4509c93ca170bd244949db19399625623875f9a2c92781339bc"
+    },
+    {
+      "name": "PolicyResolution.bool_eq_of_iff_true",
+      "kind": "theorem",
+      "type": "∀ {x y : Bool}, (x = true ↔ y = true) → x = y",
+      "typeHash": "f294c2675f13399b4d863d810cb655267dc16cdfa9c98be636f7e5dcd574ce15",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.demoted",
+      "kind": "definition",
+      "type": "PolicyResolution.Policy → PolicyResolution.Agent → List PolicyResolution.Repo → PolicyResolution.ItemSet",
+      "typeHash": "2c34cd43a270a036d8d5a5ee5c0d9bff64a87c838dc4fe8004e2f7e133503f34",
+      "valueHash": "41b8cc1b930b991d3de5607a0b003ac9679757edebf64f033ac7c35f042a9303"
+    },
+    {
+      "name": "PolicyResolution.demoted.eq_1",
+      "kind": "theorem",
+      "type": "∀ (p : PolicyResolution.Policy) (a : PolicyResolution.Agent) (cs : List PolicyResolution.Repo) (i : PolicyResolution.Item), PolicyResolution.demoted p a cs i = (PolicyResolution.userResolved p a i && !cs.all fun c => PolicyResolution.repoResolved p a c i)",
+      "typeHash": "7bde8904537aa9d591e6d79ca78738bba73d6b8fa771ad4141d1d2b7c0890204",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.demoted_keeps_user_visible",
+      "kind": "theorem",
+      "type": "∀ (p : PolicyResolution.Policy) (a : PolicyResolution.Agent) (cs : List PolicyResolution.Repo) (c : PolicyResolution.Repo), c ∈ cs → PolicyResolution.nativeDemoted p a cs c = PolicyResolution.repoResolved p a c",
+      "typeHash": "c8802325194b9fdf61b51dc956488efaed95c0693a77ecc54a83efd5f28f11a9",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.deny_beats_give",
+      "kind": "theorem",
+      "type": "∀ (rules : List PolicyResolution.Rule) (item : PolicyResolution.Item) (a : PolicyResolution.Agent) (s : PolicyResolution.Scope), PolicyResolution.HasGive rules item a s → PolicyResolution.HasDeny rules item a s → PolicyResolution.visible rules item a s = false",
+      "typeHash": "991e7b245defa19eabfbf0626b7e82d0c784611c0d8f0389ab562f3ceb3dbb09",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.deny_wins",
+      "kind": "theorem",
+      "type": "∀ (rules : List PolicyResolution.Rule) (item : PolicyResolution.Item) (a : PolicyResolution.Agent) (s : PolicyResolution.Scope), PolicyResolution.HasDeny rules item a s → PolicyResolution.visible rules item a s = false",
+      "typeHash": "b7d7052abfc1b6c87d9d544a3eecf4b32931432bfb43579100a4c843bc2de6a6",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.explain",
+      "kind": "definition",
+      "type": "PolicyResolution.Policy → PolicyResolution.Item → PolicyResolution.Agent → PolicyResolution.Scope → Bool",
+      "typeHash": "0d57325a6d29e6d0008cdbc85c576562305b9c59588e8d528fff1f3c7a9b31a6",
+      "valueHash": "ac8aa830d3b6dbf83d3a2d281474ca69a344e8d4a07684762d3c9a7f6941c3f6"
+    },
+    {
+      "name": "PolicyResolution.explain.eq_1",
+      "kind": "theorem",
+      "type": "∀ (p : PolicyResolution.Policy) (item : PolicyResolution.Item) (a : PolicyResolution.Agent) (s : PolicyResolution.Scope), PolicyResolution.explain p item a s = if p.retired item = true then false else PolicyResolution.visible p.rules item a s",
+      "typeHash": "813911b35426e21da2222d3b99e37f0596ab905c50c4d3b25400c830e765b1cf",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.familyGuard",
+      "kind": "definition",
+      "type": "List PolicyResolution.Agent → PolicyResolution.Placement → PolicyResolution.Item → Bool",
+      "typeHash": "caa78fee672aff8d2195785642e0a8aa552b0c49fa3cce8cad3366025344ae11",
+      "valueHash": "a96769c96b5e9186384b4e644d3b4c75c562e1df72e59f6609b2df6f0e04a913"
+    },
+    {
+      "name": "PolicyResolution.hideLever",
+      "kind": "definition",
+      "type": "PolicyResolution.Policy → PolicyResolution.Agent → PolicyResolution.Repo → PolicyResolution.ItemSet",
+      "typeHash": "76161a522987630c546d61e036ab933f7bfef6721f0f3cee3985ccf929765cc9",
+      "valueHash": "a12e37f34c34f2cb37bd4c889c9b36dab001fb93f13730286697a3561b3284e0"
+    },
+    {
+      "name": "PolicyResolution.hideLever.eq_1",
+      "kind": "theorem",
+      "type": "∀ (p : PolicyResolution.Policy) (a : PolicyResolution.Agent) (c : PolicyResolution.Repo) (i : PolicyResolution.Item), PolicyResolution.hideLever p a c i = (PolicyResolution.userResolved p a i && !PolicyResolution.repoResolved p a c i)",
+      "typeHash": "cbfb4a881fd089a1b57fb5d555f75ca8b9d0ec2b349be45c7a0240f086f0098e",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.instBEqAgent",
+      "kind": "definition",
+      "type": "BEq PolicyResolution.Agent",
+      "typeHash": "3bcb8b1392e00ac376fc7d47f64218aaa7e574b9c4d772255bc6445643e35665",
+      "valueHash": "08ee531288dff2668c7335d45fc9146d1b5892ee80430166854d482bb4e9065d"
+    },
+    {
+      "name": "PolicyResolution.instBEqAgent.beq",
+      "kind": "definition",
+      "type": "PolicyResolution.Agent → PolicyResolution.Agent → Bool",
+      "typeHash": "c4e0eb8164645e2470a65f165473c2d6b153f80d192ed2d67dec1c67a8cd055a",
+      "valueHash": "8d061c7c563a307ee8184e2b3fdfc845a9093d7e20ae0e8d4b2eedd7674bd0fd"
+    },
+    {
+      "name": "PolicyResolution.instBEqItem",
+      "kind": "definition",
+      "type": "BEq PolicyResolution.Item",
+      "typeHash": "1d7fc5afd4da921dacb86b76cb53375efb9a89b068fbe697e0805c8882b9dd0a",
+      "valueHash": "efe1837a9e6f988e9d4f0076a2b08b884f3a33568d53d7b2e71678118cec5b1e"
+    },
+    {
+      "name": "PolicyResolution.instBEqItem.beq",
+      "kind": "definition",
+      "type": "PolicyResolution.Item → PolicyResolution.Item → Bool",
+      "typeHash": "12e0b844b247ed7059c337840bf043c0b159c906cd80d15ef0834375e4c50b5b",
+      "valueHash": "8361bf8a5106b64e9981492169e99a645eb55268fd608ac919f7b68ccc515ffe"
+    },
+    {
+      "name": "PolicyResolution.instBEqPat",
+      "kind": "definition",
+      "type": "BEq PolicyResolution.Pat",
+      "typeHash": "44f033f384a0f0f3469cf1ed2e688e910c289401564931c701dc270e031ddd6b",
+      "valueHash": "fc72a5c10d427ec438faca34af35bf0bd3fc3f957debbe86936c8ccc61471f01"
+    },
+    {
+      "name": "PolicyResolution.instBEqPat.beq",
+      "kind": "definition",
+      "type": "PolicyResolution.Pat → PolicyResolution.Pat → Bool",
+      "typeHash": "3ee7b2f2dc64db90238d18ba8cd37d49ec5173ed4d415f4226ea152faf1f973d",
+      "valueHash": "328a07b1801ae1459180cf6728810a5911d14a417628d823e680e5083860ed81"
+    },
+    {
+      "name": "PolicyResolution.instBEqPat.beq.match_1",
+      "kind": "definition",
+      "type": "(motive : PolicyResolution.Pat → PolicyResolution.Pat → Sort u_1) → (x x_1 : PolicyResolution.Pat) → (Unit → motive PolicyResolution.Pat.star PolicyResolution.Pat.star) → ((a b : PolicyResolution.Repo) → motive (PolicyResolution.Pat.named a) (PolicyResolution.Pat.named b)) → ((x x_2 : PolicyResolution.Pat) → motive x x_2) → motive x x_1",
+      "typeHash": "71f83286976d928efcdcf054c23f335f72953aca92400257658fda5ed4e5ccba",
+      "valueHash": "d5a04e93ab32b1cf1e4cacc8507752f48c463dde7da5883891f02bcac2f2a86d"
+    },
+    {
+      "name": "PolicyResolution.instBEqRepo",
+      "kind": "definition",
+      "type": "BEq PolicyResolution.Repo",
+      "typeHash": "b493094c3829e842a6c2b259fc9f14870e1c3c47c3ec29e7b90bdbd02b3bd0db",
+      "valueHash": "9c93aaa20ce00c2db8af9f195c97ea7f8941165728a1c82f171bc118b4a6d2a5"
+    },
+    {
+      "name": "PolicyResolution.instBEqRepo.beq",
+      "kind": "definition",
+      "type": "PolicyResolution.Repo → PolicyResolution.Repo → Bool",
+      "typeHash": "68bb7aa52cc62340618b5ae9c996fa17274d77764a65098b4e8f65e8f5793d86",
+      "valueHash": "b2744ed65baab8b42bed62a34bbcc821758e9a42692543f89833a5c398e0f423"
+    },
+    {
+      "name": "PolicyResolution.instBEqScope",
+      "kind": "definition",
+      "type": "BEq PolicyResolution.Scope",
+      "typeHash": "7da531b881a3d36fee513bb473e1b6487d3183e1f5fd7be76e3de877e266e9ca",
+      "valueHash": "3ad3a8728a405fa7d237cc95df03b1a9463130ec6c1c6c57891da4626a08b227"
+    },
+    {
+      "name": "PolicyResolution.instBEqScope.beq",
+      "kind": "definition",
+      "type": "PolicyResolution.Scope → PolicyResolution.Scope → Bool",
+      "typeHash": "113bcb674b98eeb633e91fde64fb96f46912acaf3ffbde9d431a1be088ffc10b",
+      "valueHash": "431367a92f2c7ee3204e17c360344992a05f4d985cd0a0e773bce8cc129af9a1"
+    },
+    {
+      "name": "PolicyResolution.instBEqScope.beq.match_1",
+      "kind": "definition",
+      "type": "(motive : PolicyResolution.Scope → PolicyResolution.Scope → Sort u_1) → (x x_1 : PolicyResolution.Scope) → (Unit → motive PolicyResolution.Scope.user PolicyResolution.Scope.user) → ((a b : PolicyResolution.Repo) → motive (PolicyResolution.Scope.repo a) (PolicyResolution.Scope.repo b)) → ((x x_2 : PolicyResolution.Scope) → motive x x_2) → motive x x_1",
+      "typeHash": "d564e49dfffca6fc4076f21c5f40dc37f4f2e600e294285cc8399df6b8291ade",
+      "valueHash": "9d78ba37c70f133409910d5af6c070b1540c32fd8338f83da33120c8e980db8a"
+    },
+    {
+      "name": "PolicyResolution.instBEqVerb",
+      "kind": "definition",
+      "type": "BEq PolicyResolution.Verb",
+      "typeHash": "ab7a2e47ae08824e6e547d6f96e3a3bafccb7a224c968381e4ab4048772abb8f",
+      "valueHash": "75d742147131e9c75ed09eaeb50c7816358ae0c95c5cbab20eb7a584f62f7a41"
+    },
+    {
+      "name": "PolicyResolution.instBEqVerb.beq",
+      "kind": "definition",
+      "type": "PolicyResolution.Verb → PolicyResolution.Verb → Bool",
+      "typeHash": "07edd3e36a990b77238c08e0d3c0a796d8d7cc299cf9387174064024a1e80ac6",
+      "valueHash": "a625d249d9143f194ce5a1898475653e2622b3b83a0b466a17f74fbb25c27fd5"
+    },
+    {
+      "name": "PolicyResolution.instDecidableEqAgent",
+      "kind": "definition",
+      "type": "DecidableEq PolicyResolution.Agent",
+      "typeHash": "447f13a584af049dfefb4a6308acfb8f56fb572d05e0c83401ff5770d4b07836",
+      "valueHash": "4d99091fbdfd5cba6041e3173e823575793de0e851e72065bf37ed08eb9c4ccc"
+    },
+    {
+      "name": "PolicyResolution.instDecidableEqItem",
+      "kind": "definition",
+      "type": "DecidableEq PolicyResolution.Item",
+      "typeHash": "4e0c503b59f2ff805878b60503f5d5e860012aafab0bfa866574e288d51c1fc0",
+      "valueHash": "d1b38cc2a787918971dda40617bd4145fa9f96ca2703f5544d3d5f3bb3d737b6"
+    },
+    {
+      "name": "PolicyResolution.instDecidableEqPat",
+      "kind": "definition",
+      "type": "DecidableEq PolicyResolution.Pat",
+      "typeHash": "7d086c374a9c272a90532a6e22e1b870a7809c177e505d7cd2a3fc67027b39f3",
+      "valueHash": "8b12fa0cdebbbe541526f7f198d6daeaa55945fd2073e37e7d7864a75524c1ba"
+    },
+    {
+      "name": "PolicyResolution.instDecidableEqPat.decEq",
+      "kind": "definition",
+      "type": "(x x_1 : PolicyResolution.Pat) → Decidable (x = x_1)",
+      "typeHash": "0408bff83cffd5a820ed902ffde7e72e91934f0d6422bec5333ff20d0447e49f",
+      "valueHash": "0c4d6bcc27a2b5940679aafff187616653d90db5ba901c089cdb256996c74ea6"
+    },
+    {
+      "name": "PolicyResolution.instDecidableEqPat.decEq.match_1",
+      "kind": "definition",
+      "type": "(motive : PolicyResolution.Pat → PolicyResolution.Pat → Sort u_1) → (x x_1 : PolicyResolution.Pat) → (Unit → motive PolicyResolution.Pat.star PolicyResolution.Pat.star) → ((r : PolicyResolution.Repo) → motive PolicyResolution.Pat.star (PolicyResolution.Pat.named r)) → ((r : PolicyResolution.Repo) → motive (PolicyResolution.Pat.named r) PolicyResolution.Pat.star) → ((a b : PolicyResolution.Repo) → motive (PolicyResolution.Pat.named a) (PolicyResolution.Pat.named b)) → motive x x_1",
+      "typeHash": "879ed84b3a1156d8a939c2d7643cdd7cb6caf5c9ee285c7674037e484892aeb8",
+      "valueHash": "7dc09b499a0c61ecc6a088ec8bd64aebb8faee7af0c7395ae634860e2f455fa1"
+    },
+    {
+      "name": "PolicyResolution.instDecidableEqRepo",
+      "kind": "definition",
+      "type": "DecidableEq PolicyResolution.Repo",
+      "typeHash": "7066379cee5ddd962b41519272da2559d64def70802dc09c4f4e67121dbed19e",
+      "valueHash": "279e1f2f4808a5da03a6e67480ef6ea3381aa26318cd237353668d5950ab1e93"
+    },
+    {
+      "name": "PolicyResolution.instDecidableEqRule",
+      "kind": "definition",
+      "type": "DecidableEq PolicyResolution.Rule",
+      "typeHash": "0d314a086a882cb5d718b6e521559b8f719d2f27c54b02754320ae54497bfff2",
+      "valueHash": "f9bea56bdbfedc4a372cd8951519b85c4cece49f3a2402d8d1595554df3a5ab5"
+    },
+    {
+      "name": "PolicyResolution.instDecidableEqRule.decEq",
+      "kind": "definition",
+      "type": "(x x_1 : PolicyResolution.Rule) → Decidable (x = x_1)",
+      "typeHash": "f3f851f6333923f61aad30f38f9b481eaf6423a16a83c2def8796de2a2fb4341",
+      "valueHash": "63ab2733b3f8635884739439cec28f47f8fa18953b3c4c2656717dc49ab1d563"
+    },
+    {
+      "name": "PolicyResolution.instDecidableEqRule.decEq.match_1",
+      "kind": "definition",
+      "type": "(motive : PolicyResolution.Rule → PolicyResolution.Rule → Sort u_1) → (x x_1 : PolicyResolution.Rule) → ((a : PolicyResolution.Verb) → (a_1 : PolicyResolution.Item) → (a_2 : Option (List PolicyResolution.Agent)) → (a_3 : Option (List PolicyResolution.Pat)) → (b : PolicyResolution.Verb) → (b_1 : PolicyResolution.Item) → (b_2 : Option (List PolicyResolution.Agent)) → (b_3 : Option (List PolicyResolution.Pat)) → motive { verb := a, item := a_1, agents := a_2, repos := a_3 } { verb := b, item := b_1, agents := b_2, repos := b_3 }) → motive x x_1",
+      "typeHash": "0fd8defeba84f089955be41697128dc1df8205a0875ec3017324b9be7d78e778",
+      "valueHash": "79d43ecb1143b14828ff2155ee277c7bbbc5703e80e9c5ac115e8908e8efaac7"
+    },
+    {
+      "name": "PolicyResolution.instDecidableEqScope",
+      "kind": "definition",
+      "type": "DecidableEq PolicyResolution.Scope",
+      "typeHash": "959c15f1766ef5fffce0e966665d16f785a9891adede63c2973f8b5f10338b92",
+      "valueHash": "bda157535c596a70e893ae88305ffa4162c9c0c729451071770d26195793f6a3"
+    },
+    {
+      "name": "PolicyResolution.instDecidableEqScope.decEq",
+      "kind": "definition",
+      "type": "(x x_1 : PolicyResolution.Scope) → Decidable (x = x_1)",
+      "typeHash": "fc453ae667f6812310d4c123d332e26123a990c3420a779e40085b261a70fbbb",
+      "valueHash": "9f516ba880a3b2789326f6b40584d353164348a3608b18e025cf6fca56c030a1"
+    },
+    {
+      "name": "PolicyResolution.instDecidableEqScope.decEq.match_1",
+      "kind": "definition",
+      "type": "(motive : PolicyResolution.Scope → PolicyResolution.Scope → Sort u_1) → (x x_1 : PolicyResolution.Scope) → (Unit → motive PolicyResolution.Scope.user PolicyResolution.Scope.user) → ((r : PolicyResolution.Repo) → motive PolicyResolution.Scope.user (PolicyResolution.Scope.repo r)) → ((r : PolicyResolution.Repo) → motive (PolicyResolution.Scope.repo r) PolicyResolution.Scope.user) → ((a b : PolicyResolution.Repo) → motive (PolicyResolution.Scope.repo a) (PolicyResolution.Scope.repo b)) → motive x x_1",
+      "typeHash": "fb5ce927b039b6e99325caf1f8b799b81c80ccf728c4c3894f0ab3f6ff187662",
+      "valueHash": "d636395caead9f4ce45f2646e42cba380a3ec5dcbf9b460f03af8f03537fe18c"
+    },
+    {
+      "name": "PolicyResolution.instDecidableEqVerb",
+      "kind": "definition",
+      "type": "DecidableEq PolicyResolution.Verb",
+      "typeHash": "e9bf10ab1b32cb80000dd4c1c04fe827654415f546e42bb9771da14a4bedfeb3",
+      "valueHash": "1dc7b19f30740831896906962b2ed6a1b8834255d846b570c113f834c74ac48d"
+    },
+    {
+      "name": "PolicyResolution.instReprAgent",
+      "kind": "definition",
+      "type": "Repr PolicyResolution.Agent",
+      "typeHash": "e1a93efc52919b9ac3f3545ea9145318f71a5d09da1783894c3273c80442df4c",
+      "valueHash": "3c36cbde50344d65902259043e17c308efb362e75e73f080aef9a1af31ad247a"
+    },
+    {
+      "name": "PolicyResolution.instReprAgent.repr",
+      "kind": "definition",
+      "type": "PolicyResolution.Agent → Nat → Format",
+      "typeHash": "47c2cf524bc3dd5f77e5d216f7a545bcad61e17d3ecac0a1dab51deff1ce58f4",
+      "valueHash": "a5c39435a72eefad3c29067703ce0da8e9b9a799c6337a66d6b64e988e8a2b31"
+    },
+    {
+      "name": "PolicyResolution.instReprAgent.repr.match_1",
+      "kind": "definition",
+      "type": "(motive : PolicyResolution.Agent → Sort u_1) → (x : PolicyResolution.Agent) → (Unit → motive PolicyResolution.Agent.a0) → (Unit → motive PolicyResolution.Agent.a1) → motive x",
+      "typeHash": "d4db4a6a948e8eebb3969c429a67fc1957e8464c817436e0984312e360986201",
+      "valueHash": "515bbe6a06a2949b4e9304baee6a714951caae720990dbfa6abebc557b52bb4a"
+    },
+    {
+      "name": "PolicyResolution.instReprItem",
+      "kind": "definition",
+      "type": "Repr PolicyResolution.Item",
+      "typeHash": "566c57c6f7e36e08b5e2abf6b02c0cff70abf4fdd22f891a465fb097945b2cf2",
+      "valueHash": "682b255c38de3375711497f15610362bfc3f7bf6a854b96d6d2f77b56d56b3e7"
+    },
+    {
+      "name": "PolicyResolution.instReprItem.repr",
+      "kind": "definition",
+      "type": "PolicyResolution.Item → Nat → Format",
+      "typeHash": "4442900220fae156a0604ecf8432460653ebe52906b016bf58ea3ad2ce23b212",
+      "valueHash": "c1db08d0667608c50c18e92510895ea71b75c017787f1f8478cc896a180f5b08"
+    },
+    {
+      "name": "PolicyResolution.instReprItem.repr.match_1",
+      "kind": "definition",
+      "type": "(motive : PolicyResolution.Item → Sort u_1) → (x : PolicyResolution.Item) → (Unit → motive PolicyResolution.Item.itA) → (Unit → motive PolicyResolution.Item.itB) → motive x",
+      "typeHash": "8e68e4fdddc88fb2dfaaceb4e900ddac4d30e20048a6ab6e4ba5e26fcb787ef0",
+      "valueHash": "57c04a3ae3526757f258612da42de70f7c208c26c58a1d0ac6ffc617f867f5b2"
+    },
+    {
+      "name": "PolicyResolution.instReprPat",
+      "kind": "definition",
+      "type": "Repr PolicyResolution.Pat",
+      "typeHash": "93f481b053b844f73398357f2c7c70320f416a2c779dbf2c309a7549c5603d8e",
+      "valueHash": "ae9097d0467f2c7d02613f9e7ca908e94df31550c0570a94b20b1495c1e10475"
+    },
+    {
+      "name": "PolicyResolution.instReprPat.repr",
+      "kind": "definition",
+      "type": "PolicyResolution.Pat → Nat → Format",
+      "typeHash": "b4cb8dff202fa8c694161678666e6a1b22316bc1ac14221391434f58ca4715d4",
+      "valueHash": "d7607a27a0a1f3d701a212ffd9c025adc5d2dbac190052c4aa31d1d09c5d7c85"
+    },
+    {
+      "name": "PolicyResolution.instReprPat.repr.match_1",
+      "kind": "definition",
+      "type": "(motive : PolicyResolution.Pat → Sort u_1) → (x : PolicyResolution.Pat) → (Unit → motive PolicyResolution.Pat.star) → ((a : PolicyResolution.Repo) → motive (PolicyResolution.Pat.named a)) → motive x",
+      "typeHash": "513c619ccba15adbf5d38dfa0bdfef78af011d12a9c9d74d73013e9557e8be20",
+      "valueHash": "f5c06368547469e0cd905b9d818eea2c6fa42ec849bb8712b94cf2a82777b3b9"
+    },
+    {
+      "name": "PolicyResolution.instReprRepo",
+      "kind": "definition",
+      "type": "Repr PolicyResolution.Repo",
+      "typeHash": "9fdc5a5c840ad4515c89d4701545537d8c054753714115354864fb31c4376649",
+      "valueHash": "2f4af163208c76019067ede689d389e5288efa0029c9cf97e7f97bbffc44cdb4"
+    },
+    {
+      "name": "PolicyResolution.instReprRepo.repr",
+      "kind": "definition",
+      "type": "PolicyResolution.Repo → Nat → Format",
+      "typeHash": "91655206ea5222c4fb83339d4f93c2931170a7d8362ea1ab1385cc6c73c4dd11",
+      "valueHash": "351501636e08184ed45bbffbef9a4a229d1a52e5763a321c8275345d177c3331"
+    },
+    {
+      "name": "PolicyResolution.instReprRepo.repr.match_1",
+      "kind": "definition",
+      "type": "(motive : PolicyResolution.Repo → Sort u_1) → (x : PolicyResolution.Repo) → (Unit → motive PolicyResolution.Repo.r0) → (Unit → motive PolicyResolution.Repo.r1) → motive x",
+      "typeHash": "c65ed603dbf6a2be8a328abde8d7bad357e754d6dd261e4b87398dc1b041976f",
+      "valueHash": "c9451d14b7382d7defc952c795390bae339da3911b7a2d1db80318290b253687"
+    },
+    {
+      "name": "PolicyResolution.instReprRule",
+      "kind": "definition",
+      "type": "Repr PolicyResolution.Rule",
+      "typeHash": "8af17e1bcbb7d5f58c8ca9837ff1f12248ab3d113e6ef96a408c7784176307ee",
+      "valueHash": "c7e29ffe613164104733ef2ddaead630a363de9f002877fcfb7e5f10b4b45176"
+    },
+    {
+      "name": "PolicyResolution.instReprRule.repr",
+      "kind": "definition",
+      "type": "PolicyResolution.Rule → Nat → Format",
+      "typeHash": "9abad7673ef9eabda315d9718bb9f5e161bbb4e8663fe1de228b3947e6eb108b",
+      "valueHash": "8ea9a092eef6c08a793dcce591770885cb1991b4f80b42d84f9110c749f9af02"
+    },
+    {
+      "name": "PolicyResolution.instReprScope",
+      "kind": "definition",
+      "type": "Repr PolicyResolution.Scope",
+      "typeHash": "9772cc751d81a4e5b234087ab15adaa5b954392bc195ded581fbe9f7cb243986",
+      "valueHash": "bd57dd0f19ec217e159aa65a82522e5ddfd61042c0dcc688355ad6b6e30e828d"
+    },
+    {
+      "name": "PolicyResolution.instReprScope.repr",
+      "kind": "definition",
+      "type": "PolicyResolution.Scope → Nat → Format",
+      "typeHash": "e1445211768d54ce47347ea16cce7b170a48887e38130a5a7e396a8616468d50",
+      "valueHash": "8dc1a67b02050ae43912515c5b988ba38f4cf4ca99772bbac9594ccd1dcf922c"
+    },
+    {
+      "name": "PolicyResolution.instReprScope.repr.match_1",
+      "kind": "definition",
+      "type": "(motive : PolicyResolution.Scope → Sort u_1) → (x : PolicyResolution.Scope) → (Unit → motive PolicyResolution.Scope.user) → ((a : PolicyResolution.Repo) → motive (PolicyResolution.Scope.repo a)) → motive x",
+      "typeHash": "05acec0765518dc650469fa3460f50219a25df8bad9c521a980bdd6c9e8cbeb1",
+      "valueHash": "9b13738dfc7e4f0304f94b4d702ead6cc27e1ad3fa2322a7d8852611da53b606"
+    },
+    {
+      "name": "PolicyResolution.instReprVerb",
+      "kind": "definition",
+      "type": "Repr PolicyResolution.Verb",
+      "typeHash": "8636ccea1aae600f8858f7a48caeeae2eb60bd6a5b77dcf9bf440ec4923f5aff",
+      "valueHash": "7b498ce7c4da035e6cdc22f281c4378fa29d848d1acc84665aedea4143745d9a"
+    },
+    {
+      "name": "PolicyResolution.instReprVerb.repr",
+      "kind": "definition",
+      "type": "PolicyResolution.Verb → Nat → Format",
+      "typeHash": "c58d7335f5eaae5f7eac4977361ad94554760bbaedc7f23491bf94aaa864b670",
+      "valueHash": "d26e2e1716befc0a5477d46c3979edfaea0e3941e3221a88bcb50c1984c7e5ea"
+    },
+    {
+      "name": "PolicyResolution.instReprVerb.repr.match_1",
+      "kind": "definition",
+      "type": "(motive : PolicyResolution.Verb → Sort u_1) → (x : PolicyResolution.Verb) → (Unit → motive PolicyResolution.Verb.give) → (Unit → motive PolicyResolution.Verb.only) → (Unit → motive PolicyResolution.Verb.deny) → (Unit → motive PolicyResolution.Verb.use_plugin) → motive x",
+      "typeHash": "64fec51faa5e7a2d0046e7f9ab1ee5be8451b319f8f2e4a8bcd6f0e19aed3576",
+      "valueHash": "d8fc76d014d3c76c667a337eb28cdcde8b62209a0b6d74cb0a4471da8dfefaf2"
+    },
+    {
+      "name": "PolicyResolution.itemEq",
+      "kind": "definition",
+      "type": "PolicyResolution.Item → PolicyResolution.Item → Bool",
+      "typeHash": "8a46ed6d50d197330c91bbc4c22eb2a8e98b69c5c8dbff488af4d1838a3bda9e",
+      "valueHash": "00c674a086b4d320dce6dfacbb61b9acaad6782dffc83b50b536bffbee984293"
+    },
+    {
+      "name": "PolicyResolution.itemEq.eq_1",
+      "kind": "theorem",
+      "type": "∀ (a b : PolicyResolution.Item), PolicyResolution.itemEq a b = decide (a = b)",
+      "typeHash": "181ec6b7444599ca72036d6ed386ed310e3a67b70d3379ddb800817d28c61d13",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.lever_keeps_user_visible",
+      "kind": "theorem",
+      "type": "∀ (p : PolicyResolution.Policy) (a : PolicyResolution.Agent) (c : PolicyResolution.Repo), PolicyResolution.nativeLever p a c = PolicyResolution.repoResolved p a c",
+      "typeHash": "98b339963ef4e9d69063f87306c3f4115eb08c8adc9b522daea878db5bb7cef2",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.memAgent",
+      "kind": "definition",
+      "type": "List PolicyResolution.Agent → PolicyResolution.Agent → Bool",
+      "typeHash": "4aaf599485d8a298969629ed6565abb79abfd0458d071ebd7b5d0ae34dcb20b4",
+      "valueHash": "f1be2865d6129519d7b9a651180a0a9d1b4fa3b4bfd98b69d1b62b4ba8ff7c99"
+    },
+    {
+      "name": "PolicyResolution.memAgent.eq_1",
+      "kind": "theorem",
+      "type": "∀ (x : PolicyResolution.Agent), PolicyResolution.memAgent [] x = false",
+      "typeHash": "79274ed218294e3d570dad806ace9ba4c625a1e2d88fa018a11f2b1511d3d777",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.memAgent.eq_2",
+      "kind": "theorem",
+      "type": "∀ (tail : List PolicyResolution.Agent), PolicyResolution.memAgent (PolicyResolution.Agent.a0 :: tail) PolicyResolution.Agent.a0 = true",
+      "typeHash": "fb58915e66bc0a6ce7253746a96ca58fc4abc56882906bf0d9fa18255cf9b7b5",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.memAgent.eq_3",
+      "kind": "theorem",
+      "type": "∀ (bs : List PolicyResolution.Agent), PolicyResolution.memAgent (PolicyResolution.Agent.a0 :: bs) PolicyResolution.Agent.a1 = PolicyResolution.memAgent bs PolicyResolution.Agent.a1",
+      "typeHash": "77bc26fe4d6c45fce559ed112ed6f411acf0756332c741867e42f730981be94f",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.memAgent.eq_4",
+      "kind": "theorem",
+      "type": "∀ (bs : List PolicyResolution.Agent), PolicyResolution.memAgent (PolicyResolution.Agent.a1 :: bs) PolicyResolution.Agent.a0 = PolicyResolution.memAgent bs PolicyResolution.Agent.a0",
+      "typeHash": "7d6ef3f3812f01bfd44d6254c07b1444a6b2cd0cd5c00bf2397827442cfa1c52",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.memAgent.eq_5",
+      "kind": "theorem",
+      "type": "∀ (tail : List PolicyResolution.Agent), PolicyResolution.memAgent (PolicyResolution.Agent.a1 :: tail) PolicyResolution.Agent.a1 = true",
+      "typeHash": "05814e72de07835c4732cae0b71d058536e3281712ad5631a250501c0b2355d3",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.memAgent.eq_def",
+      "kind": "theorem",
+      "type": "∀ (x : List PolicyResolution.Agent) (x_1 : PolicyResolution.Agent), PolicyResolution.memAgent x x_1 = match x, x_1 with | [], x => false | PolicyResolution.Agent.a0 :: tail, PolicyResolution.Agent.a0 => true | PolicyResolution.Agent.a0 :: bs, PolicyResolution.Agent.a1 => PolicyResolution.memAgent bs PolicyResolution.Agent.a1 | PolicyResolution.Agent.a1 :: bs, PolicyResolution.Agent.a0 => PolicyResolution.memAgent bs PolicyResolution.Agent.a0 | PolicyResolution.Agent.a1 :: tail, PolicyResolution.Agent.a1 => true",
+      "typeHash": "8063ac66b4ac7c1be33d1ba98a1df8cf71ef414ed7befdb3677a4aaec59cdc68",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.memAgent.match_1",
+      "kind": "definition",
+      "type": "(motive : List PolicyResolution.Agent → PolicyResolution.Agent → Sort u_1) → (x : List PolicyResolution.Agent) → (x_1 : PolicyResolution.Agent) → ((x : PolicyResolution.Agent) → motive [] x) → ((tail : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a0 :: tail) PolicyResolution.Agent.a0) → ((bs : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a0 :: bs) PolicyResolution.Agent.a1) → ((bs : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a1 :: bs) PolicyResolution.Agent.a0) → ((tail : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a1 :: tail) PolicyResolution.Agent.a1) → motive x x_1",
+      "typeHash": "1e820dde947b23364336a131de5afb431c48f3129c3a6bc1d36becc711824e4c",
+      "valueHash": "65c915f930507180b5c44c6757797107153f530eea023cf40c41f15c4656d62c"
+    },
+    {
+      "name": "PolicyResolution.memAgent.match_1.eq_1",
+      "kind": "theorem",
+      "type": "∀ (motive : List PolicyResolution.Agent → PolicyResolution.Agent → Sort u_1) (x : PolicyResolution.Agent) (h_1 : (x : PolicyResolution.Agent) → motive [] x) (h_2 : (tail : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a0 :: tail) PolicyResolution.Agent.a0) (h_3 : (bs : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a0 :: bs) PolicyResolution.Agent.a1) (h_4 : (bs : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a1 :: bs) PolicyResolution.Agent.a0) (h_5 : (tail : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a1 :: tail) PolicyResolution.Agent.a1), (match [], x with | [], x => h_1 x | PolicyResolution.Agent.a0 :: tail, PolicyResolution.Agent.a0 => h_2 tail | PolicyResolution.Agent.a0 :: bs, PolicyResolution.Agent.a1 => h_3 bs | PolicyResolution.Agent.a1 :: bs, PolicyResolution.Agent.a0 => h_4 bs | PolicyResolution.Agent.a1 :: tail, PolicyResolution.Agent.a1 => h_5 tail) = h_1 x",
+      "typeHash": "0774d8cefa4f39a68431a96601f8e892386428c38abba19d5aeeab13d7408474",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.memAgent.match_1.eq_2",
+      "kind": "theorem",
+      "type": "∀ (motive : List PolicyResolution.Agent → PolicyResolution.Agent → Sort u_1) (tail : List PolicyResolution.Agent) (h_1 : (x : PolicyResolution.Agent) → motive [] x) (h_2 : (tail : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a0 :: tail) PolicyResolution.Agent.a0) (h_3 : (bs : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a0 :: bs) PolicyResolution.Agent.a1) (h_4 : (bs : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a1 :: bs) PolicyResolution.Agent.a0) (h_5 : (tail : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a1 :: tail) PolicyResolution.Agent.a1), (match PolicyResolution.Agent.a0 :: tail, PolicyResolution.Agent.a0 with | [], x => h_1 x | PolicyResolution.Agent.a0 :: tail, PolicyResolution.Agent.a0 => h_2 tail | PolicyResolution.Agent.a0 :: bs, PolicyResolution.Agent.a1 => h_3 bs | PolicyResolution.Agent.a1 :: bs, PolicyResolution.Agent.a0 => h_4 bs | PolicyResolution.Agent.a1 :: tail, PolicyResolution.Agent.a1 => h_5 tail) = h_2 tail",
+      "typeHash": "e1f9e3c1aa6dcd27e0c4b79b2636971213e74f0a7e5f5dfaf9b4b07b0d40eab8",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.memAgent.match_1.eq_3",
+      "kind": "theorem",
+      "type": "∀ (motive : List PolicyResolution.Agent → PolicyResolution.Agent → Sort u_1) (bs : List PolicyResolution.Agent) (h_1 : (x : PolicyResolution.Agent) → motive [] x) (h_2 : (tail : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a0 :: tail) PolicyResolution.Agent.a0) (h_3 : (bs : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a0 :: bs) PolicyResolution.Agent.a1) (h_4 : (bs : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a1 :: bs) PolicyResolution.Agent.a0) (h_5 : (tail : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a1 :: tail) PolicyResolution.Agent.a1), (match PolicyResolution.Agent.a0 :: bs, PolicyResolution.Agent.a1 with | [], x => h_1 x | PolicyResolution.Agent.a0 :: tail, PolicyResolution.Agent.a0 => h_2 tail | PolicyResolution.Agent.a0 :: bs, PolicyResolution.Agent.a1 => h_3 bs | PolicyResolution.Agent.a1 :: bs, PolicyResolution.Agent.a0 => h_4 bs | PolicyResolution.Agent.a1 :: tail, PolicyResolution.Agent.a1 => h_5 tail) = h_3 bs",
+      "typeHash": "27c64425b9bec5ad7794c6d2abf8ea03669af83a120bc982ee4d218efc70cfab",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.memAgent.match_1.eq_4",
+      "kind": "theorem",
+      "type": "∀ (motive : List PolicyResolution.Agent → PolicyResolution.Agent → Sort u_1) (bs : List PolicyResolution.Agent) (h_1 : (x : PolicyResolution.Agent) → motive [] x) (h_2 : (tail : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a0 :: tail) PolicyResolution.Agent.a0) (h_3 : (bs : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a0 :: bs) PolicyResolution.Agent.a1) (h_4 : (bs : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a1 :: bs) PolicyResolution.Agent.a0) (h_5 : (tail : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a1 :: tail) PolicyResolution.Agent.a1), (match PolicyResolution.Agent.a1 :: bs, PolicyResolution.Agent.a0 with | [], x => h_1 x | PolicyResolution.Agent.a0 :: tail, PolicyResolution.Agent.a0 => h_2 tail | PolicyResolution.Agent.a0 :: bs, PolicyResolution.Agent.a1 => h_3 bs | PolicyResolution.Agent.a1 :: bs, PolicyResolution.Agent.a0 => h_4 bs | PolicyResolution.Agent.a1 :: tail, PolicyResolution.Agent.a1 => h_5 tail) = h_4 bs",
+      "typeHash": "faefadaad27431a7c71a94562e12eb694e65b5f087beeedfd7522a9ebe07f3c1",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.memAgent.match_1.eq_5",
+      "kind": "theorem",
+      "type": "∀ (motive : List PolicyResolution.Agent → PolicyResolution.Agent → Sort u_1) (tail : List PolicyResolution.Agent) (h_1 : (x : PolicyResolution.Agent) → motive [] x) (h_2 : (tail : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a0 :: tail) PolicyResolution.Agent.a0) (h_3 : (bs : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a0 :: bs) PolicyResolution.Agent.a1) (h_4 : (bs : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a1 :: bs) PolicyResolution.Agent.a0) (h_5 : (tail : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a1 :: tail) PolicyResolution.Agent.a1), (match PolicyResolution.Agent.a1 :: tail, PolicyResolution.Agent.a1 with | [], x => h_1 x | PolicyResolution.Agent.a0 :: tail, PolicyResolution.Agent.a0 => h_2 tail | PolicyResolution.Agent.a0 :: bs, PolicyResolution.Agent.a1 => h_3 bs | PolicyResolution.Agent.a1 :: bs, PolicyResolution.Agent.a0 => h_4 bs | PolicyResolution.Agent.a1 :: tail, PolicyResolution.Agent.a1 => h_5 tail) = h_5 tail",
+      "typeHash": "787a62f98f32013087ed49755cc09dc0a0fe8032a356d535b733f56512b7d688",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.memAgent.match_1.splitter",
+      "kind": "definition",
+      "type": "(motive : List PolicyResolution.Agent → PolicyResolution.Agent → Sort u_1) → (x : List PolicyResolution.Agent) → (x_1 : PolicyResolution.Agent) → ((x : PolicyResolution.Agent) → motive [] x) → ((tail : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a0 :: tail) PolicyResolution.Agent.a0) → ((bs : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a0 :: bs) PolicyResolution.Agent.a1) → ((bs : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a1 :: bs) PolicyResolution.Agent.a0) → ((tail : List PolicyResolution.Agent) → motive (PolicyResolution.Agent.a1 :: tail) PolicyResolution.Agent.a1) → motive x x_1",
+      "typeHash": "1e820dde947b23364336a131de5afb431c48f3129c3a6bc1d36becc711824e4c",
+      "valueHash": "b26483c37388b135ae77f99cb6b92e83ca2ad0e367089b6b6f5d0137fbb8ae99"
+    },
+    {
+      "name": "PolicyResolution.memAgent_eq_true_iff",
+      "kind": "theorem",
+      "type": "∀ (l : List PolicyResolution.Agent) (a : PolicyResolution.Agent), PolicyResolution.memAgent l a = true ↔ a ∈ l",
+      "typeHash": "fd4965828c2f8a26262f83af335e3bfd893be8154ea31a020081326089a80291",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.nativeDemoted",
+      "kind": "definition",
+      "type": "PolicyResolution.Policy → PolicyResolution.Agent → List PolicyResolution.Repo → PolicyResolution.Repo → PolicyResolution.ItemSet",
+      "typeHash": "32fdcb76ddd5197922e3e4ce5cf14982173fe1181c298cf5d1d1f906ee6be6e6",
+      "valueHash": "23d2706a6c495c6f59c3eaf82b20d04072756b1c889ef946ef339dff2434c079"
+    },
+    {
+      "name": "PolicyResolution.nativeDemoted.eq_1",
+      "kind": "theorem",
+      "type": "∀ (p : PolicyResolution.Policy) (a : PolicyResolution.Agent) (cs : List PolicyResolution.Repo) (c : PolicyResolution.Repo) (i : PolicyResolution.Item), PolicyResolution.nativeDemoted p a cs c i = (PolicyResolution.placed p a cs i || PolicyResolution.repoResolved p a c i && !PolicyResolution.placed p a cs i)",
+      "typeHash": "ff4f3d393faad46040853a7f957d656738225c2241b3faed9a89aa433f2561ba",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.nativeLever",
+      "kind": "definition",
+      "type": "PolicyResolution.Policy → PolicyResolution.Agent → PolicyResolution.Repo → PolicyResolution.ItemSet",
+      "typeHash": "76161a522987630c546d61e036ab933f7bfef6721f0f3cee3985ccf929765cc9",
+      "valueHash": "f3877a3b8ab1b91c9b9ba237115e5f8a2c4e61e6cf4a440755cc2e5ae8c2194b"
+    },
+    {
+      "name": "PolicyResolution.nativeLever.eq_1",
+      "kind": "theorem",
+      "type": "∀ (p : PolicyResolution.Policy) (a : PolicyResolution.Agent) (c : PolicyResolution.Repo) (i : PolicyResolution.Item), PolicyResolution.nativeLever p a c i = ((PolicyResolution.userResolved p a i || PolicyResolution.repoResolved p a c i) && !PolicyResolution.hideLever p a c i)",
+      "typeHash": "92ca013033fb5ff355fa19e7958862633737b6d7dc1ebc936c544f083f5321a8",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.nativeWithPlugin",
+      "kind": "definition",
+      "type": "Bool → PolicyResolution.ItemSet → PolicyResolution.Item → PolicyResolution.ItemSet",
+      "typeHash": "49954248c40d633d4e077db0cb48c5f0d6cd0cf88095ca99b138fd68f42674ae",
+      "valueHash": "0d4e224ddf6586b806208d85f78ef8f6cd55483576590faf35853aea232d81a8"
+    },
+    {
+      "name": "PolicyResolution.nativeWithPlugin.eq_1",
+      "kind": "theorem",
+      "type": "∀ (hasProvider : Bool) (personal : PolicyResolution.ItemSet) (item j : PolicyResolution.Item), PolicyResolution.nativeWithPlugin hasProvider personal item j = (personal j && !(PolicyResolution.pluginOverrideWritten hasProvider && PolicyResolution.itemEq j item) || hasProvider && PolicyResolution.itemEq j item)",
+      "typeHash": "92d1f3eaa65f5d28e024a0e0233b028e52f0586f97d04f9da34f7cac29d0059e",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.no_plugin_no_hide",
+      "kind": "theorem",
+      "type": "∀ (personal : PolicyResolution.ItemSet) (item : PolicyResolution.Item), PolicyResolution.pluginOverrideWritten false = false ∧ (PolicyResolution.nativeWithPlugin false personal item).agree personal = true",
+      "typeHash": "34144bc328868927f7cf352ebcd58f68d913a14943cf388ec62d97050716f275",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.nonmatching_give",
+      "kind": "theorem",
+      "type": "∀ (rules : List PolicyResolution.Rule) (g : PolicyResolution.Rule) (item : PolicyResolution.Item) (a : PolicyResolution.Agent) (s : PolicyResolution.Scope), g.verb = PolicyResolution.Verb.give → g.item = item → PolicyResolution.targetMatches g a s = false → PolicyResolution.visible (g :: rules) item a s = PolicyResolution.visible rules item a s",
+      "typeHash": "215f83c749dcf57aeea43a45000fc58239861be4b9e6462177bf0e1331e3d3b0",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.notRetired",
+      "kind": "definition",
+      "type": "PolicyResolution.ItemSet",
+      "typeHash": "daa404440aafc1deb9f7af45991422ca7f89a3aaf71bf001b443c9f138826428",
+      "valueHash": "715ab92964c1f91888a0240b80fbc0428eb22e804620a3a0206340ea7b8b1823"
+    },
+    {
+      "name": "PolicyResolution.onlysPass",
+      "kind": "definition",
+      "type": "List PolicyResolution.Rule → PolicyResolution.Item → PolicyResolution.Agent → PolicyResolution.Scope → Bool",
+      "typeHash": "5b73c91754df0e658b32cfb76c2d53a013e330d7c49f129c744c54c9a7b6a95a",
+      "valueHash": "c460a11a124325c0f3cfec233c850ca6cad9febd092b7b7541d272e48afaf021"
+    },
+    {
+      "name": "PolicyResolution.onlysPass.eq_1",
+      "kind": "theorem",
+      "type": "∀ (rules : List PolicyResolution.Rule) (item : PolicyResolution.Item) (a : PolicyResolution.Agent) (s : PolicyResolution.Scope), PolicyResolution.onlysPass rules item a s = !decide (PolicyResolution.HasFailingOnly rules item a s)",
+      "typeHash": "1f9850a3da5a93c6d97b28ab5abdca42544d75e113c89d08e36c4e7516e3b94c",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.patMatches",
+      "kind": "definition",
+      "type": "PolicyResolution.Pat → PolicyResolution.Scope → Bool",
+      "typeHash": "f3e5cb11f297d60b54cda3b0cca4a6b30ca757f44259f8aea598f8bf574bd60b",
+      "valueHash": "f517ecd9a7848dc2cce3a8d6d8c444fd171b47ba8c0d4076bffc977de9aaa689"
+    },
+    {
+      "name": "PolicyResolution.patMatches.match_1",
+      "kind": "definition",
+      "type": "(motive : PolicyResolution.Pat → PolicyResolution.Scope → Sort u_1) → (p : PolicyResolution.Pat) → (s : PolicyResolution.Scope) → ((x : PolicyResolution.Scope) → motive PolicyResolution.Pat.star x) → ((r : PolicyResolution.Repo) → motive (PolicyResolution.Pat.named r) PolicyResolution.Scope.user) → ((r q : PolicyResolution.Repo) → motive (PolicyResolution.Pat.named r) (PolicyResolution.Scope.repo q)) → motive p s",
+      "typeHash": "a8751184bde010a84a5ef678e250a90f487f0edd3b62da2d41ce8791f3cfaa2d",
+      "valueHash": "4f8456ca438b4b650d545cbbeeedeefaa21db4098227cd6a07e0f36abe1dea6d"
+    },
+    {
+      "name": "PolicyResolution.placed",
+      "kind": "definition",
+      "type": "PolicyResolution.Policy → PolicyResolution.Agent → List PolicyResolution.Repo → PolicyResolution.ItemSet",
+      "typeHash": "2c34cd43a270a036d8d5a5ee5c0d9bff64a87c838dc4fe8004e2f7e133503f34",
+      "valueHash": "d9b8b5612ff9e7d3476097b040d2c42d98b3cf754084122b4addcf378b058ea4"
+    },
+    {
+      "name": "PolicyResolution.placed.eq_1",
+      "kind": "theorem",
+      "type": "∀ (p : PolicyResolution.Policy) (a : PolicyResolution.Agent) (cs : List PolicyResolution.Repo) (i : PolicyResolution.Item), PolicyResolution.placed p a cs i = (PolicyResolution.userResolved p a i && !PolicyResolution.demoted p a cs i)",
+      "typeHash": "d36b5d4d7d56994dc443cc9185d803e89427132399e67eb55735da3f2fdb3271",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.pluginOverrideWritten",
+      "kind": "definition",
+      "type": "Bool → Bool",
+      "typeHash": "3c18360876875ed57d5a8be109dbe74fbb4ea0d8896dd2e7bcc17f17f29af080",
+      "valueHash": "5eafbbca01941e550c3de9f3920c8e1a6e7d927d5c7e33d19785a6645dddb439"
+    },
+    {
+      "name": "PolicyResolution.pluginOverrideWritten.eq_1",
+      "kind": "theorem",
+      "type": "∀ (hasProvider : Bool), PolicyResolution.pluginOverrideWritten hasProvider = hasProvider",
+      "typeHash": "5ce9b8f1b7974cd728cde9edb2a2be8de0566fda7213b2a0f011f0a15d58cea1",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.provider_keeps_plugin_copy",
+      "kind": "theorem",
+      "type": "∀ (personal : PolicyResolution.ItemSet) (item : PolicyResolution.Item), PolicyResolution.nativeWithPlugin true personal item item = true ∧ ∀ (j : PolicyResolution.Item), j ∈ PolicyResolution.allItems → j ≠ item → PolicyResolution.nativeWithPlugin true personal item j = personal j",
+      "typeHash": "36d6f71d153ccf059d544e24d53b822b7dd85bcaccdb2d50535b505a875cac62",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.reachDemoted",
+      "kind": "definition",
+      "type": "Nat → Bool",
+      "typeHash": "2463941c83ec3d64989f5e63894d3abf280fd985483d923e3ad5711b02caf529",
+      "valueHash": "b120abd81984e2e8e3f5579ed7c0bc45399c63481c876454396d72da22fc04ac"
+    },
+    {
+      "name": "PolicyResolution.reachFailingOnly",
+      "kind": "definition",
+      "type": "Nat → Bool",
+      "typeHash": "2463941c83ec3d64989f5e63894d3abf280fd985483d923e3ad5711b02caf529",
+      "valueHash": "462d66ce8da30130400d01fe20c316d5cf4781611dc12930491c89cde7375cb9"
+    },
+    {
+      "name": "PolicyResolution.reachMatchingDeny",
+      "kind": "definition",
+      "type": "Nat → Bool",
+      "typeHash": "2463941c83ec3d64989f5e63894d3abf280fd985483d923e3ad5711b02caf529",
+      "valueHash": "50c69d1abdcab6cad1fa4bba2dc1bcece57bade06b98832bfec33d78b3fcbfee"
+    },
+    {
+      "name": "PolicyResolution.repoResolved",
+      "kind": "definition",
+      "type": "PolicyResolution.Policy → PolicyResolution.Agent → PolicyResolution.Repo → PolicyResolution.ItemSet",
+      "typeHash": "76161a522987630c546d61e036ab933f7bfef6721f0f3cee3985ccf929765cc9",
+      "valueHash": "dd7bcd88c3cf66c0df33e57bb79d68971c3cae44825be5907cdc0a0dd78045a0"
+    },
+    {
+      "name": "PolicyResolution.resolved",
+      "kind": "definition",
+      "type": "PolicyResolution.Policy → PolicyResolution.Agent → PolicyResolution.Scope → PolicyResolution.ItemSet",
+      "typeHash": "c9bef868fd1503f48a2111b3f55a9b085926e5eb05bf70695c81c211f3557f7c",
+      "valueHash": "ff90040e45afafe4256b3346246e26db402e8a4ecaf9e0f95fd4ffc7084f7b7e"
+    },
+    {
+      "name": "PolicyResolution.retiredA",
+      "kind": "definition",
+      "type": "PolicyResolution.ItemSet",
+      "typeHash": "daa404440aafc1deb9f7af45991422ca7f89a3aaf71bf001b443c9f138826428",
+      "valueHash": "db0a27d09d35fde483283b7126b885deed6c234b0d41dc0087a459f371967c29"
+    },
+    {
+      "name": "PolicyResolution.retired_invisible",
+      "kind": "theorem",
+      "type": "∀ (p : PolicyResolution.Policy) (item : PolicyResolution.Item) (a : PolicyResolution.Agent) (s : PolicyResolution.Scope), p.retired item = true → PolicyResolution.explain p item a s = false",
+      "typeHash": "27c1585180d24be33721040101f51137ebbf615c5f0aae88a855a385b842c87f",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.rulesCanon",
+      "kind": "definition",
+      "type": "List PolicyResolution.Rule → String",
+      "typeHash": "16f7c8aeb094feb008a99cc165e7d38eb47390d80e5b54652acc76ea950b0c6e",
+      "valueHash": "8cffef9c887975d61cb45e50b76b1a08254e2d50345e0a2f100b183cb9046c0d"
+    },
+    {
+      "name": "PolicyResolution.rulesFor",
+      "kind": "definition",
+      "type": "PolicyResolution.Item → List PolicyResolution.Rule",
+      "typeHash": "60c18e707886e687aa5a6fc76725816c51509d8cd4da17a08786100045f33c46",
+      "valueHash": "ede5bb381ef0f9e42ecdd2037886abc4bbf0272ccd75268e209a1bd27efa5e0d"
+    },
+    {
+      "name": "PolicyResolution.seers",
+      "kind": "definition",
+      "type": "List PolicyResolution.Agent → PolicyResolution.Placement → PolicyResolution.Item → List PolicyResolution.Agent",
+      "typeHash": "63da1773a8566816de7a4f82beaed39b9c734ed1ab229027ec28f96cc999d5ac",
+      "valueHash": "343052ecdea257422856eb1275375df27736a9645bbb86c77fce1f5aeb97e4a8"
+    },
+    {
+      "name": "PolicyResolution.shared_root_safe",
+      "kind": "theorem",
+      "type": "∀ (rd : List PolicyResolution.Agent) (pl : PolicyResolution.Placement) (i : PolicyResolution.Item), PolicyResolution.familyGuard rd pl i = true → ∀ (b : PolicyResolution.Agent), b ∈ rd → b ∈ PolicyResolution.seers rd pl i ∨ pl.atUser b i = true",
+      "typeHash": "65f2348c80446f18689c9cb7bfb30d10689159d16d3f8c1c913c810273c7732b",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.strategies_agree",
+      "kind": "theorem",
+      "type": "∀ (p : PolicyResolution.Policy) (a : PolicyResolution.Agent) (cs : List PolicyResolution.Repo) (c : PolicyResolution.Repo), c ∈ cs → PolicyResolution.nativeDemoted p a cs c = PolicyResolution.nativeLever p a c",
+      "typeHash": "4fa11948d1e784b02c7baa4e569c4241ef9b9f954630e91c15382b95dfa021d5",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.subsetsUpTo",
+      "kind": "definition",
+      "type": "Nat → List PolicyResolution.Rule → List (List PolicyResolution.Rule)",
+      "typeHash": "8b475f87b6b02f6878337e01e382a4c7e3c7571cc0ac96463f5dd031252a32c4",
+      "valueHash": "5d801c0861227ac900650574fe1d8aa8341d44593fb44a16118e2126b71e85e4"
+    },
+    {
+      "name": "PolicyResolution.subsetsUpTo.match_1",
+      "kind": "definition",
+      "type": "(motive : List PolicyResolution.Rule → Sort u_1) → (x : List PolicyResolution.Rule) → (Unit → motive []) → ((x : PolicyResolution.Rule) → (xs : List PolicyResolution.Rule) → motive (x :: xs)) → motive x",
+      "typeHash": "8c2dcd182f1dc85ddcd8ead91c4763e145107cbd6331aec32b40904fc092d18d",
+      "valueHash": "fd25560b54a15f2f57fe258000d79ba84464525c0b71946c4e80a8f9ae4b8209"
+    },
+    {
+      "name": "PolicyResolution.targetMatches",
+      "kind": "definition",
+      "type": "PolicyResolution.Rule → PolicyResolution.Agent → PolicyResolution.Scope → Bool",
+      "typeHash": "33d25eebd8d57f09af0c539170db48a9072059e64189e30acefd9a79c10c22cf",
+      "valueHash": "9c909a5e2060796d523d4a19016e5e481183876969310d4069fd9591b45e14de"
+    },
+    {
+      "name": "PolicyResolution.targetMatches.match_1",
+      "kind": "definition",
+      "type": "(motive : Option (List PolicyResolution.Agent) → Sort u_1) → (x : Option (List PolicyResolution.Agent)) → (Unit → motive none) → ((as : List PolicyResolution.Agent) → motive (some as)) → motive x",
+      "typeHash": "a0d0fb2ecdaea1137158b1a6548b91f61450690abeb34ceba1aa09ffc435123b",
+      "valueHash": "4eb1eb05f18466d3fb232d15e16a11b8f9292432c8123e390b0465f09f325dbc"
+    },
+    {
+      "name": "PolicyResolution.targetMatches.match_3",
+      "kind": "definition",
+      "type": "(motive : Option (List PolicyResolution.Pat) → Sort u_1) → (x : Option (List PolicyResolution.Pat)) → (Unit → motive none) → ((ps : List PolicyResolution.Pat) → motive (some ps)) → motive x",
+      "typeHash": "6a058a3adb4860b2f99a85ac4aaf5a03ae5e34efd1966e621d992611636c778c",
+      "valueHash": "e51132c740c90b0f348b7c6668e1d3220720a5c98eea0cc3e6d6e1fa165c7688"
+    },
+    {
+      "name": "PolicyResolution.userResolved",
+      "kind": "definition",
+      "type": "PolicyResolution.Policy → PolicyResolution.Agent → PolicyResolution.ItemSet",
+      "typeHash": "594483b9671c88cadce9bf4d6edae69b735c1fa04fb90d340e8bba48b496ca23",
+      "valueHash": "e730c9cac78d66d5488eadf1194a1f7f15d65d7a06cbb1a161749c63fcec59cb"
+    },
+    {
+      "name": "PolicyResolution.vectors",
+      "kind": "definition",
+      "type": "List PolicyResolution.Vector",
+      "typeHash": "e802f4fc644b3c32b3241f8fe822213ece63f571413073d53671352ca9751428",
+      "valueHash": "67be8de6627e3de20e176045d71603d6823621f84628e57f1492924bad002942"
+    },
+    {
+      "name": "PolicyResolution.visRuleSets",
+      "kind": "definition",
+      "type": "Nat → List (List PolicyResolution.Rule)",
+      "typeHash": "ab9a10cbed064edf07b872efce2aabbc8855f7a6a58e3656bb0db0cdc7293e92",
+      "valueHash": "2b47652653ffa589052c77877df160dcb502d3908f27fc6ded95aeb7b26c4d8d"
+    },
+    {
+      "name": "PolicyResolution.visible",
+      "kind": "definition",
+      "type": "List PolicyResolution.Rule → PolicyResolution.Item → PolicyResolution.Agent → PolicyResolution.Scope → Bool",
+      "typeHash": "5b73c91754df0e658b32cfb76c2d53a013e330d7c49f129c744c54c9a7b6a95a",
+      "valueHash": "4aeac72f3e811d3bd5be2fc2d005112757d04ac5ab5f2486e2c02727e541325d"
+    },
+    {
+      "name": "PolicyResolution.visible.eq_1",
+      "kind": "theorem",
+      "type": "∀ (rules : List PolicyResolution.Rule) (item : PolicyResolution.Item) (a : PolicyResolution.Agent) (s : PolicyResolution.Scope), PolicyResolution.visible rules item a s = (decide (PolicyResolution.HasGive rules item a s) && PolicyResolution.onlysPass rules item a s && !decide (PolicyResolution.HasDeny rules item a s))",
+      "typeHash": "a0647df4e8c31ba3c3be268d8f62cdb6958fecc36551a1d0fecdeffe9c502000",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.visible_eq_false_iff",
+      "kind": "theorem",
+      "type": "∀ (rules : List PolicyResolution.Rule) (item : PolicyResolution.Item) (a : PolicyResolution.Agent) (s : PolicyResolution.Scope), PolicyResolution.visible rules item a s = false ↔ ¬(PolicyResolution.HasGive rules item a s ∧ ¬PolicyResolution.HasFailingOnly rules item a s ∧ ¬PolicyResolution.HasDeny rules item a s)",
+      "typeHash": "ac87dc7ce4f142e16e0e5ed0f5c8c059cb0f80bce19bcdba30706e38fc7d4566",
+      "valueHash": null
+    },
+    {
+      "name": "PolicyResolution.visible_iff",
+      "kind": "theorem",
+      "type": "∀ (rules : List PolicyResolution.Rule) (item : PolicyResolution.Item) (a : PolicyResolution.Agent) (s : PolicyResolution.Scope), PolicyResolution.visible rules item a s = true ↔ PolicyResolution.HasGive rules item a s ∧ ¬PolicyResolution.HasFailingOnly rules item a s ∧ ¬PolicyResolution.HasDeny rules item a s",
+      "typeHash": "772dba8c3d3abed10b28716d6818ed4187836c86515ddd4f6e702570f45aa2a4",
+      "valueHash": null
+    }
+  ]
+}
