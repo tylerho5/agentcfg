@@ -375,7 +375,9 @@ export async function planMcp(
     const leverAgent = a.kind !== "claude" && base !== null
       ? agents.find((x) => registry[x]!.mcpHide && join(base, registry[x]!.mcp.project ?? "") === a.file)
       : undefined;
-    if (a.kind !== "claude" && t.checkout && t.base) {
+    // An off entry agentcfg wrote stays in a tracked file until someone edits that file.
+    const staleHide = a.kind === "claude" ? [] : hideOwned.filter((n) => !(a.hide ?? []).includes(n));
+    if (a.kind !== "claude" && t.checkout && t.base && (items.length || wantHide.length || staleHide.length)) {
       const tracked = await trackedPaths(t.base, [a.file]);
       if (!tracked) {
         need(`tracked\0${t.base}`, { reason_code: "tracked_check_failed", scope: a.scope, action: `git ls-files failed in ${t.base}; fix the checkout, then sync again.` });
@@ -383,6 +385,16 @@ export async function planMcp(
       }
       if (tracked.size) {
         if (items.length) need(`tracked\0${a.file}`, { reason_code: "tracked_config", scope: a.scope, action: `${a.file} is tracked. ${NAME} will not write ${items.join(", ")} there; add them through repo review.` });
+        // Only entries still in the file are a gap; the rest are gone and the stored record is dropped.
+        const present = await readOrNull(a.file).then((t) => CODECS[a.kind].hidden(t)).catch(() => null);
+        const stillHidden = present === null ? staleHide : staleHide.filter((n) => present.includes(n));
+        if (stillHidden.length < staleHide.length) setHidden(state, loc, hideOwned.filter((n) => !staleHide.includes(n) || stillHidden.includes(n)));
+        if (stillHidden.length) {
+          need(`tracked-stale-hide\0${a.file}`, {
+            reason_code: "cannot_enforce", agent: leverAgent, scope: a.scope,
+            action: `${a.file} is tracked by git, so ${NAME} cannot clear the off entry it wrote for ${stillHidden.map((n) => `mcp:${n}`).join(", ")}. ${stillHidden.length === 1 ? "It stays" : "They stay"} hidden in ${a.scope} until the file stops being tracked or the rules change.`,
+          });
+        }
         if (wantHide.length) {
           need(`tracked-hide\0${a.file}`, {
             reason_code: "cannot_enforce", agent: leverAgent, scope: a.scope,
@@ -390,6 +402,21 @@ export async function planMcp(
           });
         }
         continue;
+      }
+    }
+    if (a.kind !== "claude" && t.checkout && t.base && (wantHide.length || hideOwned.length)) {
+      // A definition the checkout makes itself, and agentcfg does not own, wins over a user-scope entry: the
+      // per-checkout off switch cannot hide it, so report that instead of writing an "off" entry that does nothing.
+      const ownedHere = ownedAt(state, loc);
+      const present = await currentAt(a, state).catch(() => ({} as Hashes));
+      // A stub agentcfg wrote is not a definition (currentAt drops it), so this also catches a stub replaced by hand.
+      const theirs = wantHide.filter((n) => present[n] !== undefined && ownedHere[n] === undefined);
+      if (theirs.length) {
+        a.hide = wantHide.filter((n) => !theirs.includes(n));
+        need(`own-hide\0${a.file}`, {
+          reason_code: "cannot_enforce", agent: leverAgent, scope: a.scope,
+          action: `${a.file} defines ${theirs.map((n) => `mcp:${n}`).join(", ")} itself, so ${NAME} cannot hide it in ${a.scope}. Remove that definition or change the rules.`,
+        });
       }
     }
     if (a.kind !== "claude" && t.checkout && t.base && (items.length || wantHide.length)) {

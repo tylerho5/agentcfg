@@ -111,6 +111,33 @@ describe("skill links", () => {
     expect(git(repo, "status", "--porcelain")).toBe("");
   });
 
+  it("does not recreate a deleted path after git takes ownership", async () => {
+    library(["pr"]);
+    const repo = checkout("code/alpha", "git@github.com:o/alpha.git");
+    const text = `[[rule]]\ngive = ["skill:pr"]\nto = { repos = "github.com/o/alpha" }\n`;
+    const link = join(repo, ".agents/skills/pr");
+    await sync(text);
+    git(repo, "add", "-f", ".agents/skills/pr");
+    git(repo, "commit", "-q", "-m", "track link");
+    await sync(text);
+    rmSync(link);
+    await sync(text);
+    expect(existsSync(link)).toBe(false);
+  });
+
+  it("removes a shared checkout link on partial sync when a reader is denied", async () => {
+    library(["pr"]);
+    const repo = checkout("code/alpha", "git@github.com:o/alpha.git");
+    const text = `[[rule]]\ngive = ["skill:pr"]\nto = { repos = "github.com/o/alpha" }\n`;
+    const link = join(repo, ".agents/skills/pr");
+    await sync(text);
+    expect(existsSync(link)).toBe(true);
+    const deny = `[[rule]]\ndeny = ["skill:pr"]\nto = { agents = ["pi"], repos = "github.com/o/alpha" }\n`;
+    const { needsYou } = await sync(text + deny, repo);
+    expect(existsSync(link)).toBe(false);
+    expect(needsYou.some((n) => n.reason_code === "no_agent_root")).toBe(true);
+  });
+
   it("writes once when .claude/skills → ../.agents/skills", async () => {
     library(["a"]);
     const repo = checkout("code/alpha", "git@github.com:o/alpha.git");
