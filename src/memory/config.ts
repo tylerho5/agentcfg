@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { CLAUDE_SPEC } from "./claude.js";
 import { parseStore, type StoreSpec } from "./spec.js";
@@ -78,3 +80,5 @@ export function parseMemoryConfig(text: string): MemoryConfig {
     },
   };
 }
+
+export const loadMemoryConfig = (repo: string): MemoryConfig => parseMemoryConfig(readFileSync(join(repo, "memory.toml"), "utf8"));
