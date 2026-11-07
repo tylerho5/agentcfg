@@ -1,0 +1,39 @@
+# Matrix for tlc-matrix.sh over ResultAggregation.tla.
+#
+# What is checked: one sync run composes its per-destination write outcomes into
+# one result and one journal. A write that landed is reported applied and the
+# destination holds Want; a write that failed keeps the destination's old value
+# and reports failed; the journal records each applied row once and nothing for a
+# row that is not applied; completed work survives an outstanding conflict and a
+# failed commit; a conflict ends the run in conflict with exit 3; the exit code
+# follows docs/cli-messages.md:25-33; and a dry run writes nothing.
+#
+# Constants. Destinations is always {d1, d2}, so a run can hold one applied and
+# one failed row at the same time. FailAt is {} / {d1} / {d1,d2}: no failure, a
+# partial failure, and every write failing. Enabled0 is the set of destinations
+# already at Want when the run starts, so run-unchanged exercises the row that is
+# reported without a write and never journaled. Want is "enabled" in every run.
+# Mode is "run" except in dry-planned. Conflict is TRUE only in run-conflict, and
+# PlannedExit is the code a dry run exits with (Result.plannedExit).
+#
+# Not checked, by design: liveness, and any interleaving. The stages run one at a
+# time in a fixed order and a finished run stutters, so no blocked state or lost
+# wakeup exists to check. Rendering, item identity, and which stage failed are in
+# ResultAggregation.tla's header list of what the model leaves out.
+
+spec ResultAggregation.tla
+check INVARIANTS TypeOK AppliedNeedsWrite FailedKeepsBefore JournalOnce ExitAgrees ReadOnlyNoMutation
+check PROPERTIES ConflictPrecedence CompletedWorkRetained
+# a partial outcome: one destination applied, another failed, in one run
+reach ReachPartialOutcome | run-one
+# completed work kept under an outstanding definition conflict
+reach ReachConflictKept | run-conflict
+# a dry run plans rows and journals nothing
+reach ReachPlanned | dry-
+run run-none | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0
+run run-one | Destinations={d1,d2} FailAt={d1} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0
+run run-both | Destinations={d1,d2} FailAt={d1,d2} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0
+run run-conflict | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=TRUE Enabled0={} PlannedExit=0
+run run-unchanged | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=FALSE Enabled0={d1,d2} PlannedExit=0
+run run-unchanged-conflict | Destinations={d1,d2} FailAt={d1} Want="enabled" Mode="run" Conflict=TRUE Enabled0={d2} PlannedExit=0
+run dry-planned | Destinations={d1,d2} FailAt={} Want="enabled" Mode="dryrun" Conflict=FALSE Enabled0={} PlannedExit=0

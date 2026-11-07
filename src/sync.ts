@@ -870,9 +870,15 @@ async function finish(ctx: Ctx, device: Device, out: SyncResult, notes: Unchange
     out.stages.journal = "failed";
     notes.push(note("journal_failed", `Could not write ${journalFile()} (${safeMessage(e)})`));
   }
+  if (out.stages.render !== "done") {
+    for (const n of out.needsYou) {
+      if (n.reason_code === "dirty_clone" || n.reason_code === "diverged_clone") n.action = n.action.replace("rendered from the local file and did not ", "did not render, ");
+    }
+  }
   out.status = out.needsYou.some((n) => DEDUPED.has(n.reason_code)) ? "conflict" : out.changed.length ? "applied" : "no_change";
   out.changedText = changedLine(out);
-  out.unchanged = notes.length ? notes : [note("in_sync", `All checked configs match ${POLICY_FILE}`)];
+  // Claim a clean check only when the render stage ran; an early refusal checked nothing.
+  out.unchanged = notes.length ? notes : out.stages.render === "done" ? [note("in_sync", `All checked configs match ${POLICY_FILE}`)] : [];
   const only = out.needsYou.length === 1 ? out.needsYou[0]!.conflict : undefined;
   if (only) out.next = [`Resolve the ${only.field} difference, then run ${NAME} sync.`];
   else if (out.needsYou.length) out.next = [`Fix the items under Needs you, then run ${NAME} sync.`];
