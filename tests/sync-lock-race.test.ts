@@ -1,10 +1,9 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
-import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { LIVE_LOCK_MAX_MS, STALE_LOCK_MS, withLock } from "../src/repo.js";
+import { LIVE_LOCK_MAX_MS, machineId, STALE_LOCK_MS, withLock } from "../src/repo.js";
 import { tempDir } from "./helpers/git.js";
 
 const HOLDER = join(dirname(fileURLToPath(import.meta.url)), "helpers", "hold-lock.mjs");
@@ -17,8 +16,8 @@ const waitFor = (file: string) => {
   }
 };
 
-const lockBody = (owner: string, { ageMs, pid = process.ppid, host = hostname() }: { ageMs: number; pid?: number; host?: string }) =>
-  JSON.stringify({ pid, host, at: Date.now() - ageMs, owner });
+const lockBody = (owner: string, { ageMs, pid = process.ppid, machine = machineId() }: { ageMs: number; pid?: number; machine?: string }) =>
+  JSON.stringify({ pid, machine, at: Date.now() - ageMs, owner });
 
 // Exits before it returns, so its pid belongs to no running process.
 const deadPid = () => spawnSync(process.execPath, ["-e", ""]).pid!;
@@ -59,11 +58,20 @@ describe("sync lock lease", () => {
     expect(existsSync(join(dir, "sync.lock"))).toBe(false);
   });
 
+  it("keeps a live owner's lock held after the hostname changes", async () => {
+    const dir = join(tempDir(), "cfg");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "sync.lock");
+    // the lock names the machine by its id, so a hostname that changed since the write does not matter
+    writeFileSync(file, lockBody("live", { ageMs: STALE_LOCK_MS + 60_000 }));
+    expect(await withLock(() => "stole it", { dir, staleMs: STALE_LOCK_MS })).toBe("busy");
+  });
+
   it.each([
     ["a crashed owner", { ageMs: STALE_LOCK_MS + 60_000, pid: deadPid() }],
     ["an owner past the one-hour cap", { ageMs: LIVE_LOCK_MAX_MS + 60_000 }],
-    ["an owner on another host", { ageMs: STALE_LOCK_MS + 60_000, host: "another-host" }],
-  ])("takes over a lock %s can no longer renew", async (_label, lock: { ageMs: number; pid?: number; host?: string }) => {
+    ["an owner on another machine", { ageMs: STALE_LOCK_MS + 60_000, machine: "another-machine" }],
+  ])("takes over a lock %s can no longer renew", async (_label, lock: { ageMs: number; pid?: number; machine?: string }) => {
     const dir = join(tempDir(), "cfg");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "sync.lock"), lockBody("gone", lock));

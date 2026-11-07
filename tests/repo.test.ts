@@ -196,7 +196,7 @@ describe("withLock", () => {
     const dir = lockDir();
     mkdirSync(dir, { recursive: true });
     const file = join(dir, "sync.lock");
-    writeFileSync(file, JSON.stringify({ pid: 999999, host: "x", at: Date.now() - 11 * 60_000, owner: "old" }));
+    writeFileSync(file, JSON.stringify({ pid: 999999, machine: "x", at: Date.now() - 11 * 60_000, owner: "old" }));
     expect(await withLock(async () => readFileSync(file, "utf8"), { dir })).toContain('"pid"');
     expect(existsSync(file)).toBe(false);
   });
@@ -204,7 +204,7 @@ describe("withLock", () => {
   it("two takers of the same stale lock: fn runs once", async () => {
     const dir = lockDir();
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "sync.lock"), JSON.stringify({ pid: 999999, host: "x", at: Date.now() - 11 * 60_000, owner: "old" }));
+    writeFileSync(join(dir, "sync.lock"), JSON.stringify({ pid: 999999, machine: "x", at: Date.now() - 11 * 60_000, owner: "old" }));
     let calls = 0;
     const run = () => withLock(async () => { calls++; await new Promise((r) => setTimeout(r, 50)); }, { dir });
     const results = await Promise.all([run(), run()]);

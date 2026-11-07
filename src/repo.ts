@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { configDir, listLibrary } from "./device.js";
 import { failure, GitError, runGit, type GitOptions, type GitResult } from "./git.js";
@@ -413,7 +413,7 @@ export interface LockOptions {
 
 interface LockBody {
   pid: number;
-  host: string;
+  machine: string;
   at: number;
   owner: string;
 }
@@ -440,6 +440,29 @@ const lockState = (file: string): LockState | null => {
   }
 };
 
+// Random id kept in the per-machine temp dir, so a roamed config dir does not carry it to another
+// machine and a hostname change does not alter it.
+export function machineId(): string {
+  const file = join(tmpdir(), `${NAME}-machine-id`);
+  const read = () => readFileSync(file, "utf8").trim();
+  try {
+    return read();
+  } catch {
+    // not created yet
+  }
+  const id = randomBytes(16).toString("hex");
+  try {
+    writeFileSync(file, id, { flag: "wx" });
+    return id;
+  } catch {
+    try {
+      return read();
+    } catch {
+      return id;
+    }
+  }
+}
+
 const readOwner = (file: string): string | null => lockState(file)?.body?.owner ?? null;
 
 const pidRunning = (pid: number): boolean => {
@@ -452,13 +475,13 @@ const pidRunning = (pid: number): boolean => {
 };
 
 // A lock written by a process that still runs on this machine is held, whatever its age: taking it
-// over would put a second writer inside the section. A body from another host, or from this process
+// over would put a second writer inside the section. A body from another machine, or from this process
 // itself (an earlier release that failed), can only be judged by age.
 const heldByLiveProcess = (state: LockState): boolean => {
   const body = state.body;
   return (
     body !== null &&
-    body.host === hostname() &&
+    body.machine === machineId() &&
     typeof body.pid === "number" &&
     body.pid > 0 &&
     body.pid !== process.pid &&
@@ -499,7 +522,7 @@ export async function withLock<T>(fn: () => Promise<T> | T, opts: LockOptions = 
   const dir = opts.dir ?? configDir();
   const file = join(dir, "sync.lock");
   const owner = randomBytes(8).toString("hex");
-  const body = JSON.stringify({ pid: process.pid, host: hostname(), at: Date.now(), owner } satisfies LockBody);
+  const body = JSON.stringify({ pid: process.pid, machine: machineId(), at: Date.now(), owner } satisfies LockBody);
   mkdirSync(dir, { recursive: true });
   if (!acquireLock(file, owner, body, opts.staleMs ?? STALE_LOCK_MS)) return "busy";
   try {
