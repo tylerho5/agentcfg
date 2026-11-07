@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { configDir, listLibrary } from "./device.js";
 import { failure, GitError, runGit, type GitOptions, type GitResult } from "./git.js";
@@ -461,6 +461,9 @@ export async function commitAndPush(repo: string, message: string, paths?: strin
 }
 
 export const STALE_LOCK_MS = 10 * 60_000;
+// A lock this old is taken over even when its pid still answers: a sync that has run this long, or a
+// pid the system handed to an unrelated process, must not park the device forever.
+export const LIVE_LOCK_MAX_MS = 60 * 60_000;
 
 export interface LockOptions {
   dir?: string;
@@ -469,30 +472,108 @@ export interface LockOptions {
 
 interface LockBody {
   pid: number;
-  host: string;
+  machine: string;
   at: number;
   owner: string;
 }
 
-const readOwner = (file: string): string | null => {
+interface LockState {
+  body: LockBody | null;
+  ageMs: number;
+}
+
+// The lock as it reads now, or null when there is no file to take over. An unreadable body is judged by mtime.
+const lockState = (file: string): LockState | null => {
   try {
-    return (JSON.parse(readFileSync(file, "utf8")) as LockBody).owner ?? null;
+    const text = readFileSync(file, "utf8");
+    const body = JSON.parse(text) as LockBody;
+    if (body && typeof body === "object" && typeof body.at === "number") return { body, ageMs: Date.now() - body.at };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    // unreadable body: fall back to mtime
+  }
+  try {
+    return { body: null, ageMs: Date.now() - statSync(file).mtimeMs };
   } catch {
     return null;
   }
 };
 
-function lockAgeMs(file: string): number {
+// Random id kept in the per-machine temp dir, so a roamed config dir does not carry it to another
+// machine and a hostname change does not alter it.
+export function machineId(): string {
+  const file = join(tmpdir(), `${NAME}-machine-id`);
+  const read = () => readFileSync(file, "utf8").trim();
   try {
-    const at = (JSON.parse(readFileSync(file, "utf8")) as LockBody).at;
-    if (typeof at === "number") return Date.now() - at;
+    return read();
   } catch {
-    // unreadable body: fall back to mtime
+    // not created yet
   }
+  const id = randomBytes(16).toString("hex");
   try {
-    return Date.now() - statSync(file).mtimeMs;
+    writeFileSync(file, id, { flag: "wx" });
+    return id;
   } catch {
-    return Infinity;
+    try {
+      return read();
+    } catch {
+      return id;
+    }
+  }
+}
+
+const readOwner = (file: string): string | null => lockState(file)?.body?.owner ?? null;
+
+const pidRunning = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+// A lock written by a process that still runs on this machine is held, whatever its age: taking it
+// over would put a second writer inside the section. A body from another machine, or from this process
+// itself (an earlier release that failed), can only be judged by age.
+const heldByLiveProcess = (state: LockState): boolean => {
+  const body = state.body;
+  return (
+    body !== null &&
+    body.machine === machineId() &&
+    typeof body.pid === "number" &&
+    body.pid > 0 &&
+    body.pid !== process.pid &&
+    state.ageMs < LIVE_LOCK_MAX_MS &&
+    pidRunning(body.pid)
+  );
+};
+
+const lockIsStale = (state: LockState, staleMs: number): boolean => state.ageMs >= staleMs && !heldByLiveProcess(state);
+
+// Takes the lock file out of the way with one rename, then deletes only a body this call wrote. A
+// newer owner's lock is put back, so an old owner can never delete it.
+function releaseLock(file: string, owner: string): void {
+  if (readOwner(file) !== owner) return;
+  const moved = `${file}.${owner}.released`;
+  try {
+    renameSync(file, moved);
+  } catch {
+    return; // already released or taken over
+  }
+  let restored = true;
+  try {
+    // another owner's lock replaced ours between the read and the rename: restore it, never clobbering
+    if (readOwner(moved) !== owner) writeFileSync(file, readFileSync(moved, "utf8"), { flag: "wx" });
+  } catch {
+    // a third process re-created the lock first: its file stays, and the newer body keeps its own name
+    restored = false;
+  }
+  if (!restored) return;
+  try {
+    unlinkSync(moved);
+  } catch {
+    // already gone
   }
 }
 
@@ -500,53 +581,67 @@ export async function withLock<T>(fn: () => Promise<T> | T, opts: LockOptions = 
   const dir = opts.dir ?? configDir();
   const file = join(dir, "sync.lock");
   const owner = randomBytes(8).toString("hex");
-  const body = JSON.stringify({ pid: process.pid, host: hostname(), at: Date.now(), owner } satisfies LockBody);
+  const body = JSON.stringify({ pid: process.pid, machine: machineId(), at: Date.now(), owner } satisfies LockBody);
   mkdirSync(dir, { recursive: true });
-
-  try {
-    writeFileSync(file, body, { flag: "wx" });
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-    if (lockAgeMs(file) < (opts.staleMs ?? STALE_LOCK_MS)) return "busy";
-    const claimed = `${file}.${owner}.stale`;
-    try {
-      renameSync(file, claimed);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return "busy";
-      throw err;
-    }
-    try {
-      if (lockAgeMs(claimed) < (opts.staleMs ?? STALE_LOCK_MS)) {
-        // claimed a fresh lock another process had just taken over: put it back
-        try {
-          renameSync(claimed, file);
-        } catch {
-          // the lock was already re-created; stay out of the way
-        }
-        return "busy";
-      }
-      writeFileSync(file, body, { flag: "wx" });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "EEXIST") return "busy";
-      throw err;
-    } finally {
-      try {
-        unlinkSync(claimed);
-      } catch {
-        // already gone
-      }
-    }
-  }
-
+  if (!acquireLock(file, owner, body, opts.staleMs ?? STALE_LOCK_MS)) return "busy";
   try {
     return await fn();
   } finally {
-    if (readOwner(file) === owner) {
+    releaseLock(file, owner);
+  }
+}
+
+// True when this call created the lock. A contender never waits: it either creates the file, takes
+// over a lock it read as stale, or reports busy.
+function acquireLock(file: string, owner: string, body: string, staleMs: number): boolean {
+  try {
+    writeFileSync(file, body, { flag: "wx" });
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+  }
+
+  const held = lockState(file);
+  if (held === null) {
+    // the lock vanished while we read it: compete for the free path instead of claiming a replacement
+    try {
+      writeFileSync(file, body, { flag: "wx" });
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+      throw err;
+    }
+  }
+  if (!lockIsStale(held, staleMs)) return false;
+
+  const claimed = `${file}.${owner}.stale`;
+  try {
+    renameSync(file, claimed);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw err;
+  }
+  try {
+    const taken = lockState(claimed);
+    if (taken === null || !lockIsStale(taken, staleMs)) {
+      // claimed a lock another process had just taken over: put it back without displacing a newer one
       try {
-        unlinkSync(file);
+        writeFileSync(file, readFileSync(claimed, "utf8"), { flag: "wx" });
       } catch {
-        // already gone
+        // a third process re-created the lock first; it keeps the section
       }
+      return false;
+    }
+    writeFileSync(file, body, { flag: "wx" });
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw err;
+  } finally {
+    try {
+      unlinkSync(claimed);
+    } catch {
+      // already gone
     }
   }
 }
