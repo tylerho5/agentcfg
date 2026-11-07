@@ -58,10 +58,16 @@ const credentialParams = (text: string): boolean =>
     return eq > 0 && eq < p.length - 1 && credentialName(p.slice(0, eq));
   });
 
+// An assignment name is a credential when its last `_`, `-` or `.` segment ends in a credential word, so
+// `API_KEY` and `GITHUB_TOKEN` count and `KEYSTORE_PATH`, `AUTH_MODE` and `AUTHOR` do not.
+const ASSIGNMENT_CREDENTIAL_NAME = new RegExp(`(?:${CREDENTIAL_WORDS.join("|")})$`, "i");
+const assignmentName = (name: string) =>
+  ASSIGNMENT_CREDENTIAL_NAME.test(name.split(/[_.-]/).pop()!) || AUTH_HEADER.test(name);
+
 // A KEY=VALUE token: `--env API_KEY=...`, `-e GITHUB_TOKEN=...` or a positional assignment.
 const assignmentCredential = (value: string): boolean => {
   const eq = value.indexOf("=");
-  return eq > 0 && eq < value.length - 1 && credentialName(value.slice(0, eq));
+  return eq > 0 && eq < value.length - 1 && assignmentName(value.slice(0, eq));
 };
 
 // A URL carries a credential when it has userinfo, a query string, an opaque path segment or a

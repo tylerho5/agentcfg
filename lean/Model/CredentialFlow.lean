@@ -163,12 +163,18 @@ def headerCredential (value : String) : Bool :=
   | none => false
   | some n => credentialName n
 
-/-- `assignmentCredential` of `src/policy/parse.ts:59-62`: `KEY=VALUE` with a
+/-- `assignmentName` of `src/policy/parse.ts`: the last `_`, `-` or `.` segment of
+the name ends in a credential word (or the name is an auth header name). -/
+def assignmentName (s : String) : Bool :=
+  let seg := (((s.toList.splitOn '_').flatMap fun a => (a.splitOn '-').flatMap fun b => b.splitOn '.').getLast?.getD [])
+  secretWords.any (fun w => (String.ofList seg).toLower.endsWith w) || authHeaderName s
+
+/-- `assignmentCredential` of `src/policy/parse.ts`: `KEY=VALUE` with a
 non-empty credential-named key and a non-empty value, split at the first `=`. -/
 def assignmentCredential (value : String) : Bool :=
   match breakAt '=' value with
   | none => false
-  | some (k, v) => !k.isEmpty && !v.isEmpty && credentialName k
+  | some (k, v) => !k.isEmpty && !v.isEmpty && assignmentName k
 
 /-! ## URLs -/
 
@@ -847,6 +853,8 @@ def vectors : List Vector :=
       defn := mk "npx" ["-y", "srv", "API_KEY="] },
     { label := "non-secret KEY=VALUE", refused := false, secrets := [],
       defn := mk "npx" ["-y", "srv", "-e", "LOG_LEVEL=debug"] },
+    { label := "assignment name with a credential word inside", refused := false, secrets := [],
+      defn := mk "npx" ["-y", "srv", "-e", "KEYSTORE_PATH=/x", "TOKENIZERS_PARALLELISM=false", "AUTH_MODE=on", "AUTHOR=me"] },
     { label := "env value stays out of the policy", refused := false, secrets := ["sk-live-9f3a2b1c"],
       defn := { command := "npx", args := ["-y", "srv"], url := none,
                 env := [("OPENAI_API_KEY", "sk-live-9f3a2b1c")] } } ]
