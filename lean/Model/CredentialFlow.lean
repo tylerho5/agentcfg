@@ -53,12 +53,6 @@ Assumptions, repeated in the report:
   free text, which is how `remoteReasonLine` (`src/repo.ts:321-326`) redacts a git
   diagnostic; the model returns a string it cannot parse as a URL unchanged and does
   not cover that use.
-* Known divergence between the two production passes, kept as written: the
-  classifier splits parameters on `&` and `;` (`credentialParams`), but the
-  redaction regex separates on `?`, `#` and `&` only.  `#x=1;access_token=T` is
-  therefore credential bearing and is printed unmasked.  The model follows both
-  sides: `splitParams` splits on `&` and `;`, `maskParams` only on `&`, and a
-  `#guard` pins the unmasked output.
 * The model renders the query from its parsed pairs, so a query with an empty
   parameter (`?a=1&&b=2`) renders as `?a=1&=&b=2`.  Production rewrites the raw
   query text and keeps `?a=1&&b=2`.
@@ -510,10 +504,10 @@ def redactWords : List String := secretWords ++ ["passwd", "sig"]
 
 def redactName (s : String) : Bool := redactWords.any fun w => mentions w s
 
-/-- A parameter name as the second pass reads it: `[^=&#\s]*`, so no `=`, `&`,
-`#` or whitespace. -/
+/-- A parameter name as the second pass reads it: `[^=&;#\s]*`, so no `=`, `&`,
+`;`, `#` or whitespace. -/
 def isParamName (k : String) : Bool :=
-  k.toList.all fun c => !c.isWhitespace && c ≠ '&' && c ≠ '#'
+  k.toList.all fun c => !c.isWhitespace && c ≠ '&' && c ≠ ';' && c ≠ '#'
 
 /-- The second pass masks a parameter when its name is a well-formed redaction name. -/
 def maskableName (k : String) : Bool := redactName k && isParamName k
@@ -535,24 +529,35 @@ theorem maskable_covers_classifier (k : String) (h : secretWord k = true)
   rfl
 
 /-- The text the second pass drops: everything after the name up to the next `&`,
-`#` or whitespace.  The remainder of the value stays. -/
+`;`, `#` or whitespace.  The remainder of the value stays. -/
 def maskedValue (v : String) : String :=
-  "[redacted]" ++ String.ofList (v.toList.dropWhile fun c => c ≠ '&' && c ≠ '#' && !c.isWhitespace)
+  "[redacted]" ++ String.ofList (v.toList.dropWhile fun c => c ≠ '&' && c ≠ ';' && c ≠ '#' && !c.isWhitespace)
 
-/-- One `&`-separated parameter after the second pass. -/
+/-- One parameter after the second pass. -/
 def maskSegment (seg : String) : String :=
   match breakAt '=' seg with
   | none => seg
   | some (k, v) => if maskableName k then k ++ "=" ++ maskedValue v else seg
 
-/-- Rejoin a segment list with `&`. -/
-def maskSegments : List String → String
-  | [] => ""
-  | [s] => maskSegment s
-  | s :: rest => maskSegment s ++ "&" ++ maskSegments rest
+/-- A `&`-separated segment after the second pass: each `;`-separated parameter in it is masked. -/
+def maskSemi (seg : String) : String :=
+  String.intercalate ";" ((seg.splitOn ";").map maskSegment)
 
 /-- Every parameter of a query or fragment after the second pass. -/
-def maskParams (s : String) : String := maskSegments (s.splitOn "&")
+def maskParams (s : String) : String :=
+  String.intercalate "&" ((s.splitOn "&").map maskSemi)
+
+/-- A query pair's value after the second pass.  The pair is split on `&` only, so a `;` inside
+the value starts further parameters, which are masked like any other. -/
+def maskQueryValue (k v : String) : String :=
+  match v.splitOn ";" with
+  | [] => v
+  | h :: rest =>
+    String.intercalate ";" ((if maskableName k then maskedValue h else h) :: rest.map maskSegment)
+
+theorem maskQueryValue_plain (k v : String) (h : v.splitOn ";" = [v]) :
+    maskQueryValue k v = if maskableName k then maskedValue v else v := by
+  simp [maskQueryValue, h]
 
 /-- The character class of the opaque-fragment pass: `[A-Za-z0-9._~-]`. -/
 def isFragmentChar (c : Char) : Bool :=
@@ -580,7 +585,7 @@ query and in the fragment, an opaque fragment run replaced. -/
 def Url.redact (u : Url) : Url :=
   { u with
     userinfo := u.userinfo.map fun _ => ("[redacted]", ""),
-    query := u.query.map fun p => if maskableName p.1 then (p.1, maskedValue p.2) else p,
+    query := u.query.map fun p => (p.1, maskQueryValue p.1 p.2),
     fragment := u.fragment.map redactFragment }
 
 def redactUrl (s : String) : String :=
@@ -694,35 +699,35 @@ theorem redact_query_names (u : Url) :
   rw [List.map_map]
   apply List.map_congr_left
   intro p _
-  dsimp only [Function.comp_def]
-  split <;> rfl
+  rfl
 
 /-- A parameter the second pass masks comes out as `[redacted]` followed by only
-what its value text kept after the first `&` or whitespace. -/
+what its value text kept after the first `&`, `;` or whitespace.  Stated for a
+query whose values hold no `;`; a `;` starts a further parameter, handled by
+`maskQueryValue`. -/
 theorem redact_query_secret (u : Url) (k v : String)
+    (hs : ∀ q ∈ u.query, q.2.splitOn ";" = [q.2])
     (hm : (k, v) ∈ u.redact.query) (hk : maskableName k = true) :
     ∃ tail, v = "[redacted]" ++ tail := by
   simp only [Url.redact, List.mem_map] at hm
-  obtain ⟨p, _, hpe⟩ := hm
-  have hfst : (if maskableName p.1 = true then (p.1, maskedValue p.2) else p).1 = p.1 := by
-    split <;> rfl
-  have h1 : p.1 = k := by
-    simpa [hfst] using congrArg Prod.fst hpe
+  obtain ⟨p, hp, hpe⟩ := hm
+  have h1 : p.1 = k := (Prod.ext_iff.mp hpe).1
+  have h2 : maskQueryValue p.1 p.2 = v := (Prod.ext_iff.mp hpe).2
   have hcond : maskableName p.1 = true := by rw [h1]; exact hk
-  rw [ite_eq_left hcond] at hpe
-  exact ⟨_, (Prod.ext_iff.mp hpe).2.symm⟩
+  rw [maskQueryValue_plain _ _ (hs p hp), if_pos hcond] at h2
+  exact ⟨_, h2.symm⟩
 
 /-- A parameter whose name the second pass does not mask is passed through
-unchanged, which is what keeps `?x=1` in a repository URL. -/
+unchanged, which is what keeps `?x=1` in a repository URL (for a query whose
+values hold no `;`). -/
 theorem redact_query_keeps_plain (u : Url) (p : String × String)
+    (hs : ∀ q ∈ u.query, q.2.splitOn ";" = [q.2])
     (hm : p ∈ u.redact.query) (hk : maskableName p.1 = false) : p ∈ u.query := by
   simp only [Url.redact, List.mem_map] at hm
   obtain ⟨q, hq, rfl⟩ := hm
-  by_cases hc : maskableName q.1 = true
-  · rw [ite_eq_left hc] at hk
-    exact absurd hc (by rw [hk]; simp)
-  · rw [ite_eq_right hc]
-    exact hq
+  have hk' : maskableName q.1 = false := hk
+  rw [maskQueryValue_plain _ _ (hs q hq), hk']
+  simpa using hq
 
 /-- An opaque fragment run is replaced by `[redacted]`, keeping whatever follows it
 (the old `redact_drops_credential_fragment`, renamed: production masks the
@@ -738,10 +743,10 @@ theorem redact_fragment_masks_opaque (u : Url) (f : String) (h : u.fragment = so
 /-- A one-parameter fragment with a credential-marked name comes back with its value
 masked and its name kept. -/
 theorem redact_fragment_masks_secret_param (u : Url) (f k v : String)
-    (h : u.fragment = some f) (hseg : f.splitOn "&" = [f]) (hb : breakAt '=' f = some (k, v))
+    (h : u.fragment = some f) (hseg : f.splitOn "&" = [f]) (hsemi : f.splitOn ";" = [f]) (hb : breakAt '=' f = some (k, v))
     (hk : maskableName k = true) :
     u.redact.fragment = some (maskOpaquePrefix (k ++ "=" ++ maskedValue v)) := by
-  simp [Url.redact, redactFragment, maskParams, maskSegments, h, hseg, maskSegment, hb, hk]
+  simp [Url.redact, redactFragment, maskParams, maskSemi, h, hseg, hsemi, maskSegment, hb, hk]
 
 /-- A URL the parser rejects is returned unchanged, which keeps plain paths. -/
 theorem redact_plain (s : String) (h : parseUrl s = none) : redactUrl s = s := by
@@ -900,7 +905,9 @@ def redactCorpus : List (String × List String) :=
     ("https://h.example.com/acme/skills.git#9f3a2b1c4d5e6f7a8b9c0d1e2f3a4b&x=1",
       ["9f3a2b1c4d5e6f7a8b9c0d1e2f3a4b"]),
     ("https://h/x.git?cookie=abc", ["abc"]),
-    ("https://h/x.git#cookie=abc", ["abc"]) ]
+    ("https://h/x.git#cookie=abc", ["abc"]),
+    ("https://h/x.git#x=1;access_token=T", ["T"]),
+    ("https://h/x.git?x=1;access_token=T", ["T"]) ]
 
 /- Reach guard: every corpus URL is credential bearing to the classifier, so
 redaction is asked about real credentials. -/
@@ -931,7 +938,7 @@ kept and its value masked; other parameters are kept; an opaque run becomes
   = "https://h.example.com/acme/skills.git#access_token=[redacted]"
 
 #guard redactUrl "https://h.example.com/acme/skills.git#x=1;access_token=gh9f3a2b1c4d5e"
-  = "https://h.example.com/acme/skills.git#x=1;access_token=gh9f3a2b1c4d5e"
+  = "https://h.example.com/acme/skills.git#x=1;access_token=[redacted]"
 
 #guard redactUrl "https://h.example.com/acme/skills.git#abcdef/123456789012345678901234"
   = "https://h.example.com/acme/skills.git#abcdef/123456789012345678901234"
@@ -954,9 +961,13 @@ kept and its value masked; other parameters are kept; an opaque run becomes
 
 #guard redactUrl "https://h/x.git#readme" = "https://h/x.git#readme"
 
-/- The `;` divergence, as production behaves: the classifier splits on `;`, the
-redaction regex does not, so this credential-bearing URL is printed unmasked. -/
-#guard redactUrl "https://h/x.git#x=1;access_token=T" = "https://h/x.git#x=1;access_token=T"
+/- The classifier and the redaction both split on `;`, so a credential after a `;` is masked
+in a fragment and in a query. -/
+#guard redactUrl "https://h/x.git#x=1;access_token=T" = "https://h/x.git#x=1;access_token=[redacted]"
+
+#guard redactUrl "https://h/x.git?x=1;access_token=T" = "https://h/x.git?x=1;access_token=[redacted]"
+
+#guard redactUrl "https://h/x.git?access_token=T;x=1" = "https://h/x.git?access_token=[redacted];x=1"
 
 /- A later `&`-separated parameter is masked even beside another credential. -/
 #guard redactUrl "https://h/x.git?access_token=T&cookie=abc"

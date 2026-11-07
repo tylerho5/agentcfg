@@ -37,9 +37,6 @@ Limits:
   string the modelled parser reads differently from `new URL` is not covered.
 - It does not check that `parsePolicy` rejects a policy that already holds a credential, and it does not model
   the conflict-record sink or the `owned.json` hashes of native definitions, which include env values.
-- Redaction splits parameters on `&`, `?` and `#` only, while the classifier also splits on `;`, so
-  `#x=1;access_token=T` is refused for the policy but printed unmasked by `install`. The model pins that
-  output rather than hiding it.
 - Redaction leaves an opaque **path** segment alone, while the classifier marks one as a credential, because
   `redactUrl` cannot distinguish a token-shaped path from a legitimate repository name such as
   `https://github.com/acme/skills-2026-release.git`. An `install` message can therefore still print a URL the

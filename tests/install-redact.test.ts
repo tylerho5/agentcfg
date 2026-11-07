@@ -14,11 +14,15 @@ afterEach(() => restoreEnv(saved));
 const SECRET = "PROBE_FAKE_TOKEN";
 const USERINFO = `https://probe-user:${SECRET}@127.0.0.1:1/skills.git`;
 const QUERY = `https://127.0.0.1:1/skills.git?token=${SECRET}`;
+const SEMICOLON_QUERY = `https://127.0.0.1:1/skills.git?x=1;access_token=${SECRET}`;
+const SEMICOLON_FRAGMENT = `https://127.0.0.1:1/skills.git#x=1;access_token=${SECRET}`;
 
 describe("install never prints a repository credential", () => {
   it.each([
     ["userinfo in the repo URL", USERINFO],
     ["a token in the query string", QUERY],
+    ["a token after a ; in the query string", SEMICOLON_QUERY],
+    ["a token after a ; in the fragment", SEMICOLON_FRAGMENT],
   ])("redacts %s on a repo mismatch", async (_label, url) => {
     const f = installFixture();
     git(f.home, "clone", "-q", f.bare, join(f.home, "skills"));
