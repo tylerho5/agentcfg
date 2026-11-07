@@ -1,0 +1,80 @@
+import { parse as parseToml } from "smol-toml";
+import { CLAUDE_SPEC } from "./claude.js";
+import { parseStore, type StoreSpec } from "./spec.js";
+
+export interface MemoryConfig {
+  central: { kind: "device"; device: string } | { kind: "remote"; url: string };
+  mirror?: string;
+  devices: Record<string, { ssh?: string; bareRepo?: string }>;
+  stores: StoreSpec[];
+  storeErrors: { id: string; error: string }[];
+  excludePaths: string[];
+  resolver?: { command: string[]; timeoutS: number };
+  timing: { pushDebounceMs: number; pollSeconds: { hub: number; remote: number } };
+}
+
+type Table = Record<string, unknown>;
+
+const isTable = (v: unknown): v is Table => typeof v === "object" && v !== null && !Array.isArray(v);
+const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+const num = (v: unknown, fallback: number) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fallback);
+
+export const DEFAULT_EXCLUDE_PATHS = ["~/.t3/scratch/**", "/tmp/**", "/private/tmp/**", "%TEMP%/**"];
+
+function parseCentral(v: unknown): MemoryConfig["central"] {
+  const m = typeof v === "string" ? /^(device|remote):(.+)$/.exec(v) : null;
+  if (!m) throw new Error('memory.toml: central must be "device:<name>" or "remote:<url>"');
+  return m[1] === "device" ? { kind: "device", device: m[2]! } : { kind: "remote", url: m[2]! };
+}
+
+export function parseMemoryConfig(text: string): MemoryConfig {
+  const t = parseToml(text) as Table;
+  const central = parseCentral(t.central);
+
+  const devices: MemoryConfig["devices"] = {};
+  if (isTable(t.devices)) {
+    for (const [name, d] of Object.entries(t.devices)) {
+      if (!isTable(d)) continue;
+      devices[name] = {
+        ...(typeof d.ssh === "string" ? { ssh: d.ssh } : {}),
+        ...(typeof d.bare_repo === "string" ? { bareRepo: d.bare_repo } : {}),
+      };
+    }
+  }
+
+  const stores: StoreSpec[] = [];
+  const storeErrors: MemoryConfig["storeErrors"] = [];
+  const tables = isTable(t.stores) ? t.stores : {};
+  const attempt = (id: string, table: unknown, base?: StoreSpec) => {
+    try {
+      stores.push(parseStore(id, table, base));
+    } catch (e) {
+      storeErrors.push({ id, error: (e as Error).message });
+    }
+  };
+  if (tables.claude === undefined) stores.push(CLAUDE_SPEC);
+  else attempt("claude", tables.claude, CLAUDE_SPEC);
+  for (const [id, table] of Object.entries(tables)) if (id !== "claude") attempt(id, table);
+
+  const exclude = isTable(t.exclude) && isStrings(t.exclude.paths) ? t.exclude.paths : DEFAULT_EXCLUDE_PATHS;
+  const r = t.resolver;
+  const resolver = isTable(r) && isStrings(r.command) && r.command.length > 0
+    ? { command: r.command, timeoutS: num(r.timeout_s, 90) }
+    : undefined;
+  const timing = isTable(t.timing) ? t.timing : {};
+  const poll = isTable(timing.poll_seconds) ? timing.poll_seconds : {};
+
+  return {
+    central,
+    ...(typeof t.mirror === "string" ? { mirror: t.mirror } : {}),
+    devices,
+    stores,
+    storeErrors,
+    excludePaths: exclude,
+    ...(resolver ? { resolver } : {}),
+    timing: {
+      pushDebounceMs: num(timing.push_debounce_ms, 2000),
+      pollSeconds: { hub: num(poll.hub, 5), remote: num(poll.remote, 15) },
+    },
+  };
+}

@@ -11,6 +11,7 @@ export interface Device {
   repo: string;
   searchRoots: string[];
   linkKind: "symlink" | "junction";
+  memoryRepo?: string;
 }
 
 export interface Checkout {
@@ -38,7 +39,11 @@ export function loadDevice(file = join(configDir(), DEVICE_FILE)): Device {
   }
   const linkKind = t.link_kind ?? "symlink";
   if (linkKind !== "symlink" && linkKind !== "junction") throw new Error(`${file}: link_kind must be symlink or junction`);
-  return { device: str("device"), repo: expandHome(str("repo")), searchRoots: roots.map(expandHome), linkKind };
+  if (t.memory_repo !== undefined && typeof t.memory_repo !== "string") throw new Error(`${file}: memory_repo must be a string`);
+  return {
+    device: str("device"), repo: expandHome(str("repo")), searchRoots: roots.map(expandHome), linkKind,
+    ...(t.memory_repo !== undefined ? { memoryRepo: expandHome(t.memory_repo as string) } : {}),
+  };
 }
 
 export function listLibrary(repoDir: string): Map<string, string> {
