@@ -79,6 +79,43 @@ A sync pulls the repo, adopts new skill folders, captures native changes, commit
 
 A lock keeps runs from overlapping. If the pull cannot proceed (dirty, ahead or diverged clone, or offline), the last good state stays and `status` reports why. Hooks print nothing and always exit 0, so a broken sync never stops an agent from starting. A new skill folder in an agent's user skills directory is moved into the library after it has been untouched for 10 minutes.
 
+## Memory sync
+
+agentcfg can also sync agent memory (the per-project fact files an agent writes as it works) between devices. It copies each store's memory folders into a git repo of your own, keyed by project, and copies other devices' changes back out. Claude Code's memory is built in and needs no setup. A project's key is its `origin` remote (`github.com/you/app`), or `home/<path>` for a folder in your home directory with no remote. Memory for a project that is not on this device stays in the clone until it is.
+
+The repo holds a `memory.toml` that says where devices meet. There are two topologies:
+
+- A git remote. Every device fetches from and pushes to the same URL (`central = "remote:<url>"`). Nothing has to stay on.
+- A hub device. One always-on device keeps a bare repo that the others reach over SSH, and pushes it to `mirror` as a backup (`central = "device:<name>"`). Sync is faster, since the hub's daemon polls every 5 seconds against 15 for a remote.
+
+```toml
+central = "device:ribosome"
+mirror  = "git@github.com:you/agent-memory.git"
+
+[devices.ribosome]
+bare_repo = "~/agent-memory.git"
+
+[devices.laptop]
+ssh = "you@ribosome"
+
+[resolver]
+command   = ["claude", "-p", "--model", "haiku"]
+timeout_s = 90
+```
+
+| Command | What it does |
+|---|---|
+| `memory install <repo-url>` | Clone the repo to `~/agent-memory`, add this device to `memory.toml`, set up the hub if this device is one, run a first sync and restart the watcher |
+| `memory sync` | Run one pass: copy in, pull, merge, push, copy out |
+| `memory status` | Show stores, held memory, unresolved folders and conflict copies (exit 1 when any need you) |
+| `memory check-store <id>` | Show how one store's spec resolves its folders, and write nothing |
+
+`memory install` needs `install` to have run first. `agentcfg watch` runs the memory daemon, which syncs on change, on a poll and on wake. Session hooks also trigger a memory sync.
+
+To connect another agent's memory, add a `[stores.<id>]` spec to `memory.toml` with `enabled = false`, run `memory check-store <id>` until it is clean, then enable it. The bundled `managing-agent-config` skill has a "Connecting a memory store" section an agent can follow.
+
+When two devices change the same fact, the resolver command (Claude Code by default) merges the two versions. If it fails, times out or returns something that is not valid memory markdown, the newer version stays in place and the other is saved under `.conflicts/<store>/<key>/` in the clone. `memory status` lists those copies.
+
 ## Output
 
 Every command prints five parts in this order:
