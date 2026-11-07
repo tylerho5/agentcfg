@@ -55,6 +55,21 @@ it("reports pending config writes rendered during an explicit adoption", async (
   expect(out.effect).toContainEqual(expect.objectContaining({ item: "mcp:datadog", layer: "config", state: "applied" }));
 }, 120_000);
 
+it("journals the source row an explicit adoption reports", async () => {
+  fx = setupCli(PLAIN_SERVER);
+  const skill = join(fx.home, ".claude/skills/incoming-skill");
+  mkdirSync(skill, { recursive: true });
+  writeFileSync(join(skill, "SKILL.md"), "---\nname: incoming-skill\ndescription: Test\n---\nTest\n");
+
+  const out = json((await cmd("adopt", skill, "--json")).stdout);
+  const journal = readFileSync(join(fx.home, ".config", "agentcfg", "journal.jsonl"), "utf8")
+    .trim().split("\n").map((line) => JSON.parse(line));
+  const rows = (rs: { item: string; agent: string; layer: string; state: string }[]) =>
+    rs.filter((e) => e.item === "skill:incoming-skill" && e.state !== "unchanged").map((e) => `${e.layer}|${e.agent}`).sort();
+  expect(rows(out.effect)).toContain("source|claude");
+  expect(journal.filter((e) => e.item === "skill:incoming-skill").map((e) => `${e.layer}|${e.agent}`).sort()).toEqual(rows(out.effect));
+}, 120_000);
+
 describe("A5: a sync conflict keeps exit 3 through a wrapping command", () => {
   beforeEach(() => {
     fx = setupCli(PLAIN_SERVER);
