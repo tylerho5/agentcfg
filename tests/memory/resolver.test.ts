@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { run } from "../../src/cli.js";
@@ -45,15 +45,19 @@ describe("resolveConflict", () => {
     expect(runner).not.toHaveBeenCalled();
   });
 
-  it("runs with AGENTCFG_NO_SYNC=1, the timeout and the conflict on stdin", async () => {
+  it("runs with AGENTCFG_NO_SYNC=1, the timeout and the conflict on stdin, in an empty temp dir it removes after", async () => {
     let seen: RunOptions | undefined;
     let cmd: string[] = [];
+    let cwdEntries: string[] | null = null;
     await resolveConflict(input, { command: ["pi", "-p", "--no-tools"], timeoutS: 7 }, async (c, a, o) => {
       seen = o;
       cmd = [c, ...a];
+      cwdEntries = o?.cwd ? readdirSync(o.cwd) : null;
       return { status: 0, stdout: FACT, stderr: "" };
     });
     expect(cmd).toEqual(["pi", "-p", "--no-tools"]);
+    expect(cwdEntries).toEqual([]);
+    expect(existsSync(seen!.cwd!)).toBe(false);
     expect(seen?.env?.AGENTCFG_NO_SYNC).toBe("1");
     expect(seen?.timeoutMs).toBe(7000);
     expect(seen?.input).toMatch(/^Two devices changed the same memory file\./);

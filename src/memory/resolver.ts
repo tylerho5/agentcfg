@@ -1,4 +1,5 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Runner } from "../exec.js";
 import type { MemoryConfig } from "./config.js";
@@ -29,8 +30,11 @@ export async function resolveConflict(input: ConflictInput, cfg: MemoryConfig["r
   const [cmd, ...args] = cfg.command;
   const stdin = `${RESOLVER_PROMPT}\n\n\`\`\`json\n${JSON.stringify(input, null, 2)}\n\`\`\`\n`;
   let out: string;
+  let cwd: string | undefined;
   try {
+    cwd = mkdtempSync(join(tmpdir(), "agentcfg-resolver-"));
     const r = await run(cmd!, args, {
+      cwd,
       input: stdin,
       env: { ...process.env, AGENTCFG_NO_SYNC: "1" },
       timeoutMs: cfg.timeoutS * 1000,
@@ -39,6 +43,12 @@ export async function resolveConflict(input: ConflictInput, cfg: MemoryConfig["r
     out = r.stdout;
   } catch (e) {
     return { kind: "fallback", reason: `resolver could not run: ${(e as Error).message}` };
+  } finally {
+    try {
+      if (cwd) rmSync(cwd, { recursive: true, force: true });
+    } catch {
+      // a leftover empty temp dir is harmless
+    }
   }
   let text = out.trim();
   if (text === "DELETE") {
