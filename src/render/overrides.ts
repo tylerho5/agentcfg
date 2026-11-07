@@ -8,6 +8,7 @@ import { editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { setMember } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import type { Change, NeedsYou, Unchanged } from "../output.js";
+import { pluginProvider } from "../policy/parse.js";
 import { effective } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
 import { saveState, type State } from "../state.js";
@@ -137,6 +138,7 @@ export async function planOverrides(
 
   interface Want { file: string; key: string; shape: "list" | "map"; entries: Set<string>; hide: Set<string>; tracked: string; agent: string }
   const wants = new Map<string, Want>();
+  const pluginSaid = new Set<string>();
   const want = (file: string, key: string, shape: Want["shape"], tracked: string, agent: string): Want => {
     const id = `${file}\0${key}`;
     if (!wants.has(id)) wants.set(id, { file, key, shape, entries: new Set(), hide: new Set(), tracked, agent });
@@ -159,8 +161,22 @@ export async function planOverrides(
         }
       }
       if (def.pluginOverride) {
+        // A2/R46: the rule prefers a plugin's copy, so the override names the skill and only exists while a
+        // plugin entry provides it. Without one, the personal copy stays; hiding it would leave no copy at all.
         const w = want(join(wt, def.pluginOverride.file), def.pluginOverride.key, "map", "tracked_settings", a);
-        for (const i of effective(policy, a, co.identity).usePlugin.filter((x) => x.startsWith("skill:"))) w.entries.add(i.slice(6));
+        for (const i of effective(policy, a, co.identity).usePlugin.filter((x) => x.startsWith("skill:"))) {
+          if (!pluginProvider(policy, i)) {
+            if (!pluginSaid.has(i)) {
+              plan.needsYou.push({
+                reason_code: "dependency_missing", agent: a, scope: scopeId,
+                action: `${i} is set to use the plugin copy, but no [external] plugin entry provides it. Install that plugin or replace the use_plugin rule with give.`,
+              });
+              pluginSaid.add(i);
+            }
+            continue;
+          }
+          w.entries.add(i.split(":").at(-1)!);
+        }
       }
       if (def.skillHide) {
         const w = want(join(wt, def.skillHide.file), def.skillHide.key, "map", "cannot_enforce", a);
@@ -183,15 +199,31 @@ export async function planOverrides(
         continue;
       }
       if (tracked.size) {
-        if (entries.length) {
+        // An entry agentcfg wrote stays in a tracked file until someone edits that file, so a rule that no
+        // longer wants it is an enforcement gap, not a change the next sync can make.
+        // Entries already gone from the file are not a gap; the stored record of them is dropped.
+        const owned = readOwned(state, w.file, w.key);
+        const present = await readEntries(w.file, w.key);
+        if (present && owned.some((e) => !present.includes(e))) writeOwned(state, w.file, w.key, owned.filter((e) => present.includes(e)));
+        const stale = owned.filter((entry) => !entries.includes(entry) && (present === null || present.includes(entry)));
+        if (entries.length || stale.length) {
+          const names = (stale.length ? stale : entries).map((e) => e.replace(/^!/, "")).join(", ");
+          plan.needsYou.push({
+            reason_code: w.hide.size || stale.length ? "cannot_enforce" : w.tracked, scope: scopeId,
+            action: stale.length
+              ? `${w.file} is tracked by git, so ${NAME} cannot clear ${names} there. ${names} stays as it is in this repo until the file stops being tracked or the rules change.`
+              : w.tracked === "no_local_lever"
+                ? `${w.file} is tracked by git, so Pi has no local way to hide the repo copy of ${names}. ${NAME} does not edit tracked files; remove the repo copy through repo review.`
+                : w.hide.size
+                  ? `${w.file} is tracked by git, so ${NAME} cannot hide ${names} in this repo. ${names} stays visible there until the file stops being tracked or the rules change.`
+                  : `${w.file} is tracked by git; ${NAME} does not edit it. Turn off ${names} there through repo review.`,
+          });
+        }
+        if (stale.length && entries.length) {
           const names = entries.map((e) => e.replace(/^!/, "")).join(", ");
           plan.needsYou.push({
             reason_code: w.hide.size ? "cannot_enforce" : w.tracked, scope: scopeId,
-            action: w.tracked === "no_local_lever"
-              ? `${w.file} is tracked by git, so Pi has no local way to hide the repo copy of ${names}. ${NAME} does not edit tracked files; remove the repo copy through repo review.`
-              : w.hide.size
-                ? `${w.file} is tracked by git, so ${NAME} cannot hide ${names} in this repo. ${names} stays visible there until the file stops being tracked or the rules change.`
-                : `${w.file} is tracked by git; ${NAME} does not edit it. Turn off ${names} there through repo review.`,
+            action: `${w.file} is tracked by git; ${NAME} cannot update ${names} there. Review the entries in the repo.`,
           });
         }
         continue;
@@ -228,6 +260,22 @@ export interface AdoptOverridesResult {
   needsYou: NeedsYou[];
 }
 
+function jsonEntries(text: string, key: string): string[] {
+  const doc: unknown = JSON.parse(text);
+  const v = typeof doc === "object" && doc !== null ? (doc as Record<string, unknown>)[key] : undefined;
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string")
+    : typeof v === "object" && v !== null ? Object.keys(v).filter((k) => (v as Record<string, unknown>)[k] === "off") : [];
+}
+
+const readEntries = async (file: string, key: string): Promise<string[] | null> => {
+  try {
+    const text = await readText(file);
+    return text === null ? [] : jsonEntries(text, key);
+  } catch {
+    return null;
+  }
+};
+
 // Pi entries already present become owned; Codex entries outside the region stay hand-written and are only remembered.
 export async function adoptOverrides(actions: OverrideAction[], state: State): Promise<AdoptOverridesResult> {
   const out: AdoptOverridesResult = { changed: [], needsYou: [] };
@@ -238,12 +286,7 @@ export async function adoptOverrides(actions: OverrideAction[], state: State): P
       const text = await readText(a.file);
       if (text === null) continue;
       if (a.kind === "codex") present = disabledOutsideRegion(text);
-      else {
-        const doc: unknown = JSON.parse(text);
-        const v = typeof doc === "object" && doc !== null ? (doc as Record<string, unknown>)[a.key] : undefined;
-        present = Array.isArray(v) ? v.filter((x): x is string => typeof x === "string")
-          : typeof v === "object" && v !== null ? Object.keys(v).filter((k) => (v as Record<string, unknown>)[k] === "off") : [];
-      }
+      else present = jsonEntries(text, a.key);
     } catch (e) {
       out.needsYou.push({ reason_code: "override_failed", action: `Could not read ${a.file} (${e instanceof SyntaxError ? "not valid JSON" : errCode(e)}); fix it, then import again.` });
       continue;

@@ -70,6 +70,18 @@ const piFile = (dir = repo) => join(dir, ".pi/settings.json");
 const exclude = () => readFileSync(join(repo, ".git/info/exclude"), "utf8");
 
 describe("personal copy wins", () => {
+  it("reports stale owned entries in tracked settings even when other entries remain wanted", async () => {
+    library(["pr", "other"]);
+    repoCopy("pr");
+    repoCopy("other");
+    commitAll();
+    await run(everywhere(["pr", "other"]));
+    git(repo, "add", "-f", ".pi/settings.json");
+    git(repo, "commit", "-q", "-m", "track settings");
+    const { needsYou } = await run(everywhere(["other"]));
+    expect(needsYou.some((n) => n.reason_code === "cannot_enforce" && n.action.includes("pr"))).toBe(true);
+  });
+
   it("matches by repo folder name, not frontmatter name", async () => {
     library(["pr", "other"]);
     repoCopy("pr", "something-else");
@@ -211,7 +223,7 @@ describe("personal copy wins", () => {
 
   it.each([
     ["pi", "skills", (t: string) => t.replace('"!pr"', '"!other"'), "pr", () => everywhere(["pr"])],
-    ["claude", "skillOverrides", (t: string) => t.replace('"off"', '"on"'), "executing-plans", () => `[targets]\neverywhere = { repos = "*" }\n[[rule]]\nuse_plugin = ["skill:executing-plans"]\nto = "everywhere"\n`],
+    ["claude", "skillOverrides", (t: string) => t.replace('"off"', '"on"'), "executing-plans", () => `[external."plugin:org-skills"]\nagents = ["claude"]\nprovides = ["skill:executing-plans"]\n[targets]\neverywhere = { repos = "*" }\n[[rule]]\nuse_plugin = ["skill:executing-plans"]\nto = "everywhere"\n`],
   ])("a hand edit of an owned %s entry is reported and left alone", async (agent, _key, tweak, name, policyText) => {
     library([name]);
     if (agent === "pi") repoCopy(name);
@@ -272,13 +284,15 @@ describe("personal copy wins", () => {
   });
 });
 
+const PLUGIN_POLICY = `[external."plugin:org-skills"]\nagents = ["claude"]\nprovides = ["skill:executing-plans"]\n[targets]\neverywhere = { repos = "*" }\n[[rule]]\nuse_plugin = ["skill:executing-plans"]\nto = "everywhere"\n`;
+
 describe("use_plugin", () => {
   it("use_plugin executing-plans writes skillOverrides executing-plans:off only", async () => {
     library(["executing-plans"]);
     commitAll();
     const file = join(repo, ".claude/settings.local.json");
     write(file, JSON.stringify({ permissions: { allow: ["x"] }, skillOverrides: { mine: "on" } }));
-    await run(`[targets]\neverywhere = { repos = "*" }\n[[rule]]\nuse_plugin = ["skill:executing-plans"]\nto = "everywhere"\n`);
+    await run(PLUGIN_POLICY);
     expect(json(file)).toEqual({ permissions: { allow: ["x"] }, skillOverrides: { mine: "on", "executing-plans": "off" } });
     expect(existsSync(piFile())).toBe(false);
     expect(exclude()).toContain("/.claude/settings.local.json");
