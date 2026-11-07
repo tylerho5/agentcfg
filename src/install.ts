@@ -20,6 +20,7 @@ import { adopt, type IntakeCandidate } from "./intake.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import type { Change, Effect, NeedsYou, Result } from "./output.js";
 import { parsePolicy } from "./policy/parse.js";
+import { redactUrl } from "./redact.js";
 import { commitAndPush } from "./repo.js";
 import { loadState, saveState, type State } from "./state.js";
 import { sync, type SyncDeps } from "./sync.js";
@@ -49,13 +50,6 @@ const HOOKS: Record<string, HookInstaller> = {
 };
 
 export const repoDirName = (url: string) => normalizeRemote(url).split(/[\\/]/).filter(Boolean).pop()!.replace(/\.git$/, "");
-
-// Never echo a credential: the URL's userinfo carries a token as often as its password, and git errors quote the URL.
-export function redactUrl(url: string): string {
-  return url
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s?#]*@/gi, "$1[redacted]@")
-    .replace(/([?&][^=&#\s]*(?:token|secret|password|passwd|key|auth|credential|sig)[^=&#\s]*=)[^&#\s]*/gi, "$1[redacted]");
-}
 
 const deviceToml = (device: string, repo: string) =>
   `device       = ${JSON.stringify(device)}\nrepo         = ${JSON.stringify(repo)}\nsearch_roots = ["~/code"]\nlink_kind    = "symlink"\n`;

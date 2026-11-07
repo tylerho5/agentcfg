@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { parsePolicy } from "../../src/policy/parse.js";
+import { inlineCredential, parsePolicy } from "../../src/policy/parse.js";
 
 const contract = readFileSync(new URL("../fixtures/agentcfg.toml", import.meta.url), "utf8");
 const library = [
@@ -138,6 +138,23 @@ scoped = { repos = "github.com/o/*" }
     expect(errors).toHaveLength(1);
     expect(errors[0]?.location).toBe("mcp.a");
     expect(errors[0]?.message).toMatch(/env/);
+  });
+
+  it.each([
+    [["--env", "API_KEY=x"], true],
+    [["--env=API_KEY=x"], true],
+    [["-e", "GITHUB_TOKEN=x"], true],
+    [["API_KEY=x"], true],
+    [["DB_PASSWORD=x"], true],
+    [["CLIENT_SECRET=x"], true],
+    [["auth-token=x"], true],
+    [["TOKENIZERS_PARALLELISM=false"], false],
+    [["KEYSTORE_PATH=/x"], false],
+    [["AUTH_MODE=on"], false],
+    [["AUTHOR=me"], false],
+    [["-e", "API_KEY="], false],
+  ])("assignment args %j are refused: %s", (args, refused) => {
+    expect(inlineCredential({ args })).toBe(refused);
   });
 
   it("[external] entries load as read-only", () => {
