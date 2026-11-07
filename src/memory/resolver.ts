@@ -40,7 +40,11 @@ export async function resolveConflict(input: ConflictInput, cfg: MemoryConfig["r
     return { kind: "fallback", reason: `resolver could not run: ${(e as Error).message}` };
   }
   let text = out.trim();
-  if (text === "DELETE") return { kind: "deleted" };
+  if (text === "DELETE") {
+    return input.ours === null || input.theirs === null
+      ? { kind: "deleted" }
+      : { kind: "fallback", reason: "resolver replied DELETE but neither side deleted the fact" };
+  }
   const fenced = FENCED.exec(text);
   if (fenced) text = fenced[1]!;
   else text = out;
@@ -53,7 +57,8 @@ const stamp = (d: Date) => d.toISOString().replace(/\.\d+Z$/, "Z").replace(/[-:]
 
 export function applyFallback(clone: string, input: ConflictInput, _device: string, now: Date): string {
   const at = (rel: string) => join(clone, ...rel.split("/"));
-  const oursNewer = new Date(input.oursTime).getTime() >= new Date(input.theirsTime).getTime();
+  const time = (iso: string) => new Date(iso).getTime() || -Infinity;
+  const oursNewer = time(input.oursTime) >= time(input.theirsTime);
   const [kept, other, otherDevice] = oursNewer
     ? [input.ours, input.theirs, input.theirsDevice]
     : [input.theirs, input.ours, input.oursDevice];

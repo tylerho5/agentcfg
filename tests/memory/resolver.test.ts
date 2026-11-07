@@ -26,15 +26,17 @@ describe("resolveConflict", () => {
   it.each([
     ["a valid file", ok(FACT), { kind: "merged", text: FACT }],
     ["a fenced file", ok("```markdown\n" + FACT + "```\n"), { kind: "merged", text: FACT }],
-    ["DELETE", ok("DELETE\n"), { kind: "deleted" }],
+    ["DELETE when ours deleted", ok("DELETE\n"), { kind: "deleted" }, { ours: null }],
+    ["DELETE when theirs deleted", ok("DELETE\n"), { kind: "deleted" }, { theirs: null }],
+    ["DELETE when both sides edited", ok("DELETE\n"), { kind: "fallback" }],
     ["a sentence before the frontmatter", ok("Here is the merged file:\n" + FACT), { kind: "fallback" }],
     ["frontmatter without a name", ok("---\ndescription: d\n---\nbody\n"), { kind: "fallback" }],
     ["empty output", ok("  \n"), { kind: "fallback" }],
     ["a non-zero exit", ok(FACT, 1), { kind: "fallback" }],
     ["a timeout", async () => { throw timedOut; }, { kind: "fallback" }],
     ["a missing command", async () => { throw enoent; }, { kind: "fallback" }],
-  ] as [string, Runner, object][])("%s", async (_n, runner, want) => {
-    expect(await resolveConflict(input, cfg, runner)).toMatchObject(want);
+  ] as [string, Runner, object, Partial<ConflictInput>?][])("%s", async (_n, runner, want, over) => {
+    expect(await resolveConflict({ ...input, ...over }, cfg, runner)).toMatchObject(want);
   });
 
   it("falls back without running anything when no resolver is configured", async () => {
@@ -84,6 +86,14 @@ describe("applyFallback", () => {
     expect(first).toContain(".workstation.");
     expect(second).toBe(first.replace(/\.md$/, ".2.md"));
     expect(readFileSync(path("claude", "proj", "pref.md"), "utf8")).toBe(input.ours);
+  });
+
+  it.each([
+    ["ours", { oursTime: "garbage" }, "theirs"],
+    ["theirs", { theirsTime: "garbage" }, "ours"],
+  ])("treats an unparseable %s time as older", (_n, over, kept) => {
+    applyFallback(clone, { ...input, ...over }, "pro", now);
+    expect(readFileSync(path("claude", "proj", "pref.md"), "utf8")).toBe(input[kept as "ours" | "theirs"]);
   });
 
   it("removes the file when the newer side deleted it and files the other", () => {
