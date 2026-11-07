@@ -13,7 +13,9 @@ import { installedLaunch, spawnDetached } from "./hooks/launch.js";
 import { watchMain } from "./hooks/watch.js";
 import { installDevice } from "./install.js";
 import { checkStore } from "./memory/check.js";
+import { memoryInstall } from "./memory/install.js";
 import { isReady, memoryReady } from "./memory/ready.js";
+import { memoryStatus, type MemoryStatus } from "./memory/status.js";
 import { memorySync } from "./memory/sync.js";
 import { NAME } from "./name.js";
 import { exitCode, renderJson, renderText, type Result } from "./output.js";
@@ -111,6 +113,15 @@ const COMMANDS: CommandSpec[] = [
     name: "memory",
     description: "Sync agent memory between devices",
     subcommands: [
+      { name: "install", args: "<repo-url>", description: "Clone the memory repo, join this device to it and start syncing", handler: (inv, [url]) => memoryInstall({ repoUrl: url!, dryRun: inv.flags.dryRun }, inv.deps) },
+      { name: "sync", description: "Run one memory sync pass", handler: (inv) => memorySync(inv.deps) },
+      {
+        name: "status", description: "Show stores, held memory, unresolved folders and conflict copies",
+        handler: async (inv) => {
+          const { lastSync, stores, pending, held, conflicts, ...result } = (await memoryStatus(inv.deps)) as Result & Partial<MemoryStatus>;
+          return { result, json: stores ? { lastSync, stores, pending, held, conflicts } : {} };
+        },
+      },
       {
         name: "check-store", args: "<id>", description: "Show how a memory store's spec resolves its folders, and write nothing",
         handler: async (inv, [id]) => {
