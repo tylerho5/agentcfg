@@ -1,0 +1,131 @@
+# Mutations for mutate.py. Each one plants a plausible bug in FileReplace.tla
+# and names the one property that must fail on it. The unmutated spec passes
+# every property, so a mutation that goes undetected is a gap in the property,
+# not a pre-existing bug. Every one is a single edit to one operator or action,
+# and every checked property has one. The last one targets a reach witness, to
+# show the witnesses are not vacuous: without the unknown verdict there is no
+# fail-closed refusal to find.
+
+mutation the publish overwrites the destination in place instead of renaming
+# fsedit.ts:185-196 writes the replacement into <path>.agentcfg-<pid> and
+# renames it over the destination. Writing the destination directly exposes it
+# to a reader while it is only partly written, which is what the sentinel Torn
+# stands for.
+detects AtomicContent
+only no-adversary
+-         /\ dest' = tmp
++         /\ dest' = Torn
+
+mutation the publish skips the re-read comparison
+# fsedit.ts:192-195 compares a fresh read with the content this attempt read
+# and abandons the attempt on a mismatch (192-195). Publishing anyway lands
+# content derived from a read a concurrent write had superseded.
+detects NoLostUpdate
+only adv-one
+-         /\ pc' = IF Confirmed THEN "rename" ELSE "cleanup"
++         /\ pc' = "rename"
+
+mutation a tracked verdict no longer refuses the replace
+# fsedit.ts:172 throws TrackedPathError, assertWritableStore (137-138)
+# throws for a credential store and storeBlock (130-131) blocks saveState.
+# Keeping only the unknown check leaves a tracked file to be read and written.
+detects TrackedNeverWritten
+only tracked
+-   /\ pc' = IF GuardVerdict = "untracked" THEN AfterGuard ELSE "refused"
++   /\ pc' = IF GuardVerdict = "unknown" THEN "refused" ELSE AfterGuard
+
+mutation an unknown verdict no longer refuses the replace
+# fsedit.ts:173 and 138 refuse when the guard could not run at all (no git,
+# a timeout, a failed command). Keeping only the tracked check writes blind,
+# which is what failing open looks like.
+detects UnknownNeverWritten
+only unknown
+-   /\ pc' = IF GuardVerdict = "untracked" THEN AfterGuard ELSE "refused"
++   /\ pc' = IF GuardVerdict = "tracked" THEN "refused" ELSE AfterGuard
+
+mutation a failed temp write leaves the temp file behind
+# The catch at fsedit.ts:197-200 removes the temp after a writeFile that
+# throws. Dropping the cleanup leaves <path>.agentcfg-<pid> on disk with the
+# new content in it, which is the leak NoStrayTempOnFinish rules out.
+detects NoStrayTempOnFinish
+only tempwrite-fails
+-      \/ /\ "tmpwrite" \in Fails
+-         /\ pc' = "failed"
+-         /\ tmp' = Absent
+-         /\ failedAt' = "tmpwrite"
++      \/ /\ "tmpwrite" \in Fails
++         /\ pc' = "failed"
++         /\ tmp' = wanted
++         /\ failedAt' = "tmpwrite"
+
+mutation a failed rename leaves the temp file behind
+# The same catch covers the rename (fsedit.ts:196-200): a rename that throws
+# leaves the complete replacement in the temp file, and the cleanup is what
+# keeps it from becoming a second copy of the file.
+detects NoStrayTempOnFinish
+only rename-fails
+-      \/ /\ "rename" \in Fails
+-         /\ pc' = "failed"
+-         /\ dest' = dest
+-         /\ dMode' = dMode
+-         /\ tmp' = Absent
++      \/ /\ "rename" \in Fails
++         /\ pc' = "failed"
++         /\ dest' = dest
++         /\ dMode' = dMode
++         /\ tmp' = tmp
+
+mutation a device-store failure leaves its temp file behind
+# state.ts:36-43 removes <file>.<pid>.tmp in the catch, and writeAtomic
+# (intake.ts:270-272) does the same. Dropping the store's cleanup leaves a
+# second copy of the ownership state behind.
+detects NoStrayTempOnFinish
+only store-fails
+-      \/ /\ "tmpwrite" \in Fails
+-         /\ pc' = "failed"
+-         /\ confirmed' = TRUE
+-         /\ tmp' = Absent
++      \/ /\ "tmpwrite" \in Fails
++         /\ pc' = "failed"
++         /\ confirmed' = TRUE
++         /\ tmp' \in Versions
+
+mutation the identical-content transform still writes the file
+# fsedit.ts:178 returns false when the transform yields undefined or the content
+# the file already holds. Dropping that exit makes the no-change case rewrite
+# the destination, which is the case NoWriteWithoutChange rules out.
+detects NoWriteWithoutChange
+only no-adversary
+-        /\ pc' = IF KeepsFile(w) THEN "nochange"
+-                 ELSE IF w = Absent THEN "delete-hook"
+-                 ELSE "tmpwrite"
++        /\ pc' = IF w = Absent THEN "delete-hook" ELSE "tmpwrite"
+
+mutation the write loop re-enters the transform
+# The loop is bounded by attempt < 2 (fsedit.ts:175) and the last mismatch is
+# EditConflictError (204). Re-entering the transform without consuming an
+# attempt spins the run forever instead.
+detects BoundedRetry
+only no-adversary
+-        /\ pc' = IF KeepsFile(w) THEN "nochange"
+-                 ELSE IF w = Absent THEN "delete-hook"
+-                 ELSE "tmpwrite"
++        /\ pc' = "transform"
+
+mutation the chmod runs with a mode stat never returned
+# fsedit.ts:190 guards the chmod with `if (mode !== undefined)`, so an
+# absent destination keeps the temp file's own mode. Dropping the guard applies
+# a mode that does not exist, which is what NoMode stands for.
+detects TypeOK
+only create
+-         /\ tMode' = IF mode = NoMode THEN tMode ELSE mode
++         /\ tMode' = mode
+
+mutation the guard never answers unknown (reach witness)
+# The same refusal as above, checked against the reach witness: with the
+# verdict forced to untracked no run ever records the fail-closed answer the
+# UnknownNeverWritten witness needs.
+detects reach:UnknownSeen
+only unknown
+-   /\ verdict' = GuardVerdict
++   /\ verdict' = "untracked"
