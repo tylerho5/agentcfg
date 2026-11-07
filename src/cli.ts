@@ -124,6 +124,7 @@ const COMMANDS: CommandSpec[] = [
 
 // Never fails and prints nothing: agents and git wait on this.
 async function hook([kind, ...rest]: string[], deps: SyncDeps): Promise<void> {
+  if ((deps.env ?? process.env).AGENTCFG_NO_SYNC === "1") return;
   const cwd = deps.cwd ?? process.cwd();
   try {
     if (kind === "git") {
