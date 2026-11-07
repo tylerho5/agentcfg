@@ -211,6 +211,17 @@ describe("memorySync", { timeout: 30_000 }, () => {
     expect(read(join(claudeA, "z.md"))).toBe(fact("z"));
   });
 
+  it("an index that collides on copy in is merged line by line without calling the resolver", async () => {
+    const { joinB } = lateJoin({ "z.md": fact("z"), "MEMORY.md": "- [Z](z.md)\n- [Gone](gone.md)\n" });
+    const { b, claudeB } = await joinB();
+    const calls: string[] = [];
+    const run: Runner = async (cmd, args, opts) => (calls.push(cmd), stub(cmd, args, opts));
+    expect((await b.sync({ run })).needsYou).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(read(join(claudeB, "MEMORY.md"))).toBe("- [Z](z.md)\n- [X](x.md)\n- [Y](y.md)\n");
+    expect(existsSync(join(b.clone, ".conflicts"))).toBe(false);
+  });
+
   it("hub mode: the hub syncs against its local bare repo and mirrors to the mirror remote", async () => {
     const bare = join(root, "hub.git");
     const mirror = bareRepo("mirror");
