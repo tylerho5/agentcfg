@@ -386,6 +386,7 @@ describe("a failed fetch does not print a credential from the origin url", () =>
   it.each([
     ["a query token", "?token="],
     ["a fragment token", "#access_token="],
+    ["a token after a ;", "?x=1;access_token="],
   ])("with %s", async (_label, sep) => {
     const d = device(remote());
     // A local origin that answers 403: git quotes the whole remote URL on the fatal line.
@@ -404,5 +405,5 @@ describe("a failed fetch does not print a credential from the origin url", () =>
     } finally {
       await new Promise<void>((done) => server.close(() => done()));
     }
-  });
+  }, 30_000);
 });
