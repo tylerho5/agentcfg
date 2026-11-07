@@ -5,6 +5,7 @@ import { adopt, frontmatterAuthor, isSkillDir, userScopeTracked } from "../intak
 import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type Result } from "../output.js";
 import { addRule, defineItem, upsertTarget } from "../policy/edit.js";
+import { appendJournal, utc } from "../journal.js";
 import { realOr } from "../sync.js";
 import { commitAndRender, mutate, propose, refineConfig } from "./change.js";
 import { closest, commandLine, listText, note, needs, refused, result, unknown, type Invocation } from "./common.js";
@@ -147,11 +148,20 @@ export function adoptPath(inv: Invocation, input: string): Promise<Result> {
       return refused(why.reason_code, { effectNote: none, unchanged: why.action, needs: "Fix the cause", next: `Retry ${NAME} adopt` });
     }
     const dest = listLibrary(ws.repo).get(name) ?? join(ws.repo, name);
+    const rows = effect("applied");
+    const blocked = (() => {
+      try {
+        const ts = utc((inv.deps.clock ?? (() => new Date()))());
+        return appendJournal(rows.map((e) => ({ timestamp: ts, event: "applied" as const, item: e.item, agent: e.agent, scope: e.scope, layer: e.layer, before: e.before, after: e.after, reason_code: null })));
+      } catch {
+        return null;
+      }
+    })();
     const base = result("applied", {
       changed: [{ operation: "adopt", item, summary: `Adopted ${item} from ${labels} into the library` }],
-      effect: effect("applied"),
+      effect: rows,
       unchanged: [note("adoption_keeps_both", `The skill content and ${labels} selection. Adoption keeps both`)],
-      needsYou: r.needsYou,
+      needsYou: blocked ? [...r.needsYou, blocked] : r.needsYou,
       next: ["Edit the library copy to update this skill."],
     });
     return refineConfig(await commitAndRender(inv, ws, `${NAME}: adopt ${item}`, [relative(ws.repo, dest).split(sep).join("/")], base));
