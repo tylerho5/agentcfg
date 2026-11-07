@@ -403,7 +403,7 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
 }
 
 // A3: config rows come from what the renderers actually wrote. A destination that failed stays unchanged.
-function refineConfig(res: Result, pairs: Pair[]): Result {
+export function refineConfig(res: Result, pairs: Pair[] = []): Result {
   const rendered = res.rendered?.effect ?? [];
   const needs = res.rendered?.needsYou ?? [];
   const kept: Effect[] = [];
@@ -414,8 +414,10 @@ function refineConfig(res: Result, pairs: Pair[]): Result {
     }
     const pair = pairs.find((p) => p.item === row.item && p.agent === row.agent && p.scope.id === row.scope);
     const hit = rendered.find((e) => e.layer === "config" && e.item === row.item && e.agent === row.agent && e.scope === row.scope);
+    // An unchanged or conflicting observation is not a write: keep the renderer's before and after.
     if (hit) {
-      kept.push(pair?.after.startsWith("plugin:") ? row : { ...row, before: hit.before, after: hit.after, state: "applied" });
+      const state: Effect["state"] = hit.state === "applied" ? "applied" : "unchanged";
+      kept.push(pair?.after.startsWith("plugin:") ? row : { ...row, before: hit.before, after: hit.after, state });
       continue;
     }
     if (!pair) {
@@ -427,7 +429,10 @@ function refineConfig(res: Result, pairs: Pair[]): Result {
     const failed = res.rendered?.outcomes?.some((o) => o.state === "failed" && o.agent === row.agent && o.scope === row.scope && (!o.item || o.item === row.item));
     if (failed || needs.some((n) => mentionsItem(n.action, row.item) || mentionsItem(n.action, bare))) kept.push({ ...row, after: row.before, state: "unchanged" });
   }
-  return { ...res, effect: compact(kept) };
+  // Completed config writes for items this command did not edit belong to the same run.
+  const seen = new Set(kept.map((e) => `${e.layer}|${e.item}|${e.agent}|${e.scope}`));
+  const applied = rendered.filter((e) => e.state === "applied" && !seen.has(`${e.layer}|${e.item}|${e.agent}|${e.scope}`));
+  return { ...res, effect: compact([...kept, ...applied]) };
 }
 
 const REMOTE_CODES = new Set(["fetch_failed", "push_auth", "push_rejected"]);

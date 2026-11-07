@@ -48,6 +48,14 @@ describe("A11: sync --dry-run previews the sync and writes nothing", () => {
     const scopes = (JSON.parse(outside.stdout) as { effect: { layer: string; scope: string }[] }).effect.filter((x) => x.layer === "config").map((x) => x.scope);
     expect(scopes.every((s) => s === "user")).toBe(true);
   });
+
+  it("exits 2 for a preview of a change that still needs --yes, and writes nothing", async () => {
+    const before = fx.policy();
+    const wide = await cmd("give", "skill:humanizer", "--to", "everywhere", "--dry-run", "--json");
+    expect(wide.code).toBe(2);
+    expect((JSON.parse(wide.stdout) as { status: string }).status).toBe("planned");
+    expect(fx.policy()).toBe(before);
+  });
 });
 
 const EXPORT_POLICY = BASE_POLICY.replace("billing = { pr = \"mirror\" }", "billing-worker = { pr = \"mirror\" }");

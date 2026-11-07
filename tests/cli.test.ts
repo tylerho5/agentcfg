@@ -362,7 +362,8 @@ const TEMPLATES: Record<string, Shape> = {
   ],
   adopted: [
     L(String.raw`Changed: Adopted skill:trace-search from Claude into the library\.`),
-    many(String.raw`Effect: skill:trace-search \| Claude x user \| source \| harness folder -> library link\.`),
+    L(String.raw`Effect: skill:trace-search \| Claude x user \| source \| harness folder -> library link\.`),
+    many(String.raw`Effect: \S+ \| \S+ x \S+ \| config \| .+ -> .+\.`),
     L(String.raw`Unchanged: The skill content and Claude selection\. Adoption keeps both\.`),
     L(String.raw`Needs you: Nothing\.`), L(String.raw`Next: Edit the library copy to update this skill\.`),
   ],
