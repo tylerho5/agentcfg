@@ -60,8 +60,11 @@ beforeEach(() => {
   mkdirSync(join(root, "p1", "memory"), { recursive: true });
 });
 
-function start(h: ReturnType<typeof harness>, sync: () => Promise<unknown>, c = cfg(root)) {
-  return startMemoryDaemon({ cfg: c, sync, env: { HOME: root }, clock: h.clock, setTimer: h.setTimer, clearTimer: h.clearTimer, watch: h.watch, platform: h.platform });
+const HEARTBEAT = 7_001;
+const pollTimer = (h: ReturnType<typeof harness>) => h.timers.find((t) => t.ms !== HEARTBEAT)!;
+
+function start(h: ReturnType<typeof harness>, sync: () => Promise<unknown>, c = cfg(root), reload?: () => MemoryConfig | null) {
+  return startMemoryDaemon({ cfg: c, sync, heartbeatMs: HEARTBEAT, ...(reload ? { reload } : {}), env: { HOME: root }, clock: h.clock, setTimer: h.setTimer, clearTimer: h.clearTimer, watch: h.watch, platform: h.platform });
 }
 
 describe("memory daemon triggers", () => {
@@ -128,6 +131,23 @@ describe("memory daemon triggers", () => {
     d.close();
   });
 
+  it("a wake during a long backoff resets it and syncs at once", async () => {
+    const h = harness();
+    let n = 0;
+    const d = start(h, () => { n++; return Promise.reject(new Error("x")); });
+    for (let i = 0; i < 6; i++) await h.advance(pollTimer(h).ms);
+    expect(pollTimer(h).ms).toBe(300_000);
+    const before = n;
+    h.jump(600_000);
+    const beat = h.timers.find((t) => t.ms === HEARTBEAT)!;
+    h.timers.splice(h.timers.indexOf(beat), 1);
+    beat.fn();
+    await h.flush();
+    expect(n).toBe(before + 1);
+    expect(h.timers.filter((t) => t.ms !== HEARTBEAT)).toHaveLength(1);
+    d.close();
+  });
+
   it("a change during a running sync runs one more after it finishes", async () => {
     const h = harness();
     let n = 0;
@@ -166,14 +186,31 @@ describe("memory daemon polling", () => {
     const d = start(h, () => (ok ? Promise.resolve({}) : failing()));
     const delays: number[] = [];
     for (let i = 0; i < 9; i++) {
-      const t = h.timers[0]!;
+      const t = pollTimer(h);
       delays.push(t.ms);
       await h.advance(t.ms);
     }
     expect(delays).toEqual([5000, 10000, 20000, 40000, 80000, 160000, 300000, 300000, 300000]);
     ok = true;
     await h.advance(300_000);
-    expect(h.timers[0]!.ms).toBe(5000);
+    expect(pollTimer(h).ms).toBe(5000);
+    d.close();
+  });
+});
+
+describe("memory daemon config reload", () => {
+  it("switching central and stores re-watches and re-times the poll", async () => {
+    const h = harness();
+    const other = tempDir();
+    mkdirSync(join(other, "q"), { recursive: true });
+    let current = cfg(root);
+    const d = start(h, async () => undefined, cfg(root), () => current);
+    expect(pollTimer(h).ms).toBe(5000);
+    current = { ...cfg(other, { kind: "remote", url: "u" }) };
+    await h.advance(5000);
+    expect(h.watchers[0]!.closed).toBe(true);
+    expect(h.watchers.at(-1)).toMatchObject({ path: other, closed: false });
+    expect(pollTimer(h).ms).toBe(15000);
     d.close();
   });
 });

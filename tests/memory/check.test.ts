@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { run } from "../../src/cli.js";
@@ -105,6 +105,14 @@ describe("memory check-store", () => {
     const r = await check(id);
     expect(r.code).toBe(2);
     expect(JSON.parse(r.stdout).needs_you[0].action).toContain(id);
+  });
+
+  it("reads --config before any memory repo is installed", async () => {
+    rmSync(join(home, ".config", NAME, "device.toml"));
+    const r = await check("pi", "--config", join(dir, "memory-repo", "memory.toml"));
+    expect(r.code).toBe(1);
+    expect(JSON.parse(r.stdout).folders).toHaveLength(3);
+    expect((await check("pi", "--config", join(dir, "absent.toml"))).code).toBe(2);
   });
 
   it("refuses with the install action when the device has no memory repo", async () => {

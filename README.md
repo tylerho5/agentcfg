@@ -103,6 +103,12 @@ command   = ["claude", "-p", "--model", "haiku", "--setting-sources", "", "--str
 timeout_s = 90
 ```
 
+Every project's Claude memory syncs by default. To keep work repos out, list them in `[exclude].paths` (for example `~/code/<employer>/**`); entries add to the built-in scratch and temp exclusions.
+
+The hub pushes to `mirror` with `git push --mirror`, which overwrites the mirror's refs. Treat the mirror as a backup and do not push to it from elsewhere.
+
+To move to a different hub or to a git remote, change `central` in `memory.toml` on the device that holds the central copy first and push it. For a new hub, run `agentcfg memory install` on it so it creates its bare repo. Other devices pick up the new `central` on their next poll without a watcher restart.
+
 `memory install` writes that `[resolver]` table into a new `memory.toml`. With no `[resolver]` table, conflicts are not merged by a model and go straight to conflict copies.
 
 | Command | What it does |
@@ -110,7 +116,7 @@ timeout_s = 90
 | `memory install <repo-url>` | Clone the repo to `~/agent-memory`, add this device to `memory.toml`, set up the hub if this device is one, run a first sync and restart the watcher |
 | `memory sync` | Run one pass: copy in, pull, merge, push, copy out |
 | `memory status` | Show stores, held memory, unresolved folders and conflict copies (exit 1 when any need you) |
-| `memory check-store <id>` | Show how one store's spec resolves its folders, and write nothing |
+| `memory check-store <id>` | Show how one store's spec resolves its folders, and write nothing. `--config <path>` checks a `memory.toml` before `memory install` |
 
 A memory folder whose project cannot be found for 10 minutes shows in `memory status`. Delete the folder, or list it in `memory.toml` so it is never resolved:
 

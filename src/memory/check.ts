@@ -1,9 +1,11 @@
-import { normalize } from "node:path";
+import { readFileSync } from "node:fs";
+import { dirname, normalize } from "node:path";
 import type { Env } from "../agents/registry.js";
 import { needs, note, refused, result } from "../commands/common.js";
 import { NAME } from "../name.js";
 import type { Effect, NeedsYou, Result } from "../output.js";
 import type { SyncDeps } from "../sync.js";
+import { parseMemoryConfig, type MemoryConfig } from "./config.js";
 import { projectKey, projectRoot } from "./keys.js";
 import { isReady, memoryReady } from "./ready.js";
 import { folderFor, listFolders, projectOf } from "./strategies.js";
@@ -18,10 +20,21 @@ export interface CheckedFolder {
 const norm = (p: string) => normalize(p).replace(/\\/g, "/").replace(/\/+$/, "");
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export async function checkStore(id: string, deps: SyncDeps = {}): Promise<Result & { folders?: CheckedFolder[] }> {
-  const ready = memoryReady();
-  if (!isReady(ready)) return ready;
-  const { cfg, repo } = ready;
+export async function checkStore(id: string, deps: SyncDeps = {}, configPath?: string): Promise<Result & { folders?: CheckedFolder[] }> {
+  let cfg: MemoryConfig;
+  let repo: string;
+  if (configPath) {
+    try {
+      cfg = parseMemoryConfig(readFileSync(configPath, "utf8"));
+    } catch (e) {
+      return refused("memory_store_unknown", { unchanged: `Memory folders. ${configPath} could not be read`, needs: `Fix ${configPath}: ${message(e)}`, next: `Edit ${configPath}, then run ${NAME} memory check-store ${id} --config ${configPath}` });
+    }
+    repo = dirname(configPath);
+  } else {
+    const ready = memoryReady();
+    if (!isReady(ready)) return ready;
+    ({ cfg, repo } = ready);
+  }
   const bad = cfg.storeErrors.find((e) => e.id === id);
   const spec = cfg.stores.find((s) => s.id === id);
   if (bad || !spec) {
