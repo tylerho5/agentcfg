@@ -12,6 +12,11 @@ vi.mock("../../src/memory/glob.js", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../src/memory/glob.js")>();
   return { ...real, globPaths: (p: string) => (globbed.push(p), real.globPaths(p)) };
 });
+const identity = vi.hoisted(() => ({ fn: null as null | (() => Promise<string | null>) }));
+vi.mock("../../src/identity.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../src/identity.js")>();
+  return { ...real, remoteIdentity: (dir: string) => identity.fn?.() ?? real.remoteIdentity(dir) };
+});
 
 const PI_TOML = (root: string) => `
 central = "device:hub"
@@ -48,6 +53,7 @@ const project = (name: string) => {
 };
 
 beforeEach(() => {
+  identity.fn = null;
   resetProjectCache();
   dir = tempDir();
   home = join(dir, "home");
@@ -115,6 +121,16 @@ describe("discover", () => {
     rmSync(folder("--c--"), { recursive: true });
     await discover(cfg, state, env, later(1));
     expect(Object.values(state.folders)).toMatchObject([{ folder: folder("--a--"), status: "gone", key: null }]);
+  });
+
+  it("a mapped folder keeps its key when the remote lookup fails on a recheck", async () => {
+    makeFolder("--a--", project("a"));
+    identity.fn = async () => "github.com/o/a";
+    await discover(cfg, state, env, T0);
+    identity.fn = () => Promise.reject(new Error("git timed out"));
+    await discover(cfg, state, env, later(6));
+    expect(state.folders[`pi:${folder("--a--")}`]).toMatchObject({ key: "github.com/o/a", status: "mapped" });
+    expect(state.folders[`pi:${folder("--a--")}`]!.rekeyed).toBeUndefined();
   });
 
   it("a store that matches transcripts to folders lists them once per pass", async () => {

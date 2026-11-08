@@ -29,7 +29,12 @@ const keyFor = (root: string, cfg: MemoryConfig, env: Env, home: string, pass: D
 async function recheck(
   prior: FolderEntry & { project: string }, state: MemoryState, cfg: MemoryConfig, env: Env, home: string, now: Date, pass: DiscoverPass,
 ): Promise<FolderEntry> {
-  const key = await keyFor(prior.project, cfg, env, home, pass);
+  let key: string | null;
+  try {
+    key = await keyFor(prior.project, cfg, env, home, pass);
+  } catch {
+    return prior;
+  }
   const lastChecked = now.toISOString();
   if (key === null) return { ...prior, key: null, status: "excluded", lastChecked };
   if (key === prior.key) return { ...prior, lastChecked };
@@ -48,7 +53,8 @@ async function resolve(
   if (found === null) return entry;
   const root = normalize(await rootOf(found));
   entry.project = root;
-  const key = await keyFor(root, cfg, env, home, pass);
+  const key = await keyFor(root, cfg, env, home, pass).catch(() => undefined);
+  if (key === undefined) return entry;
   if (key === null) return { ...entry, status: "excluded" };
   if (!existsSync(root)) return { ...entry, status: "gone" };
   return { ...entry, key, status: "mapped" };

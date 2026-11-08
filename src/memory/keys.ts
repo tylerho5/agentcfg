@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import type { Env } from "../agents/registry.js";
 import { runGit } from "../git.js";
@@ -34,8 +34,13 @@ export async function projectRoot(path: string): Promise<string> {
   return path;
 }
 
+// Throws when the remote lookup fails on an existing folder, so a caller can tell a failed lookup from a project with no remote.
 export async function projectKey(root: string, home: string): Promise<string | null> {
-  const identity = (await remoteIdentity(root).catch(() => null))?.replace(/^([^/:]+):\d+\//, "$1/");
+  const lookup = remoteIdentity(root).catch((e: unknown) => {
+    if (existsSync(root)) throw e;
+    return null;
+  });
+  const identity = (await lookup)?.replace(/^([^/:]+):\d+\//, "$1/");
   if (identity && /^[a-z0-9_-]+(\.[a-z0-9_-]+)*\//.test(identity) && validKey(identity)) return identity;
   const dir = slashes(root).replace(/\/+$/, "");
   const base = slashes(home).replace(/\/+$/, "");
