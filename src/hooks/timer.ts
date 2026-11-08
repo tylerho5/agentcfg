@@ -147,16 +147,16 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
   }
   if (platform === "win32") {
     // The watcher's launcher relaunches node after it exits, like KeepAlive and Restart=always. It stops
-    // instead when watch.pid names a live process: another watcher claimed the file, so another loop owns it.
+    // instead when watch.pid names a live watcher: another watcher claimed the file, so another loop owns it.
     const pidFile = join(configDir(), WATCH_PID);
     const vbs = (name: string, args: string[], keepAlive = false) => {
       const run = `Run "${args.map(vbsQuote).join(" ")}", 0, ${keepAlive}`;
       const guard = [
         "  pid = 0",
         "  On Error Resume Next",
-        `  pid = CLng(Trim(fso.OpenTextFile("${pidFile.replace(/"/g, '""')}").ReadAll))`,
+        `  pid = CLng(Trim(Replace(Replace(fso.OpenTextFile("${pidFile.replace(/"/g, '""')}").ReadAll, vbCr, ""), vbLf, "")))`,
         "  On Error GoTo 0",
-        '  If pid > 0 Then If GetObject("winmgmts:").ExecQuery("select * from Win32_Process where ProcessId=" & pid).Count > 0 Then Exit Do',
+        `  If pid > 0 Then If GetObject("winmgmts:").ExecQuery("select * from Win32_Process where ProcessId=" & pid & " and Name like 'node%' and CommandLine like '%cli.js%watch%'").Count > 0 Then Exit Do`,
       ].join("\r\n");
       return {
         path: join(configDir(), `${name}.vbs`),
