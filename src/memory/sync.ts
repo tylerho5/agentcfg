@@ -231,8 +231,9 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     await recoverMerge(clone);
     await identify(clone, self);
     const found = await discover(cfg, state, env, now());
-    for (const s of found.skipped) skip(s.id, s.error);
-    const specs = cfg.stores.filter((s) => s.enabled && !storeErrors.has(s.id));
+    for (const s of found.skipped) if (!s.absent) skip(s.id, s.error);
+    const absent = new Set(found.skipped.filter((s) => s.absent).map((s) => s.id));
+    const specs = cfg.stores.filter((s) => s.enabled && !storeErrors.has(s.id) && !absent.has(s.id));
 
     oldHead = await head(clone);
     for (const [id, sha] of Object.entries(state.copiedHead)) {

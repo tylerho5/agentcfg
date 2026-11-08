@@ -435,6 +435,14 @@ describe("memorySync", { timeout: 30_000 }, () => {
     expect(codes(await memoryStatus({ clock: later }))).toEqual(["memory_folder_unresolved"]);
   });
 
+  it("a store whose root is missing on a device is skipped quietly and shown by status", async () => {
+    const { a } = pair();
+    rmSync(join(a.home, ".pi/agent/memory"), { recursive: true, force: true });
+    expect(codes(await a.sync())).toEqual([]);
+    const pi = (await memoryStatus({})).stores.find((s) => s.id === "pi");
+    expect(pi?.skipped).toMatch(/does not exist/);
+  });
+
   it("one store's bad spec does not stop the other", async () => {
     const { a, b } = pair(BROKEN_PI);
     const projA = a.project("proj");
