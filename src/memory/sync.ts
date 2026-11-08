@@ -137,6 +137,7 @@ async function exchange(
   clone: string,
   resolve: (c: ConflictInput) => ReturnType<typeof resolveConflict>,
   fallback: (c: ConflictInput) => string,
+  indexes: Record<string, string>,
   beforePush?: () => Promise<void>,
 ): Promise<Exchange> {
   const resolved: string[] = [];
@@ -151,7 +152,7 @@ async function exchange(
     if (fetched.status !== 0) return stop(fetched);
     if ((await head(clone, CENTRAL)) !== null) {
       if ((await head(clone)) === null) await must(clone, ["checkout", "-q", "-B", "main", CENTRAL]);
-      const merged = await mergeFetched(clone, CENTRAL, resolve, fallback);
+      const merged = await mergeFetched(clone, CENTRAL, resolve, fallback, indexes);
       resolved.push(...merged.resolved);
       fellBack.push(...merged.fellBack.filter(Boolean));
     }
@@ -236,6 +237,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
       clone,
       (input) => resolveConflict(input, cfg.resolver, run),
       (input) => applyFallback(clone, input, self, now()),
+      Object.fromEntries(cfg.stores.map((s) => [s.id, s.index])),
       deps.beforePush,
     );
     resolved = ex.resolved.length;

@@ -18,7 +18,7 @@ export interface ConflictInput {
 
 export type Resolution = { kind: "merged"; text: string } | { kind: "deleted" } | { kind: "fallback"; reason: string };
 
-const INDEX = "MEMORY.md";
+const DEFAULT_INDEX = "MEMORY.md";
 const LIST_LINE = /^\s*[-*]\s/;
 const LINK_TARGET = /\]\(([^)\s]*\.md)\)/;
 
@@ -57,16 +57,19 @@ async function git(clone: string, args: string[]) {
   return r;
 }
 
-function blob(clone: string, stage: number, path: string): Promise<string | null> {
+function blob(clone: string, stage: number, path: string): Promise<Buffer | null> {
   return new Promise((resolve) => {
     execFile(
       "git",
       ["cat-file", "blob", `:${stage}:${path}`],
-      { cwd: clone, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024, env: gitEnv() },
+      { cwd: clone, encoding: "buffer", windowsHide: true, maxBuffer: 64 * 1024 * 1024, env: gitEnv() },
       (err, stdout) => resolve(err ? null : stdout),
     );
   });
 }
+
+const isText = (b: Buffer | null) => b === null || (!b.includes(0) && Buffer.from(b.toString("utf8"), "utf8").equals(b));
+const text = (b: Buffer | null) => (b === null ? null : b.toString("utf8"));
 
 async function lastCommit(clone: string, side: string, path: string): Promise<{ device: string; time: string }> {
   const r = await git(clone, ["log", "-1", "--format=%an|%aI", side, "--", path]);
@@ -80,8 +83,8 @@ function split(path: string) {
 }
 
 async function resolveIndex(clone: string, path: string): Promise<void> {
-  const ours = await blob(clone, 2, path);
-  const theirs = await blob(clone, 3, path);
+  const ours = text(await blob(clone, 2, path));
+  const theirs = text(await blob(clone, 3, path));
   const dir = dirname(path);
   const listed = await git(clone, ["ls-files", "--", dir]);
   const existing = new Set(listed.stdout.split("\n").filter((p) => p && dirname(p) === dir).map((p) => basename(p)));
@@ -90,15 +93,13 @@ async function resolveIndex(clone: string, path: string): Promise<void> {
   await git(clone, ["add", "--", path]);
 }
 
-async function keepOurs(clone: string, path: string): Promise<string> {
-  const ours = await blob(clone, 2, path);
-  const theirs = await blob(clone, 3, path);
+async function keepOurs(clone: string, path: string, ours: Buffer | null, theirs: Buffer | null, theirsSha: string): Promise<string> {
   if (ours === null) await git(clone, ["rm", "-q", "--force", "--", path]);
   else {
     writeFileSync(at(clone, path), ours);
     await git(clone, ["add", "--", path]);
   }
-  const copy = `${path}.theirs`;
+  const copy = `${path}.${theirsSha.slice(0, 12)}.theirs`;
   if (theirs !== null) {
     writeFileSync(at(clone, copy), theirs);
     await git(clone, ["add", "--", copy]);
@@ -113,7 +114,9 @@ export async function mergeFetched(
   ref: string,
   resolve: (c: ConflictInput) => Promise<Resolution>,
   fallback: (c: ConflictInput) => string,
+  indexes: Record<string, string> = {},
 ): Promise<{ commit: string; resolved: string[]; fellBack: string[] }> {
+  const isIndex = (p: string) => basename(p) === (indexes[p.split("/")[0]!] ?? DEFAULT_INDEX);
   const head = async () => (await git(clone, ["rev-parse", "HEAD"])).stdout;
   const theirsSha = (await git(clone, ["rev-parse", `${ref}^{commit}`])).stdout;
   const empty = async () => ({ commit: await head(), resolved: [], fellBack: [] });
@@ -133,15 +136,19 @@ export async function mergeFetched(
       .filter(Boolean);
     if (merge.status !== 0 && unmerged.length === 0) throw failure(["merge"], merge);
 
-    const facts = unmerged.filter((p) => basename(p) !== INDEX && isFact(p));
-    for (const path of unmerged.filter((p) => basename(p) !== INDEX && !isFact(p))) fellBack.push(await keepOurs(clone, path));
-    for (const path of facts) {
+    const facts: { path: string; sides: [Buffer | null, Buffer | null, Buffer | null] }[] = [];
+    for (const path of unmerged.filter((p) => !(isIndex(p) && isFact(p)))) {
+      const [base = null, ours = null, theirs = null] = await Promise.all([1, 2, 3].map((stage) => blob(clone, stage, path)));
+      if (isFact(path) && [base, ours, theirs].every(isText)) facts.push({ path, sides: [base, ours, theirs] });
+      else fellBack.push(await keepOurs(clone, path, ours, theirs, theirsSha));
+    }
+    for (const { path, sides } of facts) {
       const [ours, theirs] = await Promise.all([lastCommit(clone, "HEAD", path), lastCommit(clone, theirsSha, path)]);
       const input: ConflictInput = {
         ...split(path),
-        base: await blob(clone, 1, path),
-        ours: await blob(clone, 2, path),
-        theirs: await blob(clone, 3, path),
+        base: text(sides[0]),
+        ours: text(sides[1]),
+        theirs: text(sides[2]),
         oursDevice: ours.device,
         theirsDevice: theirs.device,
         oursTime: ours.time,
@@ -159,7 +166,7 @@ export async function mergeFetched(
       }
       resolved.push(path);
     }
-    for (const path of unmerged.filter((p) => basename(p) === INDEX && isFact(p))) {
+    for (const path of unmerged.filter((p) => isIndex(p) && isFact(p))) {
       await resolveIndex(clone, path);
       resolved.push(path);
     }
