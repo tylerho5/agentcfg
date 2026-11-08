@@ -32,13 +32,10 @@ export interface MemoryInstallRequest {
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const tomlKey = (name: string) => (/^[A-Za-z0-9_-]+$/.test(name) ? name : JSON.stringify(name));
 
-// memory.toml is shared through the repo, so a token in the install URL must not reach it.
-const withoutSecret = (url: string) =>
-  url.replace(/^([a-z][a-z0-9+.-]*:\/\/)([^/@?#]*)@/i, (whole, scheme: string, info: string) =>
-    /^(https?|ftps?):/i.test(scheme) ? scheme : info.includes(":") ? `${scheme}${info.slice(0, info.indexOf(":"))}@` : whole);
+const hasUserinfo = (url: string) => /^https?:\/\/[^/@?#]*@/i.test(url);
 
 const freshConfig = (repoUrl: string, device: string) =>
-  `central = ${JSON.stringify(`remote:${withoutSecret(repoUrl)}`)}\n\n[devices.${tomlKey(device)}]\n\n[resolver]\ncommand   = ${JSON.stringify(DEFAULT_CLAUDE_RESOLVER)}\ntimeout_s = 90\n`;
+  `central = ${JSON.stringify(`remote:${repoUrl}`)}\n\n[devices.${tomlKey(device)}]\n\n[resolver]\ncommand   = ${JSON.stringify(DEFAULT_CLAUDE_RESOLVER)}\ntimeout_s = 90\n`;
 
 async function git(cwd: string, args: string[], timeoutMs = 60_000) {
   const r = await runGit(cwd, args, { timeoutMs, configIdentity: true }).catch((e: unknown) => ({ status: -1, stdout: "", stderr: message(e) }));
@@ -67,6 +64,9 @@ export async function memoryInstall(req: MemoryInstallRequest, deps: MemoryInsta
   const env = deps.env ?? process.env;
   const deviceFile = join(configDir(), DEVICE_FILE);
   const safeUrl = redactUrl(req.repoUrl);
+  if (hasUserinfo(req.repoUrl)) {
+    return fail("url_has_credentials", `Memory install. The URL ${safeUrl} carries a username or token`, "Use an SSH URL or an https URL with a git credential helper; a token in the URL is not kept, so later syncs would fail to authenticate");
+  }
   let device;
   try {
     device = loadDevice(deviceFile);

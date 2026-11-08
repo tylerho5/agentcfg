@@ -6,6 +6,7 @@ import type { Runner } from "../../src/exec.js";
 import { NAME } from "../../src/name.js";
 import { parseMemoryConfig } from "../../src/memory/config.js";
 import { memoryInstall } from "../../src/memory/install.js";
+import { exitCode } from "../../src/output.js";
 import { saveMemoryState, loadMemoryState } from "../../src/memory/state.js";
 import { memoryStatus } from "../../src/memory/status.js";
 import { saveState, loadState } from "../../src/state.js";
@@ -101,15 +102,13 @@ describe("memory install", () => {
     expect(git(bare, "rev-list", "--max-parents=0", "main").split("\n")).toHaveLength(1);
   });
 
-  it("keeps a token in the install URL out of memory.toml", async () => {
-    const bare = bareRepo("mem");
-    const url = "https://example.invalid/mem.git";
-    put(join(home, "gitconfig"), `[user]\n\tname = t\n\temail = t@example.com\n[url "${bare}"]\n\tinsteadOf = https://u:tok@example.invalid/mem.git\n\tinsteadOf = ${url}\n`);
+  it("refuses an http(s) install URL that carries a token", async () => {
     const r = await memoryInstall({ repoUrl: "https://u:tok@example.invalid/mem.git", dryRun: false }, deps());
-    expect(codes(r)).toEqual(["memory_watcher_not_installed"]);
-    const toml = git(bare, "show", "main:memory.toml");
-    expect(parseMemoryConfig(toml).central).toEqual({ kind: "remote", url });
-    expect(toml).not.toContain("tok");
+    expect(r.status).toBe("refused");
+    expect(exitCode(r)).toBe(2);
+    expect(r.needsYou[0]!.action).toMatch(/SSH|credential helper/);
+    expect(JSON.stringify(r)).not.toContain("tok@");
+    expect(existsSync(join(home, "agent-memory"))).toBe(false);
   });
 
   it("reports why the remote refused the install push", async () => {
