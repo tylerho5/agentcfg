@@ -283,6 +283,25 @@ describe("memorySync", { timeout: 30_000 }, () => {
     expect(g(b.clone, "show", "HEAD:claude/home/proj/x.md") + "\n").toBe(fact("edit b2"));
   });
 
+  it("a clone under core.autocrlf=true keeps LF bytes, so an index merge lists each line once", async () => {
+    const { a, b } = pair();
+    put(join(b.home, "gitconfig"), "[core]\n\tautocrlf = true\n");
+    const ca = a.claude(a.project("proj"));
+    const cb = b.claude(b.project("proj"));
+    put(join(ca, "x.md"), fact("x"));
+    put(join(ca, "MEMORY.md"), "- [X](x.md)\n");
+    await a.sync();
+    await b.sync();
+    put(join(ca, "y.md"), fact("y"));
+    put(join(ca, "MEMORY.md"), "- [X](x.md)\n- [Y](y.md)\n");
+    await a.sync();
+    put(join(cb, "z.md"), fact("z"));
+    await b.sync({ beforePush: async () => put(join(cb, "MEMORY.md"), "- [X](x.md)\n- [Z](z.md)\n") });
+    await b.sync();
+    expect(g(b.clone, "show", "HEAD:claude/home/proj/MEMORY.md").split("\n").filter((l) => l.includes("(x.md)"))).toHaveLength(1);
+    for (const f of readdirSync(cb)) expect(read(join(cb, f))).not.toContain("\r");
+  });
+
   it("a rejected push is retried from fetch", async () => {
     const { bare, a } = pair();
     const proj = a.project("proj");
