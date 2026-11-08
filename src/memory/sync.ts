@@ -83,7 +83,7 @@ async function recoverMerge(clone: string): Promise<void> {
   if ((await runGit(clone, ["merge", "--abort"])).status !== 0) await must(clone, ["reset", "-q", "--merge"]);
 }
 
-const NO_EOL_CONVERSION = "* -text\n";
+const NO_EOL_CONVERSION = "* -text";
 
 // Memory is byte-for-byte: a clone that converted line endings would differ from the native files it mirrors.
 export async function identify(clone: string, device: string): Promise<void> {
@@ -95,13 +95,17 @@ export async function identify(clone: string, device: string): Promise<void> {
   await set({ "user.name": device, "user.email": `${device}@${NAME}` });
   const attrs = (await must(clone, ["rev-parse", "--git-path", "info/attributes"])).stdout;
   const attrsFile = isAbsolute(attrs) ? attrs : join(clone, attrs);
-  const converting = cur.get("core.autocrlf") !== "false" || !existsSync(attrsFile) || readFileSync(attrsFile, "utf8") !== NO_EOL_CONVERSION;
+  const attrsText = existsSync(attrsFile) ? readFileSync(attrsFile, "utf8") : "";
+  const hasAttr = attrsText.split(/\r?\n/).includes(NO_EOL_CONVERSION);
+  const converting = cur.get("core.autocrlf") !== "false" || !hasAttr;
   const born = (await head(clone)) !== null;
   if (converting && born) await commitAll(clone, `${NAME}: memory from ${device}`);
   await set({ "core.autocrlf": "false", "core.safecrlf": "false" });
   if (!converting) return;
-  mkdirSync(dirname(attrsFile), { recursive: true });
-  writeFileSync(attrsFile, NO_EOL_CONVERSION);
+  if (!hasAttr) {
+    mkdirSync(dirname(attrsFile), { recursive: true });
+    writeFileSync(attrsFile, `${attrsText}${attrsText && !attrsText.endsWith("\n") ? "\n" : ""}${NO_EOL_CONVERSION}\n`);
+  }
   if (!born) return;
   await must(clone, ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "."]);
   await must(clone, ["reset", "-q", "--hard"]);
