@@ -331,13 +331,13 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
       try {
         const base = state.copiedHead[spec.id] ?? EMPTY_TREE;
         const paths = [...new Set([...(await changedSince(base)), ...copiedIn])].filter((p) => p.startsWith(`${spec.id}/`));
-        const r = await copyOut(clone, paths, [spec], state, env, locate, retryHeld, hadVersion);
+        const r = await copyOut(clone, paths, [spec], state, env, locate, retryHeld);
         out.written.push(...r.written);
         out.skipped.push(...r.skipped);
         out.held.push(...r.held);
         for (const l of r.linked) links.add(l);
         for (const m of r.mismatched) {
-          stuck.push(needs("memory_key_mismatch", `Memory under key ${m.key} would go to ${m.folder}, which this device syncs under key ${m.other}; give the project the same git remote (or none) on every device so both use one key, then run ${NAME} memory sync`, { agent: spec.id, scope: m.folder }));
+          stuck.push(needs("memory_key_mismatch", `Memory folder ${m.folder} syncs under key ${m.other} on this device and under key ${m.key} on another; give the project the same git remote (or none) on every device so both use one key, then run ${NAME} memory sync`, { agent: spec.id, scope: m.folder }));
         }
         const prior = state.copyOutFailures[spec.id] ?? {};
         const counts: Record<string, number> = {};
