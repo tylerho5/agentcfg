@@ -4,6 +4,7 @@ import { normalize } from "node:path";
 import type { Env } from "../agents/registry.js";
 import type { NeedsYou } from "../output.js";
 import type { MemoryConfig } from "./config.js";
+import { forgetFolder } from "./copy.js";
 import { isExcluded, projectKey } from "./keys.js";
 import { expandPath, type StoreSpec } from "./spec.js";
 import type { FolderEntry, MemoryState } from "./state.js";
@@ -17,6 +18,25 @@ export interface Discovery {
   skipped: { id: string; error: string; absent?: boolean }[];
 }
 
+const keyFor = (root: string, cfg: MemoryConfig, env: Env, home: string, pass: DiscoverPass): Promise<string | null> => {
+  if (isExcluded(root, cfg.excludePaths, env)) return Promise.resolve(null);
+  let key = pass.keys.get(root);
+  if (!key) pass.keys.set(root, (key = projectKey(root, home)));
+  return key;
+};
+
+// A project's key changes when its remote does; copy in then treats the folder as new under the new key.
+async function recheck(
+  prior: FolderEntry & { project: string }, state: MemoryState, cfg: MemoryConfig, env: Env, home: string, now: Date, pass: DiscoverPass,
+): Promise<FolderEntry> {
+  const key = await keyFor(prior.project, cfg, env, home, pass);
+  const lastChecked = now.toISOString();
+  if (key === null) return { ...prior, key: null, status: "excluded", lastChecked };
+  if (key === prior.key) return { ...prior, lastChecked };
+  forgetFolder(state, prior.folder);
+  return { ...prior, key, lastChecked, rekeyed: true };
+}
+
 async function resolve(
   spec: StoreSpec, folder: string, prior: FolderEntry | undefined, cfg: MemoryConfig, env: Env, home: string,
   rootOf: (p: string) => Promise<string>, now: Date, pass: DiscoverPass,
@@ -28,7 +48,7 @@ async function resolve(
   if (found === null) return entry;
   const root = normalize(await rootOf(found));
   entry.project = root;
-  const key = isExcluded(root, cfg.excludePaths, env) ? null : await projectKey(root, home);
+  const key = await keyFor(root, cfg, env, home, pass);
   if (key === null) return { ...entry, status: "excluded" };
   if (!existsSync(root)) return { ...entry, status: "gone" };
   return { ...entry, key, status: "mapped" };
@@ -51,14 +71,17 @@ export async function discover(cfg: MemoryConfig, state: MemoryState, env: Env, 
       const known = Object.values(state.folders).filter((f) => f.store === spec.id).length;
       const listed = known === present.length && present.every((f) => state.folders[`${spec.id}:${f}`] !== undefined);
       const next: Record<string, FolderEntry> = {};
+      const recent = (f: FolderEntry) => f.lastChecked !== undefined && now.getTime() - Date.parse(f.lastChecked) < RECHECK_MS;
       for (const folder of present) {
         const id = `${spec.id}:${folder}`;
         const prior = state.folders[id];
         if (isExcluded(folder, cfg.excludeFolders, env)) {
           next[id] = { store: spec.id, folder, key: null, status: "excluded", firstSeen: prior?.firstSeen ?? now.toISOString() };
         } else if (prior?.status === "mapped" && prior.project !== undefined) {
-          next[id] = existsSync(prior.project) ? prior : { ...prior, key: null, status: "gone" };
-        } else if (listed && prior?.lastChecked !== undefined && now.getTime() - Date.parse(prior.lastChecked) < RECHECK_MS) {
+          if (!existsSync(prior.project)) next[id] = { ...prior, key: null, status: "gone" };
+          else if (recent(prior)) next[id] = prior;
+          else next[id] = await recheck({ ...prior, project: prior.project }, state, cfg, env, home, now, pass);
+        } else if (listed && prior !== undefined && recent(prior)) {
           next[id] = prior;
         } else {
           next[id] = await resolve(spec, folder, prior, cfg, env, home, cachedRoot, now, pass);

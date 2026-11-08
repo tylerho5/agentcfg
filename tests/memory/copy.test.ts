@@ -237,6 +237,23 @@ describe("copyOut", () => {
     expect(existsSync(join(folder, "a.md"))).toBe(false);
   });
 
+  it("a re-keyed folder's files go into its new key beside what that key holds, and it then receives the whole key", async () => {
+    const folder = mapFolder("a", "home/b");
+    state.folders[`pi:${folder}`]!.rekeyed = true;
+    put(join(folder, "x.md"), "native");
+    put(join(folder, "z.md"), "native z");
+    put(join(clone, "pi/home/b/x.md"), "clone");
+    put(join(clone, "pi/home/b/y.md"), "y");
+
+    const filed = { ".conflicts/pi/home/b/x.laptop.20261107T153000Z.md": "clone" };
+    expect(await copyIn(clone, [spec], state, NOW, "laptop")).toEqual({ changed: ["pi/home/b/x.md", "pi/home/b/z.md"], conflicts: Object.keys(filed), linked: [] });
+    const out = await copyOut(clone, [], [spec], state, env, nowhere);
+    expect(out.written).toEqual([join(folder, "y.md")]);
+    expect(readdirSync(folder).sort()).toEqual(["x.md", "y.md", "z.md"]);
+    expect(read(join(clone, Object.keys(filed)[0]!))).toBe("clone");
+    expect(state.folders[`pi:${folder}`]!.rekeyed).toBeUndefined();
+  });
+
   it("a nested key's file arriving before its index goes to the nested project, not into the parent key's folder", async () => {
     const parent = mapFolder("h", "home");
     put(join(clone, "pi/home/MEMORY.md"), "index");

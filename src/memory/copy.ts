@@ -105,12 +105,13 @@ const hasManifest = (state: MemoryState, folder: string) => {
   return Object.keys(state.manifest).some((m) => m.startsWith(prefix));
 };
 
+export function forgetFolder(state: MemoryState, folder: string): void {
+  const prefix = prefixOf(folder);
+  for (const m of Object.keys(state.manifest)) if (m.startsWith(prefix)) delete state.manifest[m];
+}
+
 export function forgetManifest(state: MemoryState, store: string): void {
-  for (const f of Object.values(state.folders)) {
-    if (f.store !== store) continue;
-    const prefix = prefixOf(f.folder);
-    for (const m of Object.keys(state.manifest)) if (m.startsWith(prefix)) delete state.manifest[m];
-  }
+  for (const f of Object.values(state.folders)) if (f.store === store) forgetFolder(state, f.folder);
 }
 
 export function conflictPath(clone: string, store: string, key: string, file: string, device: string, now: Date): string {
@@ -257,6 +258,7 @@ export async function copyOut(
   clone: string, changed: string[], specs: StoreSpec[], state: MemoryState, env: Env,
   locate: (store: string, key: string) => Promise<string | null>,
   retryHeld: (key: string) => boolean = () => true,
+  hadVersion?: (cloneRel: string, data: Buffer) => Promise<boolean>,
 ): Promise<{
   written: string[]; skipped: string[]; held: string[]; failed: { file: string; error: string }[]; mismatched: KeyMismatch[]; linked: string[];
 }> {
@@ -286,6 +288,27 @@ export async function copyOut(
       }
       return split(dir.length);
     };
+    const ownFiles = async (key: string) => {
+      const out: string[] = [];
+      for (const p of filesUnder(at(storeDir, key), (r) => links.add(at(storeDir, `${key}/${r}`)))) {
+        if (!skip(spec, p) && (await keyOf(`${key}/${p}`))?.key === key) out.push(p);
+      }
+      return out;
+    };
+    // A mismatched key's memory is carried over once the folder's key holds each file's content, now or in the past.
+    const carried = async (key: string, other: string) => {
+      const names = new Set(namesIn(at(storeDir, other)));
+      for (const rel of await ownFiles(key)) {
+        const data = readFileSync(at(storeDir, `${key}/${rel}`));
+        const target = at(storeDir, `${other}/${rel}`);
+        if (rel === spec.index) {
+          const cur = existsSync(target) ? readFileSync(target, "utf8") : "";
+          if (mergeIndex(cur, data.toString("utf8"), names) === mergeIndex(cur, "", names)) continue;
+        } else if (sha(target) === hashOf(data) || (await hadVersion?.(`${spec.id}/${other}/${rel}`, data))) continue;
+        return false;
+      }
+      return true;
+    };
 
     const todo = new Map<string, Set<string>>();
     const add = (key: string, rel: string) => todo.set(key, (todo.get(key) ?? new Set()).add(rel));
@@ -296,7 +319,7 @@ export async function copyOut(
     }
     for (const key of heldKeys) if (!todo.has(key) && retryHeld(key)) todo.set(key, new Set());
     for (const [key, folders] of mapped) {
-      if (!todo.has(key) && folders.some((f) => !hasManifest(state, f.folder))) todo.set(key, new Set());
+      if (!todo.has(key) && folders.some((f) => f.rekeyed || !hasManifest(state, f.folder))) todo.set(key, new Set());
     }
 
     for (const [key, rels] of todo) {
@@ -316,6 +339,10 @@ export async function copyOut(
         const target = normalize(await folderFor(spec, root, env));
         const prior = Object.values(state.folders).find((f) => f.store === spec.id && samePath(f.folder, target));
         if (prior?.status === "mapped" && prior.key !== null && prior.key !== key) {
+          if (await carried(key, prior.key)) {
+            state.held = state.held.filter((h) => h !== heldId);
+            continue;
+          }
           hold();
           mismatched.push({ key, folder: prior.folder, other: prior.key });
           continue;
@@ -329,13 +356,10 @@ export async function copyOut(
         known.add(key);
       }
       if (whole) state.held = state.held.filter((h) => h !== heldId);
-      const fresh = new Set(folders.filter((f) => whole || !hasManifest(state, f.folder)).map((f) => f.folder));
+      const fresh = new Set(folders.filter((f) => whole || f.rekeyed || !hasManifest(state, f.folder)).map((f) => f.folder));
       const all = new Set(rels);
-      if (fresh.size > 0) {
-        for (const p of filesUnder(at(storeDir, key), (r) => links.add(at(storeDir, `${key}/${r}`)))) {
-          if ((await keyOf(`${key}/${p}`))?.key === key) all.add(p);
-        }
-      }
+      if (fresh.size > 0) for (const p of await ownFiles(key)) all.add(p);
+      const unwritten = new Set<string>();
       for (const rel of [...all].sort()) {
         if (skip(spec, rel)) continue;
         const cloneFile = at(storeDir, `${key}/${rel}`);
@@ -367,6 +391,7 @@ export async function copyOut(
               }
             } catch (e) {
               failed.push({ file, error: e instanceof Error ? e.message : String(e) });
+              unwritten.add(folder);
               continue;
             }
             if (cloneHash === null) delete state.manifest[file];
@@ -375,6 +400,7 @@ export async function copyOut(
           }
         }
       }
+      for (const f of folders) if (f.rekeyed && !unwritten.has(f.folder)) delete f.rekeyed;
     }
   }
   return { written, skipped, held, failed, mismatched, linked: [...links] };
