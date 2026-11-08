@@ -35,7 +35,7 @@ const MERGED = "---\nname: x\ndescription: merged\n---\nmerged\n";
 const fact = (body: string) => `---\nname: x\ndescription: d\n---\n${body}\n`;
 const stub: Runner = async () => ({ status: 0, stdout: MERGED, stderr: "" });
 
-const ENV_KEYS = ["HOME", "USERPROFILE", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
+const ENV_KEYS = ["HOME", "USERPROFILE", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"];
 let saved: Record<string, string | undefined>;
 let root: string;
 
@@ -170,6 +170,7 @@ describe("memorySync", { timeout: 30_000 }, () => {
     b.project("proj");
     put(join(a.claude(projA), "x.md"), fact("from a"));
     put(join(a.pi(projA), "MEMORY.md"), "- [X](x.md)\n");
+    Object.assign(process.env, { GIT_AUTHOR_NAME: "shell", GIT_COMMITTER_NAME: "shell" });
 
     const ra = await a.sync();
     expect(ra.needsYou).toEqual([]);

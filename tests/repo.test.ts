@@ -157,16 +157,24 @@ describe("commitAndPush", () => {
     expect(r.reason).toBeTruthy();
   });
 
-  it("fails clearly when no identity is configured", async () => {
+  it.each([
+    ["fails clearly when no identity is configured", {}, null],
+    ["commits with an identity set only in the environment", { GIT_AUTHOR_NAME: "env", GIT_AUTHOR_EMAIL: "e@x", GIT_COMMITTER_NAME: "env", GIT_COMMITTER_EMAIL: "e@x" }, "env"],
+  ])("%s", async (_n, identity: Record<string, string>, author) => {
     const { a } = setup();
     git(a, "config", "--unset", "user.name");
     git(a, "config", "--unset", "user.email");
     write(a, "x.txt", "x");
     const saved = { ...process.env };
     const home = tempDir();
-    Object.assign(process.env, { HOME: home, USERPROFILE: home, GIT_CONFIG_GLOBAL: join(home, "none"), GIT_CONFIG_NOSYSTEM: "1" });
+    for (const k of ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"]) delete process.env[k];
+    Object.assign(process.env, { HOME: home, USERPROFILE: home, GIT_CONFIG_GLOBAL: join(home, "none"), GIT_CONFIG_NOSYSTEM: "1" }, identity);
     try {
-      await expect(commitAndPush(a, "add x")).rejects.toThrow(/identity|user\.name/i);
+      if (author === null) await expect(commitAndPush(a, "add x")).rejects.toThrow(/identity|user\.name/i);
+      else {
+        await commitAndPush(a, "add x");
+        expect(git(a, "log", "-1", "--format=%an")).toBe(author);
+      }
     } finally {
       process.env = saved;
     }

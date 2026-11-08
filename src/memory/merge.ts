@@ -51,8 +51,8 @@ export function mergeIndex(ours: string, theirs: string, existing: Set<string>):
 
 const at = (clone: string, rel: string) => join(clone, ...rel.split("/"));
 
-async function git(clone: string, args: string[]) {
-  const r = await runGit(clone, args);
+async function git(clone: string, args: string[], configIdentity = false) {
+  const r = await runGit(clone, args, { configIdentity });
   if (r.status !== 0) throw failure(args, r);
   return r;
 }
@@ -172,7 +172,7 @@ export async function mergeFetched(
     }
 
     await git(clone, ["add", "-A"]);
-    await git(clone, ["commit", "-q", "--no-verify", "-m", `agentcfg: memory merge from ${ref}`]);
+    await git(clone, ["commit", "-q", "--no-verify", "-m", `agentcfg: memory merge from ${ref}`], true);
     return { commit: await head(), resolved, fellBack };
   } catch (err) {
     await runGit(clone, ["merge", "--abort"]).catch(() => undefined);

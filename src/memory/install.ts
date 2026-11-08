@@ -35,7 +35,7 @@ const freshConfig = (repoUrl: string, device: string) =>
   `central = ${JSON.stringify(`remote:${repoUrl}`)}\n\n[devices.${tomlKey(device)}]\n\n[resolver]\ncommand   = ${JSON.stringify(DEFAULT_CLAUDE_RESOLVER)}\ntimeout_s = 90\n`;
 
 async function git(cwd: string, args: string[], timeoutMs = 60_000) {
-  const r = await runGit(cwd, args, { timeoutMs }).catch((e: unknown) => ({ status: -1, stdout: "", stderr: message(e) }));
+  const r = await runGit(cwd, args, { timeoutMs, configIdentity: true }).catch((e: unknown) => ({ status: -1, stdout: "", stderr: message(e) }));
   if (r.status !== 0) throw new Error(redactUrl(r.stderr.trim().split("\n")[0] || `git ${args[0]} exited ${r.status}`));
   return r.stdout;
 }

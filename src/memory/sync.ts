@@ -44,8 +44,8 @@ function filesIn(dir: string): string[] {
   }
 }
 
-async function must(clone: string, args: string[]): Promise<GitResult> {
-  const r = await runGit(clone, args);
+async function must(clone: string, args: string[], configIdentity = false): Promise<GitResult> {
+  const r = await runGit(clone, args, { configIdentity });
   if (r.status !== 0) throw failure(args, r);
   return r;
 }
@@ -78,7 +78,7 @@ async function commitAll(clone: string, msg: string): Promise<void> {
   const staged = await runGit(clone, ["diff", "--cached", "--quiet"]);
   if (staged.status === 0) return;
   if (staged.status !== 1) throw failure(["diff"], staged);
-  await must(clone, ["commit", "-q", "--no-verify", "-m", msg]);
+  await must(clone, ["commit", "-q", "--no-verify", "-m", msg], true);
 }
 
 async function pointOrigin(clone: string, url: string): Promise<void> {
