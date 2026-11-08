@@ -45,7 +45,7 @@ describe("mergeFetched", () => {
   let a: string;
   let b: string;
   const dir = "claude/github.com/o/r";
-  const put = (clone: string, rel: string, body: string) => {
+  const put = (clone: string, rel: string, body: string | Buffer) => {
     const p = join(clone, rel);
     mkdirSync(dirname(p), { recursive: true });
     writeFileSync(p, body);
@@ -169,17 +169,34 @@ describe("mergeFetched", () => {
     expect(readFileSync(join(a, dir, "MEMORY.md"), "utf8")).toBe("- [Fact](fact.md)\n- [A](a.md)\n");
   });
 
-  it("keeps ours and writes theirs beside it for a conflict outside a project folder", async () => {
-    put(a, "memory.toml", "ours = 1\n");
-    commit(a, "a cfg");
-    put(b, "memory.toml", "theirs = 1\n");
-    commit(b, "b cfg", true);
+  it.each([
+    ["a conflict outside a project folder", "memory.toml", Buffer.from("ours = 1\n"), Buffer.from("theirs = 1\n")],
+    ["a binary fact", `${dir}/img.bin`, Buffer.from([0, 0xff, 0xfe, 1]), Buffer.from([0, 0xc3, 0x28, 2])],
+  ])("keeps ours byte for byte and writes theirs beside it under a per-merge name for %s", async (_n, path, ours, theirs) => {
+    put(a, path, ours);
+    commit(a, "a");
+    put(b, path, theirs);
+    commit(b, "b", true);
     const r = await merge(never);
     expect(never).not.toHaveBeenCalled();
-    expect(readFileSync(join(a, "memory.toml"), "utf8")).toBe("ours = 1\n");
-    expect(readFileSync(join(a, "memory.toml.theirs"), "utf8")).toBe("theirs = 1\n");
-    expect(r.fellBack).toEqual(["memory.toml.theirs"]);
+    const copy = `${path}.${g(a, "rev-parse", "origin/main").slice(0, 12)}.theirs`;
+    expect(r.fellBack).toEqual([copy]);
+    expect(readFileSync(join(a, path))).toEqual(ours);
+    expect(readFileSync(join(a, copy))).toEqual(theirs);
     expect(g(a, "status", "--porcelain")).toBe("");
+  });
+
+  it("merges a store's own index file mechanically and sends a MEMORY.md fact there to the resolver", async () => {
+    for (const [clone, line] of [[a, "- [A](fact.md)"], [b, "- [B](other.md)"]] as const) {
+      put(clone, `${dir}/INDEX.md`, `${line}\n`);
+      put(clone, `${dir}/MEMORY.md`, `${line} as a fact\n`);
+      commit(clone, clone, clone === b);
+    }
+    const resolve = vi.fn(async (): Promise<Resolution> => ({ kind: "merged", text: "fact\n" }));
+    g(a, "fetch", "-q", "origin");
+    await mergeFetched(a, "origin/main", resolve, () => "", { claude: "INDEX.md" });
+    expect(resolve.mock.calls.map((c) => (c as unknown as [ConflictInput])[0].file)).toEqual(["MEMORY.md"]);
+    expect(readFileSync(join(a, dir, "INDEX.md"), "utf8")).toBe("- [A](fact.md)\n- [B](other.md)\n");
   });
 
   it("merges files in different projects plainly", async () => {
