@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import type { Env } from "../agents/registry.js";
@@ -32,6 +32,7 @@ const PUSH_RETRIES = 3;
 const CENTRAL = "refs/remotes/origin/main";
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const REPORT_COPY_OUT_FAILURES_AFTER = 3;
+const STALE_INDEX_LOCK_MS = 2 * 60_000;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const at = (base: string, rel: string) => join(base, ...rel.split("/"));
@@ -61,6 +62,17 @@ async function head(clone: string, ref = "HEAD"): Promise<string | null> {
 
 const count = async (clone: string, range: string, ...flags: string[]) =>
   Number((await must(clone, ["rev-list", "--count", ...flags, range])).stdout);
+
+// Only this pass writes the clone and it holds memory.lock, so an old index.lock is from a killed git.
+async function clearStaleIndexLock(clone: string): Promise<void> {
+  const path = (await must(clone, ["rev-parse", "--git-path", "index.lock"])).stdout;
+  const file = isAbsolute(path) ? path : join(clone, path);
+  try {
+    if (Date.now() - statSync(file).mtimeMs >= STALE_INDEX_LOCK_MS) rmSync(file, { force: true });
+  } catch {
+    // no lock
+  }
+}
 
 async function recoverMerge(clone: string): Promise<void> {
   const path = (await must(clone, ["rev-parse", "--git-path", "MERGE_HEAD"])).stdout;
@@ -208,6 +220,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
   const skip = (id: string, error: string) => storeErrors.set(id, [...(storeErrors.get(id) ?? []), error]);
 
   try {
+    await clearStaleIndexLock(clone);
     await recoverMerge(clone);
     await identify(clone, self);
     const found = await discover(cfg, state, env, now());

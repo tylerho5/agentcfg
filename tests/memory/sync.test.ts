@@ -349,6 +349,20 @@ describe("memorySync", { timeout: 30_000 }, () => {
     expect(read(join(claudeNative(b, "proj"), "x.md"))).toBe(MERGED);
   });
 
+  it("an index.lock left by a killed git is cleared once it is old", async () => {
+    const { bare, a } = pair();
+    const ca = a.claude(a.project("proj"));
+    put(join(ca, "x.md"), fact("x"));
+    await a.sync();
+    const lock = join(a.clone, ".git", "index.lock");
+    writeFileSync(lock, "");
+    const old = new Date(Date.now() - 3 * 60_000);
+    utimesSync(lock, old, old);
+    put(join(ca, "y.md"), fact("y"));
+    expect((await a.sync()).needsYou).toEqual([]);
+    expect(g(bare, "show", "main:claude/home/proj/y.md") + "\n").toBe(fact("y"));
+  });
+
   it("an unresolved folder is reported by memory status, not by sync", async () => {
     const { a } = pair();
     mkdirSync(join(a.home, ".pi/agent/memory/--nowhere--"), { recursive: true });
