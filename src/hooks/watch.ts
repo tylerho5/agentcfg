@@ -10,10 +10,11 @@ import { POLICY_FILE } from "../name.js";
 import { parsePolicy } from "../policy/parse.js";
 import { surfaces } from "../surfaces.js";
 import { readDevice, sync, type SyncDeps } from "../sync.js";
-import { claimWatcher } from "./timer.js";
+import { claimWatcher, WATCH_PID } from "./timer.js";
+
+export { WATCH_PID };
 
 export const DEBOUNCE_MS = 5_000;
-export const WATCH_PID = "watch.pid";
 
 export interface WatchTarget {
   path: string;

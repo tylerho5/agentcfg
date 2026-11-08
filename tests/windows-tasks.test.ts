@@ -69,6 +69,21 @@ describe("windows tasks", () => {
     expect(vbs).toMatch(/Do[\s\S]*cli\.js[\s\S]*, 0, true[\s\S]*Sleep 30000[\s\S]*Loop/);
   });
 
+  it("ends the watcher task before recreating it", async () => {
+    const { run, calls } = fake();
+    await installServices(launch, { run, platform: "win32", state: loadState(), uid: 501 });
+    const ops = calls.filter((c) => c.includes("agentcfg-watch")).map((c) => c[1]);
+    expect(ops).toEqual(["/End", "/Create", "/Run"]);
+  });
+
+  it("stops the watcher loop when another process holds watch.pid", async () => {
+    const { run } = fake();
+    await installServices(launch, { run, platform: "win32", state: loadState(), uid: 501 });
+    const vbs = readFileSync(join(home, ".config/agentcfg/watch.vbs"), "utf8");
+    expect(vbs).toContain(join(home, ".config/agentcfg/watch.pid"));
+    expect(vbs).toMatch(/Sleep 30000[\s\S]*Win32_Process[\s\S]*Exit Do[\s\S]*Loop/);
+  });
+
   it("loads the tasks again only when they change", async () => {
     const { run, calls } = fake();
     const state = loadState();

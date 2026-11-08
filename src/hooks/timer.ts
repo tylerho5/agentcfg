@@ -11,6 +11,7 @@ import { saveState, type State } from "../state.js";
 import { emptyStep, type Launch, type Step } from "./launch.js";
 
 export const SYNC_INTERVAL_MIN = 20;
+export const WATCH_PID = "watch.pid";
 const WATCH_RESTART_MS = 30_000;
 
 export interface ServiceDeps {
@@ -145,13 +146,22 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
     ];
   }
   if (platform === "win32") {
-    // The watcher's launcher stays alive and relaunches node after it exits, like KeepAlive and Restart=always.
+    // The watcher's launcher relaunches node after it exits, like KeepAlive and Restart=always. It stops
+    // instead when watch.pid names a live process: another watcher claimed the file, so another loop owns it.
+    const pidFile = join(configDir(), WATCH_PID);
     const vbs = (name: string, args: string[], keepAlive = false) => {
       const run = `Run "${args.map(vbsQuote).join(" ")}", 0, ${keepAlive}`;
+      const guard = [
+        "  pid = 0",
+        "  On Error Resume Next",
+        `  pid = CLng(Trim(fso.OpenTextFile("${pidFile.replace(/"/g, '""')}").ReadAll))`,
+        "  On Error GoTo 0",
+        '  If pid > 0 Then If GetObject("winmgmts:").ExecQuery("select * from Win32_Process where ProcessId=" & pid).Count > 0 Then Exit Do',
+      ].join("\r\n");
       return {
         path: join(configDir(), `${name}.vbs`),
         text: keepAlive
-          ? `Set sh = CreateObject("WScript.Shell")\r\nDo\r\n  sh.${run}\r\n  WScript.Sleep ${WATCH_RESTART_MS}\r\nLoop\r\n`
+          ? `Set sh = CreateObject("WScript.Shell")\r\nSet fso = CreateObject("Scripting.FileSystemObject")\r\nDo\r\n  sh.${run}\r\n  WScript.Sleep ${WATCH_RESTART_MS}\r\n${guard}\r\nLoop\r\n`
           : `CreateObject("WScript.Shell").${run}\r\n`,
       };
     };
@@ -172,8 +182,8 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
         name: "watch",
         files: [w, wx],
         load: [
-          { cmd: "schtasks", args: ["/Create", "/F", "/TN", task("watch"), "/XML", wx.path] },
           { cmd: "schtasks", args: ["/End", "/TN", task("watch")], optional: true },
+          { cmd: "schtasks", args: ["/Create", "/F", "/TN", task("watch"), "/XML", wx.path] },
           { cmd: "schtasks", args: ["/Run", "/TN", task("watch")] },
         ],
       },
