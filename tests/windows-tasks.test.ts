@@ -82,6 +82,9 @@ describe("windows tasks", () => {
     const vbs = readFileSync(join(home, ".config/agentcfg/watch.vbs"), "utf8");
     expect(vbs).toContain(join(home, ".config/agentcfg/watch.pid"));
     expect(vbs).toMatch(/Sleep 30000[\s\S]*Win32_Process[\s\S]*Exit Do[\s\S]*Loop/);
+    expect(vbs).toContain('Replace(Replace(fso.OpenTextFile("');
+    expect(vbs).toContain("ReadAll, vbCr, \"\"), vbLf, \"\")");
+    expect(vbs).toContain("and Name like 'node%' and CommandLine like '%cli.js%watch%'");
   });
 
   it("loads the tasks again only when they change", async () => {
