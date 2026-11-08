@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, normalize, sep } from "node:path";
 import type { Env } from "../agents/registry.js";
 import { matchGlob } from "./glob.js";
+import { samePath } from "./keys.js";
+import { mergeIndex } from "./merge.js";
 import type { StoreSpec } from "./spec.js";
 import type { FolderEntry, MemoryState } from "./state.js";
 import { folderFor } from "./strategies.js";
@@ -13,9 +15,10 @@ const TEMP = /^\..+\.agentcfg-\d+\.tmp$/;
 
 const slashes = (p: string) => p.replace(/\\/g, "/");
 const at = (base: string, rel: string) => join(base, ...rel.split("/"));
+const hashOf = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 const sha = (file: string): string | null => {
   try {
-    return createHash("sha256").update(readFileSync(file)).digest("hex");
+    return hashOf(readFileSync(file));
   } catch {
     return null;
   }
@@ -23,7 +26,10 @@ const sha = (file: string): string | null => {
 const skip = (spec: StoreSpec, rel: string) =>
   TEMP.test(basename(rel)) || spec.exclude.some((p) => matchGlob(p, rel) || matchGlob(p, basename(rel)));
 
-function filesUnder(dir: string, prefix = ""): string[] {
+// Commit times have one-second resolution, so a tie goes to the clone.
+export const isNewer = (nativeMs: number, cloneMs: number) => Math.floor(nativeMs / 1000) > Math.floor(cloneMs / 1000);
+
+function filesUnder(dir: string, onLink: (rel: string) => void, prefix = ""): string[] {
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
@@ -31,9 +37,31 @@ function filesUnder(dir: string, prefix = ""): string[] {
     return [];
   }
   return entries.flatMap((e) => {
-    if (e.isDirectory()) return filesUnder(join(dir, e.name), `${prefix}${e.name}/`);
+    if (e.isSymbolicLink()) onLink(`${prefix}${e.name}`);
+    if (e.isDirectory()) return filesUnder(join(dir, e.name), onLink, `${prefix}${e.name}/`);
     return e.isFile() ? [`${prefix}${e.name}`] : [];
   });
+}
+
+const namesIn = (dir: string) => {
+  try {
+    return readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name);
+  } catch {
+    return [];
+  }
+};
+
+function linked(base: string, rel: string): boolean {
+  let p = base;
+  for (const part of rel.split("/")) {
+    p = join(p, part);
+    try {
+      if (lstatSync(p).isSymbolicLink()) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 function mappedByKey(state: MemoryState, spec: StoreSpec): Map<string, FolderEntry[]> {
@@ -45,16 +73,22 @@ function mappedByKey(state: MemoryState, spec: StoreSpec): Map<string, FolderEnt
   return out;
 }
 
-function writeAtomic(file: string, data: Buffer): void {
+function writeAtomic(file: string, data: Buffer, expect?: string | null): boolean {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = join(dirname(file), `.${basename(file)}.agentcfg-${process.pid}.tmp`);
   try {
     writeFileSync(tmp, data);
+    // a write landing between this check and the rename is still lost
+    if (expect !== undefined && sha(file) !== expect) {
+      rmSync(tmp, { force: true });
+      return false;
+    }
     renameSync(tmp, file);
   } catch (e) {
     rmSync(tmp, { force: true });
     throw e;
   }
+  return true;
 }
 
 const stamp = (now: Date) => now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
@@ -65,13 +99,23 @@ const mtime = (file: string) => {
     return 0;
   }
 };
+const prefixOf = (folder: string) => (folder.endsWith(sep) ? folder : folder + sep);
 const hasManifest = (state: MemoryState, folder: string) => {
-  const prefix = folder.endsWith(sep) ? folder : folder + sep;
+  const prefix = prefixOf(folder);
   return Object.keys(state.manifest).some((m) => m.startsWith(prefix));
 };
 
+export function forgetManifest(state: MemoryState, store: string): void {
+  for (const f of Object.values(state.folders)) {
+    if (f.store !== store) continue;
+    const prefix = prefixOf(f.folder);
+    for (const m of Object.keys(state.manifest)) if (m.startsWith(prefix)) delete state.manifest[m];
+  }
+}
+
 export function conflictPath(clone: string, store: string, key: string, file: string, device: string, now: Date): string {
-  const stem = `${[".conflicts", store, ...(key ? [key] : []), file.replace(/\.md$/, "")].join("/")}.${device}.${stamp(now)}`;
+  const who = device.replace(/[^A-Za-z0-9._-]/g, "-").replace(/\.{2,}/g, "-") || "unknown";
+  const stem = `${[".conflicts", store, ...(key ? [key] : []), file.replace(/\.md$/, "")].join("/")}.${who}.${stamp(now)}`;
   let rel = `${stem}.md`;
   for (let n = 2; existsSync(at(clone, rel)); n++) rel = `${stem}.${n}.md`;
   return rel;
@@ -82,15 +126,18 @@ export interface Collision {
   key: string;
   file: string;
   native: string | null;
+  nativeTime: number | null;
   clone: string;
 }
 
 export async function copyIn(
   clone: string, specs: StoreSpec[], state: MemoryState, now: Date, device: string,
   collide?: (c: Collision) => Promise<string | null>,
-): Promise<{ changed: string[]; conflicts: string[] }> {
+  lastChanged?: (cloneRel: string) => Promise<number | null>,
+): Promise<{ changed: string[]; conflicts: string[]; linked: string[] }> {
   const changed: string[] = [];
   const conflicts: string[] = [];
+  const links = new Set<string>();
   const fileConflict = (store: string, key: string, rel: string, data: Buffer | string) => {
     const path = conflictPath(clone, store, key, rel, device, now);
     writeAtomic(at(clone, path), Buffer.from(data));
@@ -106,93 +153,145 @@ export async function copyIn(
     for (const [key, folders] of mappedByKey(state, spec)) {
       const rels = new Set<string>();
       for (const { folder } of folders) {
-        for (const rel of filesUnder(folder)) rels.add(rel);
-        const prefix = folder.endsWith(sep) ? folder : folder + sep;
+        for (const rel of filesUnder(folder, (r) => links.add(at(folder, r)))) rels.add(rel);
+        const prefix = prefixOf(folder);
         for (const m of Object.keys(state.manifest)) if (m.startsWith(prefix)) rels.add(slashes(m.slice(prefix.length)));
       }
       for (const rel of [...rels].sort()) {
         if (skip(spec, rel)) continue;
         const cloneRel = `${spec.id}/${key}/${rel}`;
         const cloneFile = at(clone, cloneRel);
+        const unsafe = [cloneFile, ...folders.map((f) => at(f.folder, rel))].filter((_, i) =>
+          i === 0 ? linked(clone, cloneRel) : linked(folders[i - 1]!.folder, rel));
+        if (unsafe.length) {
+          for (const u of unsafe) links.add(u);
+          continue;
+        }
         const cloneHash = sha(cloneFile);
-        const setClone = async (native: Buffer | null, bases: (string | undefined)[]) => {
+        const setClone = async (native: Buffer | null, nativeTime: number | null, bases: (string | undefined)[], natives: string[]) => {
           let keep: Buffer | null = native;
           if (cloneHash !== null && !bases.includes(cloneHash)) {
             const kept = await resolve({
-              store: spec.id, key, file: rel, native: native?.toString("utf8") ?? null, clone: readFileSync(cloneFile, "utf8"),
+              store: spec.id, key, file: rel, native: native?.toString("utf8") ?? null, nativeTime, clone: readFileSync(cloneFile, "utf8"),
             });
             keep = kept === null ? null : Buffer.from(kept);
           }
-          if (keep === null) {
-            if (cloneHash === null) return;
-            rmSync(cloneFile);
-          } else {
-            if (createHash("sha256").update(keep).digest("hex") === cloneHash) return;
-            writeAtomic(cloneFile, keep);
-          }
+          const keepHash = keep === null ? null : hashOf(keep);
+          if (keepHash !== cloneHash) {
+            if (keep === null) rmSync(cloneFile);
+            else writeAtomic(cloneFile, keep);
+          } else if (natives.every((h) => h === keepHash)) return;
           changed.push(cloneRel);
         };
         const versions = folders.map(({ folder }) => {
           const file = at(folder, rel);
           return { file, hash: sha(file) };
         });
-        if (versions.every((v) => v.hash === null)) {
+        const present = versions.filter((v) => v.hash !== null);
+        if (present.length === 0) {
           const bases = versions.map((v) => state.manifest[v.file]);
           if (bases.every((b) => b === undefined)) continue;
           for (const v of versions) delete state.manifest[v.file];
-          await setClone(null, bases);
+          await setClone(null, null, bases, []);
           continue;
         }
-        const edits = versions
-          .filter((v) => v.hash !== null && v.hash !== cloneHash && v.hash !== state.manifest[v.file])
-          .map((v) => ({ ...v, mtime: mtime(v.file) }))
+        for (const v of present) if (v.hash === cloneHash) state.manifest[v.file] = v.hash!;
+        let edits = present
+          .filter((v) => v.hash !== cloneHash && v.hash !== state.manifest[v.file])
+          .map((v) => ({ ...v, hash: v.hash!, mtime: mtime(v.file) }))
           .sort((x, y) => y.mtime - x.mtime);
-        for (const v of versions) if (v.hash !== null && v.hash === cloneHash) state.manifest[v.file] = v.hash;
-        if (edits.length === 0) continue;
-        const [winner, ...rest] = edits;
-        await setClone(readFileSync(winner!.file), [state.manifest[winner!.file]]);
-        for (const v of edits) state.manifest[v.file] = v.hash!;
-        const filed = new Set([winner!.hash]);
-        for (const v of rest) {
-          if (filed.has(v.hash)) continue;
-          filed.add(v.hash);
-          fileConflict(spec.id, key, rel, readFileSync(v.file));
+
+        // With no manifest base, a native file the clone has since deleted is stale unless it was written after the deletion.
+        const unbased = cloneHash === null ? edits.filter((v) => state.manifest[v.file] === undefined) : [];
+        const deletedAt = unbased.length && lastChanged ? await lastChanged(cloneRel) : null;
+        if (deletedAt !== null) {
+          const stale = unbased.filter((v) => !isNewer(v.mtime, deletedAt));
+          const filed = new Set<string>();
+          for (const v of stale) {
+            state.manifest[v.file] = v.hash;
+            if (!filed.has(v.hash)) fileConflict(spec.id, key, rel, readFileSync(v.file));
+            filed.add(v.hash);
+          }
+          if (stale.length) changed.push(cloneRel);
+          edits = edits.filter((v) => !stale.includes(v));
         }
+
+        if (edits.length === 0) {
+          const deleted = versions.filter((v) => v.hash === null && state.manifest[v.file] !== undefined);
+          if (deleted.length && present.every((v) => v.hash === state.manifest[v.file])) {
+            const bases = deleted.map((v) => state.manifest[v.file]);
+            for (const v of deleted) delete state.manifest[v.file];
+            await setClone(null, null, bases, []);
+          }
+          continue;
+        }
+        const [winner, ...rest] = edits;
+        const bases = edits.map((v) => state.manifest[v.file]);
+        if (rel === spec.index && rest.length) {
+          const names = new Set([at(clone, `${spec.id}/${key}`), ...folders.map((f) => f.folder)].flatMap(namesIn));
+          const merged = rest.reduce((acc, v) => mergeIndex(acc, readFileSync(v.file, "utf8"), names), readFileSync(winner!.file, "utf8"));
+          await setClone(Buffer.from(merged), winner!.mtime, bases, edits.map((v) => v.hash));
+        } else {
+          await setClone(readFileSync(winner!.file), winner!.mtime, [state.manifest[winner!.file]], edits.map((v) => v.hash));
+          const filed = new Set([winner!.hash]);
+          for (const v of rest) {
+            if (filed.has(v.hash)) continue;
+            filed.add(v.hash);
+            fileConflict(spec.id, key, rel, readFileSync(v.file));
+          }
+        }
+        for (const v of edits) state.manifest[v.file] = v.hash;
       }
     }
   }
-  return { changed, conflicts };
+  return { changed, conflicts, linked: [...links] };
+}
+
+export interface KeyMismatch {
+  key: string;
+  folder: string;
+  other: string;
 }
 
 export async function copyOut(
   clone: string, changed: string[], specs: StoreSpec[], state: MemoryState, env: Env,
   locate: (store: string, key: string) => Promise<string | null>,
   retryHeld: (key: string) => boolean = () => true,
-): Promise<{ written: string[]; skipped: string[]; held: string[]; failed: { file: string; error: string }[] }> {
+): Promise<{
+  written: string[]; skipped: string[]; held: string[]; failed: { file: string; error: string }[]; mismatched: KeyMismatch[]; linked: string[];
+}> {
   const written: string[] = [];
   const skipped: string[] = [];
   const held: string[] = [];
   const failed: { file: string; error: string }[] = [];
+  const mismatched: KeyMismatch[] = [];
+  const links = new Set<string>();
   for (const spec of specs) {
     if (!spec.enabled) continue;
     const storeDir = join(clone, spec.id);
     const mapped = mappedByKey(state, spec);
     const heldKeys = state.held.filter((h) => h.startsWith(`${spec.id}/`)).map((h) => h.slice(spec.id.length + 1));
     const known = new Set([...mapped.keys(), ...heldKeys]);
-    const keyOf = (path: string): { key: string; rel: string } | null => {
+    // The longest known or indexed key owns a file, unless its folders lack the subfolder and the deeper folder is a project here.
+    const keyOf = async (path: string): Promise<{ key: string; rel: string } | null> => {
       const parts = path.split("/");
-      for (let i = parts.length - 1; i >= 1; i--) {
-        const key = parts.slice(0, i).join("/");
-        if (known.has(key) || existsSync(at(storeDir, `${key}/${spec.index}`))) return { key, rel: parts.slice(i).join("/") };
+      if (parts.length < 2) return null;
+      const dir = parts.slice(0, -1);
+      const split = (n: number) => ({ key: dir.slice(0, n).join("/"), rel: parts.slice(n).join("/") });
+      for (let n = dir.length; n >= 1; n--) {
+        const key = dir.slice(0, n).join("/");
+        if (!known.has(key) && !existsSync(at(storeDir, `${key}/${spec.index}`))) continue;
+        if (n === dir.length || (mapped.get(key) ?? []).some((f) => existsSync(join(f.folder, dir[n]!)))) return split(n);
+        return (await locate(spec.id, dir.join("/"))) === null ? split(n) : split(dir.length);
       }
-      return parts.length > 1 ? { key: parts.slice(0, -1).join("/"), rel: parts.at(-1)! } : null;
+      return split(dir.length);
     };
 
     const todo = new Map<string, Set<string>>();
     const add = (key: string, rel: string) => todo.set(key, (todo.get(key) ?? new Set()).add(rel));
     for (const path of changed) {
       if (!path.startsWith(`${spec.id}/`)) continue;
-      const found = keyOf(path.slice(spec.id.length + 1));
+      const found = await keyOf(path.slice(spec.id.length + 1));
       if (found) add(found.key, found.rel);
     }
     for (const key of heldKeys) if (!todo.has(key) && retryHeld(key)) todo.set(key, new Set());
@@ -202,16 +301,26 @@ export async function copyOut(
 
     for (const [key, rels] of todo) {
       const heldId = `${spec.id}/${key}`;
+      const hold = () => {
+        if (!state.held.includes(heldId)) state.held.push(heldId);
+      };
       let folders = mapped.get(key) ?? [];
       const whole = !known.has(key) || heldKeys.includes(key);
       if (folders.length === 0) {
         const root = await locate(spec.id, key);
         if (root === null) {
-          if (!state.held.includes(heldId)) state.held.push(heldId);
+          hold();
           held.push(heldId);
           continue;
         }
-        const folder = normalize(await folderFor(spec, root, env));
+        const target = normalize(await folderFor(spec, root, env));
+        const prior = Object.values(state.folders).find((f) => f.store === spec.id && samePath(f.folder, target));
+        if (prior?.status === "mapped" && prior.key !== null && prior.key !== key) {
+          hold();
+          mismatched.push({ key, folder: prior.folder, other: prior.key });
+          continue;
+        }
+        const folder = prior?.folder ?? target;
         mkdirSync(folder, { recursive: true });
         const entry: FolderEntry = { store: spec.id, folder, key, status: "mapped", firstSeen: new Date().toISOString(), project: root };
         state.folders[`${spec.id}:${folder}`] = entry;
@@ -222,14 +331,26 @@ export async function copyOut(
       if (whole) state.held = state.held.filter((h) => h !== heldId);
       const fresh = new Set(folders.filter((f) => whole || !hasManifest(state, f.folder)).map((f) => f.folder));
       const all = new Set(rels);
-      if (fresh.size > 0) for (const p of filesUnder(at(storeDir, key))) if (keyOf(`${key}/${p}`)?.key === key) all.add(p);
+      if (fresh.size > 0) {
+        for (const p of filesUnder(at(storeDir, key), (r) => links.add(at(storeDir, `${key}/${r}`)))) {
+          if ((await keyOf(`${key}/${p}`))?.key === key) all.add(p);
+        }
+      }
       for (const rel of [...all].sort()) {
         if (skip(spec, rel)) continue;
         const cloneFile = at(storeDir, `${key}/${rel}`);
+        if (linked(clone, `${spec.id}/${key}/${rel}`)) {
+          links.add(cloneFile);
+          continue;
+        }
         const cloneHash = sha(cloneFile);
         for (const { folder } of folders) {
           if (!rels.has(rel) && !fresh.has(folder)) continue;
           const file = at(folder, rel);
+          if (linked(folder, rel)) {
+            links.add(file);
+            continue;
+          }
           const hash = sha(file);
           const base = state.manifest[file];
           if (hash === cloneHash) {
@@ -240,7 +361,10 @@ export async function copyOut(
           } else {
             try {
               if (cloneHash === null) rmSync(file);
-              else writeAtomic(file, readFileSync(cloneFile));
+              else if (!writeAtomic(file, readFileSync(cloneFile), hash)) {
+                skipped.push(file);
+                continue;
+              }
             } catch (e) {
               failed.push({ file, error: e instanceof Error ? e.message : String(e) });
               continue;
@@ -253,5 +377,5 @@ export async function copyOut(
       }
     }
   }
-  return { written, skipped, held, failed };
+  return { written, skipped, held, failed, mismatched, linked: [...links] };
 }
