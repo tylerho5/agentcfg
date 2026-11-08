@@ -258,6 +258,18 @@ describe("memorySync", { timeout: 30_000 }, () => {
     expect(g(mirror, "rev-parse", "main")).toBe(g(bare, "rev-parse", "main"));
   });
 
+  it("a central switched to an empty repo receives the clone's history", async () => {
+    const { bare, a } = pair();
+    put(join(a.claude(a.project("proj")), "x.md"), fact("x"));
+    await a.sync();
+    const fresh = bareRepo("fresh");
+    writeFileSync(join(a.clone, "memory.toml"), read(join(a.clone, "memory.toml"))!.replace(bare, fresh));
+    g(a.clone, "commit", "-qam", "switch central");
+    g(a.clone, "push", "-q", "origin", "HEAD:main");
+    expect((await a.sync()).needsYou).toEqual([]);
+    expect(g(fresh, "rev-parse", "main")).toBe(g(a.clone, "rev-parse", "HEAD"));
+  });
+
   it("concurrent edits to one fact converge on both devices", async () => {
     const { a, b } = pair();
     const projA = a.project("proj");
