@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import type { Env } from "../agents/registry.js";
@@ -68,9 +68,28 @@ async function recoverMerge(clone: string): Promise<void> {
   if ((await runGit(clone, ["merge", "--abort"])).status !== 0) await must(clone, ["reset", "-q", "--merge"]);
 }
 
-async function identify(clone: string, device: string): Promise<void> {
-  await must(clone, ["config", "user.name", device]);
-  await must(clone, ["config", "user.email", `${device}@${NAME}`]);
+const NO_EOL_CONVERSION = "* -text\n";
+
+// Memory is byte-for-byte: a clone that converted line endings would differ from the native files it mirrors.
+export async function identify(clone: string, device: string): Promise<void> {
+  const local = await runGit(clone, ["config", "--local", "--list"]);
+  const cur = new Map(local.stdout.split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)] as const));
+  const set = async (want: Record<string, string>) => {
+    for (const [key, value] of Object.entries(want)) if (cur.get(key) !== value) await must(clone, ["config", key, value]);
+  };
+  await set({ "user.name": device, "user.email": `${device}@${NAME}` });
+  const attrs = (await must(clone, ["rev-parse", "--git-path", "info/attributes"])).stdout;
+  const attrsFile = isAbsolute(attrs) ? attrs : join(clone, attrs);
+  const converting = cur.get("core.autocrlf") !== "false" || !existsSync(attrsFile) || readFileSync(attrsFile, "utf8") !== NO_EOL_CONVERSION;
+  const born = (await head(clone)) !== null;
+  if (converting && born) await commitAll(clone, `${NAME}: memory from ${device}`);
+  await set({ "core.autocrlf": "false", "core.safecrlf": "false" });
+  if (!converting) return;
+  mkdirSync(dirname(attrsFile), { recursive: true });
+  writeFileSync(attrsFile, NO_EOL_CONVERSION);
+  if (!born) return;
+  await must(clone, ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "."]);
+  await must(clone, ["reset", "-q", "--hard"]);
 }
 
 async function commitAll(clone: string, msg: string): Promise<void> {
