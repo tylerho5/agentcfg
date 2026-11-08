@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { run } from "../../src/cli.js";
@@ -82,10 +82,43 @@ describe("memory install", () => {
     expect(cfg.resolver?.timeoutS).toBe(90);
     expect(cfg.resolver?.command[0]).toBe("claude");
     expect(git(bare, "log", "-1", "--format=%an", "main")).toBe("box");
+    expect(git(bare, "show", "main:.gitattributes")).toBe("* -text");
     expect(readFileSync(deviceFile(), "utf8")).toContain(`memory_repo = ${JSON.stringify(clone)}`);
     expect(loadMemoryState().lastSync.push).toBeDefined();
     expect(r.status).toBe("applied");
     expect(codes(r)).toEqual(["memory_watcher_not_installed"]);
+  });
+
+  it("a second device on a remote whose HEAD is not main builds on origin/main", async () => {
+    const bare = join(root, "mem.git");
+    git(root, "-c", "init.defaultBranch=master", "init", "-q", "--bare", bare);
+    await memoryInstall({ repoUrl: bare, dryRun: false }, deps());
+    renameSync(join(home, "agent-memory"), join(root, "first-clone"));
+    put(deviceFile(), `device = "laptop"\nrepo = ${JSON.stringify(join(home, "skills"))}\n`);
+    const r = await memoryInstall({ repoUrl: bare, dryRun: false }, deps());
+    expect(codes(r)).toEqual(["memory_watcher_not_installed"]);
+    expect(Object.keys(parseMemoryConfig(git(bare, "show", "main:memory.toml")).devices).sort()).toEqual(["box", "laptop"]);
+    expect(git(bare, "rev-list", "--max-parents=0", "main").split("\n")).toHaveLength(1);
+  });
+
+  it("keeps a token in the install URL out of memory.toml", async () => {
+    const bare = bareRepo("mem");
+    const url = "https://example.invalid/mem.git";
+    put(join(home, "gitconfig"), `[user]\n\tname = t\n\temail = t@example.com\n[url "${bare}"]\n\tinsteadOf = https://u:tok@example.invalid/mem.git\n\tinsteadOf = ${url}\n`);
+    const r = await memoryInstall({ repoUrl: "https://u:tok@example.invalid/mem.git", dryRun: false }, deps());
+    expect(codes(r)).toEqual(["memory_watcher_not_installed"]);
+    const toml = git(bare, "show", "main:memory.toml");
+    expect(parseMemoryConfig(toml).central).toEqual({ kind: "remote", url });
+    expect(toml).not.toContain("tok");
+  });
+
+  it("reports why the remote refused the install push", async () => {
+    const bare = bareRepo("mem");
+    put(join(bare, "hooks", "pre-receive"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(bare, "hooks", "pre-receive"), 0o755);
+    const r = await memoryInstall({ repoUrl: bare, dryRun: false }, deps());
+    expect(codes(r)).toEqual(["memory_install_failed"]);
+    expect(r.needsYou[0]!.action).toContain("pre-receive hook declined");
   });
 
   it("with --dry-run writes nothing and returns planned", async () => {

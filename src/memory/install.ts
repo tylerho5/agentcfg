@@ -11,12 +11,13 @@ import { normalizeRemote } from "../identity.js";
 import { DEVICE_FILE, NAME } from "../name.js";
 import type { Change, Effect, NeedsYou, Result } from "../output.js";
 import { redactUrl } from "../redact.js";
+import { remoteReasonLine } from "../repo.js";
 import { loadState, saveState } from "../state.js";
 import { centralUrl } from "./central.js";
 import { loadMemoryConfig, parseMemoryConfig, type MemoryConfig } from "./config.js";
 import { DEFAULT_CLAUDE_RESOLVER } from "./resolver.js";
 import { expandPath } from "./spec.js";
-import { memorySync, type MemorySyncDeps } from "./sync.js";
+import { identify, memorySync, type MemorySyncDeps } from "./sync.js";
 
 export interface MemoryInstallDeps extends MemorySyncDeps {
   platform?: NodeJS.Platform;
@@ -31,12 +32,17 @@ export interface MemoryInstallRequest {
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const tomlKey = (name: string) => (/^[A-Za-z0-9_-]+$/.test(name) ? name : JSON.stringify(name));
 
+// memory.toml is shared through the repo, so a token in the install URL must not reach it.
+const withoutSecret = (url: string) =>
+  url.replace(/^([a-z][a-z0-9+.-]*:\/\/)([^/@?#]*)@/i, (whole, scheme: string, info: string) =>
+    /^(https?|ftps?):/i.test(scheme) ? scheme : info.includes(":") ? `${scheme}${info.slice(0, info.indexOf(":"))}@` : whole);
+
 const freshConfig = (repoUrl: string, device: string) =>
-  `central = ${JSON.stringify(`remote:${repoUrl}`)}\n\n[devices.${tomlKey(device)}]\n\n[resolver]\ncommand   = ${JSON.stringify(DEFAULT_CLAUDE_RESOLVER)}\ntimeout_s = 90\n`;
+  `central = ${JSON.stringify(`remote:${withoutSecret(repoUrl)}`)}\n\n[devices.${tomlKey(device)}]\n\n[resolver]\ncommand   = ${JSON.stringify(DEFAULT_CLAUDE_RESOLVER)}\ntimeout_s = 90\n`;
 
 async function git(cwd: string, args: string[], timeoutMs = 60_000) {
   const r = await runGit(cwd, args, { timeoutMs, configIdentity: true }).catch((e: unknown) => ({ status: -1, stdout: "", stderr: message(e) }));
-  if (r.status !== 0) throw new Error(redactUrl(r.stderr.trim().split("\n")[0] || `git ${args[0]} exited ${r.status}`));
+  if (r.status !== 0) throw new Error(r.stderr.trim() ? remoteReasonLine(r.stderr) : `git ${args[0]} exited ${r.status}`);
   return r.stdout;
 }
 
@@ -101,9 +107,13 @@ export async function memoryInstall(req: MemoryInstallRequest, deps: MemoryInsta
       await git(dirname(clone), ["clone", "-q", req.repoUrl, clone], 300_000);
       changed.push({ operation: "clone", item: "memory", summary: `Cloned ${safeUrl} to ${clone}` });
     }
-    await git(clone, ["config", "user.name", name]);
-    await git(clone, ["config", "user.email", `${name}@${NAME}`]);
-    if ((await runGit(clone, ["rev-parse", "-q", "--verify", "HEAD"])).status !== 0) await git(clone, ["checkout", "-q", "-B", "main"]);
+    await identify(clone, name);
+    const has = async (ref: string) => (await runGit(clone, ["rev-parse", "-q", "--verify", ref])).status === 0;
+    if ((await runGit(clone, ["symbolic-ref", "-q", "--short", "HEAD"])).stdout !== "main" || !(await has("HEAD"))) {
+      if (await has("refs/heads/main")) await git(clone, ["checkout", "-q", "main"]);
+      else if (await has("refs/remotes/origin/main")) await git(clone, ["checkout", "-q", "-B", "main", "refs/remotes/origin/main"]);
+      else await git(clone, ["checkout", "-q", "-B", "main"]);
+    }
 
     const tomlPath = join(clone, "memory.toml");
     let text = existsSync(tomlPath) ? readFileSync(tomlPath, "utf8") : null;
@@ -114,6 +124,10 @@ export async function memoryInstall(req: MemoryInstallRequest, deps: MemoryInsta
       parseMemoryConfig(next);
       writeFileSync(tomlPath, next);
       await git(clone, ["add", "memory.toml"]);
+      if (text === null && !existsSync(join(clone, ".gitattributes"))) {
+        writeFileSync(join(clone, ".gitattributes"), "* -text\n");
+        await git(clone, ["add", ".gitattributes"]);
+      }
       await git(clone, ["commit", "-q", "--no-verify", "-m", `${NAME}: add device ${name} to memory.toml`]);
       await git(clone, ["push", "-q", "origin", "HEAD:refs/heads/main"], 60_000);
       changed.push({ operation: "write", item: "memory.toml", summary: text === null ? `Wrote memory.toml with this device and pushed it` : `Added device ${name} to memory.toml and pushed it` });
