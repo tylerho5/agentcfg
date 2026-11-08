@@ -12,6 +12,11 @@ import { gitHook, gitHookBounded } from "./hooks/git.js";
 import { installedLaunch, spawnDetached } from "./hooks/launch.js";
 import { watchMain } from "./hooks/watch.js";
 import { installDevice } from "./install.js";
+import { checkStore } from "./memory/check.js";
+import { memoryInstall } from "./memory/install.js";
+import { isReady, memoryReady } from "./memory/ready.js";
+import { memoryStatus, type MemoryStatus } from "./memory/status.js";
+import { memorySync } from "./memory/sync.js";
 import { NAME } from "./name.js";
 import { exitCode, renderJson, renderText, type Result } from "./output.js";
 import { sync, type SyncDeps } from "./sync.js";
@@ -104,12 +109,36 @@ const COMMANDS: CommandSpec[] = [
     description: "Write a first policy from this machine's current state", handler: (inv, _a, o) => importCommand(inv, !!o.force),
   },
   { name: "install-device", args: "<repo-url>", description: "Set up this device from your skills repo", handler: (inv, [url]) => installDevice({ repoUrl: url!, dryRun: inv.flags.dryRun }, inv.deps) },
+  {
+    name: "memory",
+    description: "Sync agent memory between devices",
+    subcommands: [
+      { name: "install", args: "<repo-url>", description: "Clone the memory repo, join this device to it and start syncing", handler: (inv, [url]) => memoryInstall({ repoUrl: url!, dryRun: inv.flags.dryRun }, inv.deps) },
+      { name: "sync", description: "Run one memory sync pass", handler: (inv) => memorySync(inv.deps) },
+      {
+        name: "status", description: "Show stores, held memory, unresolved folders and conflict copies",
+        handler: async (inv) => {
+          const { lastSync, stores, pending, held, conflicts, ...result } = (await memoryStatus(inv.deps)) as Result & Partial<MemoryStatus>;
+          return { result, json: stores ? { lastSync, stores, pending, held, conflicts } : {} };
+        },
+      },
+      {
+        name: "check-store", args: "<id>", options: [["--config <path>", "Check a memory.toml before installing, instead of the installed repo's"]],
+        description: "Show how a memory store's spec resolves its folders, and write nothing",
+        handler: async (inv, [id], o) => {
+          const { folders, ...result } = await checkStore(id!, inv.deps, o.config as string | undefined);
+          return { result, json: folders ? { folders } : {} };
+        },
+      },
+    ],
+  },
   { name: "watch", description: "Watch agent config and skill folders and sync on change", raw: (_a, deps) => watchMain(deps) },
   { name: "hook", args: "[args...]", description: "Entry point for agent and git hooks", hidden: true, raw: hook },
 ];
 
 // Never fails and prints nothing: agents and git wait on this.
 async function hook([kind, ...rest]: string[], deps: SyncDeps): Promise<void> {
+  if ((deps.env ?? process.env).AGENTCFG_NO_SYNC === "1") return;
   const cwd = deps.cwd ?? process.cwd();
   try {
     if (kind === "git") {
@@ -117,7 +146,11 @@ async function hook([kind, ...rest]: string[], deps: SyncDeps): Promise<void> {
       await gitHookBounded(rest, cwd, deps.env, { launch: deps.launch ?? installedLaunch() });
     } else if (kind === "git-render") {
       await gitHook(rest, cwd, deps.env);
-    } else if (kind === "sync") await sync({ scope: "all", quiet: true }, deps);
+    } else if (kind === "sync") {
+      const jobs: Promise<unknown>[] = [sync({ scope: "all", quiet: true }, deps)];
+      if (isReady(memoryReady())) jobs.push(memorySync(deps));
+      await Promise.allSettled(jobs);
+    }
     else if (kind) spawnDetached(installedLaunch(), ["hook", "sync"]);
   } catch {
     // a hook never reports failure; status shows what the last sync did

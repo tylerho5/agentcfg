@@ -11,6 +11,8 @@ import { saveState, type State } from "../state.js";
 import { emptyStep, type Launch, type Step } from "./launch.js";
 
 export const SYNC_INTERVAL_MIN = 20;
+export const WATCH_PID = "watch.pid";
+const WATCH_RESTART_MS = 30_000;
 
 export interface ServiceDeps {
   run: Runner;
@@ -144,10 +146,25 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
     ];
   }
   if (platform === "win32") {
-    const vbs = (name: string, args: string[]) => ({
-      path: join(configDir(), `${name}.vbs`),
-      text: `CreateObject("WScript.Shell").Run "${args.map(vbsQuote).join(" ")}", 0, False\r\n`,
-    });
+    // The watcher's launcher relaunches node after it exits, like KeepAlive and Restart=always. It stops
+    // instead when watch.pid names a live watcher: another watcher claimed the file, so another loop owns it.
+    const pidFile = join(configDir(), WATCH_PID);
+    const vbs = (name: string, args: string[], keepAlive = false) => {
+      const run = `Run "${args.map(vbsQuote).join(" ")}", 0, ${keepAlive}`;
+      const guard = [
+        "  pid = 0",
+        "  On Error Resume Next",
+        `  pid = CLng(Trim(Replace(Replace(fso.OpenTextFile("${pidFile.replace(/"/g, '""')}").ReadAll, vbCr, ""), vbLf, "")))`,
+        "  On Error GoTo 0",
+        `  If pid > 0 Then If GetObject("winmgmts:").ExecQuery("select * from Win32_Process where ProcessId=" & pid & " and Name like 'node%' and CommandLine like '%cli.js%watch%'").Count > 0 Then Exit Do`,
+      ].join("\r\n");
+      return {
+        path: join(configDir(), `${name}.vbs`),
+        text: keepAlive
+          ? `Set sh = CreateObject("WScript.Shell")\r\nSet fso = CreateObject("Scripting.FileSystemObject")\r\nDo\r\n  sh.${run}\r\n  WScript.Sleep ${WATCH_RESTART_MS}\r\n${guard}\r\nLoop\r\n`
+          : `CreateObject("WScript.Shell").${run}\r\n`,
+      };
+    };
     const task = (name: string) => `${NAME}-${name}`;
     const spec = (name: string, vbsPath: string) => ({
       path: join(configDir(), `${name}.task.xml`),
@@ -156,7 +173,7 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
       encoding: "utf16le" as BufferEncoding,
     });
     const s = vbs("sync", sync);
-    const w = vbs("watch", watch);
+    const w = vbs("watch", watch, true);
     const sx = spec("sync", s.path);
     const wx = spec("watch", w.path);
     return [
@@ -165,8 +182,8 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
         name: "watch",
         files: [w, wx],
         load: [
-          { cmd: "schtasks", args: ["/Create", "/F", "/TN", task("watch"), "/XML", wx.path] },
           { cmd: "schtasks", args: ["/End", "/TN", task("watch")], optional: true },
+          { cmd: "schtasks", args: ["/Create", "/F", "/TN", task("watch"), "/XML", wx.path] },
           { cmd: "schtasks", args: ["/Run", "/TN", task("watch")] },
         ],
       },

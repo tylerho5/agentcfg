@@ -10,6 +10,7 @@ export class GitError extends Error {
 export interface GitOptions {
   bin?: string;
   timeoutMs?: number;
+  configIdentity?: boolean;
 }
 
 export interface GitResult {
@@ -19,12 +20,13 @@ export interface GitResult {
 }
 
 const STRIPPED_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"];
+const IDENTITY_ENV = ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"];
 
 const NETWORK = new Set(["fetch", "pull", "push", "clone", "ls-remote"]);
 
-export function gitEnv(base: NodeJS.ProcessEnv = process.env, batchSsh = true): NodeJS.ProcessEnv {
+export function gitEnv(base: NodeJS.ProcessEnv = process.env, batchSsh = true, configIdentity = false): NodeJS.ProcessEnv {
   const env = { ...base };
-  for (const key of STRIPPED_ENV) delete env[key];
+  for (const key of configIdentity ? [...STRIPPED_ENV, ...IDENTITY_ENV] : STRIPPED_ENV) delete env[key];
   env.LC_ALL = "C";
   env.LANGUAGE = "C";
   env.GIT_TERMINAL_PROMPT = "0";
@@ -52,7 +54,7 @@ export async function runGit(cwd: string, args: string[], opts: GitOptions = {})
     const cfg = await run(cwd, ["config", "--get", "core.sshCommand"], bin, 5_000, gitEnv(process.env, false)).catch(() => null);
     if (cfg?.status === 0 && cfg.stdout) batchSsh = false;
   }
-  return run(cwd, args, bin, opts.timeoutMs ?? 10_000, gitEnv(process.env, batchSsh));
+  return run(cwd, args, bin, opts.timeoutMs ?? 10_000, gitEnv(process.env, batchSsh, opts.configIdentity));
 }
 
 export const isNotRepo = (r: GitResult) => r.status === 128 && /not a git repository/i.test(r.stderr);

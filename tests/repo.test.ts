@@ -157,16 +157,24 @@ describe("commitAndPush", () => {
     expect(r.reason).toBeTruthy();
   });
 
-  it("fails clearly when no identity is configured", async () => {
+  it.each([
+    ["fails clearly when no identity is configured", {}, null],
+    ["commits with an identity set only in the environment", { GIT_AUTHOR_NAME: "env", GIT_AUTHOR_EMAIL: "e@x", GIT_COMMITTER_NAME: "env", GIT_COMMITTER_EMAIL: "e@x" }, "env"],
+  ])("%s", async (_n, identity: Record<string, string>, author) => {
     const { a } = setup();
     git(a, "config", "--unset", "user.name");
     git(a, "config", "--unset", "user.email");
     write(a, "x.txt", "x");
     const saved = { ...process.env };
     const home = tempDir();
-    Object.assign(process.env, { HOME: home, USERPROFILE: home, GIT_CONFIG_GLOBAL: join(home, "none"), GIT_CONFIG_NOSYSTEM: "1" });
+    for (const k of ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"]) delete process.env[k];
+    Object.assign(process.env, { HOME: home, USERPROFILE: home, GIT_CONFIG_GLOBAL: join(home, "none"), GIT_CONFIG_NOSYSTEM: "1" }, identity);
     try {
-      await expect(commitAndPush(a, "add x")).rejects.toThrow(/identity|user\.name/i);
+      if (author === null) await expect(commitAndPush(a, "add x")).rejects.toThrow(/identity|user\.name/i);
+      else {
+        await commitAndPush(a, "add x");
+        expect(git(a, "log", "-1", "--format=%an")).toBe(author);
+      }
     } finally {
       process.env = saved;
     }
@@ -252,6 +260,11 @@ describe("classifyRemote", () => {
     ["ssh unresolvable", "ssh: Could not resolve hostname nohost.invalid: nodename nor servname provided, or not known\nfatal: Could not read from remote repository.", "offline"],
     ["curl connect", "fatal: unable to access 'http://127.0.0.1:9/x.git/': Failed to connect to 127.0.0.1 port 9 after 0 ms: Couldn't connect to server", "offline"],
     ["no route", "ssh: connect to host 10.255.255.1 port 22: No route to host", "offline"],
+    ["host down", "ssh: connect to host hub.local port 22: Host is down\nfatal: Could not read from remote repository.", "offline"],
+    ["network down", "ssh: connect to host hub port 22: Network is down", "offline"],
+    ["connection reset", "kex_exchange_identification: read: Connection reset by peer\nfatal: Could not read from remote repository.", "offline"],
+    ["ssh connect timeout", "ssh: connect to host hub port 22: Connection timed out", "offline"],
+    ["operation timeout", "ssh: connect to host hub port 22: Operation timed out", "offline"],
     ["git timeout", "timed out", "offline"],
     ["unrecognized", "error: failed to push some refs to 'o'", "push_rejected"],
   ])("%s", (_name, reason, kind) => {
