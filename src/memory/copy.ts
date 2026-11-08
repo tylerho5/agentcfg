@@ -122,6 +122,11 @@ export function conflictPath(clone: string, store: string, key: string, file: st
   return rel;
 }
 
+export interface CloneHistory {
+  lastChanged: (cloneRel: string) => Promise<number | null>;
+  hadVersion: (cloneRel: string, data: Buffer) => Promise<boolean>;
+}
+
 export interface Collision {
   store: string;
   key: string;
@@ -134,7 +139,7 @@ export interface Collision {
 export async function copyIn(
   clone: string, specs: StoreSpec[], state: MemoryState, now: Date, device: string,
   collide?: (c: Collision) => Promise<string | null>,
-  lastChanged?: (cloneRel: string) => Promise<number | null>,
+  history?: CloneHistory,
 ): Promise<{ changed: string[]; conflicts: string[]; linked: string[] }> {
   const changed: string[] = [];
   const conflicts: string[] = [];
@@ -206,11 +211,14 @@ export async function copyIn(
           .map((v) => ({ ...v, hash: v.hash!, mtime: mtime(v.file) }))
           .sort((x, y) => y.mtime - x.mtime);
 
-        // With no manifest base, a native file the clone has since deleted is stale unless it was written after the deletion.
+        // With no manifest base, a native copy of a version the clone has since deleted is stale unless it was written after the deletion.
         const unbased = cloneHash === null ? edits.filter((v) => state.manifest[v.file] === undefined) : [];
-        const deletedAt = unbased.length && lastChanged ? await lastChanged(cloneRel) : null;
+        const deletedAt = unbased.length && history ? await history.lastChanged(cloneRel) : null;
         if (deletedAt !== null) {
-          const stale = unbased.filter((v) => !isNewer(v.mtime, deletedAt));
+          const stale: typeof unbased = [];
+          for (const v of unbased) {
+            if (!isNewer(v.mtime, deletedAt) && (await history!.hadVersion(cloneRel, readFileSync(v.file)))) stale.push(v);
+          }
           const filed = new Set<string>();
           for (const v of stale) {
             state.manifest[v.file] = v.hash;

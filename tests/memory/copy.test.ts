@@ -131,6 +131,24 @@ describe("copyIn collisions", () => {
     expect(readFileSync(join(folder, "img.bin"))).toEqual(nativeData);
     expect(readFileSync(join(clone, out.conflicts[0]!))).toEqual(cloneData);
   });
+
+  it.each([
+    ["a copy of a version the clone deleted is filed under .conflicts and removed natively", "old", null],
+    ["new content under a deleted fact's name stays in place and is copied in", "new", "new"],
+  ])("an unbased native file older than its path's deletion: %s", async (_n, text, kept) => {
+    const folder = mapFolder("a");
+    put(join(folder, "x.md"), text);
+    utimesSync(join(folder, "x.md"), new Date("2026-01-01"), new Date("2026-01-01"));
+    const history = {
+      lastChanged: async () => Date.parse("2026-06-01"),
+      hadVersion: async (_rel: string, data: Buffer) => data.toString() === "old",
+    };
+    const out = await copyIn(clone, [spec], state, NOW, "laptop", undefined, history);
+    expect(out.conflicts).toEqual(kept === null ? [".conflicts/pi/home/a/x.laptop.20261107T153000Z.md"] : []);
+    expect(read(cloneFile("x.md"))).toBe(kept);
+    await copyOut(clone, out.changed, [spec], state, env, nowhere);
+    expect(read(join(folder, "x.md"))).toBe(kept);
+  });
 });
 
 describe("copyOut", () => {
