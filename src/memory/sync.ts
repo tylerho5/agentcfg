@@ -182,7 +182,7 @@ async function exchange(
   };
   let rejected: GitResult | null = null;
   for (let attempt = 0; attempt <= PUSH_RETRIES; attempt++) {
-    const fetched = await network(clone, ["fetch", "-q", "origin"], FETCH_TIMEOUT_MS);
+    const fetched = await network(clone, ["fetch", "-q", "--prune", "origin"], FETCH_TIMEOUT_MS);
     if (fetched.status !== 0) return stop(fetched);
     if ((await head(clone, CENTRAL)) !== null) {
       if ((await head(clone)) === null) await must(clone, ["checkout", "-q", "-B", "main", CENTRAL]);
