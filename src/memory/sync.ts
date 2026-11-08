@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
@@ -272,6 +273,11 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
       const r = await runGit(clone, ["log", "-1", "--format=%aI", "--", path]);
       return r.status === 0 && r.stdout ? Date.parse(r.stdout) : null;
     };
+    const hadVersion = async (path: string, data: Buffer) => {
+      const id = createHash("sha1").update(`blob ${data.length}\0`).update(data).digest("hex");
+      const r = await runGit(clone, ["log", "-m", "--format=", "--raw", "--no-abbrev", "--no-renames", "--", path]);
+      return r.status === 0 && r.stdout.split(/\s+/).includes(id);
+    };
     const links = new Set<string>();
     const copiedIn = new Set<string>();
     for (const spec of specs) {
@@ -325,7 +331,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
       try {
         const base = state.copiedHead[spec.id] ?? EMPTY_TREE;
         const paths = [...new Set([...(await changedSince(base)), ...copiedIn])].filter((p) => p.startsWith(`${spec.id}/`));
-        const r = await copyOut(clone, paths, [spec], state, env, locate, retryHeld);
+        const r = await copyOut(clone, paths, [spec], state, env, locate, retryHeld, hadVersion);
         out.written.push(...r.written);
         out.skipped.push(...r.skipped);
         out.held.push(...r.held);
