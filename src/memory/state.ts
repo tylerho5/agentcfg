@@ -21,6 +21,7 @@ export interface MemoryState {
   held: string[];
   lastSync: { push?: string; pull?: string; byStore: Record<string, string> };
   mirroredHead?: string;
+  mirrorRetry?: { at: string; delayMs: number };
   copiedHead: Record<string, string>;
   copyOutFailures: Record<string, Record<string, number>>;
 }
@@ -42,6 +43,7 @@ export function loadMemoryState(file = memoryStateFile()): MemoryState {
     held: raw.held ?? [],
     lastSync: { ...raw.lastSync, byStore: raw.lastSync?.byStore ?? {} },
     ...(raw.mirroredHead !== undefined ? { mirroredHead: raw.mirroredHead } : {}),
+    ...(raw.mirrorRetry !== undefined ? { mirrorRetry: raw.mirrorRetry } : {}),
     copyOutFailures: raw.copyOutFailures ?? {},
     copiedHead: raw.copiedHead ?? {},
   };
