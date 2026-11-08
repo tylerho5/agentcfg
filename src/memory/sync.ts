@@ -282,7 +282,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     const copiedIn = new Set<string>();
     for (const spec of specs) {
       try {
-        const copied = await copyIn(clone, [spec], state, now(), self, collide, lastChanged);
+        const copied = await copyIn(clone, [spec], state, now(), self, collide, { lastChanged, hadVersion });
         for (const p of [...copied.changed, ...copied.conflicts]) copiedIn.add(p);
         for (const l of copied.linked) links.add(l);
         fellBack.push(...copied.conflicts);
