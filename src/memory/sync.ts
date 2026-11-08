@@ -13,7 +13,7 @@ import { classifyRemote, remoteReasonLine, withLock } from "../repo.js";
 import type { SyncDeps } from "../sync.js";
 import { centralUrl } from "./central.js";
 import type { MemoryConfig } from "./config.js";
-import { conflictPath, copyIn, copyOut, type Collision } from "./copy.js";
+import { conflictPath, copyIn, copyOut, forgetManifest, isNewer, type Collision } from "./copy.js";
 import { discover } from "./discover.js";
 import { isExcluded, projectKey } from "./keys.js";
 import { mergeFetched, mergeIndex, type ConflictInput } from "./merge.js";
@@ -235,7 +235,11 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     const specs = cfg.stores.filter((s) => s.enabled && !storeErrors.has(s.id));
 
     oldHead = await head(clone);
-    for (const [id, sha] of Object.entries(state.copiedHead)) if ((await head(clone, sha)) === null) delete state.copiedHead[id];
+    for (const [id, sha] of Object.entries(state.copiedHead)) {
+      if ((await head(clone, sha)) !== null) continue;
+      delete state.copiedHead[id];
+      forgetManifest(state, id);
+    }
     const collide = async (c: Collision): Promise<string | null> => {
       if (c.file === specs.find((s) => s.id === c.store)?.index) {
         const dirs = [
@@ -247,22 +251,33 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
       const last = await runGit(clone, ["log", "-1", "--format=%an|%aI", "--", `${c.store}/${c.key}/${c.file}`]);
       const cut = last.stdout.lastIndexOf("|");
       const known = last.status === 0 && cut > 0;
+      const theirsTime = known ? last.stdout.slice(cut + 1) : now().toISOString();
       const input: ConflictInput = {
         store: c.store, key: c.key, file: c.file, base: null, ours: c.native, theirs: c.clone,
         oursDevice: self, theirsDevice: known ? last.stdout.slice(0, cut) : "unknown",
-        oursTime: now().toISOString(), theirsTime: known ? last.stdout.slice(cut + 1) : now().toISOString(),
+        oursTime: new Date(c.nativeTime ?? now().getTime()).toISOString(), theirsTime,
       };
       const res = await resolveConflict(input, cfg.resolver, run);
       if (res.kind === "merged") return res.text;
       if (res.kind === "deleted") return null;
-      fellBack.push(fileConflict(clone, c, input.theirsDevice, now()));
-      return c.native;
+      if (c.native === null || c.nativeTime === null || !known || isNewer(c.nativeTime, Date.parse(theirsTime))) {
+        fellBack.push(fileConflict(clone, c, input.theirsDevice, now()));
+        return c.native;
+      }
+      fellBack.push(fileConflict(clone, { ...c, clone: c.native }, self, now()));
+      return c.clone;
     };
+    const lastChanged = async (path: string) => {
+      const r = await runGit(clone, ["log", "-1", "--format=%aI", "--", path]);
+      return r.status === 0 && r.stdout ? Date.parse(r.stdout) : null;
+    };
+    const links = new Set<string>();
     const copiedIn = new Set<string>();
     for (const spec of specs) {
       try {
-        const copied = await copyIn(clone, [spec], state, now(), self, collide);
+        const copied = await copyIn(clone, [spec], state, now(), self, collide, lastChanged);
         for (const p of [...copied.changed, ...copied.conflicts]) copiedIn.add(p);
+        for (const l of copied.linked) links.add(l);
         fellBack.push(...copied.conflicts);
       } catch (e) {
         skip(spec.id, `copy in failed: ${message(e)}`);
@@ -313,6 +328,10 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
         out.written.push(...r.written);
         out.skipped.push(...r.skipped);
         out.held.push(...r.held);
+        for (const l of r.linked) links.add(l);
+        for (const m of r.mismatched) {
+          stuck.push(needs("memory_key_mismatch", `Memory under key ${m.key} would go to ${m.folder}, which this device syncs under key ${m.other}; give the project the same git remote (or none) on every device so both use one key, then run ${NAME} memory sync`, { agent: spec.id, scope: m.folder }));
+        }
         const prior = state.copyOutFailures[spec.id] ?? {};
         const counts: Record<string, number> = {};
         for (const { file, error } of r.failed) {
@@ -333,6 +352,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     if (out.skipped.length) unchanged.push(note("memory_native_edited", `Native memory files changed during the sync and were left for the next sync: ${out.skipped.join(", ")}`, out.skipped));
     needsYou.push(...stuck);
     if (out.failed.length) unchanged.push(note("memory_copy_out_failed", `Could not write these native memory files; the next sync retries: ${out.failed.join(", ")}`, out.failed));
+    if (links.size) unchanged.push(note("memory_symlink_skipped", `Symlinks in memory folders or the clone were skipped: ${[...links].join(", ")}`, [...links]));
     if (out.held.length) unchanged.push(note("memory_held", `Memory for projects not on this device stays in the clone: ${out.held.join(", ")}`, out.held));
     if (pushed) changed.push({ operation: "push", item: "memory", summary: `Pushed ${pushed} memory commit${pushed === 1 ? "" : "s"} to the central store` });
     if (fellBack.length) unchanged.push(note("memory_conflict_copy", `Conflicting memory was kept as conflict copies: ${fellBack.join(", ")}`, fellBack));

@@ -1,11 +1,17 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parseMemoryConfig, type MemoryConfig } from "../../src/memory/config.js";
 import { discover, unresolvedNeedsYou } from "../../src/memory/discover.js";
 import { loadMemoryState, saveMemoryState, type MemoryState } from "../../src/memory/state.js";
 import { resetProjectCache } from "../../src/memory/strategies.js";
 import { tempDir } from "../helpers/git.js";
+
+const globbed = vi.hoisted(() => [] as string[]);
+vi.mock("../../src/memory/glob.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../src/memory/glob.js")>();
+  return { ...real, globPaths: (p: string) => (globbed.push(p), real.globPaths(p)) };
+});
 
 const PI_TOML = (root: string) => `
 central = "device:hub"
@@ -109,6 +115,17 @@ describe("discover", () => {
     rmSync(folder("--c--"), { recursive: true });
     await discover(cfg, state, env, later(1));
     expect(Object.values(state.folders)).toMatchObject([{ folder: folder("--a--"), status: "gone", key: null }]);
+  });
+
+  it("a store that matches transcripts to folders lists them once per pass", async () => {
+    const pi = cfg.stores.find((x) => x.id === "pi")!;
+    const files = "{root}/../sessions/*/*.jsonl";
+    cfg = { ...cfg, stores: [{ ...pi, project: { strategy: "jsonl-field", files, field: "cwd", line: "first", match: "folder" } }] };
+    for (const n of ["a", "b", "c"]) makeFolder(`--${project(n).slice(1).replace(/[/\\:]/g, "-")}--`, join(home, n));
+    globbed.length = 0;
+    const r = await discover(cfg, state, env, T0);
+    expect(r.stores.pi!.map((f) => f.key).sort()).toEqual(["home/a", "home/b", "home/c"]);
+    expect(globbed.filter((p) => p.endsWith("*.jsonl"))).toHaveLength(1);
   });
 
   it("a store whose root is missing is skipped and the other store still maps", async () => {

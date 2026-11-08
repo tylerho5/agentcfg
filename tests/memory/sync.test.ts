@@ -6,7 +6,7 @@ import type { Runner } from "../../src/exec.js";
 import { NAME } from "../../src/name.js";
 import { centralUrl } from "../../src/memory/central.js";
 import { parseMemoryConfig } from "../../src/memory/config.js";
-import { loadMemoryState } from "../../src/memory/state.js";
+import { loadMemoryState, saveMemoryState } from "../../src/memory/state.js";
 import { resetProjectCache } from "../../src/memory/strategies.js";
 import { memoryStatus } from "../../src/memory/status.js";
 import { memorySync, type MemorySyncDeps } from "../../src/memory/sync.js";
@@ -223,6 +223,39 @@ describe("memorySync", { timeout: 30_000 }, () => {
     expect(calls).toEqual([]);
     expect(read(join(claudeB, "MEMORY.md"))).toBe("- [Z](z.md)\n- [X](x.md)\n- [Y](y.md)\n");
     expect(existsSync(join(b.clone, ".conflicts"))).toBe(false);
+  });
+
+  it.each([
+    ["loses its clone and memory.json", true],
+    ["loses its clone and an unpushed commit but keeps memory.json", false],
+  ])("a device that %s does not undo newer edits or deletions made elsewhere", async (_n, loseState) => {
+    const { bare, a, b } = pair();
+    const ca = a.claude(a.project("proj"));
+    const cb = b.claude(b.project("proj"));
+    put(join(ca, "x.md"), fact("v1"));
+    put(join(ca, "y.md"), fact("y"));
+    await a.sync();
+    await b.sync();
+    const old = new Date(Date.now() - 3600_000);
+    for (const f of ["x.md", "y.md"]) utimesSync(join(cb, f), old, old);
+    put(join(ca, "x.md"), fact("v2 newer"));
+    rmSync(join(ca, "y.md"));
+    await a.sync();
+
+    const stateFile = join(b.home, ".config", NAME, "memory.json");
+    if (loseState) rmSync(stateFile);
+    else {
+      const st = loadMemoryState(stateFile);
+      for (const id of Object.keys(st.copiedHead)) st.copiedHead[id] = "0".repeat(40);
+      saveMemoryState(st);
+    }
+    rmSync(b.clone, { recursive: true, force: true });
+    git(root, "clone", "-q", bare, b.clone);
+    const fail: Runner = async () => ({ status: 1, stdout: "", stderr: "" });
+    await b.sync({ run: fail });
+    await a.sync({ run: fail });
+    expect([read(join(ca, "x.md")), read(join(cb, "x.md"))]).toEqual([fact("v2 newer"), fact("v2 newer")]);
+    expect([read(join(ca, "y.md")), read(join(cb, "y.md"))]).toEqual([null, null]);
   });
 
   it("hub mode: the hub syncs against its local bare repo and mirrors to the mirror remote", async () => {
