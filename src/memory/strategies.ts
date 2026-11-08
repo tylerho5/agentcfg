@@ -97,7 +97,7 @@ async function loadAdapter(spec: StoreSpec, env: Env): Promise<Adapter> {
   const repo = env.AGENTCFG_MEMORY_REPO;
   if (!repo && !isAbsolute(spec.adapter!)) throw new Error("AGENTCFG_MEMORY_REPO is not set");
   const file = isAbsolute(spec.adapter!) ? spec.adapter! : join(repo!, spec.adapter!);
-  return (await import(pathToFileURL(file).href)) as Adapter;
+  return (await import(`${pathToFileURL(file).href}?v=${statSync(file).mtimeMs}`)) as Adapter;
 }
 
 async function runForStdout(run: Runner, argv: string[]): Promise<string | null> {
