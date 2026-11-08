@@ -81,7 +81,7 @@ A lock keeps runs from overlapping. If the pull cannot proceed (dirty, ahead or 
 
 ## Memory sync
 
-agentcfg can also sync agent memory (the per-project fact files an agent writes as it works) between devices. It copies each store's memory folders into a git repo of your own, keyed by project, and copies other devices' changes back out. Claude Code's memory is built in and needs no setup. A project's key is its `origin` remote (`github.com/you/app`), or `home/<path>` for a folder in your home directory with no remote. Memory for a project that is not on this device stays in the clone until it is.
+agentcfg can also sync agent memory (the per-project fact files an agent writes as it works) between devices. It copies each store's memory folders into a git repo of your own, keyed by project, and copies other devices' changes back out. Claude Code's memory is built in and needs no setup. A project's key is its `origin` remote (`github.com/you/app`), or `home/<path>` for a folder in your home directory with no remote. Memory for a project that is not on this device stays in the clone until it is. If two devices give one project different keys (one checkout has a remote, the other does not), `memory sync` reports `memory_key_mismatch` until they agree; once you fix the checkout, the device that changes key retires the old one and the other devices follow. With three different keys for one project, two devices can stop reporting the split; their facts stay in the clone under their own keys.
 
 The repo holds a `memory.toml` that says where devices meet. There are two topologies:
 
