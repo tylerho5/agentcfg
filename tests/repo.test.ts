@@ -260,6 +260,11 @@ describe("classifyRemote", () => {
     ["ssh unresolvable", "ssh: Could not resolve hostname nohost.invalid: nodename nor servname provided, or not known\nfatal: Could not read from remote repository.", "offline"],
     ["curl connect", "fatal: unable to access 'http://127.0.0.1:9/x.git/': Failed to connect to 127.0.0.1 port 9 after 0 ms: Couldn't connect to server", "offline"],
     ["no route", "ssh: connect to host 10.255.255.1 port 22: No route to host", "offline"],
+    ["host down", "ssh: connect to host hub.local port 22: Host is down\nfatal: Could not read from remote repository.", "offline"],
+    ["network down", "ssh: connect to host hub port 22: Network is down", "offline"],
+    ["connection reset", "kex_exchange_identification: read: Connection reset by peer\nfatal: Could not read from remote repository.", "offline"],
+    ["ssh connect timeout", "ssh: connect to host hub port 22: Connection timed out", "offline"],
+    ["operation timeout", "ssh: connect to host hub port 22: Operation timed out", "offline"],
     ["git timeout", "timed out", "offline"],
     ["unrecognized", "error: failed to push some refs to 'o'", "push_rejected"],
   ])("%s", (_name, reason, kind) => {
