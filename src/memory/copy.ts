@@ -4,7 +4,7 @@ import { basename, dirname, join, normalize, sep } from "node:path";
 import type { Env } from "../agents/registry.js";
 import { matchGlob } from "./glob.js";
 import { samePath } from "./keys.js";
-import { mergeIndex } from "./merge.js";
+import { isText, mergeIndex } from "./merge.js";
 import type { StoreSpec } from "./spec.js";
 import type { FolderEntry, MemoryState } from "./state.js";
 import { folderFor } from "./strategies.js";
@@ -172,10 +172,14 @@ export async function copyIn(
         const setClone = async (native: Buffer | null, nativeTime: number | null, bases: (string | undefined)[], natives: string[]) => {
           let keep: Buffer | null = native;
           if (cloneHash !== null && !bases.includes(cloneHash)) {
-            const kept = await resolve({
-              store: spec.id, key, file: rel, native: native?.toString("utf8") ?? null, nativeTime, clone: readFileSync(cloneFile, "utf8"),
-            });
-            keep = kept === null ? null : Buffer.from(kept);
+            const cloneData = readFileSync(cloneFile);
+            if (!isText(native) || !isText(cloneData)) fileConflict(spec.id, key, rel, cloneData);
+            else {
+              const kept = await resolve({
+                store: spec.id, key, file: rel, native: native?.toString("utf8") ?? null, nativeTime, clone: cloneData.toString("utf8"),
+              });
+              keep = kept === null ? null : Buffer.from(kept);
+            }
           }
           const keepHash = keep === null ? null : hashOf(keep);
           if (keepHash !== cloneHash) {
