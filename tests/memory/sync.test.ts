@@ -439,7 +439,8 @@ describe("memorySync", { timeout: 30_000 }, () => {
     const { a } = pair();
     rmSync(join(a.home, ".pi/agent/memory"), { recursive: true, force: true });
     expect(codes(await a.sync())).toEqual([]);
-    const pi = (await memoryStatus({})).stores.find((s) => s.id === "pi");
+    const r = await memoryStatus({});
+    const pi = "stores" in r ? r.stores.find((s) => s.id === "pi") : undefined;
     expect(pi?.skipped).toMatch(/does not exist/);
   });
 
