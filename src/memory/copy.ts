@@ -122,6 +122,26 @@ export function conflictPath(clone: string, store: string, key: string, file: st
   return rel;
 }
 
+// A re-keyed device records its old key's successor, so devices holding that key follow it and devices still mapping it report the split.
+const retiredFile = (clone: string, store: string, key: string) => at(clone, `.retired/${store}/${key}.key`);
+
+export function successorOf(clone: string, store: string, key: string): string | null {
+  const seen = new Set([key]);
+  let cur = key;
+  for (;;) {
+    let next: string;
+    try {
+      next = readFileSync(retiredFile(clone, store, cur), "utf8").trim();
+    } catch {
+      break;
+    }
+    if (!next || seen.has(next)) break;
+    seen.add(next);
+    cur = next;
+  }
+  return cur === key ? null : cur;
+}
+
 export interface CloneHistory {
   lastChanged: (cloneRel: string) => Promise<number | null>;
   hadVersion: (cloneRel: string, data: Buffer) => Promise<boolean>;
@@ -156,7 +176,8 @@ export async function copyIn(
 
   for (const spec of specs) {
     if (!spec.enabled) continue;
-    for (const [key, folders] of mappedByKey(state, spec)) {
+    const mapped = mappedByKey(state, spec);
+    for (const [key, folders] of mapped) {
       const rels = new Set<string>();
       for (const { folder } of folders) {
         for (const rel of filesUnder(folder, (r) => links.add(at(folder, r)))) rels.add(rel);
@@ -256,6 +277,14 @@ export async function copyIn(
         for (const v of edits) state.manifest[v.file] = v.hash;
       }
     }
+    for (const f of Object.values(state.folders)) {
+      if (f.store !== spec.id || f.formerKey === undefined) continue;
+      if (f.status === "mapped" && f.key !== null && f.key !== f.formerKey) {
+        rmSync(retiredFile(clone, spec.id, f.key), { force: true });
+        if (!mapped.has(f.formerKey)) writeAtomic(retiredFile(clone, spec.id, f.formerKey), Buffer.from(`${f.key}\n`));
+      }
+      delete f.formerKey;
+    }
   }
   return { changed, conflicts, linked: [...links] };
 }
@@ -270,7 +299,6 @@ export async function copyOut(
   clone: string, changed: string[], specs: StoreSpec[], state: MemoryState, env: Env,
   locate: (store: string, key: string) => Promise<string | null>,
   retryHeld: (key: string) => boolean = () => true,
-  hadVersion?: (cloneRel: string, data: Buffer) => Promise<boolean>,
 ): Promise<{
   written: string[]; skipped: string[]; held: string[]; failed: { file: string; error: string }[]; mismatched: KeyMismatch[]; linked: string[];
 }> {
@@ -307,20 +335,13 @@ export async function copyOut(
       }
       return out;
     };
-    // A mismatched key's memory is carried over once the folder's key holds each file's content, now or in the past.
-    const carried = async (key: string, other: string) => {
-      const names = new Set(namesIn(at(storeDir, other)));
-      for (const rel of await ownFiles(key)) {
-        const data = readFileSync(at(storeDir, `${key}/${rel}`));
-        const target = at(storeDir, `${other}/${rel}`);
-        if (rel === spec.index) {
-          const cur = existsSync(target) ? readFileSync(target, "utf8") : "";
-          if (mergeIndex(cur, data.toString("utf8"), names) === mergeIndex(cur, "", names)) continue;
-        } else if (sha(target) === hashOf(data) || (await hadVersion?.(`${spec.id}/${other}/${rel}`, data))) continue;
-        return false;
-      }
-      return true;
+    const mismatch = (m: KeyMismatch) => {
+      if (!mismatched.some((x) => x.folder === m.folder && x.key === m.key)) mismatched.push(m);
     };
+    for (const [key, folders] of mapped) {
+      const next = successorOf(clone, spec.id, key);
+      if (next !== null) for (const f of folders) mismatch({ key: next, folder: f.folder, other: key });
+    }
 
     const todo = new Map<string, Set<string>>();
     const add = (key: string, rel: string) => todo.set(key, (todo.get(key) ?? new Set()).add(rel));
@@ -341,6 +362,10 @@ export async function copyOut(
       };
       let folders = mapped.get(key) ?? [];
       const whole = !known.has(key) || heldKeys.includes(key);
+      if (folders.length === 0 && successorOf(clone, spec.id, key) !== null) {
+        state.held = state.held.filter((h) => h !== heldId);
+        continue;
+      }
       if (folders.length === 0) {
         const root = await locate(spec.id, key);
         if (root === null) {
@@ -351,12 +376,8 @@ export async function copyOut(
         const target = normalize(await folderFor(spec, root, env));
         const prior = Object.values(state.folders).find((f) => f.store === spec.id && samePath(f.folder, target));
         if (prior?.status === "mapped" && prior.key !== null && prior.key !== key) {
-          if (await carried(key, prior.key)) {
-            state.held = state.held.filter((h) => h !== heldId);
-            continue;
-          }
           hold();
-          mismatched.push({ key, folder: prior.folder, other: prior.key });
+          mismatch({ key, folder: prior.folder, other: prior.key });
           continue;
         }
         const folder = prior?.folder ?? target;

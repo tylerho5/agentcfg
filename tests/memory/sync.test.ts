@@ -347,6 +347,72 @@ describe("memorySync", { timeout: 30_000 }, () => {
     for (const dir of [ca, cb]) expect([read(join(dir, "a.md")), read(join(dir, "b.md"))]).toEqual([fact("a"), fact("b")]);
   });
 
+  describe("devices that key one project differently", () => {
+    const origin = (p: string) => (g(p, "init", "-q"), g(p, "remote", "add", "origin", "git@github.com:o/proj.git"));
+    const t0 = Date.now();
+    const at = (min: number) => ({ now: () => new Date(t0 + min * 60_000) });
+    async function rounds(devs: Dev[], from: number, n: number) {
+      const out: string[][] = [];
+      for (let i = 0; i < n; i++) for (const d of devs) out.push(codes(await d.sync(at(from + 6 * i))));
+      return out;
+    }
+
+    async function splitThenFix() {
+      const { bare, a, b } = pair();
+      const projA = a.project("proj");
+      origin(b.project("proj"));
+      const ca = a.claude(projA);
+      const cb = b.claude(join(b.home, "proj"));
+      put(join(ca, "x.md"), fact("from a"));
+      put(join(cb, "x.md"), fact("from b"));
+      expect((await rounds([a, b], 0, 2)).at(-1)).toEqual(["memory_key_mismatch"]);
+      origin(projA);
+      return { bare, a, b, ca, cb };
+    }
+
+    it("a mismatch clears once the origin is fixed, even when the resolver merged the colliding fact", async () => {
+      const { a, b, ca, cb } = await splitThenFix();
+      expect((await rounds([a, b], 10, 3)).slice(-2)).toEqual([[], []]);
+      expect([read(join(ca, "x.md")), read(join(cb, "x.md"))]).toEqual([MERGED, MERGED]);
+    });
+
+    it("a device that joins later gets one folder for the project and no report", async () => {
+      const { bare, a, b } = await splitThenFix();
+      await rounds([a, b], 10, 3);
+      const c = device("c", bare);
+      const projC = c.project("proj");
+      origin(projC);
+      c.claude(projC);
+      expect(codes(await c.sync(at(40)))).toEqual([]);
+      const folders = readdirSync(join(c.home, ".claude/projects"));
+      expect(folders).toHaveLength(1);
+      expect(read(join(c.home, ".claude/projects", folders[0]!, "memory/x.md"))).toBe(MERGED);
+    });
+
+    it("a device that re-keys away alone leaves the other reporting until it agrees again", async () => {
+      const { a, b } = pair();
+      const projA = a.project("proj");
+      const projB = b.project("proj");
+      origin(projA);
+      origin(projB);
+      const ca = a.claude(projA);
+      const cb = b.claude(projB);
+      put(join(ca, "x.md"), fact("x"));
+      expect((await rounds([a, b], 0, 2)).at(-1)).toEqual([]);
+
+      g(projA, "remote", "remove", "origin");
+      put(join(cb, "y.md"), fact("y from b"));
+      const split = await rounds([a, b], 10, 3);
+      expect(split.filter((_, i) => i % 2 === 1).slice(-2)).toEqual([["memory_key_mismatch"], ["memory_key_mismatch"]]);
+      expect(split.filter((_, i) => i % 2 === 0).slice(-2)).toEqual([[], []]);
+      expect(read(join(ca, "y.md"))).toBeNull();
+
+      g(projA, "remote", "add", "origin", "git@github.com:o/proj.git");
+      expect((await rounds([a, b], 30, 3)).slice(-2)).toEqual([[], []]);
+      expect(read(join(ca, "y.md"))).toBe(fact("y from b"));
+    });
+  });
+
   it("an edit made after a fallback kept the other device's deletion stays in place", async () => {
     const { a, b } = pair();
     const fallback: Runner = async () => ({ status: 1, stdout: "", stderr: "" });

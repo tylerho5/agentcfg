@@ -13,6 +13,7 @@ export interface FolderEntry {
   lastChecked?: string;
   project?: string;
   rekeyed?: boolean;
+  formerKey?: string;
 }
 
 export interface MemoryState {

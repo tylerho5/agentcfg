@@ -94,7 +94,7 @@ async function resolveIndex(clone: string, path: string): Promise<void> {
   await git(clone, ["add", "--", path]);
 }
 
-const isFact = (path: string) => path.split("/").length >= 3 && !path.startsWith(".conflicts/");
+const isFact = (path: string) => path.split("/").length >= 3 && !path.startsWith(".");
 
 async function keepOurs(clone: string, path: string, ours: Buffer | null, theirs: Buffer | null, theirsSha: string): Promise<string> {
   if (ours === null) await git(clone, ["rm", "-q", "--force", "--", path]);

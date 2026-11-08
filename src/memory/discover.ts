@@ -34,7 +34,7 @@ async function recheck(
   if (key === null) return { ...prior, key: null, status: "excluded", lastChecked };
   if (key === prior.key) return { ...prior, lastChecked };
   forgetFolder(state, prior.folder);
-  return { ...prior, key, lastChecked, rekeyed: true };
+  return { ...prior, key, lastChecked, rekeyed: true, ...(prior.key !== null ? { formerKey: prior.formerKey ?? prior.key } : {}) };
 }
 
 async function resolve(
