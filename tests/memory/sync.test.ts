@@ -241,6 +241,23 @@ describe("memorySync", { timeout: 30_000 }, () => {
     expect(loadMemoryState(join(hub.home, ".config", NAME, "memory.json")).mirroredHead).toBe(head);
   });
 
+  it("hub mode: a failing mirror push waits out a backoff before it is retried", async () => {
+    const bare = join(root, "hub.git");
+    const mirror = join(root, "mirror.git");
+    bareRepo("hub", `central = "device:hub"\nmirror = "${mirror}"\n[devices.hub]\nssh = "hub"\nbare_repo = "${bare}"\n${PI_SPEC}`);
+    const hub = device("hub", bare);
+    const t0 = Date.parse("2026-01-01T00:00:00Z");
+    const at = (s: number) => ({ now: () => new Date(t0 + s * 1000) });
+    const mirrorNotes = (r: Awaited<ReturnType<typeof hub.sync>>) => r.unchanged.filter((u) => u.reason_code === "memory_mirror_failed").length;
+
+    expect(mirrorNotes(await hub.sync(at(0)))).toBe(1);
+    bareRepo("mirror");
+    expect(mirrorNotes(await hub.sync(at(30)))).toBe(1);
+    expect(() => g(mirror, "rev-parse", "--verify", "main")).toThrow();
+    expect(mirrorNotes(await hub.sync(at(61)))).toBe(0);
+    expect(g(mirror, "rev-parse", "main")).toBe(g(bare, "rev-parse", "main"));
+  });
+
   it("concurrent edits to one fact converge on both devices", async () => {
     const { a, b } = pair();
     const projA = a.project("proj");

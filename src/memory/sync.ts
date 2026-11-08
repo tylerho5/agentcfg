@@ -33,6 +33,9 @@ const CENTRAL = "refs/remotes/origin/main";
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const REPORT_COPY_OUT_FAILURES_AFTER = 3;
 const STALE_INDEX_LOCK_MS = 2 * 60_000;
+const MIRROR_TIMEOUT_MS = 15_000;
+const MIRROR_RETRY_MS = 60_000;
+const MIRROR_RETRY_MAX_MS = 30 * 60_000;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const at = (base: string, rel: string) => join(base, ...rel.split("/"));
@@ -333,10 +336,21 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     if (ex.state === "ok" && cfg.central.kind === "device" && cfg.central.device === self && cfg.mirror) {
       const bare = centralUrl(cfg, self, env);
       const main = await head(bare, "refs/heads/main");
+      const retry = state.mirrorRetry;
       if (main !== null && main !== state.mirroredHead) {
-        const r = await network(bare, ["push", "-q", "--mirror", cfg.mirror], PUSH_TIMEOUT_MS);
-        if (r.status === 0) state.mirroredHead = main;
-        else unchanged.push(note("memory_mirror_failed", `Could not mirror ${bare} (${remoteReasonLine(r.stderr)}); the next sync retries`));
+        if (retry && now().getTime() < Date.parse(retry.at)) {
+          unchanged.push(note("memory_mirror_failed", `Could not mirror ${bare} on the last try; the next try is at ${retry.at}`));
+        } else {
+          const r = await network(bare, ["push", "-q", "--mirror", cfg.mirror], MIRROR_TIMEOUT_MS);
+          if (r.status === 0) {
+            state.mirroredHead = main;
+            delete state.mirrorRetry;
+          } else {
+            const delayMs = retry ? Math.min(retry.delayMs * 2, MIRROR_RETRY_MAX_MS) : MIRROR_RETRY_MS;
+            state.mirrorRetry = { at: new Date(now().getTime() + delayMs).toISOString(), delayMs };
+            unchanged.push(note("memory_mirror_failed", `Could not mirror ${bare} (${remoteReasonLine(r.stderr)}); the next try is at ${state.mirrorRetry.at}`));
+          }
+        }
       }
     }
   } catch (e) {
