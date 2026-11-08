@@ -61,7 +61,7 @@ export async function checkStore(id: string, deps: SyncDeps = {}, configPath?: s
     for (const folder of listFolders(spec, env)) {
       const found = await projectOf(spec, folder, env, deps.run, rootOf);
       const project = found === null ? null : norm(await rootOf(found));
-      const key = project === null ? null : await projectKey(project, home);
+      const key = project === null ? null : await projectKey(project, home).catch(() => null);
       let roundTrip = false;
       if (project !== null) {
         roundTrip = await folderFor(spec, project, env, deps.run).then((f) => norm(f) === norm(folder), () => false);
