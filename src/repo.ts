@@ -351,7 +351,7 @@ const NON_FF = /non-fast-forward|fetch first|rebase (conflict|failed)/i;
 const REFUSED_REF = /\[(remote )?rejected\]|declined/i;
 const NOT_FOUND = /repository not found/i;
 const AUTH_HINT = /permission denied|permission to .* denied|host key verification failed|authentication failed|could not read username|invalid username or password|publickey|\b40[13]\b/i;
-const NETWORK = /could not resolve (host|hostname)|failed to connect to|couldn't connect to server|connection refused|connection timed out|timed out|network is unreachable|no route to host/i;
+const NETWORK = /could not resolve (host|hostname)|failed to connect to|couldn't connect to server|connection refused|connection reset|timed out|network is (unreachable|down)|host is down|no route to host/i;
 
 export function classifyRemote(reason = ""): RemoteFailure {
   if (NON_FF.test(reason)) return "non_fast_forward";
