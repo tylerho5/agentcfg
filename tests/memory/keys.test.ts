@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isExcluded, projectKey, projectRoot } from "../../src/memory/keys.js";
@@ -49,6 +49,20 @@ describe("projectKey", () => {
     expect(await projectKey(root, h)).toBe(expected);
   });
 
+  it.each([
+    ["../../..", "home/code/weird"],
+    ["/srv/git/x.git", "home/code/weird"],
+    ["file:///srv/git/x.git", "home/code/weird"],
+    ["C:\\repos\\x", "home/code/weird"],
+    ["ssh://git@host.example:2222/o/r.git", "host.example/o/r"],
+  ])("an origin of %s gives a key that stays inside the clone and checks out on Windows", async (url, expected) => {
+    const dir = sub("code/weird");
+    git(dir, "init", "-q");
+    git(dir, "remote", "add", "origin", url);
+    expect(await projectKey(dir, home)).toBe(expected);
+    rmSync(join(dir, ".git"), { recursive: true });
+  });
+
   it("projectRoot returns a missing path unchanged", async () => {
     const gone = join(tempDir(), "gone");
     expect(await projectRoot(gone)).toBe(gone);
@@ -66,5 +80,12 @@ describe("isExcluded", () => {
     ["/Users/t/tmp/x", {}, false],
   ])("%s", (path, extra, expected) => {
     expect(isExcluded(path, defaults, { HOME: "/Users/t", ...extra })).toBe(expected);
+  });
+
+  it("%TEMP% also matches the long form of a short or linked temp path", () => {
+    const real = tempDir();
+    const link = join(tempDir(), "short");
+    symlinkSync(real, link);
+    expect(isExcluded(join(real, "p"), defaults, { HOME: "/Users/t", TEMP: link })).toBe(true);
   });
 });
