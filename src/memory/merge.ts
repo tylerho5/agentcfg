@@ -68,7 +68,7 @@ function blob(clone: string, stage: number, path: string): Promise<Buffer | null
   });
 }
 
-const isText = (b: Buffer | null) => b === null || (!b.includes(0) && Buffer.from(b.toString("utf8"), "utf8").equals(b));
+export const isText = (b: Buffer | null) => b === null || (!b.includes(0) && Buffer.from(b.toString("utf8"), "utf8").equals(b));
 const text = (b: Buffer | null) => (b === null ? null : b.toString("utf8"));
 
 async function lastCommit(clone: string, side: string, path: string): Promise<{ device: string; time: string }> {

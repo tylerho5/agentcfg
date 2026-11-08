@@ -15,7 +15,7 @@ const NOW = new Date("2026-11-07T15:30:00Z");
 const nowhere = async () => null;
 
 const native = (name: string) => join(dir, "pi", name);
-const put = (file: string, text: string) => {
+const put = (file: string, text: string | Buffer) => {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, text);
 };
@@ -115,6 +115,21 @@ describe("copyIn collisions", () => {
 
     await copyOut(clone, ["pi/home/a/MEMORY.md"], [spec], state, env, nowhere);
     expect(read(join(a!, "MEMORY.md"))).toBe("merged");
+  });
+
+  it.each([
+    ["a binary native file", Buffer.from([0, 0xff, 1]), Buffer.from("text\n")],
+    ["a binary clone file", Buffer.from("text\n"), Buffer.from([0xc3, 0x28, 2])],
+  ])("copy in keeps %s byte for byte without the collide hook and files the clone version", async (_n, nativeData, cloneData) => {
+    const folder = mapFolder("a");
+    put(join(folder, "img.bin"), nativeData);
+    put(cloneFile("img.bin"), cloneData);
+    const collide = async () => "resolved";
+    const out = await copyIn(clone, [spec], state, NOW, "laptop", collide);
+    expect(out.conflicts).toEqual([".conflicts/pi/home/a/img.bin.laptop.20261107T153000Z.md"]);
+    expect(readFileSync(cloneFile("img.bin"))).toEqual(nativeData);
+    expect(readFileSync(join(folder, "img.bin"))).toEqual(nativeData);
+    expect(readFileSync(join(clone, out.conflicts[0]!))).toEqual(cloneData);
   });
 });
 
