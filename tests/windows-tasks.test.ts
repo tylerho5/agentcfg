@@ -57,6 +57,34 @@ describe("windows tasks", () => {
     expect(readFileSync(join(home, ".config/agentcfg/sync.task.xml"), "utf16le")).toMatch(/<Interval>PT20M<\/Interval>/);
     expect(readFileSync(join(home, ".config/agentcfg/watch.task.xml"), "utf16le")).toContain("<LogonTrigger>");
     expect(readFileSync(join(home, ".config/agentcfg/sync.vbs"), "utf8")).toContain("/opt/a/cli.js");
+    const sync = readFileSync(join(home, ".config/agentcfg/sync.vbs"), "utf8");
+    expect(sync).toContain(", 0, false");
+    expect(sync).not.toContain("Loop");
+  });
+
+  it("relaunches the watcher after it exits", async () => {
+    const { run } = fake();
+    await installServices(launch, { run, platform: "win32", state: loadState(), uid: 501 });
+    const vbs = readFileSync(join(home, ".config/agentcfg/watch.vbs"), "utf8");
+    expect(vbs).toMatch(/Do[\s\S]*cli\.js[\s\S]*, 0, true[\s\S]*Sleep 30000[\s\S]*Loop/);
+  });
+
+  it("ends the watcher task before recreating it", async () => {
+    const { run, calls } = fake();
+    await installServices(launch, { run, platform: "win32", state: loadState(), uid: 501 });
+    const ops = calls.filter((c) => c.includes("agentcfg-watch")).map((c) => c[1]);
+    expect(ops).toEqual(["/End", "/Create", "/Run"]);
+  });
+
+  it("stops the watcher loop when another process holds watch.pid", async () => {
+    const { run } = fake();
+    await installServices(launch, { run, platform: "win32", state: loadState(), uid: 501 });
+    const vbs = readFileSync(join(home, ".config/agentcfg/watch.vbs"), "utf8");
+    expect(vbs).toContain(join(home, ".config/agentcfg/watch.pid"));
+    expect(vbs).toMatch(/Sleep 30000[\s\S]*Win32_Process[\s\S]*Exit Do[\s\S]*Loop/);
+    expect(vbs).toContain('Replace(Replace(fso.OpenTextFile("');
+    expect(vbs).toContain("ReadAll, vbCr, \"\"), vbLf, \"\")");
+    expect(vbs).toContain("and Name like 'node%' and CommandLine like '%cli.js%watch%'");
   });
 
   it("loads the tasks again only when they change", async () => {

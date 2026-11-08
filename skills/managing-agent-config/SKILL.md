@@ -33,3 +33,48 @@ Create every new skill with `agentcfg new <name>`, then write its `SKILL.md` at 
 ## Reading results
 
 Each command prints five lines: Changed, Effect, Unchanged, Needs you, Next. Exit code 0 is done, 1 is done but needs the user, 2 is refused, 3 is a conflict. A plan that needs `--yes` exits 2: show the plan to the user and rerun with `--yes` only after they agree. Relay "Needs you" lines to the user as written.
+
+## Connecting a memory store
+
+Claude Code's memory syncs with no setup. Any other agent's memory is a store spec: a `[stores.<id>]` table in `memory.toml` at the root of the user's memory repo. Edit that file by hand. A spec answers five questions:
+
+- `root`: where the store's folders live, e.g. `"{env:PI_CODING_AGENT_DIR|~/.pi/agent}/memory"`. `~` and `{env:NAME|fallback}` expand.
+- `folders`: which paths under the root are one project's memory folder (`*`, or `*/memory`).
+- `project`: how a folder's project path is found. `jsonl-field` reads a field from a JSON-lines file (`files`, `field`, `line = "first"` or `"any"`); each line must be one complete JSON object, so pretty-printed JSON does not work. `file` reads a path from a file in the folder. `command` runs `run = [...]` and reads the path from stdout.
+- `folder_for`: where a new project's folder goes, as `template` plus a `slug` rule (regex `replace` pairs, `prefix`, `suffix`), or `strategy = "command"`.
+- `index` (default `MEMORY.md`) and `exclude` (files that never sync).
+
+Placeholders, besides `~`, `{home}` and `{env:NAME|fallback}`:
+
+- `{root}`: the store's expanded `root`. Works in every `project` field and in `folder_for`.
+- `{folder}` and `{name}`: the folder being resolved, as a full path and as its last segment. `project` only.
+- `{slug}`: the project path after the `slug` rule. A `folder_for` template only.
+- `{project}`: the project's root path. A `folder_for` command's `run` only.
+
+Notes for non-trivial stores:
+
+- `match = "folder"` on a `jsonl-field` project is for stores that keep transcripts per working directory but memory per project root. Each cwd found in the transcripts is mapped to its project root and kept only when `folder_for` of that root gives this folder.
+- `memory.toml` is shared by every device, and command strategies run on all of them, including Windows. Prefer `["node", "-e", "..."]` over shell pipelines, `sed` or `grep`.
+- `check-store` requires `folder_for(project)` to give back the folder it started from. A store keyed by working directory (one folder per cwd) fails that for a folder made in a project's subdirectory, because `folder_for` maps the project root, not the subdirectory. Such folders show `memory_roundtrip_mismatch`; delete or exclude them, or key the store by project root.
+- `enabled = false` turns one store off without removing its spec. A store whose root is missing on a device is skipped there and shows only in `memory status`, so a store can be absent on some devices.
+- `[exclude].folders` is a list of globs for memory folders that are never resolved. `[exclude].paths` lists project paths whose memory never syncs; entries you add are in addition to the defaults (scratch and temp folders), not a replacement.
+
+Worked example, a pi memory extension that keeps `<root>/--home-me-app--/` per project:
+
+```toml
+[stores.pi]
+root       = "{env:PI_CODING_AGENT_DIR|~/.pi/agent}/memory"
+folders    = "*"
+project    = { strategy = "jsonl-field", files = "{root}/../sessions/{name}/*.jsonl", field = "cwd", line = "first" }
+folder_for = { template = "{root}/{slug}", slug = { replace = [["^[/\\\\]", ""], ["[/\\\\:]", "-"]], prefix = "--", suffix = "--" } }
+exclude    = [".consolidate-lock", "dreams.jsonl"]
+enabled    = true   # add last, once check-store is clean
+```
+
+If no strategy fits, set `adapter = "adapters/<id>.mjs"`, a module in the memory repo that exports `projectOf(folder)` and `folderFor(projectRoot)`.
+
+To learn an unknown system, look at three things: where it writes memory files, how a folder name derives from a project path (compare a few folders to their projects), and where its session files record the working directory.
+
+A custom store is off until it has `enabled = true`. Add the spec without it, run `agentcfg memory check-store <id>` (before `memory install`, add `--config <path-to-memory.toml>`), and fix the spec until it exits 0. Unresolved folders and `folder_for` round-trip mismatches show under Needs you. The command writes nothing. Then set `enabled = true`.
+
+A folder that never resolves (a deleted project, a scratch directory) shows in `agentcfg memory status`. Delete it, or add a glob for it to `folders` under `[exclude]` in `memory.toml`.

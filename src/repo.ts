@@ -351,7 +351,7 @@ const NON_FF = /non-fast-forward|fetch first|rebase (conflict|failed)/i;
 const REFUSED_REF = /\[(remote )?rejected\]|declined/i;
 const NOT_FOUND = /repository not found/i;
 const AUTH_HINT = /permission denied|permission to .* denied|host key verification failed|authentication failed|could not read username|invalid username or password|publickey|\b40[13]\b/i;
-const NETWORK = /could not resolve (host|hostname)|failed to connect to|couldn't connect to server|connection refused|connection timed out|timed out|network is unreachable|no route to host/i;
+const NETWORK = /could not resolve (host|hostname)|failed to connect to|couldn't connect to server|connection refused|connection reset|timed out|network is (unreachable|down)|host is down|no route to host/i;
 
 export function classifyRemote(reason = ""): RemoteFailure {
   if (NON_FF.test(reason)) return "non_fast_forward";
@@ -468,6 +468,7 @@ export const LIVE_LOCK_MAX_MS = 60 * 60_000;
 export interface LockOptions {
   dir?: string;
   staleMs?: number;
+  name?: string;
 }
 
 interface LockBody {
@@ -549,7 +550,12 @@ const heldByLiveProcess = (state: LockState): boolean => {
   );
 };
 
-const lockIsStale = (state: LockState, staleMs: number): boolean => state.ageMs >= staleMs && !heldByLiveProcess(state);
+// An owner that is gone from this machine cannot be inside the section, so its lock is free at once.
+const deadOnThisMachine = ({ body }: LockState): boolean =>
+  body !== null && body.machine === machineId() && typeof body.pid === "number" && body.pid > 0 && body.pid !== process.pid && !pidRunning(body.pid);
+
+const lockIsStale = (state: LockState, staleMs: number): boolean =>
+  (state.ageMs >= staleMs || deadOnThisMachine(state)) && !heldByLiveProcess(state);
 
 // Takes the lock file out of the way with one rename, then deletes only a body this call wrote. A
 // newer owner's lock is put back, so an old owner can never delete it.
@@ -579,7 +585,7 @@ function releaseLock(file: string, owner: string): void {
 
 export async function withLock<T>(fn: () => Promise<T> | T, opts: LockOptions = {}): Promise<T | "busy"> {
   const dir = opts.dir ?? configDir();
-  const file = join(dir, "sync.lock");
+  const file = join(dir, opts.name ?? "sync.lock");
   const owner = randomBytes(8).toString("hex");
   const body = JSON.stringify({ pid: process.pid, machine: machineId(), at: Date.now(), owner } satisfies LockBody);
   mkdirSync(dir, { recursive: true });

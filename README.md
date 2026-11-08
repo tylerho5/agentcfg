@@ -79,6 +79,58 @@ A sync pulls the repo, adopts new skill folders, captures native changes, commit
 
 A lock keeps runs from overlapping. If the pull cannot proceed (dirty, ahead or diverged clone, or offline), the last good state stays and `status` reports why. Hooks print nothing and always exit 0, so a broken sync never stops an agent from starting. A new skill folder in an agent's user skills directory is moved into the library after it has been untouched for 10 minutes.
 
+## Memory sync
+
+agentcfg can also sync agent memory (the per-project fact files an agent writes as it works) between devices. It copies each store's memory folders into a git repo of your own, keyed by project, and copies other devices' changes back out. Claude Code's memory is built in and needs no setup. A project's key is its `origin` remote (`github.com/you/app`), or `home/<path>` for a folder in your home directory with no remote. Memory for a project that is not on this device stays in the clone until it is. If two devices give one project different keys (one checkout has a remote, the other does not), `memory sync` reports `memory_key_mismatch` until they agree; once you fix the checkout, the device that changes key retires the old one and the other devices follow. With three different keys for one project, two devices can stop reporting the split; their facts stay in the clone under their own keys.
+
+The repo holds a `memory.toml` that says where devices meet. There are two topologies:
+
+- A git remote. Every device fetches from and pushes to the same URL (`central = "remote:<url>"`). Nothing has to stay on.
+- A hub device. One always-on device keeps a bare repo that the others reach over SSH, and pushes it to `mirror` as a backup (`central = "device:<name>"`). Sync is faster, since the hub's daemon polls every 5 seconds against 15 for a remote.
+
+```toml
+central = "device:workstation"
+mirror  = "git@github.com:you/agent-memory.git"
+
+[devices.workstation]
+ssh       = "you@workstation"         # how the other devices reach the hub
+bare_repo = "~/agent-memory.git"
+
+[devices.laptop]
+
+[resolver]
+command   = ["claude", "-p", "--model", "haiku", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands", "--tools", ""]
+timeout_s = 90
+```
+
+Every project's Claude memory syncs by default. To keep work repos out, list them in `[exclude].paths` (for example `~/code/<employer>/**`); entries add to the built-in scratch and temp exclusions.
+
+The hub pushes to `mirror` with `git push --mirror`, which overwrites the mirror's refs. Treat the mirror as a backup and do not push to it from elsewhere.
+
+To move to a different hub or to a git remote, change `central` in `memory.toml` on the device that holds the central copy first and push it. For a new hub, run `agentcfg memory install` on it so it creates its bare repo. Other devices pick up the new `central` on their next poll without a watcher restart.
+
+`memory install` writes that `[resolver]` table into a new `memory.toml`. With no `[resolver]` table, conflicts are not merged by a model and go straight to conflict copies.
+
+| Command | What it does |
+|---|---|
+| `memory install <repo-url>` | Clone the repo to `~/agent-memory`, add this device to `memory.toml`, set up the hub if this device is one, run a first sync and restart the watcher |
+| `memory sync` | Run one pass: copy in, pull, merge, push, copy out |
+| `memory status` | Show stores, held memory, unresolved folders and conflict copies (exit 1 when any need you) |
+| `memory check-store <id>` | Show how one store's spec resolves its folders, and write nothing. `--config <path>` checks a `memory.toml` before `memory install` |
+
+A memory folder whose project cannot be found for 10 minutes shows in `memory status`. Delete the folder, or list it in `memory.toml` so it is never resolved:
+
+```toml
+[exclude]
+folders = ["~/.claude/projects/-private-tmp-*/memory"]
+```
+
+`memory install` needs `install` to have run first. `agentcfg watch` runs the memory daemon, which syncs on change, on a poll and on wake. Session hooks also trigger a memory sync.
+
+To connect another agent's memory, add a `[stores.<id>]` spec to `memory.toml`. A custom store stays off until it has `enabled = true`, so run `memory check-store <id>` until it is clean, then add that line. The bundled `managing-agent-config` skill has a "Connecting a memory store" section an agent can follow.
+
+When two devices change the same fact, the resolver command (Claude Code by default) merges the two versions. Index files (`MEMORY.md`) merge line by line, with no model call. If it fails, times out or returns something that is not valid memory markdown, the newer version stays in place and the other is saved under `.conflicts/<store>/<key>/` in the clone. `memory status` lists those copies.
+
 ## Output
 
 Every command prints five parts in this order:
@@ -106,7 +158,7 @@ Secrets are referenced by environment variable name in the policy. A literal sec
 
 ## Platforms
 
-macOS, Linux and Windows. Links to skill folders are symlinks. On Windows agentcfg creates a directory symlink with the unprivileged-create flag, falls back to a junction, and keeps the previous state if both fail. Device-specific data lives in `~/.config/agentcfg/device.toml` and is never synced.
+macOS, Linux and Windows. Links to skill folders are symlinks. On Windows agentcfg creates a directory symlink with the unprivileged-create flag, falls back to a junction, and keeps the previous state if both fail. The Windows watcher is a scheduled task that relaunches itself, so to stop it for good run `schtasks /End /TN agentcfg-watch`, then `schtasks /Delete /TN agentcfg-watch /F`, then `taskkill /PID <pid> /F` with the pid in `%USERPROFILE%\.config\agentcfg\watch.pid` in case the node process outlived the loop. Device-specific data lives in `~/.config/agentcfg/device.toml` and is never synced.
 
 ## License
 
