@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { failure, gitEnv, runGit } from "../git.js";
+import { conflictPath } from "./copy.js";
 
 export interface ConflictInput {
   store: string;
@@ -93,21 +94,27 @@ async function resolveIndex(clone: string, path: string): Promise<void> {
   await git(clone, ["add", "--", path]);
 }
 
+const isFact = (path: string) => path.split("/").length >= 3 && !path.startsWith(".conflicts/");
+
 async function keepOurs(clone: string, path: string, ours: Buffer | null, theirs: Buffer | null, theirsSha: string): Promise<string> {
   if (ours === null) await git(clone, ["rm", "-q", "--force", "--", path]);
   else {
     writeFileSync(at(clone, path), ours);
     await git(clone, ["add", "--", path]);
   }
-  const copy = `${path}.${theirsSha.slice(0, 12)}.theirs`;
+  let copy = `${path}.${theirsSha.slice(0, 12)}.theirs`;
+  if (theirs !== null && isFact(path)) {
+    const { device, time } = await lastCommit(clone, theirsSha, path);
+    const { store, key, file } = split(path);
+    copy = conflictPath(clone, store, key, file, device, new Date(time));
+    mkdirSync(dirname(at(clone, copy)), { recursive: true });
+  }
   if (theirs !== null) {
     writeFileSync(at(clone, copy), theirs);
     await git(clone, ["add", "--", copy]);
   }
   return copy;
 }
-
-const isFact = (path: string) => path.split("/").length >= 3 && !path.startsWith(".conflicts/");
 
 export async function mergeFetched(
   clone: string,
