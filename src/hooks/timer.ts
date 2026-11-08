@@ -11,6 +11,7 @@ import { saveState, type State } from "../state.js";
 import { emptyStep, type Launch, type Step } from "./launch.js";
 
 export const SYNC_INTERVAL_MIN = 20;
+const WATCH_RESTART_MS = 30_000;
 
 export interface ServiceDeps {
   run: Runner;
@@ -144,10 +145,16 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
     ];
   }
   if (platform === "win32") {
-    const vbs = (name: string, args: string[]) => ({
-      path: join(configDir(), `${name}.vbs`),
-      text: `CreateObject("WScript.Shell").Run "${args.map(vbsQuote).join(" ")}", 0, False\r\n`,
-    });
+    // The watcher's launcher stays alive and relaunches node after it exits, like KeepAlive and Restart=always.
+    const vbs = (name: string, args: string[], keepAlive = false) => {
+      const run = `Run "${args.map(vbsQuote).join(" ")}", 0, ${keepAlive}`;
+      return {
+        path: join(configDir(), `${name}.vbs`),
+        text: keepAlive
+          ? `Set sh = CreateObject("WScript.Shell")\r\nDo\r\n  sh.${run}\r\n  WScript.Sleep ${WATCH_RESTART_MS}\r\nLoop\r\n`
+          : `CreateObject("WScript.Shell").${run}\r\n`,
+      };
+    };
     const task = (name: string) => `${NAME}-${name}`;
     const spec = (name: string, vbsPath: string) => ({
       path: join(configDir(), `${name}.task.xml`),
@@ -156,7 +163,7 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
       encoding: "utf16le" as BufferEncoding,
     });
     const s = vbs("sync", sync);
-    const w = vbs("watch", watch);
+    const w = vbs("watch", watch, true);
     const sx = spec("sync", s.path);
     const wx = spec("watch", w.path);
     return [

@@ -8,6 +8,8 @@ import { listFolders } from "./strategies.js";
 
 export interface MemoryDaemonOptions {
   cfg: MemoryConfig;
+  reload?: () => MemoryConfig | null;
+  heartbeatMs?: number;
   sync: () => Promise<unknown>;
   env: Env;
   clock?: () => number;
@@ -18,6 +20,7 @@ export interface MemoryDaemonOptions {
 }
 
 const MAX_BACKOFF_MS = 300_000;
+const HEARTBEAT_MS = 10_000;
 const TEMP = /^\..*\.agentcfg-.*\.tmp$/;
 
 const isDir = (p: string) => {
@@ -43,16 +46,22 @@ function failed(r: unknown): boolean {
 }
 
 export function startMemoryDaemon(opts: MemoryDaemonOptions): { close: () => void } {
-  const { cfg, env } = opts;
+  const { env } = opts;
+  let cfg = opts.cfg;
   const clock = opts.clock ?? Date.now;
   const setTimer = opts.setTimer ?? setTimeout;
   const clearTimer = opts.clearTimer ?? clearTimeout;
   const watch = opts.watch ?? fsWatch;
   const linux = (opts.platform ?? process.platform) === "linux";
-  const baseMs = (cfg.central.kind === "device" ? cfg.timing.pollSeconds.hub : cfg.timing.pollSeconds.remote) * 1000;
+  const heartbeatMs = opts.heartbeatMs ?? HEARTBEAT_MS;
+  const pollMs = (c: MemoryConfig) => (c.central.kind === "device" ? c.timing.pollSeconds.hub : c.timing.pollSeconds.remote) * 1000;
+  let baseMs = pollMs(cfg);
+  let loaded = "";
   const watchers = new Map<string, FSWatcher>();
   let debounce: ReturnType<typeof setTimeout> | undefined;
   let poll: ReturnType<typeof setTimeout> | undefined;
+  let heart: ReturnType<typeof setTimeout> | undefined;
+  let beatAt = clock();
   let intervalMs = baseMs;
   let scheduledAt = clock();
   let current: Promise<void> | null = null;
@@ -125,8 +134,23 @@ export function startMemoryDaemon(opts: MemoryDaemonOptions): { close: () => voi
     }
   };
 
+  const reload = () => {
+    const next = opts.reload?.();
+    if (!next) return;
+    const key = JSON.stringify(next);
+    if (loaded === "") loaded = JSON.stringify(cfg);
+    if (key === loaded) return;
+    loaded = key;
+    cfg = next;
+    baseMs = pollMs(next);
+    intervalMs = baseMs;
+    for (const w of watchers.values()) w.close();
+    watchers.clear();
+  };
+
   const schedulePoll = () => {
     if (closed) return;
+    clearTimer(poll);
     scheduledAt = clock();
     poll = setTimer(tick, intervalMs);
   };
@@ -136,6 +160,7 @@ export function startMemoryDaemon(opts: MemoryDaemonOptions): { close: () => voi
       intervalMs = baseMs;
     }
     try {
+      reload();
       refresh();
       await trigger();
     } catch {
@@ -144,13 +169,29 @@ export function startMemoryDaemon(opts: MemoryDaemonOptions): { close: () => voi
     schedulePoll();
   };
 
+  const beat = () => {
+    if (closed) return;
+    const now = clock();
+    const woke = now - beatAt > 3 * heartbeatMs;
+    beatAt = now;
+    heart = setTimer(beat, heartbeatMs);
+    if (woke) {
+      clearTimer(debounce);
+      clearTimer(poll);
+      intervalMs = baseMs;
+      void tick();
+    }
+  };
+
   refresh();
   schedulePoll();
+  heart = setTimer(beat, heartbeatMs);
   return {
     close() {
       closed = true;
       clearTimer(debounce);
       clearTimer(poll);
+      clearTimer(heart);
       for (const w of watchers.values()) w.close();
       watchers.clear();
     },
