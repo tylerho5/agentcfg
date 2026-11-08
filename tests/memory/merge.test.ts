@@ -170,17 +170,19 @@ describe("mergeFetched", () => {
   });
 
   it.each([
-    ["a conflict outside a project folder", "memory.toml", Buffer.from("ours = 1\n"), Buffer.from("theirs = 1\n")],
-    ["a binary fact", `${dir}/img.bin`, Buffer.from([0, 0xff, 0xfe, 1]), Buffer.from([0, 0xc3, 0x28, 2])],
-  ])("keeps ours byte for byte and writes theirs beside it under a per-merge name for %s", async (_n, path, ours, theirs) => {
+    ["a conflict outside a project folder, beside it", "memory.toml", Buffer.from("ours = 1\n"), Buffer.from("theirs = 1\n"),
+      (sha: string) => new RegExp(`^memory\\.toml\\.${sha.slice(0, 12)}\\.theirs$`)],
+    ["a binary fact, under .conflicts", `${dir}/img.bin`, Buffer.from([0, 0xff, 0xfe, 1]), Buffer.from([0, 0xc3, 0x28, 2]),
+      () => /^\.conflicts\/claude\/github\.com\/o\/r\/img\.bin\.b\.\d{8}T\d{6}Z\.md$/],
+  ])("keeps ours byte for byte and writes theirs for %s", async (_n, path, ours, theirs, where) => {
     put(a, path, ours);
     commit(a, "a");
     put(b, path, theirs);
     commit(b, "b", true);
     const r = await merge(never);
     expect(never).not.toHaveBeenCalled();
-    const copy = `${path}.${g(a, "rev-parse", "origin/main").slice(0, 12)}.theirs`;
-    expect(r.fellBack).toEqual([copy]);
+    const copy = r.fellBack[0]!;
+    expect(r.fellBack).toEqual([expect.stringMatching(where(g(a, "rev-parse", "origin/main")))]);
     expect(readFileSync(join(a, path))).toEqual(ours);
     expect(readFileSync(join(a, copy))).toEqual(theirs);
     expect(g(a, "status", "--porcelain")).toBe("");

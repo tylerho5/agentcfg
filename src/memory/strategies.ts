@@ -26,9 +26,10 @@ export interface DiscoverPass {
   globs: Map<string, string[]>;
   fields: Map<string, string | null>;
   folders: Map<string, Promise<string>>;
+  keys: Map<string, Promise<string | null>>;
 }
 
-export const newPass = (): DiscoverPass => ({ globs: new Map(), fields: new Map(), folders: new Map() });
+export const newPass = (): DiscoverPass => ({ globs: new Map(), fields: new Map(), folders: new Map(), keys: new Map() });
 
 export function cachedRoot(path: string): Promise<string> {
   let r = rootCache.get(path);
