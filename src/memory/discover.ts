@@ -14,7 +14,7 @@ const RECHECK_MS = 5 * 60_000;
 
 export interface Discovery {
   stores: Record<string, FolderEntry[]>;
-  skipped: { id: string; error: string }[];
+  skipped: { id: string; error: string; absent?: boolean }[];
 }
 
 async function resolve(
@@ -43,7 +43,10 @@ export async function discover(cfg: MemoryConfig, state: MemoryState, env: Env, 
     if (!spec.enabled) continue;
     try {
       const root = expandPath(spec.root, {}, env);
-      if (!existsSync(root)) throw new Error(`store root ${root} does not exist`);
+      if (!existsSync(root)) {
+        result.skipped.push({ id: spec.id, error: `store root ${root} does not exist`, absent: true });
+        continue;
+      }
       const present = listFolders(spec, env);
       const known = Object.values(state.folders).filter((f) => f.store === spec.id).length;
       const listed = known === present.length && present.every((f) => state.folders[`${spec.id}:${f}`] !== undefined);
