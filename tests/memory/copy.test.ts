@@ -15,7 +15,7 @@ const NOW = new Date("2026-11-07T15:30:00Z");
 const nowhere = async () => null;
 
 const native = (name: string) => join(dir, "pi", name);
-const put = (file: string, text: string) => {
+const put = (file: string, text: string | Buffer) => {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, text);
 };
@@ -115,6 +115,39 @@ describe("copyIn collisions", () => {
 
     await copyOut(clone, ["pi/home/a/MEMORY.md"], [spec], state, env, nowhere);
     expect(read(join(a!, "MEMORY.md"))).toBe("merged");
+  });
+
+  it.each([
+    ["a binary native file", Buffer.from([0, 0xff, 1]), Buffer.from("text\n")],
+    ["a binary clone file", Buffer.from("text\n"), Buffer.from([0xc3, 0x28, 2])],
+  ])("copy in keeps %s byte for byte without the collide hook and files the clone version", async (_n, nativeData, cloneData) => {
+    const folder = mapFolder("a");
+    put(join(folder, "img.bin"), nativeData);
+    put(cloneFile("img.bin"), cloneData);
+    const collide = async () => "resolved";
+    const out = await copyIn(clone, [spec], state, NOW, "laptop", collide);
+    expect(out.conflicts).toEqual([".conflicts/pi/home/a/img.bin.laptop.20261107T153000Z.md"]);
+    expect(readFileSync(cloneFile("img.bin"))).toEqual(nativeData);
+    expect(readFileSync(join(folder, "img.bin"))).toEqual(nativeData);
+    expect(readFileSync(join(clone, out.conflicts[0]!))).toEqual(cloneData);
+  });
+
+  it.each([
+    ["a copy of a version the clone deleted is filed under .conflicts and removed natively", "old", null],
+    ["new content under a deleted fact's name stays in place and is copied in", "new", "new"],
+  ])("an unbased native file older than its path's deletion: %s", async (_n, text, kept) => {
+    const folder = mapFolder("a");
+    put(join(folder, "x.md"), text);
+    utimesSync(join(folder, "x.md"), new Date("2026-01-01"), new Date("2026-01-01"));
+    const history = {
+      lastChanged: async () => Date.parse("2026-06-01"),
+      hadVersion: async (_rel: string, data: Buffer) => data.toString() === "old",
+    };
+    const out = await copyIn(clone, [spec], state, NOW, "laptop", undefined, history);
+    expect(out.conflicts).toEqual(kept === null ? [".conflicts/pi/home/a/x.laptop.20261107T153000Z.md"] : []);
+    expect(read(cloneFile("x.md"))).toBe(kept);
+    await copyOut(clone, out.changed, [spec], state, env, nowhere);
+    expect(read(join(folder, "x.md"))).toBe(kept);
   });
 });
 
@@ -235,6 +268,23 @@ describe("copyOut", () => {
     expect(state.folders[`pi:${folder}`]!.key).toBe("github.com/o/proj");
     expect(state.held).toEqual(["pi/home/proj"]);
     expect(existsSync(join(folder, "a.md"))).toBe(false);
+  });
+
+  it("a re-keyed folder's files go into its new key beside what that key holds, and it then receives the whole key", async () => {
+    const folder = mapFolder("a", "home/b");
+    state.folders[`pi:${folder}`]!.rekeyed = true;
+    put(join(folder, "x.md"), "native");
+    put(join(folder, "z.md"), "native z");
+    put(join(clone, "pi/home/b/x.md"), "clone");
+    put(join(clone, "pi/home/b/y.md"), "y");
+
+    const filed = { ".conflicts/pi/home/b/x.laptop.20261107T153000Z.md": "clone" };
+    expect(await copyIn(clone, [spec], state, NOW, "laptop")).toEqual({ changed: ["pi/home/b/x.md", "pi/home/b/z.md"], conflicts: Object.keys(filed), linked: [] });
+    const out = await copyOut(clone, [], [spec], state, env, nowhere);
+    expect(out.written).toEqual([join(folder, "y.md")]);
+    expect(readdirSync(folder).sort()).toEqual(["x.md", "y.md", "z.md"]);
+    expect(read(join(clone, Object.keys(filed)[0]!))).toBe("clone");
+    expect(state.folders[`pi:${folder}`]!.rekeyed).toBeUndefined();
   });
 
   it("a nested key's file arriving before its index goes to the nested project, not into the parent key's folder", async () => {

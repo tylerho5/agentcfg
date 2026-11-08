@@ -324,6 +324,29 @@ describe("memorySync", { timeout: 30_000 }, () => {
     expect(read(nativeB)).toBe(MERGED);
   });
 
+  it("a project that gains the other device's remote is re-keyed there, and both devices converge", async () => {
+    const { a, b } = pair();
+    const projA = a.project("proj");
+    const projB = b.project("proj");
+    const origin = (p: string) => (g(p, "init", "-q"), g(p, "remote", "add", "origin", "git@github.com:o/proj.git"));
+    origin(projB);
+    const ca = a.claude(projA);
+    const cb = b.claude(projB);
+    put(join(ca, "a.md"), fact("a"));
+    put(join(cb, "b.md"), fact("b"));
+    const t0 = Date.now();
+    const at = (min: number) => ({ now: () => new Date(t0 + min * 60_000) });
+    await a.sync(at(0));
+    await b.sync(at(0));
+    expect(codes(await a.sync(at(0)))).toEqual([]);
+
+    origin(projA);
+    const last: string[][] = [];
+    for (let i = 1; i <= 3; i++) for (const d of [a, b]) last.push(codes(await d.sync(at(5 * i + 1))));
+    expect(last.slice(-2)).toEqual([[], []]);
+    for (const dir of [ca, cb]) expect([read(join(dir, "a.md")), read(join(dir, "b.md"))]).toEqual([fact("a"), fact("b")]);
+  });
+
   it("an edit made after a fallback kept the other device's deletion stays in place", async () => {
     const { a, b } = pair();
     const fallback: Runner = async () => ({ status: 1, stdout: "", stderr: "" });
