@@ -550,7 +550,12 @@ const heldByLiveProcess = (state: LockState): boolean => {
   );
 };
 
-const lockIsStale = (state: LockState, staleMs: number): boolean => state.ageMs >= staleMs && !heldByLiveProcess(state);
+// An owner that is gone from this machine cannot be inside the section, so its lock is free at once.
+const deadOnThisMachine = ({ body }: LockState): boolean =>
+  body !== null && body.machine === machineId() && typeof body.pid === "number" && body.pid > 0 && body.pid !== process.pid && !pidRunning(body.pid);
+
+const lockIsStale = (state: LockState, staleMs: number): boolean =>
+  (state.ageMs >= staleMs || deadOnThisMachine(state)) && !heldByLiveProcess(state);
 
 // Takes the lock file out of the way with one rename, then deletes only a body this call wrote. A
 // newer owner's lock is put back, so an old owner can never delete it.

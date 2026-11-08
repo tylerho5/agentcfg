@@ -68,10 +68,10 @@ describe("sync lock lease", () => {
   });
 
   it.each([
-    ["a crashed owner", { ageMs: STALE_LOCK_MS + 60_000, pid: deadPid() }],
+    ["a crashed owner on this machine, even a fresh lock", { ageMs: 0, pid: deadPid() }],
     ["an owner past the one-hour cap", { ageMs: LIVE_LOCK_MAX_MS + 60_000 }],
     ["an owner on another machine", { ageMs: STALE_LOCK_MS + 60_000, machine: "another-machine" }],
-  ])("takes over a lock %s can no longer renew", async (_label, lock: { ageMs: number; pid?: number; machine?: string }) => {
+  ])("takes over a lock that %s can no longer renew", async (_label, lock: { ageMs: number; pid?: number; machine?: string }) => {
     const dir = join(tempDir(), "cfg");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "sync.lock"), lockBody("gone", lock));
