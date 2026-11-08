@@ -158,7 +158,7 @@ Secrets are referenced by environment variable name in the policy. A literal sec
 
 ## Platforms
 
-macOS, Linux and Windows. Links to skill folders are symlinks. On Windows agentcfg creates a directory symlink with the unprivileged-create flag, falls back to a junction, and keeps the previous state if both fail. Device-specific data lives in `~/.config/agentcfg/device.toml` and is never synced.
+macOS, Linux and Windows. Links to skill folders are symlinks. On Windows agentcfg creates a directory symlink with the unprivileged-create flag, falls back to a junction, and keeps the previous state if both fail. The Windows watcher is a scheduled task that relaunches itself, so to stop it for good run `schtasks /End /TN agentcfg-watch`, then `schtasks /Delete /TN agentcfg-watch /F`; the loop exits when the task ends its node. Device-specific data lives in `~/.config/agentcfg/device.toml` and is never synced.
 
 ## License
 
