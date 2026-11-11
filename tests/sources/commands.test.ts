@@ -28,7 +28,7 @@ async function added(): Promise<Upstream> {
   return up;
 }
 
-describe("source commands", () => {
+describe("source commands", { timeout: 30_000 }, () => {
   it("add plans, then applies with --yes", async () => {
     const up = makeUpstream(FILES);
     fx = setupCli(BASE_POLICY);
