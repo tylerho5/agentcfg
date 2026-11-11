@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { run } from "../../src/cli.js";
 import { pinTree } from "../../src/sources/cache.js";
-import { BASE_POLICY, setupCli, type Fixture } from "../helpers/cli-fixture.js";
+import { BASE_POLICY, setupCli, writeRemote, type Fixture } from "../helpers/cli-fixture.js";
 import { makeUpstream, type Upstream } from "../helpers/upstream.js";
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -70,6 +70,19 @@ describe("source commands", () => {
     const again = await json("source", "on", "matt");
     expect(again.code).toBe(0);
     expect(again.out.status).toBe("no_change");
+  });
+
+  it("on clears an agent-only deny captured from an in-agent switch-off", async () => {
+    await added();
+    writeRemote(fx, "agentcfg.toml", `${fx.policy()}\n[[rule]]\ndeny = ["source:matt"]\nto   = { agents = ["claude"] }\n`);
+    expect((await sh("sync", "--yes")).code).toBe(0);
+    expect(existsSync(link())).toBe(false);
+
+    const on = await json("source", "on", "matt", "--yes");
+    expect(on.code).toBe(0);
+    expect(on.out.status).not.toBe("no_change");
+    expect(fx.policy()).not.toContain('deny = ["source:matt"]');
+    expect(existsSync(link())).toBe(true);
   });
 
   it("update moves the pin and prunes the old tree", async () => {
