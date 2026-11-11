@@ -41,7 +41,7 @@ only = ["mcp:datadog"]
 to   = "pi-only"
 ```
 
-An agent sees an item in a repo when any `give` matches, every `only` matches and no `deny` matches. Rule order does not matter. Items are `skill:<name>`, `mcp:<name>` or `bundle:<name>`. Repos are identified by their `origin` remote. The `[external]` part is written by agentcfg and lists org plugins and team-committed skills, read-only.
+An agent sees an item in a repo when any `give` matches, every `only` matches and no `deny` matches. Rule order does not matter. Items are `skill:<name>`, `mcp:<name>`, `bundle:<name>` or `source:<alias>`. Repos are identified by their `origin` remote. The `[external]` part is written by agentcfg and lists org plugins and team-committed skills, read-only.
 
 ## Commands
 
@@ -55,6 +55,11 @@ An agent sees an item in a repo when any `give` matches, every `only` matches an
 | `new <skill>` | Create a skill in the library |
 | `adopt <path>` | Adopt a skill folder into the library |
 | `retire <skill>` | Retire a skill and remove its managed links |
+| `source add <alias> <repo>` | Pin an upstream repo as a source (`--ref`, `--path`, `--mode`, `--native`, `--pick`, `--adopt`) |
+| `source remove <alias>` | Drop a source and its rules |
+| `source on\|off <alias>` | Turn a source on or off for every agent |
+| `source update <alias>` | Move the pin to the branch head, or to `--to <sha>` |
+| `source diff <alias>` | Show what changed upstream since the pin |
 | `target add\|edit <name>` | Add or edit a target (`--repos`, `--agents`) |
 | `sync [--here]` | Pull, adopt, capture, render and push |
 | `status` | Check rendered config against the policy |
@@ -67,6 +72,28 @@ An agent sees an item in a repo when any `give` matches, every `only` matches an
 | `watch` | Watch agent config and skill folders and sync on change |
 
 Commands that change policy take `--agent <id>`, `--repo <name>` and `--to <target>` to set the scope. Every command except `watch` accepts `--json`, `--dry-run` and `--yes`. A change that touches more than one repo, removes an item from every agent, or involves a `sensitive` server prints a plan and needs `--yes`.
+
+## Sources
+
+A source is an upstream git repo that agentcfg clones into a per-device cache (`~/.cache/agentcfg/sources/<alias>`) and delivers to agents. It is declared in `agentcfg.toml` under a short alias:
+
+```toml
+[sources.matt]
+repo        = "https://github.com/mattpocock/skills"
+ref         = "main"                  # the branch `source diff` compares against
+pin         = "<40-character sha>"    # written by `source add` and `source update`
+skills_path = "skills"                # searched recursively for folders holding SKILL.md
+pick        = ["grilling"]            # optional: take only these skills
+modes       = { claude = "flat", codex = "flat", pi = "flat" }
+```
+
+`agentcfg source add matt <repo> --pick grilling` writes the table, pinned to the head of `ref`, and a rule that gives `source:matt` to everywhere. The source works like a bundle: `source:matt` stands for its skills, so `deny skill:<name>` hides one skill of a flat source.
+
+Each agent takes a source in one of two modes. In `flat` mode agentcfg links each skill folder from the pinned tree into the agent's skill folders, as it does for library skills; hooks, subagent definitions, commands and MCP servers in the source are not delivered. In `native` mode agentcfg installs the source through the agent's own plugin (Claude Code, Codex) or package (Pi) entry, from a local marketplace named `agentcfg-<alias>` that points at the pinned tree, so hooks keep working. Native mode takes only user-scope and per-agent rules. `--native <agent>=<id>` records the agent's own id for the source (for example `superpowers@claude-plugins-official`), and `--adopt` lets agentcfg replace an existing install of that id; `source remove` puts the original back. If two providers give one skill name to an agent (two sources, or a source and the library), agentcfg links neither and lists both under Needs you.
+
+Sync fetches each source but never moves the pin, so an upstream push reaches no agent until you update. `status` lists a source that is behind. `source diff <alias>` prints the upstream commits since the pin, then the changes grouped by skill folder; changes outside `skills_path` are listed without patches. It runs through `$PAGER` on a terminal, and `--json` gives the same data. `source update <alias>` moves the pin (`--to <sha>` rolls back), commits, pushes and re-renders.
+
+`source off <alias>` adds a `deny source:<alias>` rule for everywhere and `source on <alias>` removes it, so the switch travels through git like any other change and shows in `agentcfg log`. Turning a native source off inside the agent is captured the same way.
 
 ## How sync runs
 
@@ -153,6 +180,7 @@ Exit codes: 0 done, 1 done but needs you, 2 refused (including a plan waiting fo
 - Agent settings other than skills and MCP servers.
 - Git-tracked files outside the policy repo. Repo-level overrides go in git-excluded local files, and when a repo tracks the file that would be needed, agentcfg reports it and writes nothing.
 - Anything in a native config file that agentcfg did not write. It records a hash of each key or block it owns.
+- Plugin and package entries, except those it created for a source or was told to adopt (`adopt = true`).
 
 Secrets are referenced by environment variable name in the policy. A literal secret found in a native file is moved to the device's credential store and replaced by its name.
 
