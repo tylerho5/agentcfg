@@ -145,6 +145,18 @@ describe("flat source links", () => {
     });
   });
 
+  it("a source: grant never exposes an ungranted library folder of the same name", async () => {
+    library(["grilling"]);
+    const text = (await source("matt", SKILLS)) + TARGETS + give("source:matt");
+    const on = await sync(text);
+    expect(on.needsYou.filter((n) => n.reason_code === "skill_clash")).toEqual([]);
+    expect(realpathSync(join(home, ".claude/skills/grilling"))).toBe(realpathSync(join(treeOf("matt", text), "skills/cat/grilling")));
+
+    const off = await sync(text + deny("source:matt"));
+    expect(off.needsYou.filter((n) => n.reason_code === "skill_clash")).toEqual([]);
+    expect(linksUnder(home).filter((p) => p.endsWith("/grilling"))).toEqual([]);
+  });
+
   it.each([
     ["tree not fetched", async () => (await source("matt", SKILLS, "", false)) + TARGETS + give("source:matt", "skill:keep"), "source_unavailable"],
     ["pick names a missing skill", async () => (await source("matt", SKILLS, `pick = ["grilling", "nope"]\n`)) + TARGETS + give("source:matt", "skill:keep"), "source_pick_missing"],
