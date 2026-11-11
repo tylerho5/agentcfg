@@ -12,7 +12,7 @@ const cli = new URL("../dist/cli.js", import.meta.url).pathname;
 
 const SPEC_COMMANDS = [
   "give", "only", "deny", "revoke", "use-plugin", "new", "adopt", "retire", "install",
-  "target", "sync", "status", "explain", "matrix", "log", "install-device",
+  "target", "source", "sync", "status", "explain", "matrix", "log", "install-device",
 ];
 
 describe("cli binary", () => {

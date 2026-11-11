@@ -141,7 +141,7 @@ export function observeNative(lever: NativeLever, key: string): { present: boole
 
 const status = (o: { present: boolean; enabled: boolean }) => (!o.present ? "absent" : o.enabled ? "enabled" : "disabled");
 
-function pluginName(lever: NativeLever, tree: string, alias: string): string | null {
+export function pluginName(lever: NativeLever, tree: string, alias: string): string | null {
   if (lever.kind === "pi-package") return alias;
   for (const m of CLI[lever.kind].manifests) {
     const file = join(tree, ...m.split("/"));

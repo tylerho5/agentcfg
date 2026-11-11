@@ -1,7 +1,7 @@
 import { formatLogLine, log, logResult, type LogLine } from "../journal.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type Result } from "../output.js";
-import { effective, explain, matrix, type Explanation } from "../policy/resolve.js";
+import { effective, explain, matrix, sourceMode, sourcesOf, type Explanation } from "../policy/resolve.js";
 import { checkExport, exportPatch, resolveExport } from "../render/exports.js";
 import { planSync, status } from "../status.js";
 import { sync } from "../sync.js";
@@ -34,6 +34,13 @@ function reason(ws: Workspace, item: string, agent: string, scope: Scope, e: Exp
     const rule = ws.policy.rules.find((r) => r.verb === "use_plugin" && r.items.includes(item));
     const plugin = pluginOf(ws, item);
     text += `. ${rule ? `A use_plugin rule (${ruleText(ws, rule)})` : "A use_plugin rule"} selects the ${plugin ? `${plugin} ` : ""}plugin copy for ${agentLabel(agent)}`;
+  }
+  if (item.startsWith("skill:")) {
+    for (const alias of sourcesOf(ws.policy, item.slice("skill:".length))) {
+      text += sourceMode(ws.policy, alias, agent) === "native"
+        ? `. ${agentLabel(agent)} loads it through the native install of source:${alias}`
+        : `. It comes from source:${alias} at ${ws.policy.sources[alias]!.pin.slice(0, 7)}`;
+    }
   }
   if (e.external) text += `. ${POLICY_FILE} [external] records ${e.external.id}, owned by ${e.external.entry.owner ?? "its source"}`;
   return text;

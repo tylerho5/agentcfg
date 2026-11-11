@@ -232,6 +232,7 @@ export function knownItems(ws: Workspace): string[] {
     ...[...ws.library.keys(), ...Object.keys(p.skills)].map((s) => `skill:${s}`),
     ...Object.keys(p.mcp).map((m) => `mcp:${m}`),
     ...Object.keys(p.bundles).map((b) => `bundle:${b}`),
+    ...Object.entries(p.sources).flatMap(([alias, s]) => [`source:${alias}`, ...(s.skills ?? []).map((n) => `skill:${n}`)]),
     ...p.rules.flatMap((r) => r.items),
     ...Object.values(p.external).flatMap((e) => e.provides),
   ];

@@ -24,7 +24,7 @@ export interface SkillScan {
 export const sourceCacheDir = () => join(homedir(), ".cache", NAME, "sources");
 export const sourceRoot = (alias: string) => join(sourceCacheDir(), alias);
 export const pinTree = (alias: string, pin: string) => join(sourceRoot(alias), "pins", pin);
-const bareDir = (alias: string) => join(sourceRoot(alias), "repo.git");
+export const bareDir = (alias: string) => join(sourceRoot(alias), "repo.git");
 
 async function git(alias: string, args: string[], timeoutMs?: number): Promise<GitResult | null> {
   try {
@@ -86,7 +86,7 @@ export async function commitsBehind(alias: string, pin: string, ref: string): Pr
 
 const posixPath = (p: string) => p.split(/[\\/]/).filter((s) => s && s !== ".").join("/");
 
-async function skillDirs(alias: string, rev: string, prefix: string): Promise<string[]> {
+export async function skillDirs(alias: string, rev: string, prefix: string): Promise<string[]> {
   const r = await git(alias, ["ls-tree", "-r", "--name-only", rev]);
   if (r?.status !== 0) return [];
   return r.stdout.split("\n")
