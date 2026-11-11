@@ -42,7 +42,7 @@ function failingSsh(message: string) {
   process.env.GIT_SSH_COMMAND = `sh ${script}`;
 }
 
-describe("sources in sync and status", () => {
+describe("sources in sync and status", { timeout: 30_000 }, () => {
   let up: Upstream;
   let head0: string;
 

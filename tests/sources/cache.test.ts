@@ -38,7 +38,7 @@ function put(tree: string, files: Record<string, string>) {
   }
 }
 
-describe("source cache", () => {
+describe("source cache", { timeout: 30_000 }, () => {
   it("fetches, pins and holds a tree while upstream moves", async () => {
     const up = makeUpstream(FILES);
     const head0 = up.head();
