@@ -7,7 +7,7 @@ import { normalizeRemote, repoMatches } from "../identity.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type NeedsYou, type Result, type Status, type Unchanged } from "../output.js";
 import { ruleId } from "../policy/edit.js";
-import { explain, type Explanation, type RuleRef } from "../policy/resolve.js";
+import { expandItems, explain, type Explanation, type RuleRef } from "../policy/resolve.js";
 import { parsePolicy } from "../policy/parse.js";
 import { parseItemId, type Policy, type Rule, type Target } from "../policy/types.js";
 import { readDevice, type SyncDeps } from "../sync.js";
@@ -306,13 +306,7 @@ export const isWide = (t: Target) => {
 
 export const explainAt = (p: Policy, item: string, agent: string, s: Scope) => explain(p, item, agent, s.repo);
 
-export function expandItems(p: Policy, items: string[]): string[] {
-  return [...new Set(items.flatMap((i) => {
-    const parsed = parseItemId(i);
-    if (parsed?.kind !== "bundle") return [i];
-    return (p.bundles[parsed.name] ?? []).map((s) => (parseItemId(s) ? s : `skill:${s}`));
-  }))];
-}
+export { expandItems };
 
 export function quoteArg(a: string): string {
   return /^[\w@%+=:,./-]+$/.test(a) ? a : `"${a.replace(/(["\\$`])/g, "\\$1")}"`;

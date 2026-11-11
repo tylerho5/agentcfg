@@ -1,7 +1,7 @@
 import { ruleId } from "./edit.js";
 import { normalizeRemote, repoMatches } from "../identity.js";
 import { BUILTIN_AGENT_IDS, parseItemId } from "./types.js";
-import type { External, Policy, Rule, Target, Verb } from "./types.js";
+import type { External, Policy, Rule, SourceMode, Target, Verb } from "./types.js";
 
 export interface RuleRef {
   id: string;
@@ -29,6 +29,7 @@ export interface Effective {
   mcp: string[];
   usePlugin: string[];
   undefinedMcp: string[];
+  sources: string[];
 }
 
 export interface Cell {
@@ -43,13 +44,20 @@ export interface Matrix {
 
 const MATRIX_BUILTIN_AGENTS = BUILTIN_AGENT_IDS.filter((a) => a !== "generic");
 
-function expand(p: Policy, items: string[]): string[] {
-  return items.flatMap((i) => {
+export function expandItems(p: Policy, items: string[]): string[] {
+  const out = items.flatMap((i) => {
     const parsed = parseItemId(i);
-    if (parsed?.kind !== "bundle") return [i];
-    return (p.bundles[parsed.name] ?? []).map((s) => (parseItemId(s) ? s : `skill:${s}`));
+    if (parsed?.kind === "bundle") return (p.bundles[parsed.name] ?? []).map((s) => (parseItemId(s) ? s : `skill:${s}`));
+    if (parsed?.kind === "source") return [i, ...(p.sources[parsed.name]?.skills ?? []).map((s) => `skill:${s}`)];
+    return [i];
   });
+  return [...new Set(out)];
 }
+
+export const sourceMode = (p: Policy, alias: string, agent: string): SourceMode => p.sources[alias]?.modes[agent] ?? "flat";
+
+export const sourcesOf = (p: Policy, skill: string): string[] =>
+  Object.keys(p.sources).filter((a) => p.sources[a]!.skills?.includes(skill));
 
 function targetMatches(t: Target | undefined, agent: string, repo: string | null): boolean {
   if (!t) return false;
@@ -65,7 +73,7 @@ const refOf = (r: Rule): RuleRef => ({ id: r.id ?? ruleId(r), verb: r.verb, item
 const refs = (rules: Rule[]): RuleRef[] => rules.map(refOf).sort((a, b) => a.id.localeCompare(b.id));
 
 export function explain(p: Policy, item: string, agent: string, repo: string | null): Explanation {
-  const naming = (verb: Verb) => p.rules.filter((r) => r.verb === verb && expand(p, r.items).includes(item));
+  const naming = (verb: Verb) => p.rules.filter((r) => r.verb === verb && expandItems(p, r.items).includes(item));
   const parsed = parseItemId(item);
 
   const grants = naming("give").filter((r) => ruleMatches(p, r, agent, repo));
@@ -100,24 +108,28 @@ function candidates(p: Policy): string[] {
   const all = new Set<string>([
     ...Object.keys(p.skills).map((s) => `skill:${s}`),
     ...Object.keys(p.mcp).map((m) => `mcp:${m}`),
-    ...p.rules.flatMap((r) => expand(p, r.items)),
+    ...p.rules.flatMap((r) => expandItems(p, r.items)),
   ]);
   return [...all].filter((i) => parseItemId(i)?.kind !== "bundle").sort();
 }
 
 export function effective(p: Policy, agent: string, repo: string | null): Effective {
-  const out: Effective = { skills: [], mcp: [], usePlugin: [], undefinedMcp: [] };
+  const out: Effective = { skills: [], mcp: [], usePlugin: [], undefinedMcp: [], sources: [] };
+  const nativeSkill = (name: string) => sourcesOf(p, name).some((a) => sourceMode(p, a, agent) === "native");
   for (const item of candidates(p)) {
     const parsed = parseItemId(item)!;
-    if (parsed.kind === "skill" || parsed.kind === "mcp") {
+    if (parsed.kind === "source") {
+      if (explain(p, item, agent, repo).visible) out.sources.push(parsed.name);
+    } else if (parsed.kind === "skill" || parsed.kind === "mcp") {
       const e = explain(p, item, agent, repo);
       if (!e.visible) continue;
+      if (parsed.kind === "skill" && nativeSkill(parsed.name)) continue;
       (parsed.kind === "skill" ? out.skills : out.mcp).push(parsed.name);
       if (e.undefinedMcp) out.undefinedMcp.push(parsed.name);
     }
   }
   const plugin = p.rules.filter((r) => r.verb === "use_plugin" && ruleMatches(p, r, agent, repo));
-  out.usePlugin = [...new Set(plugin.flatMap((r) => expand(p, r.items)))].sort();
+  out.usePlugin = [...new Set(plugin.flatMap((r) => expandItems(p, r.items)))].sort();
   return out;
 }
 
