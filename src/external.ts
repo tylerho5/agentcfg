@@ -17,6 +17,7 @@ export interface ExternalOptions {
   run?: Runner;
   checkouts?: Checkout[];
   previous?: Record<string, Readonly<External>>;
+  sourcePlugins?: string[];
 }
 
 // Entry ids: plugin:<name>, connector:<name>, repo-skills:<identity>, repo-mcp:<identity>.
@@ -107,7 +108,7 @@ export function mcpServerNames(doc: unknown, bareMap = false): string[] {
   return bareMap && vals.length > 0 && vals.every((v) => v && typeof v === "object" && !Array.isArray(v)) ? Object.keys(d) : [];
 }
 
-function plugins(opts: Required<Pick<ExternalOptions, "pluginsFile" | "managedSettingsFile">>, out: ExternalEntries) {
+function plugins(opts: Required<Pick<ExternalOptions, "pluginsFile" | "managedSettingsFile">> & { skip?: ReadonlySet<string> }, out: ExternalEntries) {
   const managed = new Set(
     Object.entries(obj(obj(readJson(opts.managedSettingsFile)).enabledPlugins)).filter(([, v]) => v === true).map(([k]) => pluginName(k)),
   );
@@ -115,6 +116,7 @@ function plugins(opts: Required<Pick<ExternalOptions, "pluginsFile" | "managedSe
   const found = new Map<string, { provides: string[]; scopes: Set<string> }>();
   for (const [key, installs] of Object.entries(installed)) {
     const name = pluginName(key);
+    if (opts.skip?.has(name)) continue;
     const cur = found.get(name) ?? { provides: [], scopes: new Set<string>() };
     for (const inst of Array.isArray(installs) ? installs : []) {
       const i = obj(inst);
@@ -127,7 +129,7 @@ function plugins(opts: Required<Pick<ExternalOptions, "pluginsFile" | "managedSe
     }
     found.set(name, cur);
   }
-  for (const name of managed) if (!found.has(name)) found.set(name, { provides: [], scopes: new Set() });
+  for (const name of managed) if (!found.has(name) && !opts.skip?.has(name)) found.set(name, { provides: [], scopes: new Set() });
   for (const [name, f] of found) {
     const isManaged = managed.has(name);
     out[`plugin:${name}`] = {
@@ -218,6 +220,7 @@ export async function discoverExternal(device: Device, opts: ExternalOptions = {
   plugins({
     pluginsFile: opts.pluginsFile ?? join(envDir(env, "CLAUDE_CONFIG_DIR", join(homedir(), ".claude")), "plugins", "installed_plugins.json"),
     managedSettingsFile: opts.managedSettingsFile ?? managedSettingsPath(opts.platform ?? process.platform),
+    skip: new Set(opts.sourcePlugins),
   }, out);
   await connectors(opts.run ?? runCommand, opts.previous ?? {}, out);
   await repos(env, opts.checkouts ?? (await discoverCheckouts(device)), out);
