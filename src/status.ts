@@ -8,9 +8,9 @@ import { checkControl } from "./external.js";
 import { scanIntake } from "./intake.js";
 import { readJournal } from "./journal.js";
 import { NAME, POLICY_FILE } from "./name.js";
-import type { Effect, NeedsYou, Result, Unchanged } from "./output.js";
-import { effective, expandItems, explain } from "./policy/resolve.js";
-import { parseItemId, type Policy } from "./policy/types.js";
+import { agentLabel, type Effect, type NeedsYou, type Result, type Unchanged } from "./output.js";
+import { effective, expandItems, explain, sourceMode } from "./policy/resolve.js";
+import { NATIVE_AGENTS, parseItemId, type Policy } from "./policy/types.js";
 import { inside, planLinks, type Action } from "./render/links.js";
 import { planExports, type ExportState } from "./render/exports.js";
 import { planMcp } from "./render/mcp.js";
@@ -19,7 +19,9 @@ import { dirtyPaths } from "./repo.js";
 import { loadState, type State } from "./state.js";
 import { mcpLocation, ownedAt, ownedLocations } from "./surfaces.js";
 import { context, countRange, git, note, pendingOwnEdits, plural, readDevice, realOr, uncommitted, type Ctx, type SyncDeps } from "./sync.js";
+import { changedSkillFolders, commitsBehind } from "./sources/cache.js";
 import { parsePolicyAt } from "./sources/catalog.js";
+import { observeNative, planNative, type NativeAction } from "./sources/native.js";
 
 const STALE_SYNC_MS = 60 * 60_000;
 
@@ -87,6 +89,14 @@ function locate(registry: Record<string, AgentDef>, agents: string[], checkouts:
   }
   return null;
 }
+
+const OBSERVED_BEFORE: Record<NativeAction["op"], string> = {
+  install: "absent", adopt: "enabled", restore: "absent", reinstall: "enabled", enable: "disabled", disable: "enabled", remove: "enabled",
+};
+
+const OBSERVED_AFTER: Record<NativeAction["op"], string> = {
+  install: "enabled", adopt: "absent", restore: "enabled", reinstall: "enabled", enable: "enabled", disable: "disabled", remove: "absent",
+};
 
 const ruleLineOf = (text: string, index: number): number | null => {
   let seen = -1;
@@ -241,6 +251,37 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
     }
   }
 
+  const nativePlan = planNative(policy, state, ctx.env);
+  out.needsYou.push(...nativePlan.needsYou);
+  for (const a of nativePlan.actions) pending(`source:${a.alias}`, a.agent, "user", OBSERVED_BEFORE[a.op], `source:${a.alias} needs a native ${a.op} in ${agentLabel(a.agent)}`);
+  const diffs: string[] = [];
+  for (const [alias, def] of Object.entries(policy.sources)) {
+    const item = `source:${alias}`;
+    const pin7 = def.pin.slice(0, 7);
+    out.effect.push({ item, agent: "all", scope: "user", layer: "source", before: pin7, after: pin7, state: "unchanged" });
+    const behind = await commitsBehind(alias, def.pin, def.ref);
+    if (behind) {
+      const changed = await changedSkillFolders(alias, def.pin, def.ref, def.skillsPath);
+      out.needsYou.push({
+        reason_code: "source_behind",
+        action: `${item} is ${plural(behind, "commit")} behind ${def.ref}${changed.length ? `; changed skills: ${changed.join(", ")}` : ""}.`,
+      });
+      diffs.push(`${NAME} source diff ${alias}`);
+    }
+    for (const agent of NATIVE_AGENTS) {
+      const id = def.native[agent];
+      const lever = registry[agent]?.nativeInstall;
+      if (!id || !lever || !agents.includes(agent) || sourceMode(policy, alias, agent) !== "flat" || !explain(policy, item, agent, null).visible) continue;
+      if (state.keys[`native:${alias}:${agent}`] === undefined && observeNative(lever, id).present) {
+        out.needsYou.push({
+          reason_code: "native_and_flat",
+          agent,
+          action: `${agentLabel(agent)} has its own install of ${id} while ${item} is linked flat for it, so its skills show up twice. Remove it in ${agentLabel(agent)} or switch ${agent} to native mode.`,
+        });
+      }
+    }
+  }
+
   // A8: a bundle grant the policy blocks for a target.
   policy.rules.forEach((r, index) => {
     const bundles = r.items.filter((i) => ["bundle", "source"].includes(parseItemId(i)?.kind ?? ""));
@@ -282,7 +323,8 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
   } else {
     out.unchanged.push(note("in_sync", `Checked ${plural(skills.size, "skill")} and ${plural(servers.size, "MCP server")}. All match ${POLICY_FILE}. Live state was not checked`));
   }
-  if (out.needsYou.length) out.next = [`${NAME} sync`];
+  const syncable = out.needsYou.some((n) => n.reason_code !== "source_behind");
+  out.next = [...(syncable ? [`${NAME} sync`] : []), ...diffs];
   return out;
 }
 
@@ -385,6 +427,10 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all" }):
       }) ?? "all";
     for (const name of Object.keys(a.desired)) row(`mcp:${name}`, agent, a.scope, "config", owned.has(name) ? "outdated" : "absent", "enabled");
   }
+
+  const nativePlan = planNative(policy, state, ctx.env);
+  out.needsYou.push(...nativePlan.needsYou);
+  for (const a of nativePlan.actions) row(`source:${a.alias}`, a.agent, "user", "config", OBSERVED_BEFORE[a.op], OBSERVED_AFTER[a.op]);
 
   out.unchanged.push(note("dry_run", `${POLICY_FILE} and harness files. --dry-run writes nothing`));
   out.next = [`${NAME} sync${opts.scope === "here" ? " --here" : ""}`];
