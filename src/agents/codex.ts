@@ -24,6 +24,7 @@ export const codex = (env: Env): AgentDef => {
     loadsSkillsBeforeSessionHook: true,
     requiresProjectTrust: false,
     hook: { kind: "codex-hook", file: `${dir}/hooks.json` },
+    nativeInstall: { kind: "codex-plugin", config: `${dir}/config.toml` },
   };
 };
 
