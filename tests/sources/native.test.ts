@@ -198,6 +198,20 @@ it.each([
   expect(planNative(off(text), state, ENV).actions).toEqual([]);
 });
 
+it.each(["claude", "codex"] as const)("%s: on reinstalls an owned install that was switched off and then removed", async (agent) => {
+  const { up, pin } = await upstream();
+  const text = policyText(up.url, pin, { [agent]: "native" });
+  const state = newState();
+  await sync(parse(text), state, fakeRunner().run);
+  await sync(off(text), state, fakeRunner().run);
+  if (agent === "claude") claudeSet(OWN, null);
+  const { run, calls } = fakeRunner();
+  const { plan } = await sync(parse(text), state, run);
+  expect(plan.actions.map((a) => a.op)).toEqual(["install"]);
+  expect(calls).toEqual([[agent, "plugin", "marketplace", "add", sourceRoot("superpowers")], CLI[agent].install]);
+  expect(JSON.parse(state.keys[`native:superpowers:${agent}`]!).enabled).toBe(true);
+});
+
 it("unowned install is left alone", async () => {
   const { up, pin } = await upstream();
   claudeSet(ORIGINAL, true);
