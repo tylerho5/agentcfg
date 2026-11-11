@@ -217,7 +217,7 @@ export function planNative(policy: Policy, state: State, env: Env = process.env)
       const moved = owned.pin !== def.pin || owned.key !== key;
       if (on) {
         if (seen.present && moved) act("reinstall", key, def.pin);
-        else if (!seen.present) act(owned.enabled ? "install" : "enable", key, def.pin);
+        else if (!seen.present) act("install", key, def.pin);
         else if (!seen.enabled) act("enable", key, def.pin);
       } else if (seen.present && seen.enabled) {
         act("disable", owned.key, owned.pin);
