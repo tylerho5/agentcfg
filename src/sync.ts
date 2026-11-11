@@ -146,9 +146,11 @@ export function mergeExternal(
   previous: Record<string, Readonly<External>>,
   found: Record<string, External>,
   reported: readonly string[] = [],
+  dropPlugins: readonly string[] = [],
 ): Record<string, Readonly<External>> {
   const out: Record<string, Readonly<External>> = {};
   for (const [k, v] of Object.entries(previous)) {
+    if (k.startsWith("plugin:") && dropPlugins.includes(k.slice("plugin:".length))) continue;
     if (!k.startsWith("connector:") || !reported.includes(k)) out[k] = v;
   }
   for (const [k, v] of Object.entries(found)) {
