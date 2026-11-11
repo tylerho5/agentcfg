@@ -187,7 +187,7 @@ export function sourceSwitch(inv: Invocation, alias: string, on: boolean): Promi
     }
     const wide = canonicalDef(EVERYWHERE);
     const denies = ws.policy.rules.filter((r) =>
-      r.verb === "deny" && r.items.length === 1 && r.items[0] === item && canonicalDef(targetDef(ws.policy, r.to) ?? {}) === wide);
+      r.verb === "deny" && r.items.length === 1 && r.items[0] === item && canonicalDef({ ...targetDef(ws.policy, r.to), agents: undefined }) === wide);
     if (!denies.length) return noChange(ws, base, `${item} is already on`);
     return {
       ...base, op: "source_on",
