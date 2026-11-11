@@ -31,6 +31,7 @@ export const pi = (env: Env): AgentDef => {
     requiresProjectTrust: true,
     trust: { kind: "pi-trust" },
     hook: { kind: "pi-extension", guarded: true, file: `${dir}/extensions/${NAME}.js` },
+    nativeInstall: { kind: "pi-package", settings: `${dir}/settings.json` },
   };
 };
 
