@@ -109,6 +109,18 @@ it.each(["claude", "codex", "pi"] as const)("%s: an install agentcfg never made 
   expect(cap.effects).toEqual([]);
 });
 
+it.each(["claude", "codex", "pi"] as const)("%s: a switch-off agentcfg made itself is not captured", (agent) => {
+  if (agent === "claude") OBSERVE.claude();
+  const text = policyText();
+  const state = owned(agent, false);
+  const before = JSON.stringify(state.keys);
+  const cap = captureNative(text, parse(text), state, ENV);
+  expect(cap.text).toBe(text);
+  expect(cap.changes).toEqual([]);
+  expect(cap.effects).toEqual([]);
+  expect(JSON.stringify(state.keys)).toBe(before);
+});
+
 it("a source still switched on in the agent is left alone", () => {
   putJson(claudeInstalled(), { plugins: { [OWN]: [{ scope: "user" }] } });
   putJson(claudeSettings(), { enabledPlugins: { [OWN]: true } });

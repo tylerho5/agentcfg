@@ -34,7 +34,7 @@ export function captureNative(text: string, policy: Policy, state: State, env: E
     if (sourceMode(policy, alias, agent) !== "native" || !explain(policy, `source:${alias}`, agent, null).visible) continue;
 
     const seen = observeNative(lever, own.key);
-    if (seen.present && seen.enabled) continue;
+    if (!own.enabled || (seen.present && seen.enabled)) continue;
     text = addRule(text, { verb: "deny", items: [`source:${alias}`], to: { agents: [agent] } }).text;
     if (seen.present) state.keys[k] = JSON.stringify({ ...JSON.parse(state.keys[k]!), enabled: false });
     else delete state.keys[k];
