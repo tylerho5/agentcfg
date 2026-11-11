@@ -10,7 +10,7 @@ import { readJournal } from "./journal.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import type { Effect, NeedsYou, Result, Unchanged } from "./output.js";
 import { parsePolicy } from "./policy/parse.js";
-import { effective, explain } from "./policy/resolve.js";
+import { effective, expandItems, explain } from "./policy/resolve.js";
 import { parseItemId, type Policy } from "./policy/types.js";
 import { inside, planLinks, type Action } from "./render/links.js";
 import { planExports, type ExportState } from "./render/exports.js";
@@ -87,13 +87,6 @@ function locate(registry: Record<string, AgentDef>, agents: string[], checkouts:
   }
   return null;
 }
-
-const expandRule = (policy: Policy, items: string[]): string[] =>
-  items.flatMap((i) => {
-    const parsed = parseItemId(i);
-    if (parsed?.kind !== "bundle") return [i];
-    return (policy.bundles[parsed.name] ?? []).map((x) => (parseItemId(x) ? x : `skill:${x}`));
-  });
 
 const ruleLineOf = (text: string, index: number): number | null => {
   let seen = -1;
@@ -250,11 +243,11 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
 
   // A8: a bundle grant the policy blocks for a target.
   policy.rules.forEach((r, index) => {
-    const bundles = r.items.filter((i) => parseItemId(i)?.kind === "bundle");
+    const bundles = r.items.filter((i) => ["bundle", "source"].includes(parseItemId(i)?.kind ?? ""));
     if (!bundles.length) return;
     const line = ruleLineOf(text, index);
     const where = line ? `${POLICY_FILE}:${line}` : `rule ${index + 1}`;
-    for (const item of expandRule(policy, bundles)) {
+    for (const item of expandItems(policy, bundles)) {
       for (const agent of agents) {
         for (const repo of [null, ...checkouts.map((c) => c.identity).filter((x): x is string => !!x)]) {
           const e = explain(policy, item, agent, repo);
@@ -272,7 +265,7 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
   // A9: a rule that asks for more than an [external] entry allows.
   const owned = new Set([...[...listLibrary(repo).keys()].map((n) => `skill:${n}`), ...Object.keys(policy.mcp).map((n) => `mcp:${n}`)]);
   policy.rules.forEach((r, index) => {
-    const refusal = checkControl({ ...r, items: expandRule(policy, r.items) }, policy.external, owned);
+    const refusal = checkControl({ ...r, items: expandItems(policy, r.items) }, policy.external, owned);
     if (!refusal) return;
     const line = ruleLineOf(text, index);
     const where = line ? `${POLICY_FILE}:${line}` : `rule ${index + 1}`;
