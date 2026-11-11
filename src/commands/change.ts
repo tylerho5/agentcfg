@@ -8,7 +8,6 @@ import { checkControl } from "../external.js";
 import { appendJournal, utc } from "../journal.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type NeedsYou, type Result, type Unchanged } from "../output.js";
-import { parsePolicy } from "../policy/parse.js";
 import { visible } from "../policy/resolve.js";
 import { parseItemId, type Policy, type Rule, type Target } from "../policy/types.js";
 import { classifyRemote, commitAndPush, fetchFailureAction, pull, pushFailureAction, remoteReasonLine, withLock } from "../repo.js";
@@ -20,6 +19,7 @@ import {
   type Invocation, type Scope, type Workspace,
 } from "./common.js";
 import { findSecret, secretRefusal } from "./secret.js";
+import { parsePolicyAt } from "../sources/catalog.js";
 
 export interface Proposal {
   op: string;
@@ -348,7 +348,7 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
     return invalid((e as Error).message, POLICY_FILE);
   }
   if (next === ws.text) return noChange(ws, p, p.alreadyText?.());
-  const parsed = parsePolicy(next, [...ws.library.keys(), ...(p.libraryExtra ?? [])]);
+  const parsed = parsePolicyAt(ws.repo, next, p.libraryExtra ?? []);
   if (parsed.errors.length) return invalid(parsed.errors[0]!.message, parsed.errors[0]!.location);
   const after = parsed.policy;
   const items = expandItems(after, expandItems(ws.policy, p.items));

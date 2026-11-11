@@ -7,9 +7,9 @@ import { discoverCheckouts, expandHome, listLibrary, type Device } from "./devic
 import { NAME, POLICY_FILE } from "./name.js";
 import type { Change, NeedsYou } from "./output.js";
 import { addRule, upsertTarget } from "./policy/edit.js";
-import { parsePolicy } from "./policy/parse.js";
 import { createDirLink, linkKey, trackedPaths, yamlGet, type LinkOptions } from "./render/links.js";
 import { loadState, saveState, type State } from "./state.js";
+import { parsePolicyAt } from "./sources/catalog.js";
 
 export const SETTLE_MS = 10 * 60_000;
 
@@ -292,7 +292,7 @@ export async function adopt(
     return refuse({ reason_code: "intake_collision", action: `${path} has the same name as a skill already in the library; rename or remove one.` });
   }
 
-  const before = parsePolicy(policyText, [...library.keys(), name]);
+  const before = parsePolicyAt(repo, policyText, [name]);
   let text = policyText;
   if (before.errors.length === 0 && !before.policy.targets[EVERYWHERE]) text = upsertTarget(text, EVERYWHERE, { repos: "*" });
   try {
@@ -300,7 +300,7 @@ export async function adopt(
   } catch (e) {
     return refuse({ reason_code: "policy_invalid", action: `Could not add a rule for skill:${name} (${(e as Error).message}); fix ${POLICY_FILE}, then sync again.` });
   }
-  const after = parsePolicy(text, [...library.keys(), name]);
+  const after = parsePolicyAt(repo, text, [name]);
   if (before.errors.length > 0 || after.errors.length > 0) {
     const first = (before.errors[0] ?? after.errors[0])!;
     return refuse({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${first.message}); fix it, then sync again.` });
