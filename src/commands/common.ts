@@ -8,10 +8,10 @@ import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type NeedsYou, type Result, type Status, type Unchanged } from "../output.js";
 import { ruleId } from "../policy/edit.js";
 import { expandItems, explain, type Explanation, type RuleRef } from "../policy/resolve.js";
-import { parsePolicy } from "../policy/parse.js";
 import { parseItemId, type Policy, type Rule, type Target } from "../policy/types.js";
 import { readDevice, type SyncDeps } from "../sync.js";
 import { findSecret, secretRefusal } from "./secret.js";
+import { parsePolicyAt } from "../sources/catalog.js";
 
 export interface Flags {
   json: boolean;
@@ -139,7 +139,7 @@ export async function loadWorkspace(deps: SyncDeps): Promise<Workspace | Result>
     return refused("policy_unreadable", { effectNote: "None.", unchanged: `Could not read ${POLICY_FILE} (${safeMessage(e)})`, needs: `Fix ${join(device.repo, POLICY_FILE)}`, next: "Fix the file, then retry" });
   }
   const library = listLibrary(device.repo);
-  const parsed = parsePolicy(text, [...library.keys()]);
+  const parsed = parsePolicyAt(device.repo, text);
   if (parsed.errors.length) {
     const secret = findSecret(text);
     return secret ? secretRefusal(secret, ["all"], "everywhere") : invalid(parsed.errors[0]!.message, parsed.errors[0]!.location);

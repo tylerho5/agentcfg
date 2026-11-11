@@ -16,7 +16,6 @@ import { BUNDLED_SKILL, ensureBundledSkill } from "./install.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, exitCode, renderJson, renderText, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
 import { writeExternal } from "./policy/edit.js";
-import { parsePolicy } from "./policy/parse.js";
 import type { External, Policy } from "./policy/types.js";
 import { classifyRemote, commitAndPush, dirtyPaths, ensureIgnore, fetchFailureAction, pull, pushFailureAction, withLock, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
@@ -25,6 +24,7 @@ import { applyOverrides, planOverrides, type OverrideAction } from "./render/ove
 import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js";
 import { getSecret, setSecret } from "./secrets.js";
 import { loadState, saveState, type State } from "./state.js";
+import { parsePolicyAt } from "./sources/catalog.js";
 
 export type Stage = "pull" | "intake" | "capture" | "external" | "commit" | "render" | "journal";
 export type StageState = "done" | "not_run" | "failed";
@@ -348,14 +348,13 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     out.needsYou.push({ reason_code: "policy_unreadable", action: `Could not read ${policyFile} (${safeMessage(e)}); fix it, then sync again.` });
     return finish(ctx, device, out, notes, pullState);
   }
-  const libraryNames = () => [...listLibrary(repo).keys()];
-  const parsed = parsePolicy(text, libraryNames());
+  const parsed = parsePolicyAt(repo, text);
   let missingSkills = false;
   let policy: Policy;
   if (parsed.errors.length) {
     // A rule naming a skill the remote has but this clone lacks must not stop render everywhere.
     const names = parsed.errors.map((e) => /^unknown skill skill:(.+)$/.exec(e.message)?.[1]).filter((n): n is string => !!n);
-    const fallback = names.length === parsed.errors.length ? parsePolicy(text, [...new Set([...libraryNames(), ...names])]) : null;
+    const fallback = names.length === parsed.errors.length ? parsePolicyAt(repo, text, names) : null;
     if (!fallback || fallback.errors.length) {
       out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${parsed.errors[0]!.message}); fix it, then sync again.` });
       return finish(ctx, device, out, notes, pullState);
@@ -384,7 +383,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     const original = text;
     const adopted: string[] = [];
     const accept = (next: string): boolean => {
-      const p = parsePolicy(next, libraryNames());
+      const p = parsePolicyAt(repo, next);
       if (p.errors.length) {
         out.needsYou.push({ reason_code: "policy_invalid", action: `${NAME} edits would leave ${POLICY_FILE} invalid (${p.errors[0]!.message}); they were not written. Sync again, or fix the file.` });
         return false;
@@ -452,7 +451,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     });
 
     await stage("external", async () => {
-      const current = parsePolicy(text, libraryNames());
+      const current = parsePolicyAt(repo, text);
       if (current.errors.length) return;
       const previous = current.policy.external;
       const found = await discoverExternal(scoped, { env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile });
@@ -485,7 +484,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       recordOwnEdits(repo, state, text !== original, adopted, ignore);
       storeNote(out, saveState(state));
     }
-    if (parsePolicy(text, libraryNames()).errors.length) {
+    if (parsePolicyAt(repo, text).errors.length) {
       out.stages.commit = "failed";
       out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} is invalid; nothing was committed. Fix the file, then sync again.` });
     } else {
@@ -700,7 +699,7 @@ export function uncommitted(repo: string, paths: string[], e?: unknown): NeedsYo
 
 async function commitOwnEdits(device: Device, out: SyncResult, state: State, paths: string[]): Promise<boolean> {
   const repo = device.repo;
-  if (parsePolicy(readFileSync(join(repo, POLICY_FILE), "utf8"), [...listLibrary(repo).keys()]).errors.length) {
+  if (parsePolicyAt(repo, readFileSync(join(repo, POLICY_FILE), "utf8")).errors.length) {
     out.needsYou.push(uncommitted(repo, paths, new Error(`${POLICY_FILE} is invalid`)));
     return false;
   }

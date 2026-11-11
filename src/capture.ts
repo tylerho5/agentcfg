@@ -15,6 +15,7 @@ import { trackedPaths } from "./render/links.js";
 import { getSecret as readSecret, setSecret as storeSecret } from "./secrets.js";
 import type { State } from "./state.js";
 import { hiddenAt, ownedAt, pendingAddAt, setOwned, setPendingAdd, stampKey, surfaces, type Surface } from "./surfaces.js";
+import { sourceSkillNames } from "./sources/catalog.js";
 
 export interface Conflict {
   reason_code: "definition_conflict" | "managed_field_changed";
@@ -151,7 +152,7 @@ export async function readSurface(s: Surface, needsYou: NeedsYou[]): Promise<{ s
 export async function capture(device: Device, policyText: string, opts: CaptureOptions): Promise<CaptureResult> {
   const out: CaptureResult = { text: policyText, changes: [], effects: [], conflicts: [], needsYou: [], refused: false };
   const library = opts.libraryNames ?? [...listLibrary(device.repo).keys()];
-  const parse = (t: string) => parsePolicy(t, library);
+  const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t));
   const first = parse(policyText);
   if (first.errors.length) {
     out.refused = true;

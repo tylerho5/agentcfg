@@ -9,7 +9,6 @@ import { scanIntake } from "./intake.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, type Change, type NeedsYou } from "./output.js";
 import { addRule, defineItem, setExport, upsertTarget } from "./policy/edit.js";
-import { parsePolicy } from "./policy/parse.js";
 import { visible } from "./policy/resolve.js";
 import { emptyPolicy, type McpDef, type Target } from "./policy/types.js";
 import { EXPORT_ROOTS, stampOf } from "./render/exports.js";
@@ -18,6 +17,7 @@ import { adoptOverrides, planOverrides } from "./render/overrides.js";
 import { getSecret as readSecret, setSecret as storeSecret } from "./secrets.js";
 import { loadState, saveState, type State } from "./state.js";
 import { ownedAt, setOwned, stampKey, surfaces, type Surface } from "./surfaces.js";
+import { parsePolicyAt } from "./sources/catalog.js";
 
 export interface ImportOptions {
   state?: State;
@@ -262,7 +262,7 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
     }
   }
 
-  const parsed = parsePolicy(text, [...library.keys()]);
+  const parsed = parsePolicyAt(device.repo, text);
   if (parsed.errors.length) throw new Error(`the imported ${POLICY_FILE} does not parse (${parsed.errors[0]!.message})`);
   const policy = parsed.policy;
 

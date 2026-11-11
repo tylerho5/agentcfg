@@ -9,7 +9,6 @@ import { scanIntake } from "./intake.js";
 import { readJournal } from "./journal.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import type { Effect, NeedsYou, Result, Unchanged } from "./output.js";
-import { parsePolicy } from "./policy/parse.js";
 import { effective, expandItems, explain } from "./policy/resolve.js";
 import { parseItemId, type Policy } from "./policy/types.js";
 import { inside, planLinks, type Action } from "./render/links.js";
@@ -20,6 +19,7 @@ import { dirtyPaths } from "./repo.js";
 import { loadState, type State } from "./state.js";
 import { mcpLocation, ownedAt, ownedLocations } from "./surfaces.js";
 import { context, countRange, git, note, pendingOwnEdits, plural, readDevice, realOr, uncommitted, type Ctx, type SyncDeps } from "./sync.js";
+import { parsePolicyAt } from "./sources/catalog.js";
 
 const STALE_SYNC_MS = 60 * 60_000;
 
@@ -151,7 +151,7 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
     out.needsYou.push({ reason_code: "policy_unreadable", action: `Could not read ${POLICY_FILE} or the ownership state (${safeMessage(e)}).` });
     return out;
   }
-  const parsed = parsePolicy(text, [...listLibrary(repo).keys()]);
+  const parsed = parsePolicyAt(repo, text);
   if (parsed.errors.length) {
     out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${parsed.errors[0]!.message}); fix it, then sync again.` });
     return out;
@@ -308,7 +308,7 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all" }):
     out.needsYou.push({ reason_code: "policy_unreadable", action: `Could not read ${POLICY_FILE} or the ownership state (${safeMessage(e)}); fix it, then retry.` });
     return out;
   }
-  const parsed = parsePolicy(text, [...listLibrary(device.repo).keys()]);
+  const parsed = parsePolicyAt(device.repo, text);
   if (parsed.errors.length) {
     out.status = "refused";
     out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${parsed.errors[0]!.message}); fix it, then sync again.` });
