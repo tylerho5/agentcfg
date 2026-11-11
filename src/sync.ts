@@ -24,7 +24,10 @@ import { applyOverrides, planOverrides, type OverrideAction } from "./render/ove
 import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js";
 import { getSecret, setSecret } from "./secrets.js";
 import { loadState, saveState, type State } from "./state.js";
-import { parsePolicyAt } from "./sources/catalog.js";
+import { pinTree, pruneTrees } from "./sources/cache.js";
+import { captureNative, sourcePluginNames } from "./sources/capture.js";
+import { parsePolicyAt, refreshSources } from "./sources/catalog.js";
+import { applyNative, planNative } from "./sources/native.js";
 
 export type Stage = "pull" | "intake" | "capture" | "external" | "commit" | "render" | "journal";
 export type StageState = "done" | "not_run" | "failed";
@@ -350,6 +353,13 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     out.needsYou.push({ reason_code: "policy_unreadable", action: `Could not read ${policyFile} (${safeMessage(e)}); fix it, then sync again.` });
     return finish(ctx, device, out, notes, pullState);
   }
+  try {
+    const refreshed = await refreshSources(text);
+    out.needsYou.push(...refreshed.needsYou);
+    notes.push(...refreshed.notes);
+  } catch (e) {
+    out.needsYou.push({ reason_code: "source_fetch_failed", action: `Could not refresh the sources (${safeMessage(e)}); fix it, then sync again.` });
+  }
   const parsed = parsePolicyAt(repo, text);
   let missingSkills = false;
   let policy: Policy;
@@ -439,16 +449,18 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
         notes.push(note("definition_conflict", `${POLICY_FILE} defines ${c.field}=${c.policy_value}. The ${agentLabel(c.agent)} config defines ${harness}. ${NAME} kept both files`));
       }
       if (cap.refused) return;
-      if (cap.text !== text) {
-        if (!accept(cap.text)) return;
-        writeAtomic(policyFile, cap.text);
-        text = cap.text;
+      const afterCapture = parsePolicyAt(repo, cap.text);
+      const native = captureNative(cap.text, afterCapture.errors.length ? policy : afterCapture.policy, draft, ctx.env);
+      if (native.text !== text) {
+        if (!accept(native.text)) return;
+        writeAtomic(policyFile, native.text);
+        text = native.text;
       }
       Object.assign(state, { links: draft.links, keys: draft.keys, hashes: draft.hashes });
       storeNote(out, saveState(state));
-      out.changed.push(...cap.changes);
-      out.effect.push(...cap.effects);
-      out.counts.captured_changes = cap.changes.length;
+      out.changed.push(...cap.changes, ...native.changes);
+      out.effect.push(...cap.effects, ...native.effects);
+      out.counts.captured_changes = cap.changes.length + native.changes.length;
       captured = true;
     });
 
@@ -456,9 +468,10 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       const current = parsePolicyAt(repo, text);
       if (current.errors.length) return;
       const previous = current.policy.external;
-      const found = await discoverExternal(scoped, { env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile });
+      const sourcePlugins = sourcePluginNames(current.policy, state);
+      const found = await discoverExternal(scoped, { env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile, sourcePlugins });
       const reported = reportedConnectors(state);
-      const merged = mergeExternal(previous, found, reported);
+      const merged = mergeExternal(previous, found, reported, sourcePlugins);
       // Carried-forward queries keep ownership; observing an existing key does not claim it.
       const before = connectorKeys(previous);
       const now = connectorKeys(found);
@@ -551,6 +564,40 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     out.changed.push(...res.changed);
   });
 
+  await unit("all", async () => {
+    const plan = planNative(policy, state, ctx.env);
+    renderNeeds.push(...plan.needsYou);
+    if (!plan.actions.length) return;
+    const res = await applyNative(plan.actions, state, ctx.run, ctx.env);
+    storeNote(out, saveState(state));
+    renderNeeds.push(...res.needsYou);
+    out.changed.push(...res.changed);
+    out.effect.push(...res.effects);
+    for (const a of plan.actions) {
+      const destination = `native:${a.agent}:${a.alias}`;
+      const failed = res.needsYou.find((n) => n.agent === a.agent && n.action.includes(`source:${a.alias}`));
+      const effect = res.effects.find((e) => e.agent === a.agent && e.item === `source:${a.alias}`);
+      if (failed) {
+        out.render.push({ destination, agent: a.agent, scope: "user", item: `source:${a.alias}`, layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: failed.reason_code });
+      } else if (effect) {
+        touched.add(destination);
+        out.render.push({ destination, agent: a.agent, scope: "user", item: `source:${a.alias}`, layer: "config", before: effect.before, after: effect.after, state: "applied" });
+      }
+    }
+  });
+
+  await unit("all", async () => {
+    const owned = Object.entries(state.keys).flatMap(([k, v]) => {
+      const alias = /^native:([^:]+):/.exec(k)?.[1];
+      const pin = alias ? ownedPin(v) : undefined;
+      return alias && pin ? [pinTree(alias, pin)] : [];
+    });
+    for (const [alias, def] of Object.entries(policy.sources)) {
+      const current = pinTree(alias, def.pin);
+      await pruneTrees(alias, (tree) => tree === current || owned.includes(tree) || Object.values(state.links).some((t) => inside(tree, t)));
+    }
+  });
+
   for (const co of checkouts) {
     await unit("all", async () => {
       const plan = await planOverrides(policy, scoped, co, state, ctx.env);
@@ -627,6 +674,15 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   out.needsYou.push(...renderNeeds.filter((n) => !conflicted(n)));
   out.counts.rendered_files = touched.size;
   return finish(ctx, device, out, notes, pullState);
+}
+
+function ownedPin(value: string): string | undefined {
+  try {
+    const pin = (JSON.parse(value) as { pin?: unknown }).pin;
+    return typeof pin === "string" ? pin : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 const OWN_EDITS = "sync:uncommitted";
