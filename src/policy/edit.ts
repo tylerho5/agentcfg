@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { parse as parseToml, stringify } from "smol-toml";
 import { NAME } from "../name.js";
-import { VERBS, parseItemId, type External, type McpDef, type Rule, type SkillSettings, type Target } from "./types.js";
+import { VERBS, parseItemId, type External, type McpDef, type Rule, type SkillSettings, type SourceFields, type Target } from "./types.js";
 
 const EXTERNAL_HEADER = `# 4 · External (written by ${NAME}; read-only)`;
 const EXTERNAL_COMMENT = /^#\s*4\s*·\s*External/;
 
 const FAMILY_RANK: Record<string, number> = {
-  skills: 1, mcp: 1.1, bundles: 1.2, agents: 1.3, targets: 2, rule: 3, exports: 3.5, external: 4,
+  skills: 1, mcp: 1.1, bundles: 1.2, sources: 1.25, agents: 1.3, targets: 2, rule: 3, exports: 3.5, external: 4,
 };
 
 interface Block {
@@ -271,6 +271,7 @@ export function upsertTarget(text: string, name: string, target: Target): string
 export function defineItem(text: string, id: string, def: SkillSettings | string[] | McpDef): string {
   const parsed = parseItemId(id);
   if (!parsed) throw new Error(`bad item id "${id}"; use skill:, mcp: or bundle:`);
+  if (parsed.kind === "source") throw new Error("a source is defined with writeSource");
   const doc = new Doc(text);
   if (parsed.kind === "skill") doc.upsertEntry("skills", parsed.name, render(def as Value));
   else if (parsed.kind === "bundle") {
@@ -295,6 +296,55 @@ function defineMcp(doc: Doc, name: string, def: McpDef) {
   for (const [k, v] of want) {
     const fresh = doc.blocks().find((b) => !b.array && b.family === "mcp" && b.sub === name)!;
     doc.setKey(fresh, scanEntries(doc.lines, fresh), k, render(v));
+  }
+}
+
+const SOURCE_KEYS = ["repo", "ref", "pin", "skills_path", "pick", "modes", "native", "adopt"] as const;
+
+function sourceEntries(def: SourceFields): [string, Value][] {
+  const value: Record<(typeof SOURCE_KEYS)[number], Value | undefined> = {
+    repo: def.repo, ref: def.ref, pin: def.pin, skills_path: def.skillsPath, pick: def.pick,
+    modes: Object.keys(def.modes).length ? def.modes : undefined,
+    native: Object.keys(def.native).length ? def.native : undefined,
+    adopt: def.adopt ? true : undefined,
+  };
+  return SOURCE_KEYS.flatMap((k) => (value[k] === undefined ? [] : [[k, value[k]] as [string, Value]]));
+}
+
+export function writeSource(text: string, alias: string, def: SourceFields | null): string {
+  const doc = new Doc(text);
+  const block = doc.tableBlock("sources", alias);
+  if (!def) {
+    if (block) doc.removeLines(block.header, block.contentEnd);
+    return doc.text;
+  }
+  const want = sourceEntries(def);
+  const find = () => doc.blocks().find((b) => !b.array && b.family === "sources" && b.sub === alias)!;
+  if (!block) {
+    const width = Math.max(...want.map(([k]) => k.length));
+    doc.insertTable(
+      FAMILY_RANK["sources"]!,
+      [`[sources.${bareKey(alias)}]`, ...want.map(([k, v]) => `${k.padEnd(width)} = ${render(v)}`)],
+      (b) => !b.array && b.family === "sources",
+    );
+    return doc.text;
+  }
+  const keep = new Set(want.map(([k]) => k));
+  for (const e of scanEntries(doc.lines, block).reverse()) {
+    if (!keep.has(e.key)) doc.lines.splice(e.start, e.end - e.start + 1);
+  }
+  for (const [k, v] of want) doc.setKey(find(), scanEntries(doc.lines, find()), k, render(v));
+  return doc.text;
+}
+
+export function dropItem(text: string, item: string): string {
+  const doc = new Doc(text);
+  for (;;) {
+    const hit = readRules(doc.lines, doc.blocks()).find(({ rule }) => rule?.items.includes(item));
+    if (!hit?.rule) return doc.text;
+    const left = hit.rule.items.filter((i) => i !== item);
+    if (left.length === 0) doc.removeLines(hit.block.header, hit.block.contentEnd);
+    else doc.setKey(hit.block, scanEntries(doc.lines, hit.block), hit.rule.verb, render(left));
   }
 }
 
