@@ -163,6 +163,11 @@ export async function planLinks(
     sources: Object.fromEntries(Object.entries(policy.sources).map(([k, d]) => [k, { ...d, skills: [] }])),
     rules: policy.rules.map((r) => (r.verb === "deny" ? r : { ...r, items: expandItems(policy, r.items) })),
   };
+  // The library copy counts only when skill:<n> or a bundle grants it; a source: rule never grants library folders.
+  const libraryRules: Policy = Object.keys(policy.sources).length === 0 ? policy : {
+    ...policy,
+    sources: Object.fromEntries(Object.entries(policy.sources).map(([k, d]) => [k, { ...d, skills: [] }])),
+  };
   const known = new Set([...library.keys(), ...Object.values(catalog).flatMap((c) => [...c.skills.keys()])]);
   const namesAt = new Map<string, string[]>();
   const skillsFor = (a: string, repo: string | null): string[] => {
@@ -179,7 +184,7 @@ export async function planLinks(
   const providersOf = (skill: string, a: string, repo: string | null) => {
     const out: { id: string; label: string; target: string }[] = [];
     const lib = library.get(skill);
-    if (lib) out.push({ id: "library", label: "the library", target: lib });
+    if (lib && explain(libraryRules, `skill:${skill}`, a, repo).visible) out.push({ id: "library", label: "the library", target: lib });
     for (const [x, c] of Object.entries(catalog)) {
       const dir = c.skills.get(skill);
       if (dir && sourceMode(policy, x, a) === "flat" && explain(policy, `source:${x}`, a, repo).visible) {
