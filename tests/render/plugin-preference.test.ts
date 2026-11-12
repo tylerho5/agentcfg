@@ -90,6 +90,7 @@ async function render(text: string): Promise<Rendered> {
 const TARGETS = `[targets]\neverywhere = { repos = "*" }\n`;
 const GIVE = `${TARGETS}[[rule]]\ngive = ["skill:gh-stack"]\nto = "everywhere"\n`;
 const PLUGIN = `[external."plugin:org-skills"]\nowner = "Org"\nagents = ["claude"]\nprovides = ["skill:org-skills:gh-stack"]\ncontrol = "none"\n`;
+const inventory = (text: string) => write(join(lib, "devices/t.toml"), text);
 
 describe("use_plugin renders a plugin preference only where a plugin provides the item", () => {
   it("keeps the personal copy when no plugin entry provides the item, and says so", async () => {
@@ -113,7 +114,8 @@ describe("use_plugin renders a plugin preference only where a plugin provides th
   });
 
   it("prefers the plugin copy once an entry provides it", async () => {
-    const text = `${GIVE}${PLUGIN}[[rule]]\nuse_plugin = ["skill:gh-stack"]\nto = "everywhere"\n`;
+    inventory(PLUGIN);
+    const text = `${GIVE}[[rule]]\nuse_plugin = ["skill:gh-stack"]\nto = "everywhere"\n`;
     const { needsYou } = await render(text);
     expect(needsYou).toEqual([]);
     expect((json(settings()).skillOverrides ?? {}) as Record<string, string>).toEqual({ "gh-stack": "off" });
@@ -121,15 +123,18 @@ describe("use_plugin renders a plugin preference only where a plugin provides th
   });
 
   it("restores the personal copy when the plugin entry stops providing it", async () => {
-    await render(`${GIVE}${PLUGIN}[[rule]]\nuse_plugin = ["skill:gh-stack"]\nto = "everywhere"\n`);
+    inventory(PLUGIN);
+    await render(`${GIVE}[[rule]]\nuse_plugin = ["skill:gh-stack"]\nto = "everywhere"\n`);
     expect(claudeSees("gh-stack")).toBe(false);
+    inventory("");
     const { needsYou } = await render(`${GIVE}[[rule]]\nuse_plugin = ["skill:gh-stack"]\nto = "everywhere"\n`);
     expect(needsYou.map((n) => n.reason_code)).toContain("dependency_missing");
     expect(claudeSees("gh-stack")).toBe(true);
   });
 
   it("disables the personal copy, not the plugin copy, for a qualified plugin item", async () => {
-    const text = `${GIVE}${PLUGIN}[[rule]]\nuse_plugin = ["skill:org-skills:gh-stack"]\nto = "everywhere"\n`;
+    inventory(PLUGIN);
+    const text = `${GIVE}[[rule]]\nuse_plugin = ["skill:org-skills:gh-stack"]\nto = "everywhere"\n`;
     await render(text);
     expect((json(settings()).skillOverrides ?? {}) as Record<string, string>).toEqual({ "gh-stack": "off" });
   });

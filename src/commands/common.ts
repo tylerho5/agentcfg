@@ -4,11 +4,12 @@ import { safeMessage } from "../agents/mcpserver.js";
 import { activeAgents, loadRegistry, type AgentDef } from "../agents/registry.js";
 import { discoverCheckouts, listLibrary, type Checkout, type Device } from "../device.js";
 import { normalizeRemote, repoMatches } from "../identity.js";
+import { externalUnion, readInventories, type DeviceInventory } from "../inventory.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type NeedsYou, type Result, type Status, type Unchanged } from "../output.js";
 import { ruleId } from "../policy/edit.js";
 import { expandItems, explain, type Explanation, type RuleRef } from "../policy/resolve.js";
-import { parseItemId, type Policy, type Rule, type Target } from "../policy/types.js";
+import { parseItemId, type External, type Policy, type Rule, type Target } from "../policy/types.js";
 import { readDevice, type SyncDeps } from "../sync.js";
 import { findSecret, secretRefusal } from "./secret.js";
 import { parsePolicyAt } from "../sources/catalog.js";
@@ -35,6 +36,7 @@ export interface Workspace {
   registry: Record<string, AgentDef>;
   agents: string[];
   repos: KnownRepo[];
+  inventory: Record<string, DeviceInventory>;
 }
 
 export interface KnownRepo {
@@ -150,6 +152,7 @@ export async function loadWorkspace(deps: SyncDeps): Promise<Workspace | Result>
     device, repo: device.repo, text, policy: parsed.policy, library, checkouts, registry,
     agents: activeAgents(parsed.policy).filter((a) => registry[a]),
     repos: knownRepos(parsed.policy, checkouts),
+    inventory: readInventories(device.repo),
   };
 }
 
@@ -204,10 +207,13 @@ export function ruleLocation(ws: Workspace, r: RuleRef): string {
 
 export const ruleName = (ws: Workspace, r: RuleRef) => `${ruleLocation(ws, r)} (${ruleText(ws, r)})`;
 
+// Every device's [external] observations, for validation and explain.
+export const externalOf = (ws: Pick<Workspace, "inventory">): Record<string, Readonly<External>> => externalUnion(ws.inventory);
+
 // The plugin whose [external] entry provides skill:<plugin>:<name>.
 export function pluginFor(ws: Workspace, skill: string): string | null {
   const bare = skill.split(":").at(-1)!;
-  const hit = Object.entries(ws.policy.external).find(([key, e]) =>
+  const hit = Object.entries(externalOf(ws)).find(([key, e]) =>
     key.startsWith("plugin:") && e.provides.some((p) => p.startsWith("skill:") && p.split(":").at(-1) === bare));
   return hit ? hit[0].slice("plugin:".length) : null;
 }
@@ -234,7 +240,7 @@ export function knownItems(ws: Workspace): string[] {
     ...Object.keys(p.bundles).map((b) => `bundle:${b}`),
     ...Object.entries(p.sources).flatMap(([alias, s]) => [`source:${alias}`, ...(s.skills ?? []).map((n) => `skill:${n}`)]),
     ...p.rules.flatMap((r) => r.items),
-    ...Object.values(p.external).flatMap((e) => e.provides),
+    ...Object.values(externalOf(ws)).flatMap((e) => e.provides),
   ];
 }
 

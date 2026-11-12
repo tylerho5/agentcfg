@@ -283,9 +283,10 @@ describe("MCP rendering", () => {
   it('[external] connectors listed as off when connectors="off"', async () => {
     const settings = join(home, ".claude/settings.json");
     write(settings, `{\n  "theme": "dark"\n}\n`);
-    const text = `[agents.claude]\nconnectors = "off"\n` +
+    const text = `[agents.claude]\nconnectors = "off"\n`;
+    write(join(home, "lib/devices/t.toml"),
       `[external."connector:notion"]\nowner = "claude.ai"\nagents = ["claude"]\nprovides = ["mcp:notion"]\ncontrol = "none"\n` +
-      `[external."plugin:org-skills"]\nowner = "Acme org"\nagents = ["claude"]\nprovides = ["skill:org-skills:gh-stack"]\ncontrol = "none"\n`;
+      `[external."plugin:org-skills"]\nowner = "Acme org"\nagents = ["claude"]\nprovides = ["skill:org-skills:gh-stack"]\ncontrol = "none"\n`);
     const { plan } = await run(text);
     expect(read(settings)).toBe(`{\n  "theme": "dark",\n  "disableClaudeAiConnectors": true\n}\n`);
     expect(plan.unchanged.filter((u) => u.reason_code === "connectors_off").map((u) => u.items)).toEqual([["mcp:notion"]]);
