@@ -265,6 +265,28 @@ it("pi: adopt then remove puts the original back at its index", async () => {
   expect(state.keys).toEqual({});
 });
 
+it("pi: an adopted object entry keeps its other fields through adopt, a pin change and off/on", async () => {
+  const { up, pin } = await upstream();
+  const entry = { source: PI_ORIGINAL, extensions: [] };
+  writeJson(piSettings(), { packages: ["npm:foo", entry] });
+  const state = newState();
+  const text = (p: string) => policyText(up.url, p, { pi: "native" }, { native: { pi: PI_ORIGINAL }, adopt: true });
+  const policy = (p: string) => parse(text(p));
+  await sync(policy(pin), state, fakeRunner().run);
+  expect(readJson(piSettings()).packages).toEqual(["npm:foo", { source: pinTree("superpowers", pin), extensions: [] }]);
+
+  const next = up.commit({ "skills/brainstorming/SKILL.md": "b2" });
+  expect((await fetchSource("superpowers", up.url)).state).toBe("ok");
+  await ensurePinTree("superpowers", next);
+  await sync(policy(next), state, fakeRunner().run);
+  expect(readJson(piSettings()).packages).toEqual(["npm:foo", { source: pinTree("superpowers", next), extensions: [] }]);
+
+  await sync(off(text(next)), state, fakeRunner().run);
+  expect(readJson(piSettings()).packages).toEqual(["npm:foo"]);
+  await sync(policy(next), state, fakeRunner().run);
+  expect(readJson(piSettings()).packages).toEqual(["npm:foo", { source: pinTree("superpowers", next), extensions: [] }]);
+});
+
 it.each(["claude", "pi"] as const)("%s: a pin change follows the new tree", async (agent) => {
   const { up, pin } = await upstream();
   const state = newState();
