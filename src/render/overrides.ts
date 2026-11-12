@@ -1,13 +1,16 @@
 import { lstatSync, readdirSync, existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { CodexRegionError, codexPartHash, codexRawPartHash, disabledOutsideRegion, readCodexRegion, replaceCodexPart, SKILLS_PART, skillsConfigBody } from "../agents/codex.js";
-import { activeAgents, loadRegistry, type Env } from "../agents/registry.js";
+import {
+  CodexRegionError, codexPartHash, codexRawPartHash, disabledOutsideRegion, PLUGINS_PART, pluginsBody, readCodexPlugins, readCodexRegion,
+  replaceCodexPart, setCodexPluginEnabled, SKILLS_PART, skillsConfigBody,
+} from "../agents/codex.js";
+import { activeAgents, loadRegistry, type Env, type PluginToggleLever } from "../agents/registry.js";
 import { expandHome, listLibrary, type Checkout, type Device } from "../device.js";
 import { editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
-import { setMember } from "../jsonedit.js";
+import { setMember, setPath } from "../jsonedit.js";
 import { NAME } from "../name.js";
-import type { Change, NeedsYou, Unchanged } from "../output.js";
+import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
 import { deviceExternal } from "../inventory.js";
 import { pluginProvider } from "../policy/parse.js";
 import { effective } from "../policy/resolve.js";
@@ -42,7 +45,28 @@ export interface CodexOverride {
   scopeId: string;
 }
 
-export type OverrideAction = JsonOverride | CodexOverride | ExcludeAction;
+export interface PluginWant {
+  id: string;
+  item: string;
+  on: boolean;
+}
+
+// One plugin settings file of one agent. In a checkout, entries agentcfg owns that `want` drops are removed;
+// at user scope, `restore` puts back the recorded prior value and `drop` forgets the prior of a plugin gone from this device.
+export interface PluginAction {
+  kind: "plugin";
+  lever: PluginToggleLever["kind"];
+  agent: string;
+  scope: string;
+  file: string;
+  checkout: boolean;
+  want: PluginWant[];
+  restore: PluginWant[];
+  drop: string[];
+  items: Record<string, string>;
+}
+
+export type OverrideAction = JsonOverride | CodexOverride | PluginAction | ExcludeAction;
 
 export interface OverridePlan {
   actions: OverrideAction[];
@@ -58,7 +82,7 @@ export interface OverrideResult {
 }
 
 const ownedKey = (file: string, key: string) => `override:${file}:${key}`;
-const readOwned = (state: State, file: string, key: string): string[] => {
+export const readOwned = (state: State, file: string, key: string): string[] => {
   try {
     return JSON.parse(state.keys[ownedKey(file, key)] ?? "[]") as string[];
   } catch {
@@ -69,6 +93,8 @@ const writeOwned = (state: State, file: string, key: string, owned: string[]) =>
   if (owned.length) state.keys[ownedKey(file, key)] = JSON.stringify([...owned].sort());
   else delete state.keys[ownedKey(file, key)];
 };
+// One checkout file can hold entries for several levers; its git exclude stays while any of them is owned.
+const ownsAny = (state: State, file: string) => Object.keys(state.keys).some((k) => k.startsWith(`override:${file}:`));
 
 const realDir = (p: string) => {
   try {
@@ -282,7 +308,7 @@ const readEntries = async (file: string, key: string): Promise<string[] | null> 
 export async function adoptOverrides(actions: OverrideAction[], state: State): Promise<AdoptOverridesResult> {
   const out: AdoptOverridesResult = { changed: [], needsYou: [] };
   for (const a of actions) {
-    if (a.kind === "exclude") continue;
+    if (a.kind === "exclude" || a.kind === "plugin") continue;
     let present: string[];
     try {
       const text = await readText(a.file);
@@ -397,6 +423,15 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
   try {
     for (const a of actions) {
       if (a.kind === "exclude") continue;
+      if (a.kind === "plugin") {
+        if (blocked.some((w) => inside(w, a.file))) continue;
+        try {
+          await (a.checkout ? applyPluginCheckout : applyPluginUser)(a, state, out);
+        } catch (e) {
+          fail(a.file, e, a.agent, a.scope);
+        }
+        continue;
+      }
       if (a.kind === "json") {
         if (blocked.some((w) => inside(w, a.file))) continue;
         try {
@@ -404,7 +439,7 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
           const edit = editJson(a, owned);
           await editFile(a.file, edit.transform);
           writeOwned(state, a.file, a.key, edit.owned);
-          if (edit.owned.length === 0) delete state.keys[`exclude:${a.file}`];
+          if (!ownsAny(state, a.file)) delete state.keys[`exclude:${a.file}`];
           report(a.file, a.agent, owned, edit.owned, a.scope);
           if (edit.hand.length) {
             out.needsYou.push({
@@ -478,4 +513,254 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
     if (blockedStore) out.needsYou.push(blockedStore);
   }
   return out;
+}
+
+type Val = boolean | null;
+interface Prior {
+  value: Val;
+  wrote: boolean;
+  entry?: unknown;
+}
+
+export const PLUGIN_KEY: Record<PluginAction["lever"], string> = { "json-map": "enabledPlugins", "codex-plugins": PLUGINS_PART, "pi-packages": "packages" };
+const PI_FILTERS = ["extensions", "skills", "prompts", "themes"] as const;
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const bool = (v: unknown): Val => (typeof v === "boolean" ? v : null);
+const onOff = (v: Val) => (v === true ? "enabled" : v === false ? "disabled" : "observed");
+const piOff = (source: string) => ({ source, autoload: false, extensions: ["!**"], skills: ["!**"], prompts: ["!**"], themes: ["!**"] });
+const piSource = (e: unknown) => (typeof e === "string" ? e : isObj(e) && typeof e.source === "string" ? e.source : null);
+const piEnabled = (e: unknown) => !(isObj(e) && PI_FILTERS.every((k) => Array.isArray(e[k]) && (e[k] as unknown[]).length === 0));
+const piObject = (e: unknown): Record<string, unknown> => (isObj(e) ? { ...e } : { source: e });
+
+const priorKey = (agent: string, id: string) => `pluginprior:${agent}:${id}`;
+function readPrior(state: State, agent: string, id: string): Prior | null {
+  try {
+    const v = JSON.parse(state.keys[priorKey(agent, id)] ?? "null") as unknown;
+    return isObj(v) && typeof v.wrote === "boolean" ? (v as unknown as Prior) : null;
+  } catch {
+    return null;
+  }
+}
+
+function objectDoc(cur: string | null): { base: string; doc: Record<string, unknown> } {
+  const base = cur !== null && cur.trim() !== "" ? cur : "{}\n";
+  const doc: unknown = JSON.parse(base);
+  if (!isObj(doc)) throw new Error("not a JSON object");
+  return { base, doc };
+}
+
+// The file text with `key` set to `next`, or null when that leaves an empty object in a file agentcfg may remove.
+function withMember(cur: string | null, base: string, doc: Record<string, unknown>, key: string, next: unknown, mayRemove: boolean): string | null | undefined {
+  if (next === undefined && Object.keys(doc).every((k) => k === key)) return cur === null ? undefined : mayRemove ? null : setMember(base, key, undefined);
+  return setMember(base, key, next);
+}
+
+const pluginItem = (a: PluginAction, id: string) => a.items[id] ?? a.want.find((w) => w.id === id)?.item ?? `plugin:${id.split("@")[0]}`;
+
+function reportPlugin(out: OverrideResult, a: PluginAction, id: string, before: Val, after: Val) {
+  if (before === after) return;
+  const item = pluginItem(a, id);
+  out.changed.push({
+    operation: after === null ? "plugin_clear" : after ? "plugin_on" : "plugin_off", item,
+    summary: after === null ? `Removed ${NAME}'s ${id} setting from ${a.file}` : `Turned ${after ? "on" : "off"} ${id} in ${a.file}`,
+  });
+  out.outcomes.push({ item, agent: a.agent, scope: a.scope, layer: "config", before: onOff(before), after: onOff(after), state: "applied", file: a.file });
+}
+
+async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideResult) {
+  const key = PLUGIN_KEY[a.lever];
+  const owned = readOwned(state, a.file, key);
+  const wanted = new Map(a.want.map((w) => [w.id, w]));
+  let before = new Map<string, Val>();
+  let mine: PluginWant[] = [];
+  let hand: PluginWant[] = [];
+  let handEdited = false;
+  const hashKey = `codex:${a.file}:${PLUGINS_PART}`;
+  // An entry the file already had, and agentcfg did not write, stays the user's.
+  const claim = (present: boolean, w: PluginWant, equal: boolean) => {
+    if (owned.includes(w.id) || !present) mine.push(w);
+    else if (!equal) hand.push(w);
+  };
+  await editFile(a.file, (cur) => {
+    mine = [];
+    hand = [];
+    if (a.lever === "codex-plugins") {
+      const raw = cur ?? "";
+      const part = readCodexRegion(raw)[PLUGINS_PART];
+      const inPart = part === undefined ? {} : readCodexPlugins(part);
+      const all = readCodexPlugins(raw);
+      before = new Map(owned.map((id) => [id, bool(inPart[id]?.enabled)]));
+      for (const w of a.want) {
+        const outside = w.id in all && !(w.id in inPart);
+        if (!outside) mine.push(w);
+        else if (bool(all[w.id]!.enabled) !== w.on) hand.push(w);
+      }
+      const body = pluginsBody(mine);
+      const stamp = state.hashes[hashKey];
+      if (part !== undefined && codexPartHash(part) !== stamp && codexRawPartHash(part) !== stamp) {
+        if (codexPartHash(part) !== codexPartHash(body)) handEdited = true;
+        return undefined;
+      }
+      const next = replaceCodexPart(raw, PLUGINS_PART, body);
+      return next.trim() === "" && cur !== null ? null : next;
+    }
+    const { base, doc } = objectDoc(cur);
+    if (a.lever === "json-map") {
+      const had = doc[key];
+      if (had !== undefined && !isObj(had)) throw new Error(`${key} is not an object`);
+      const map: Record<string, unknown> = { ...(had ?? {}) };
+      before = new Map(owned.map((id) => [id, bool(map[id])]));
+      for (const id of owned) if (!wanted.has(id)) delete map[id];
+      for (const w of a.want) claim(w.id in map, w, map[w.id] === w.on);
+      for (const w of mine) map[w.id] = w.on;
+      if (JSON.stringify(had ?? {}) === JSON.stringify(map)) return undefined;
+      return withMember(cur, base, doc, key, Object.keys(map).length ? map : undefined, owned.length > 0 || cur === null);
+    }
+    const had = doc[key];
+    if (had !== undefined && !Array.isArray(had)) throw new Error(`${key} is not an array`);
+    let list: unknown[] = [...((had as unknown[] | undefined) ?? [])];
+    before = new Map(owned.map((id) => [id, list.some((e) => piSource(e) === id) ? false : null]));
+    list = list.filter((e) => !(owned.includes(piSource(e) ?? "") && !wanted.has(piSource(e)!)));
+    for (const w of a.want) {
+      const i = list.findIndex((e) => piSource(e) === w.id);
+      claim(i >= 0, w, i >= 0 && JSON.stringify(list[i]) === JSON.stringify(piOff(w.id)));
+      if (!mine.includes(w)) continue;
+      if (i >= 0) list[i] = piOff(w.id);
+      else list.push(piOff(w.id));
+    }
+    if (JSON.stringify(had ?? []) === JSON.stringify(list)) return undefined;
+    return withMember(cur, base, doc, key, list.length ? list : undefined, owned.length > 0 || cur === null);
+  });
+  if (handEdited) {
+    out.needsYou.push({
+      reason_code: "hand_edited", agent: a.agent, scope: a.scope,
+      action: `${a.file} has hand edits inside the ${NAME} region (${PLUGINS_PART}). Delete that part to let ${NAME} rewrite it, then sync again.`,
+    });
+    return;
+  }
+  const now = mine.map((w) => w.id);
+  writeOwned(state, a.file, key, now);
+  if (a.lever === "codex-plugins") {
+    if (now.length) state.hashes[hashKey] = codexPartHash(pluginsBody(mine));
+    else delete state.hashes[hashKey];
+  }
+  if (!ownsAny(state, a.file)) delete state.keys[`exclude:${a.file}`];
+  for (const id of [...new Set([...owned, ...now])].sort()) {
+    reportPlugin(out, a, id, owned.includes(id) ? before.get(id) ?? null : null, now.includes(id) ? wanted.get(id)!.on : null);
+  }
+  if (hand.length) {
+    out.needsYou.push({
+      reason_code: "hand_edited", agent: a.agent, scope: a.scope,
+      action: `${a.file} already sets ${hand.map((w) => w.item).join(", ")} by hand, so ${NAME} left it. Remove that entry or change the rules, then sync again.`,
+    });
+  }
+}
+
+interface UserDoc {
+  get(id: string): { present: boolean; value: Val; entry?: unknown };
+  turn(id: string, on: boolean, prior: Prior | null): void;
+  restore(id: string, prior: Prior): void;
+  text(): string | undefined;
+}
+
+function userDoc(lever: PluginAction["lever"], cur: string | null): UserDoc {
+  let text = cur ?? "";
+  let dirty = false;
+  const set = (next: string) => {
+    dirty ||= next !== text;
+    text = next;
+  };
+  const done = () => (dirty ? text : undefined);
+  if (lever === "codex-plugins") {
+    return {
+      get: (id) => {
+        const t = readCodexPlugins(text)[id];
+        return { present: t !== undefined, value: bool(t?.enabled) };
+      },
+      turn: (id, on) => set(setCodexPluginEnabled(text, id, on)),
+      restore: (id, prior) => set(setCodexPluginEnabled(text, id, prior.value)),
+      text: done,
+    };
+  }
+  const { base, doc } = objectDoc(cur);
+  text = base;
+  if (lever === "json-map") {
+    const value = (id: string) => (isObj(doc.enabledPlugins) ? doc.enabledPlugins[id] : undefined);
+    const put = (id: string, v: Val) => {
+      set(setPath(text, ["enabledPlugins", id], v ?? undefined));
+      Object.assign(doc, JSON.parse(text));
+    };
+    return { get: (id) => ({ present: true, value: bool(value(id)) }), turn: put, restore: (id, prior) => put(id, prior.value), text: done };
+  }
+  const packages = (): unknown[] => (Array.isArray(doc.packages) ? doc.packages : []);
+  const replace = (id: string, entry: unknown) => {
+    const list = packages().map((e) => (piSource(e) === id ? entry : e));
+    doc.packages = list;
+    set(setMember(text, "packages", list));
+  };
+  const stripped = (e: unknown) => {
+    const o = piObject(e);
+    for (const k of PI_FILTERS) delete o[k];
+    return Object.keys(o).length === 1 ? o.source : o;
+  };
+  return {
+    get: (id) => {
+      const entry = packages().find((e) => piSource(e) === id);
+      return { present: entry !== undefined, value: entry === undefined ? null : piEnabled(entry), entry };
+    },
+    turn: (id, on, prior) => {
+      const entry = packages().find((e) => piSource(e) === id);
+      if (!on) replace(id, { ...piObject(entry), extensions: [], skills: [], prompts: [], themes: [] });
+      else replace(id, prior?.entry !== undefined && piEnabled(prior.entry) ? prior.entry : stripped(entry));
+    },
+    restore: (id, prior) => replace(id, prior.entry ?? id),
+    text: done,
+  };
+}
+
+async function applyPluginUser(a: PluginAction, state: State, out: OverrideResult) {
+  const label = agentLabel(a.agent);
+  const priors = new Map<string, Prior | null>();
+  let events: [string, Val, Val][] = [];
+  let notes: Unchanged[] = [];
+  await editFile(a.file, (cur) => {
+    priors.clear();
+    events = [];
+    notes = [];
+    const doc = userDoc(a.lever, cur);
+    for (const w of a.want) {
+      const now = doc.get(w.id);
+      if (!now.present) {
+        notes.push({ items: [w.item], reason_code: "not_installed_here", reason: `${w.item} is not in ${a.file}, so ${NAME} left ${label} as it is on this device` });
+        continue;
+      }
+      const prior = readPrior(state, a.agent, w.id);
+      if (now.value !== w.on) {
+        doc.turn(w.id, w.on, prior);
+        events.push([w.id, prior ? prior.wrote : null, w.on]);
+      } else if (!prior || prior.wrote === w.on) continue;
+      priors.set(w.id, { ...(prior ?? { value: now.value, ...(now.entry !== undefined ? { entry: now.entry } : {}) }), wrote: w.on });
+    }
+    for (const r of a.restore) {
+      const prior = readPrior(state, a.agent, r.id);
+      if (!prior) continue;
+      priors.set(r.id, null);
+      const now = doc.get(r.id);
+      if (!now.present) continue;
+      if (now.value === prior.wrote) {
+        doc.restore(r.id, prior);
+        events.push([r.id, prior.wrote, null]);
+      } else {
+        notes.push({ items: [r.item], reason_code: "hand_override", reason: `${r.item} was changed in ${label} after ${NAME} set it, so ${NAME} left it as it is in ${a.file}` });
+      }
+    }
+    for (const id of a.drop) priors.set(id, null);
+    return doc.text();
+  });
+  for (const [id, p] of priors) {
+    if (p) state.keys[priorKey(a.agent, id)] = JSON.stringify(p);
+    else delete state.keys[priorKey(a.agent, id)];
+  }
+  for (const [id, before, after] of events) reportPlugin(out, a, id, before, after);
+  out.unchanged.push(...notes);
 }
