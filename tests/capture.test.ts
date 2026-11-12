@@ -208,7 +208,7 @@ describe("capture", () => {
     ["a token flag in args", { command: "npx", args: ["srv", "--auth-token", "abc123"] }, "capture_secret_inline"],
     ["an absolute path outside home", { command: "/opt/tools/srv" }, "capture_absolute_path"],
     ["an absolute path inside a flag", { command: "srv", args: ["--config=/opt/tools/c.json"] }, "capture_absolute_path"],
-    ["a field agentcfg cannot store", { url: "https://x.example/mcp", headers: { Authorization: "Bearer abc123" } }, "capture_unsupported"],
+    ["a credential header", { url: "https://x.example/mcp", headers: { Authorization: "Bearer abc123" } }, "capture_secret_inline"],
   ])("an entry with %s is not captured", async (_label, server, code) => {
     write(piUser(), JSON.stringify({ mcpServers: { odd: server } }));
     const out = await run(BASE);

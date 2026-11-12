@@ -2,6 +2,7 @@ import { parse as parseToml } from "smol-toml";
 import { inlineSecret } from "../capture.js";
 import { POLICY_FILE } from "../name.js";
 import type { Result } from "../output.js";
+import { nativeCredential } from "../policy/parse.js";
 import { refused } from "./common.js";
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -27,6 +28,7 @@ export function findSecret(text: string, names?: string[]): { name: string; fiel
     else if (inlineSecret(undefined, args)) field = "args";
     else if (isTable(def.oauth) && def.oauth.client_secret !== undefined &&
       (typeof def.oauth.client_secret !== "string" || !ENV_NAME.test(def.oauth.client_secret))) field = "oauth.client_secret";
+    else if (isTable(def.native) && nativeCredential(def.native)) field = "native";
     if (!field) continue;
     const header = lines.findIndex((l) => new RegExp(`^\\s*\\[\\s*mcp\\.["']?${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["']?\\s*\\]`).test(l));
     const key = field.split(".")[0]!;

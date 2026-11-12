@@ -282,25 +282,28 @@ export function defineItem(text: string, id: string, def: SkillSettings | string
 }
 
 function defineMcp(doc: Doc, name: string, def: McpDef) {
-  const want = Object.entries(def).filter(([, v]) => v !== undefined) as [string, Value][];
-  // A hand-written [mcp.<name>.oauth] table would clash with the inline value written below.
+  const { native, ...rest } = def;
+  const want = Object.entries(rest).filter(([, v]) => v !== undefined) as [string, Value][];
+  const subtables = Object.entries(native ?? {}).flatMap(([agent, t]) => [
+    "", `[mcp.${bareKey(name)}.native.${bareKey(agent)}]`, ...Object.entries(t).map(([k, v]) => `${bareKey(k)} = ${render(v as Value)}`),
+  ]);
+  // Sub-tables are rewritten from the definition; a hand-written [mcp.<name>.oauth] would also clash with the inline value.
   for (const b of doc.blocks().filter((b) => !b.array && b.family === "mcp" && b.sub?.startsWith(`${name}.`)).reverse()) {
     doc.removeLines(b.header, b.contentEnd);
   }
   const block = doc.tableBlock("mcp", name);
   if (!block) {
     const header = `[mcp.${bareKey(name)}]`;
-    doc.insertTable(1.1, [header, ...want.map(([k, v]) => `${k} = ${render(v)}`)], (b) => !b.array && b.family === "mcp");
+    doc.insertTable(1.1, [header, ...want.map(([k, v]) => `${k} = ${render(v)}`), ...subtables], (b) => !b.array && b.family === "mcp");
     return;
   }
   const keep = new Set(want.map(([k]) => k));
   for (const e of scanEntries(doc.lines, block).reverse()) {
     if (!keep.has(e.key)) doc.lines.splice(e.start, e.end - e.start + 1);
   }
-  for (const [k, v] of want) {
-    const fresh = doc.blocks().find((b) => !b.array && b.family === "mcp" && b.sub === name)!;
-    doc.setKey(fresh, scanEntries(doc.lines, fresh), k, render(v));
-  }
+  const fresh = () => doc.blocks().find((b) => !b.array && b.family === "mcp" && b.sub === name)!;
+  for (const [k, v] of want) doc.setKey(fresh(), scanEntries(doc.lines, fresh()), k, render(v));
+  if (subtables.length) doc.splice(fresh().contentEnd + 1, 0, ...subtables);
 }
 
 const SOURCE_KEYS = ["repo", "ref", "pin", "skills_path", "pick", "modes", "native", "adopt"] as const;
