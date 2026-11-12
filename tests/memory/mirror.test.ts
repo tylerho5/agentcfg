@@ -257,4 +257,83 @@ describe("memory mirror fallback", { timeout: 60_000 }, () => {
     expect(g(mirror, "show", "main:claude/home/proj/y.md") + "\n").toBe(fact("y"));
     expect(read(join(claudeA, "m.md"))).toBe(fact("m"));
   });
+  it("the hub reads the mirror at most every mirror_poll_seconds, and always before it publishes", async () => {
+    const t0 = Date.now();
+    const at = (s: number) => ({ now: () => new Date(t0 + s * 1000) });
+    const { hubBare, mirror, h } = topology();
+    const claudeH = h.claude(h.project("proj"));
+    await h.sync(at(0));
+    thirdParty("claude/home/proj/m.md", fact("m"));
+
+    const early = await h.sync(at(30));
+    expect(() => g(hubBare, "show", "main:claude/home/proj/m.md")).toThrow();
+    expect(unchangedCodes(early)).not.toContain("memory_mirror_merged");
+
+    const due = await h.sync(at(61));
+    expect(g(hubBare, "show", "main:claude/home/proj/m.md") + "\n").toBe(fact("m"));
+    expect(due.unchanged.find((u) => u.reason_code === "memory_mirror_merged")?.text).toContain("1 memory commit");
+    expect(read(join(claudeH, "m.md"))).toBe(fact("m"));
+
+    thirdParty("claude/home/proj/m2.md", fact("m2"));
+    const before = g(mirror, "rev-parse", "main");
+    put(join(claudeH, "h.md"), fact("h"));
+    await h.sync(at(70));
+    expect(g(mirror, "show", "main:claude/home/proj/h.md") + "\n").toBe(fact("h"));
+    expect(g(mirror, "show", "main:claude/home/proj/m2.md") + "\n").toBe(fact("m2"));
+    g(mirror, "merge-base", "--is-ancestor", before, "main");
+    expect(g(mirror, "rev-parse", "main")).toBe(g(hubBare, "rev-parse", "main"));
+    expect(loadMemoryState(h.stateFile).mirroredHead).toBe(g(mirror, "rev-parse", "main"));
+  });
+
+  it("a fact edited on the hub and on the mirror is merged by the resolver", async () => {
+    const t0 = Date.now();
+    const at = (s: number) => ({ now: () => new Date(t0 + s * 1000) });
+    const { mirror, h } = topology();
+    const claudeH = h.claude(h.project("proj"));
+    put(join(claudeH, "x.md"), fact("x"));
+    await h.sync(at(0));
+    expect(g(mirror, "show", "main:claude/home/proj/x.md") + "\n").toBe(fact("x"));
+
+    thirdParty("claude/home/proj/x.md", fact("mirror edit"));
+    put(join(claudeH, "x.md"), fact("hub edit"));
+    const r = await h.sync(at(61));
+    expect(r.needsYou).toEqual([]);
+    expect(read(join(claudeH, "x.md"))).toBe(MERGED);
+    expect(g(mirror, "show", "main:claude/home/proj/x.md") + "\n").toBe(MERGED);
+  });
+
+  it("a rejected mirror publish is merged and retried", async () => {
+    const { hubBare, mirror, h } = topology();
+    const claudeH = h.claude(h.project("proj"));
+    await h.sync();
+    let calls = 0;
+    const beforeMirrorPush = async () => {
+      if (calls++ === 0) thirdParty("claude/home/proj/r.md", fact("r"));
+    };
+    put(join(claudeH, "h.md"), fact("h"));
+
+    const r = await h.sync({ beforeMirrorPush });
+    expect(calls).toBe(2);
+    expect(r.needsYou).toEqual([]);
+    expect(g(mirror, "show", "main:claude/home/proj/h.md") + "\n").toBe(fact("h"));
+    expect(g(mirror, "show", "main:claude/home/proj/r.md") + "\n").toBe(fact("r"));
+    expect(g(mirror, "rev-parse", "main")).toBe(g(hubBare, "rev-parse", "main"));
+  });
+
+  it("a failing mirror waits out the backoff, and mirroredHead records the published head", async () => {
+    const t0 = Date.now();
+    const at = (s: number) => ({ now: () => new Date(t0 + s * 1000) });
+    const { hubBare, mirror, h } = topology();
+    rmSync(mirror, { recursive: true, force: true });
+    const failures = (r: { unchanged: { reason_code: string }[] }) => unchangedCodes(r).filter((c) => c === "memory_mirror_failed");
+
+    expect(failures(await h.sync(at(0)))).toHaveLength(1);
+    bareRepo("mirror");
+    expect(failures(await h.sync(at(30)))).toHaveLength(1);
+    expect(() => g(mirror, "rev-parse", "--verify", "-q", "main")).toThrow();
+
+    expect(failures(await h.sync(at(61)))).toHaveLength(0);
+    expect(g(mirror, "rev-parse", "main")).toBe(g(hubBare, "rev-parse", "main"));
+    expect(loadMemoryState(h.stateFile).mirroredHead).toBe(g(hubBare, "rev-parse", "main"));
+  });
 });

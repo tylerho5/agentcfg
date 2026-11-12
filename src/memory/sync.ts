@@ -26,6 +26,7 @@ import { loadMemoryState, saveMemoryState } from "./state.js";
 export interface MemorySyncDeps extends SyncDeps {
   now?: () => Date;
   beforePush?: () => Promise<void>;
+  beforeMirrorPush?: () => Promise<void>;
 }
 
 const FETCH_TIMEOUT_MS = 30_000;
@@ -328,6 +329,68 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     const used = viaMirror ?? ex;
     resolved = used.resolved.length;
     fellBack.push(...used.fellBack);
+    const bare = centralUrl(cfg, self, env);
+    const isHub = cfg.central.kind === "device" && cfg.central.device === self;
+    const mirrorBackoff = (reason: string) => {
+      const retry = state.mirrorRetry;
+      const delayMs = retry ? Math.min(retry.delayMs * 2, MIRROR_RETRY_MAX_MS) : MIRROR_RETRY_MS;
+      state.mirrorRetry = { at: new Date(now().getTime() + delayMs).toISOString(), delayMs };
+      unchanged.push(note("memory_mirror_failed", `Could not mirror ${bare} (${remoteReasonLine(reason)}); the next try is at ${state.mirrorRetry.at}`));
+    };
+    let mirrorMerged = 0;
+    const reconcileMirror = async (url: string, pollSeconds: number): Promise<void> => {
+      const mirrorMain = `refs/remotes/${MIRROR_REMOTE}/main`;
+      const retry = state.mirrorRetry;
+      if (retry && now().getTime() < Date.parse(retry.at)) {
+        unchanged.push(note("memory_mirror_failed", `Could not mirror ${bare} on the last try; the next try is at ${retry.at}`));
+        return;
+      }
+      const fetchedAt = state.mirrorFetchedAt;
+      const due = fetchedAt === undefined || now().getTime() - Date.parse(fetchedAt) >= pollSeconds * 1000
+        || (await head(bare, "refs/heads/main")) !== state.mirroredHead;
+      if (!due) return;
+      let rejected = "";
+      for (let attempt = 0; attempt <= PUSH_RETRIES; attempt++) {
+        await pointRemote(clone, MIRROR_REMOTE, url);
+        const fetched = await network(clone, ["fetch", "-q", "--prune", MIRROR_REMOTE], MIRROR_TIMEOUT_MS);
+        if (fetched.status !== 0) return mirrorBackoff(fetched.stderr.trim() || `git exited ${fetched.status}`);
+        state.mirrorFetchedAt = utc(now());
+        const theirs = await head(clone, mirrorMain);
+        if (theirs !== null && (await head(clone)) !== null && (await runGit(clone, ["merge-base", "--is-ancestor", theirs, "HEAD"])).status !== 0) {
+          mirrorMerged += await count(clone, `HEAD..${mirrorMain}`, "--no-merges");
+          const m = await mergeFetched(clone, mirrorMain, resolveWith, fallbackWith, indexes);
+          resolved += m.resolved.length;
+          fellBack.push(...m.fellBack.filter(Boolean));
+          const again = await exchange(clone, "origin", resolveWith, fallbackWith, indexes, deps.beforePush, hubEnv);
+          resolved += again.resolved.length;
+          fellBack.push(...again.fellBack);
+          if (again.state !== "ok") {
+            failed = `could not exchange memory with the central store (${remoteReasonLine(again.reason)})`;
+            return;
+          }
+        }
+        const bareMain = await head(bare, "refs/heads/main");
+        if (bareMain === null) return;
+        if (bareMain === theirs) {
+          state.mirroredHead = bareMain;
+          return;
+        }
+        await deps.beforeMirrorPush?.();
+        const r = await network(bare, ["push", "-q", url, "refs/heads/main:refs/heads/main"], MIRROR_TIMEOUT_MS);
+        if (r.status === 0) {
+          state.mirroredHead = bareMain;
+          delete state.mirrorRetry;
+          return;
+        }
+        if (classifyRemote(r.stderr) !== "non_fast_forward") return mirrorBackoff(r.stderr.trim() || `git exited ${r.status}`);
+        rejected = r.stderr.trim();
+      }
+      mirrorBackoff(rejected);
+    };
+    if (ex.state === "ok" && isHub && cfg.mirror && cfg.mirrorFallback) {
+      await reconcileMirror(cfg.mirror, cfg.mirrorFallback.pollSeconds);
+      if (mirrorMerged) unchanged.push(note("memory_mirror_merged", `Merged ${mirrorMerged} memory commit${mirrorMerged === 1 ? "" : "s"} from the mirror ${redactUrl(cfg.mirror)}`));
+    }
     const newHead = await head(clone);
     if (newHead !== null && newHead !== localHead) pulled = await count(clone, localHead ? `${localHead}..HEAD` : "HEAD", "--no-merges");
     const ts = utc(now());
@@ -404,8 +467,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     if (pushed) changed.push({ operation: "push", item: "memory", summary: `Pushed ${pushed} memory commit${pushed === 1 ? "" : "s"} to ${viaMirror?.state === "ok" ? "the mirror" : "the central store"}` });
     if (fellBack.length) unchanged.push(note("memory_conflict_copy", `Conflicting memory was kept as conflict copies: ${fellBack.join(", ")}`, fellBack));
 
-    if (ex.state === "ok" && cfg.central.kind === "device" && cfg.central.device === self && cfg.mirror) {
-      const bare = centralUrl(cfg, self, env);
+    if (ex.state === "ok" && isHub && cfg.mirror && !cfg.mirrorFallback) {
       const main = await head(bare, "refs/heads/main");
       const retry = state.mirrorRetry;
       if (main !== null && main !== state.mirroredHead) {
@@ -416,11 +478,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
           if (r.status === 0) {
             state.mirroredHead = main;
             delete state.mirrorRetry;
-          } else {
-            const delayMs = retry ? Math.min(retry.delayMs * 2, MIRROR_RETRY_MAX_MS) : MIRROR_RETRY_MS;
-            state.mirrorRetry = { at: new Date(now().getTime() + delayMs).toISOString(), delayMs };
-            unchanged.push(note("memory_mirror_failed", `Could not mirror ${bare} (${remoteReasonLine(r.stderr)}); the next try is at ${state.mirrorRetry.at}`));
-          }
+          } else mirrorBackoff(r.stderr);
         }
       }
     }
