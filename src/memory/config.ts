@@ -7,6 +7,7 @@ import { parseStore, type StoreSpec } from "./spec.js";
 export interface MemoryConfig {
   central: { kind: "device"; device: string } | { kind: "remote"; url: string };
   mirror?: string;
+  mirrorFallback?: { pollSeconds: number };
   devices: Record<string, { ssh?: string; bareRepo?: string }>;
   stores: StoreSpec[];
   storeErrors: { id: string; error: string }[];
@@ -21,6 +22,8 @@ type Table = Record<string, unknown>;
 const isTable = (v: unknown): v is Table => typeof v === "object" && v !== null && !Array.isArray(v);
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
 const num = (v: unknown, fallback: number) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fallback);
+
+export const hasUserinfo = (url: string): boolean => /^https?:\/\/[^/@?#]*@/i.test(url);
 
 export const DEFAULT_EXCLUDE_PATHS = ["~/.t3/scratch/**", "/tmp/**", "/private/tmp/**", "%TEMP%/**"];
 
@@ -70,9 +73,18 @@ export function parseMemoryConfig(text: string): MemoryConfig {
   const timing = isTable(t.timing) ? t.timing : {};
   const poll = isTable(timing.poll_seconds) ? timing.poll_seconds : {};
 
+  if (t.mirror_fallback !== undefined && typeof t.mirror_fallback !== "boolean") throw new Error("memory.toml: mirror_fallback must be true or false");
+  const fallback = t.mirror_fallback === true;
+  if (fallback) {
+    if (central.kind !== "device") throw new Error('memory.toml: mirror_fallback needs central = "device:<name>"');
+    if (typeof t.mirror !== "string") throw new Error("memory.toml: mirror_fallback needs a mirror URL");
+    if (hasUserinfo(t.mirror)) throw new Error("memory.toml: mirror must not carry a username or token when mirror_fallback is on");
+  }
+
   return {
     central,
     ...(typeof t.mirror === "string" ? { mirror: t.mirror } : {}),
+    ...(fallback ? { mirrorFallback: { pollSeconds: num(timing.mirror_poll_seconds, 60) } } : {}),
     devices,
     stores,
     storeErrors,
