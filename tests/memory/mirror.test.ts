@@ -368,4 +368,63 @@ describe("memory mirror fallback", { timeout: 60_000 }, () => {
     expect(loadMemoryState(h.stateFile).mirrorDiverged).toBeUndefined();
     expect(await statusCodes()).not.toContain("memory_mirror_diverged");
   });
+
+  it("notes and deletions made during a hub outage reach every device, and the mirror keeps them", async () => {
+    const t0 = Date.now();
+    const at = (s: number) => ({ now: () => new Date(t0 + s * 1000) });
+    const { hubBare, mirror, h, a, b, claudeA } = topology();
+    const claudeH = h.claude(h.project("proj"));
+    const claudeB = b.claude(b.project("proj"));
+    const rel = (f: string) => `main:claude/home/proj/${f}`;
+    const has = (repo: string, f: string) => {
+      try {
+        g(repo, "cat-file", "-e", rel(f));
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    put(join(claudeA, "keep.md"), fact("keep"));
+    put(join(claudeA, "gone.md"), fact("gone"));
+    await a.sync(at(0));
+    await h.sync(at(0));
+    await b.sync(at(0));
+    for (const dir of [claudeA, claudeH, claudeB]) {
+      expect(read(join(dir, "keep.md"))).toBe(fact("keep"));
+      expect(read(join(dir, "gone.md"))).toBe(fact("gone"));
+    }
+
+    hub(`all:${DOWN}`);
+    put(join(claudeA, "new.md"), fact("new"));
+    rmSync(join(claudeA, "gone.md"));
+    expect(unchangedCodes(await a.sync(at(1)))).toContain("memory_using_mirror");
+    const m1 = g(mirror, "rev-parse", "main");
+    expect(has(mirror, "new.md")).toBe(true);
+    expect(has(mirror, "gone.md")).toBe(false);
+
+    put(join(claudeH, "h.md"), fact("h"));
+    expect(unchangedCodes(await h.sync(at(61)))).toContain("memory_mirror_merged");
+    g(mirror, "merge-base", "--is-ancestor", m1, "main");
+    expect(g(mirror, "rev-parse", "main")).toBe(g(hubBare, "rev-parse", "main"));
+    for (const f of ["new.md", "h.md", "keep.md"]) expect(has(mirror, f)).toBe(true);
+    expect(has(mirror, "gone.md")).toBe(false);
+
+    hub("");
+    await b.sync(at(62));
+    for (const f of ["new.md", "h.md", "keep.md"]) expect(read(join(claudeB, f))).not.toBeNull();
+    expect(read(join(claudeB, "gone.md"))).toBeNull();
+
+    const back = await a.sync(at(63));
+    expect(unchangedCodes(back)).not.toContain("memory_using_mirror");
+    expect(loadMemoryState(a.stateFile).usingMirror).toBeUndefined();
+    expect(read(join(claudeA, "h.md"))).toBe(fact("h"));
+    expect(read(join(claudeA, "gone.md"))).toBeNull();
+
+    await h.sync(at(125));
+    await a.sync(at(126));
+    await b.sync(at(127));
+    for (const dir of [claudeA, claudeH, claudeB]) expect(read(join(dir, "gone.md"))).toBeNull();
+    g(mirror, "merge-base", "--is-ancestor", m1, "main");
+  });
 });
