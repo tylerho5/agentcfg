@@ -25,6 +25,8 @@ export function findSecret(text: string, names?: string[]): { name: string; fiel
     else if (Array.isArray(def.env) && def.env.some((v) => typeof v !== "string" || !ENV_NAME.test(v))) field = "env";
     else if (inlineSecret(url, [])) field = "url";
     else if (inlineSecret(undefined, args)) field = "args";
+    else if (isTable(def.oauth) && def.oauth.client_secret !== undefined &&
+      (typeof def.oauth.client_secret !== "string" || !ENV_NAME.test(def.oauth.client_secret))) field = "oauth.client_secret";
     if (!field) continue;
     const header = lines.findIndex((l) => new RegExp(`^\\s*\\[\\s*mcp\\.["']?${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["']?\\s*\\]`).test(l));
     const key = field.split(".")[0]!;
