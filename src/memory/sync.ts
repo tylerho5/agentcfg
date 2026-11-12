@@ -378,10 +378,8 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
           const again = await exchange(clone, "origin", resolveWith, fallbackWith, indexes, undefined, hubEnv);
           resolved += again.resolved.length;
           fellBack.push(...again.fellBack);
-          if (again.state !== "ok") {
-            failed = `could not exchange memory with the central store (${remoteReasonLine(again.reason)})`;
-            return;
-          }
+          if (again.state !== "ok") return mirrorBackoff(again.reason);
+          pushed += again.pushed;
         } else delete state.mirrorDiverged;
         const bareMain = await head(bare, "refs/heads/main");
         if (bareMain === null) return;
@@ -413,14 +411,14 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     if (newHead !== null && newHead !== localHead) pulled = await count(clone, localHead ? `${localHead}..HEAD` : "HEAD", "--no-merges");
     const ts = utc(now());
     if (ex.state === "ok") {
-      pushed = ex.pushed;
+      pushed += ex.pushed;
       state.lastSync.pull = ts;
       state.lastSync.push = ts;
       for (const s of specs) state.lastSync.byStore[s.id] = ts;
       delete state.usingMirror;
     } else if (onMirror) {
       if (viaMirror?.state === "ok") {
-        pushed = viaMirror.pushed;
+        pushed += viaMirror.pushed;
         state.usingMirror ??= { since: ts };
         state.mirrorFetchedAt = ts;
         state.lastSync.pull = ts;
@@ -438,6 +436,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     } else {
       failed = `could not exchange memory with the central store (${remoteReasonLine(ex.reason)})`;
     }
+    if (!onMirror) delete state.usingMirror;
 
     const diffs = new Map<string, Promise<string[]>>();
     const changedSince = (base: string) => {

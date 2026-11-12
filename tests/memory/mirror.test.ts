@@ -216,14 +216,18 @@ describe("memory mirror fallback", { timeout: 60_000 }, () => {
     const { h, a, claudeA } = topology();
     await h.sync();
     await a.sync();
-    breakMirror();
     hub(`all:${DOWN}`);
+    put(join(claudeA, "w.md"), fact("w"));
+    await a.sync();
+    expect(loadMemoryState(a.stateFile).usingMirror).toBeDefined();
+    breakMirror();
     put(join(claudeA, "x.md"), fact("x"));
 
     const r = await a.sync();
     expect(unchangedCodes(r)).toEqual(expect.arrayContaining(["memory_central_unreachable", "memory_mirror_unreachable"]));
     expect(r.needsYou).toEqual([]);
     expect(loadMemoryState(a.stateFile).usingMirror).toBeUndefined();
+    expect(unchangedCodes((await memoryStatus({})) as { unchanged: { reason_code: string }[] })).not.toContain("memory_using_mirror");
     expect(g(a.clone, "show", "HEAD:claude/home/proj/x.md") + "\n").toBe(fact("x"));
   });
 
