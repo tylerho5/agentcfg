@@ -30,9 +30,14 @@ export interface McpDef {
   url?: string;
   env?: string[];
   oauth?: OAuthDef;
+  // native keys with no common model, by agent id, merged into that agent's entry only
+  native?: Record<string, Record<string, unknown>>;
   skills?: string[];
   sensitive?: boolean;
 }
+
+// Native keys the common model owns in some agent's spelling, so a native table may not set them.
+export const MCP_COMMON_KEYS = ["command", "args", "url", "env", "oauth", "type", "auth", "scopes"];
 
 export interface SkillSettings {
   invocation?: string;

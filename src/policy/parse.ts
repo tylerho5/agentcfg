@@ -1,7 +1,7 @@
 import { parse as parseToml } from "smol-toml";
 import { POLICY_FILE } from "../name.js";
 import {
-  BUILTIN_AGENT_IDS, NATIVE_AGENTS, PolicyError, VERBS, emptyPolicy, parseItemId,
+  BUILTIN_AGENT_IDS, MCP_COMMON_KEYS, NATIVE_AGENTS, PolicyError, VERBS, emptyPolicy, parseItemId,
   type AgentDef, type External, type McpDef, type OAuthDef, type Policy, type Rule, type SkillSettings, type SourceDef, type SourceMode,
   type Target, type Verb,
 } from "./types.js";
@@ -108,6 +108,17 @@ const flagCredential = (name: string, value: string | undefined): boolean => {
   if (/^headers?$/i.test(name)) return headerCredential(value) || urlCredential(value) || assignmentCredential(value);
   return urlCredential(value) || assignmentCredential(value);
 };
+
+const hasText = (v: unknown): boolean =>
+  typeof v === "string" ? v !== "" : Array.isArray(v) ? v.some(hasText) : isTable(v) ? Object.values(v).some(hasText) : false;
+
+// A native key with text under a credential-named key (a header, a token, a clientSecret), or a value the url,
+// header or argument checks mark.
+export function nativeCredential(v: unknown): boolean {
+  if (typeof v === "string") return urlCredential(v) || headerCredential(v) || assignmentCredential(v);
+  if (Array.isArray(v)) return v.every((x) => typeof x === "string") ? inlineCredential({ args: v }) : v.some(nativeCredential);
+  return isTable(v) && Object.entries(v).some(([k, x]) => (credentialName(k) && hasText(x)) || nativeCredential(x));
+}
 
 // A credential a hand edit or another device could bring into the synced policy.
 export function inlineCredential(def: { url?: string; args?: string[] }): boolean {
@@ -260,6 +271,10 @@ export function parsePolicy(
       if (o) d.oauth = o;
       if (url === undefined) err(loc, "oauth applies only to url servers");
     }
+    if (v.native !== undefined) {
+      const n = readNative(v.native, `${loc}.native`, err);
+      if (n) d.native = n;
+    }
     if (inlineCredential(d)) err(loc, "contains a credential value; reference it through an env var name instead");
     policy.mcp[name] = d;
   }
@@ -292,6 +307,11 @@ export function parsePolicy(
       err(loc, `unknown agent "${name}"; set extends = "generic" to define a new one`);
     }
     policy.agents[name] = a;
+  }
+
+  const agentIds = new Set<string>([...BUILTIN_AGENT_IDS, ...Object.keys(policy.agents)]);
+  for (const [name, d] of Object.entries(policy.mcp)) {
+    for (const a of Object.keys(d.native ?? {})) if (!agentIds.has(a)) err(`mcp.${name}.native`, `unknown agent "${a}"`);
   }
 
   for (const [name, v] of Object.entries(tableOf("targets"))) {
@@ -335,6 +355,23 @@ export function parsePolicy(
   });
 
   return { policy, errors };
+}
+
+function readNative(v: unknown, loc: string, err: (l: string, m: string) => void): McpDef["native"] {
+  if (!isTable(v) || !Object.values(v).every(isTable)) { err(loc, "native must be a table of agent tables"); return undefined; }
+  let ok = true;
+  for (const [agent, t] of Object.entries(v) as [string, Table][]) {
+    const clash = Object.keys(t).filter((k) => MCP_COMMON_KEYS.includes(k)).sort();
+    if (clash.length) {
+      ok = false;
+      err(`${loc}.${agent}`, `${clash.join(", ")} ${clash.length === 1 ? "is a common field" : "are common fields"}; set ${clash.length === 1 ? "it" : "them"} on the server itself`);
+    }
+    if (nativeCredential(Object.fromEntries(Object.entries(t).filter(([k]) => !clash.includes(k))))) {
+      ok = false;
+      err(`${loc}.${agent}`, "contains a credential value; reference it through an env var name instead");
+    }
+  }
+  return ok ? (v as McpDef["native"]) : undefined;
 }
 
 const OAUTH_KEYS = ["client_id", "callback_port", "scopes", "client_secret"];
