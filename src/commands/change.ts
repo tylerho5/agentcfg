@@ -130,8 +130,9 @@ export const propose = (inv: Invocation, build: (ws: Workspace) => Proposal | Re
 
 const configState = (item: string, state: string) => {
   if (state === "given") return "enabled";
+  if (state === "observed") return state;
   if (state === "unselected" || state === "retired") return "absent";
-  return parseItemId(item)?.kind === "mcp" ? "disabled" : "absent";
+  return ["mcp", "plugin"].includes(parseItemId(item)?.kind ?? "") ? "disabled" : "absent";
 };
 
 function compact(effects: Effect[]): Effect[] {
@@ -156,7 +157,7 @@ function changedPairs(ws: Workspace, after: Policy, items: string[], scopes: Sco
       for (const s of scopes) {
         const from = explainAt(ws.policy, item, agent, s);
         const to = explainAt(after, item, agent, s);
-        if (from.visible !== to.visible) out.push({ item, agent, scope: s, before: resolvedState(from), after: resolvedState(to) });
+        if (from.visible !== to.visible || !!from.observed !== !!to.observed) out.push({ item, agent, scope: s, before: resolvedState(from), after: resolvedState(to) });
       }
     }
   }

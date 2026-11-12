@@ -27,6 +27,12 @@ export type NativeLever =
   | { kind: "codex-plugin"; config: string }
   | { kind: "pi-package"; settings: string };
 
+// Turns an installed plugin or package on or off at user scope and in a checkout's untracked settings.
+export type PluginToggleLever =
+  | { kind: "json-map"; user: string; checkout: string; key: string }
+  | { kind: "codex-plugins"; user: string; checkout: string }
+  | { kind: "pi-packages"; user: string; checkout: string };
+
 export interface AgentDef {
   id: string;
   skillRoots: { user: SkillRoot[]; project: SkillRoot[] };
@@ -35,6 +41,7 @@ export interface AgentDef {
   skillHide?: SkillHideLever;
   mcpHide?: McpHideLever;
   nativeInstall?: NativeLever;
+  pluginToggle?: PluginToggleLever;
   manualOnly?: ManualOnlyMarker;
   pluginOverride?: { file: string; key: string };
   reload?: "live" | "session";

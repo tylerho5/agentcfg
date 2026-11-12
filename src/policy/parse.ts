@@ -1,4 +1,5 @@
 import { parse as parseToml } from "smol-toml";
+import { builtinAgents } from "../agents/registry.js";
 import { POLICY_FILE } from "../name.js";
 import {
   BUILTIN_AGENT_IDS, MCP_COMMON_KEYS, NATIVE_AGENTS, PolicyError, VERBS, emptyPolicy, parseItemId,
@@ -213,9 +214,13 @@ function readSource(
   return def;
 }
 
+// Native modes exist only for built-in agents, so their registry entries decide which can toggle a plugin per checkout.
+const pluginToggleAgents = (): ReadonlySet<string> =>
+  new Set(Object.values(builtinAgents()).filter((d) => d.pluginToggle).map((d) => d.id));
+
 export function parsePolicy(
   text: string, libraryNames: string[], sourceSkills: Record<string, string[] | null> = {},
-  external: Record<string, Readonly<External>> = {},
+  external: Record<string, Readonly<External>> = {}, pluginToggles: ReadonlySet<string> = pluginToggleAgents(),
 ): { policy: Policy; errors: PolicyError[] } {
   const policy = emptyPolicy();
   const errors: PolicyError[] = [];
@@ -339,7 +344,7 @@ export function parsePolicy(
   const rules = doc.rule;
   if (rules !== undefined && !Array.isArray(rules)) err("rule", "[[rule]] must be an array of tables");
   (Array.isArray(rules) ? rules : []).forEach((raw, i) => {
-    const rule = readRule(raw, i, policy, library, external, seenIds, err);
+    const rule = readRule(raw, i, policy, library, external, pluginToggles, seenIds, err);
     if (rule) policy.rules.push(rule);
   });
 
@@ -401,7 +406,7 @@ function readTarget(v: unknown, loc: string, err: (l: string, m: string) => void
 
 function readRule(
   raw: unknown, index: number, policy: Policy, library: Set<string>, external: Record<string, Readonly<External>>,
-  seenIds: Set<string>, err: (l: string, m: string) => void,
+  pluginToggles: ReadonlySet<string>, seenIds: Set<string>, err: (l: string, m: string) => void,
 ): Rule | undefined {
   if (!isTable(raw)) { err(`rule ${index + 1}`, "expected a table"); return undefined; }
   const id = typeof raw.id === "string" ? raw.id : undefined;
@@ -421,7 +426,7 @@ function readRule(
   let ok = true;
   for (const item of items) {
     const parsed = parseItemId(item);
-    if (!parsed) { err(loc, `bad item id "${item}"; use skill:, mcp:, bundle: or source:`); ok = false; continue; }
+    if (!parsed) { err(loc, `bad item id "${item}"; use skill:, mcp:, bundle:, source: or plugin:`); ok = false; continue; }
     if (parsed.kind === "skill" && !parsed.name.includes(":") && !library.has(parsed.name) && !sourceKnown(parsed.name)) {
       // A2: a use_plugin skill may live only in an external plugin; the plugin provides it.
       if (!(verb === "use_plugin" && pluginProvider(external, item))) {
@@ -451,7 +456,7 @@ function readRule(
     to = target;
   }
 
-  if (ok) ok = checkNativeRule(verb, items, target, policy, loc, err);
+  if (ok) ok = checkNativeRule(verb, items, target, policy, pluginToggles, loc, err);
 
   if (verb === "give" && (target.repos === undefined || target.repos === "*" || (Array.isArray(target.repos) && target.repos.includes("*")))) {
     for (const item of items) {
@@ -475,9 +480,11 @@ function readRule(
 const wholeRepos = (t: Target) =>
   t.repos === undefined || t.repos === "*" || (Array.isArray(t.repos) && t.repos.includes("*"));
 
-// A native source is delivered by the agent's own install, so only user-scope rules for the whole source can reach it.
+// A native source is delivered by the agent's own install: no per-skill rule can reach it, and a repo-scoped rule
+// for the whole source needs the agent's plugin toggle.
 function checkNativeRule(
-  verb: Verb, items: string[], target: Target, policy: Policy, loc: string, err: (l: string, m: string) => void,
+  verb: Verb, items: string[], target: Target, policy: Policy, pluginToggles: ReadonlySet<string>, loc: string,
+  err: (l: string, m: string) => void,
 ): boolean {
   const defaults = BUILTIN_AGENT_IDS.filter((a) => a !== "generic");
   let ok = true;
@@ -489,7 +496,7 @@ function checkNativeRule(
     for (const def of defs) {
       if (!def || (parsed?.kind === "source" && wholeRepos(target))) continue;
       const agents = target.agents ?? [...new Set([...Object.keys(def.modes), ...defaults])];
-      const agent = agents.find((a) => def.modes[a] === "native");
+      const agent = agents.find((a) => def.modes[a] === "native" && !(parsed?.kind === "source" && pluginToggles.has(a)));
       if (!agent) continue;
       err(loc, `${item} is delivered natively in ${agent}, so this rule cannot narrow it; switch ${agent} to flat mode for per-repo or per-skill control`);
       ok = false;

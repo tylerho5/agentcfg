@@ -1,6 +1,6 @@
 export const BUILTIN_AGENT_IDS = ["claude", "pi", "codex", "generic"] as const;
 
-export type ItemKind = "skill" | "mcp" | "bundle" | "source";
+export type ItemKind = "skill" | "mcp" | "bundle" | "source" | "plugin";
 export type Verb = "give" | "only" | "deny" | "use_plugin";
 export const VERBS: readonly Verb[] = ["give", "only", "deny", "use_plugin"];
 
@@ -101,6 +101,6 @@ export const emptyPolicy = (): Policy => ({
 });
 
 export function parseItemId(id: string): { kind: ItemKind; name: string } | undefined {
-  const m = /^(skill|mcp|bundle|source):(.+)$/.exec(id);
+  const m = /^(skill|mcp|bundle|source|plugin):(.+)$/.exec(id);
   return m ? { kind: m[1] as ItemKind, name: m[2]! } : undefined;
 }
