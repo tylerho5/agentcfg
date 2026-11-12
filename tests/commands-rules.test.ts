@@ -139,3 +139,31 @@ describe("A2: use-plugin names the plugin copy", () => {
     expect(r.stdout).toContain("plugin:org-skills");
   });
 });
+
+describe("plugin items", () => {
+  const entry = (id: string) => {
+    const [name, marketplace] = id.split("@");
+    return `[[plugins]]\nagent = "claude"\nid = "${id}"\nname = "${name}"\nmarketplace = "${marketplace}"\nscope = "user"\nprojects = []\nenabled = true\nskills = []\nmcp = []\n`;
+  };
+  const deny = (item: string) => cmd("deny", item, "--agent", "claude", "--repo", "billing-worker", "--yes", "--json");
+
+  it("refuses an unqualified name two marketplaces provide on one device, and takes the qualified form", async () => {
+    start(BASE_POLICY, { "devices/macbook.toml": entry("foo@m1") + entry("foo@m2"), "devices/other.toml": entry("bar@m1") });
+    const ambiguous = json((await deny("plugin:foo")).stdout);
+    expect(ambiguous.status).toBe("refused");
+    expect(ambiguous.needs_you[0]!.reason_code).toBe("ambiguous_plugin");
+    expect(ambiguous.unchanged[0]!.reason).toContain("plugin:foo@m1 and plugin:foo@m2");
+
+    const r = await deny("plugin:foo@m1");
+    expect(r.code).toBe(0);
+    expect(fx.remotePolicy()).toContain('deny = ["plugin:foo@m1"]');
+    expect(json(r.stdout).effect).toContainEqual(expect.objectContaining({ item: "plugin:foo@m1", agent: "claude", layer: "policy", before: "observed", after: "denied" }));
+  });
+
+  it("points a native-source install at its source", async () => {
+    start(BASE_POLICY, { "devices/macbook.toml": entry("superpowers@agentcfg-superpowers") });
+    const out = json((await deny("plugin:superpowers")).stdout);
+    expect(out.status).toBe("refused");
+    expect(out.needs_you[0]!.action).toContain("source:superpowers");
+  });
+});

@@ -37,6 +37,7 @@ function reason(ws: Workspace, item: string, agent: string, scope: Scope, e: Exp
   if (e.visible) text = `${loc(give!)} gives this target. ${only ? `The only at ${loc(only)} includes it` : "No only or deny rule excludes it"}`;
   else if (deny) text = `${loc(deny)} denies this target. ${over ? `That deny takes precedence over the give at ${loc(over)}` : "No rule gives it here either"}`;
   else if (only) text = `${loc(only)} limits ${item} to ${targetLabel(ws, only.to)}. ${over ? `That only takes precedence over the give at ${loc(over)}` : "No rule gives it here either"}`;
+  else if (e.observed) text = `No rule names ${item} for ${agentLabel(agent)} in ${scopeLabel(ws, scope.id)}. ${NAME} leaves it as the agent has it`;
   else text = `No rule gives ${item} to ${agentLabel(agent)} in ${scopeLabel(ws, scope.id)}. Nothing selects it`;
   if (ws.registry[agent]?.pluginOverride && effective(ws.policy, agent, scope.repo).usePlugin.includes(item)) {
     const rule = ws.policy.rules.find((r) => r.verb === "use_plugin" && r.items.includes(item));

@@ -4,7 +4,7 @@ import { safeMessage } from "../agents/mcpserver.js";
 import { activeAgents, loadRegistry, type AgentDef } from "../agents/registry.js";
 import { discoverCheckouts, listLibrary, type Checkout, type Device } from "../device.js";
 import { normalizeRemote, repoMatches } from "../identity.js";
-import { externalUnion, readInventories, type DeviceInventory } from "../inventory.js";
+import { externalUnion, nativeSourceOf, pluginsUnion, readInventories, type DeviceInventory, type PluginEntry } from "../inventory.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type NeedsYou, type Result, type Status, type Unchanged } from "../output.js";
 import { ruleId } from "../policy/edit.js";
@@ -227,10 +227,13 @@ export const reloadOf = (def: AgentDef | undefined): "live" | "session" => def?.
 export function resolvedState(e: Explanation): string {
   if (e.retired) return "retired";
   if (e.visible) return "given";
+  if (e.observed) return "observed";
   if (e.decidedBy.some((r) => r.verb === "deny")) return "denied";
   if (e.decidedBy.some((r) => r.verb === "only")) return "excluded";
   return "unselected";
 }
+
+const pluginIds = (p: PluginEntry) => [`plugin:${p.name}`, ...(p.marketplace !== null ? [`plugin:${p.name}@${p.marketplace}`] : [])];
 
 export function knownItems(ws: Workspace): string[] {
   const p = ws.policy;
@@ -241,12 +244,43 @@ export function knownItems(ws: Workspace): string[] {
     ...Object.entries(p.sources).flatMap(([alias, s]) => [`source:${alias}`, ...(s.skills ?? []).map((n) => `skill:${n}`)]),
     ...p.rules.flatMap((r) => r.items),
     ...Object.values(externalOf(ws)).flatMap((e) => e.provides),
+    ...pluginsUnion(ws.inventory).filter((p) => !nativeSourceOf(p)).flatMap(pluginIds),
   ];
 }
 
+// A native-source install is governed by its source; a bare name two marketplaces give one agent on one device needs its marketplace.
+function checkPlugin(ws: Workspace, name: string): Result | null {
+  const matches = (p: PluginEntry) => (name.includes("@") ? p.marketplace !== null && `${p.name}@${p.marketplace}` === name : p.name === name);
+  const hits = Object.values(ws.inventory).flatMap((inv) => inv.plugins.filter(matches).map((p) => ({ device: inv.device, p })));
+  const own = hits.filter((h) => !nativeSourceOf(h.p));
+  if (!own.length) {
+    const alias = hits.map((h) => nativeSourceOf(h.p)).find((a) => a !== null);
+    return alias ? refused("unknown_item", {
+      effectNote: "None. This plugin is a native source install.",
+      unchanged: `${POLICY_FILE} and harness files. plugin:${name} is the native install of source:${alias}, which ${NAME} turns on and off through that source`,
+      needs: `Name the source instead: source:${alias}`,
+      next: `Use source:${alias} and retry`,
+    }) : null;
+  }
+  const clash = own.some((a) => own.some((b) => a.device === b.device && a.p.agent === b.p.agent && a.p.marketplace !== b.p.marketplace));
+  if (!clash) return null;
+  const forms = [...new Set(own.flatMap((h) => (h.p.marketplace !== null ? [`plugin:${h.p.name}@${h.p.marketplace}`] : [])))].sort();
+  return refused("ambiguous_plugin", {
+    effectNote: "None. The plugin name is ambiguous.",
+    unchanged: `${POLICY_FILE} and harness files. More than one marketplace provides plugin:${name} to one agent on one device: ${listText(forms)}`,
+    needs: "Name the plugin with its marketplace",
+    next: `Use one of ${forms.join(", ")} and retry`,
+  });
+}
+
 export function checkItem(ws: Workspace, item: string): Result | null {
+  const parsed = parseItemId(item);
+  if (parsed?.kind === "plugin") {
+    const bad = checkPlugin(ws, parsed.name);
+    if (bad) return bad;
+  }
   const known = knownItems(ws);
-  if (parseItemId(item) && known.includes(item)) return null;
+  if (parsed && known.includes(item)) return null;
   const bare = known.map((k) => k.replace(/^[a-z]+:/, ""));
   const bareHit = closest(item.replace(/^[a-z]+:/, ""), bare);
   const hit = closest(item, known) ?? (bareHit ? known[bare.indexOf(bareHit)]! : null);
