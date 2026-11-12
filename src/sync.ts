@@ -22,6 +22,7 @@ import { classifyRemote, commitAndPush, dirtyPaths, ensureIgnore, fetchFailureAc
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
 import { applyOverrides, planOverrides, type OverrideAction } from "./render/overrides.js";
+import { planPlugins } from "./render/plugins.js";
 import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js";
 import { getSecret, setSecret } from "./secrets.js";
 import { loadState, saveState, type State } from "./state.js";
@@ -610,6 +611,29 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
           }
         }
       }, a.kind === "connectors" ? "claude:connectors" : a.kind === "claude" ? `claude:${a.cwd ?? "user"}` : a.file);
+    }
+  });
+
+  await unit("all", async () => {
+    const inventory = readInventories(repo)[device.device] ?? { device: device.device, observedAt: "", plugins: [], external: {} };
+    for (const checkout of [null, ...checkouts]) {
+      const plan = await planPlugins({ policy, inventory, registry, agents, state, checkout, env: ctx.env });
+      renderNeeds.push(...plan.needsYou);
+      notes.push(...plan.unchanged);
+      if (!plan.actions.length) continue;
+      const res = await applyOverrides(plan.actions, state);
+      renderNeeds.push(...res.needsYou);
+      notes.push(...res.unchanged);
+      out.changed.push(...res.changed);
+      for (const o of res.outcomes) {
+        if (o.state === "failed") {
+          out.render.push({ destination: o.file ?? "", agent: o.agent, scope: o.scope, layer: "config", before: o.before, after: o.after, state: "failed", reason_code: o.reason_code });
+          continue;
+        }
+        touched.add(o.file!);
+        out.effect.push({ item: o.item, agent: o.agent, scope: o.scope, layer: "config", before: o.before, after: o.after, state: "applied" });
+        out.render.push({ destination: o.file!, agent: o.agent, scope: o.scope, item: o.item, layer: "config", before: o.before, after: o.after, state: "applied" });
+      }
     }
   });
 

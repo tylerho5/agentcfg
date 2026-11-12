@@ -7,7 +7,7 @@ import { commandMissing, type Runner } from "../exec.js";
 import { setPath } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type Effect, type NeedsYou } from "../output.js";
-import { explain, sourceMode } from "../policy/resolve.js";
+import { expandItems, explain, sourceMode } from "../policy/resolve.js";
 import { NATIVE_AGENTS, type Policy } from "../policy/types.js";
 import type { State } from "../state.js";
 import { pinTree, sourceRoot } from "./cache.js";
@@ -161,6 +161,15 @@ const levers = (env: Env) => {
   >;
 };
 
+// Repo-scoped rules alone leave the user-scope install as it is: the plugin toggle turns it on or off per checkout.
+function userUndecided(policy: Policy, alias: string, agent: string, env: Env): boolean {
+  if (!builtinAgents(env)[agent]?.pluginToggle || explain(policy, `source:${alias}`, agent, null).decidedBy.length) return false;
+  return policy.rules.some((r) => {
+    const t = typeof r.to === "string" ? policy.targets[r.to] : r.to;
+    return !!t && (!t.agents || t.agents.includes(agent)) && expandItems(policy, r.items).includes(`source:${alias}`);
+  });
+}
+
 const aliasesInState = (state: State) =>
   Object.keys(state.keys).flatMap((k) => /^native(?:-adopted)?:([^:]+):/.exec(k)?.[1] ?? []);
 
@@ -196,8 +205,10 @@ export function planNative(policy: Policy, state: State, env: Env = process.env)
       }
       const key = lever.kind === "pi-package" ? tree : `${name}@${marketName(alias)}`;
       const on = explain(policy, `source:${alias}`, agent, null).visible;
+      const undecided = !on && userUndecided(policy, alias, agent, env);
 
       if (!owned) {
+        if (undecided) continue;
         const upstream = def.native[agent];
         if (upstream && observeNative(lever, upstream).present) {
           if (!def.adopt) {
@@ -220,6 +231,8 @@ export function planNative(policy: Policy, state: State, env: Env = process.env)
         if (seen.present && moved) act("reinstall", key, def.pin);
         else if (!seen.present) act("install", key, def.pin);
         else if (!seen.enabled) act("enable", key, def.pin);
+      } else if (undecided) {
+        if (seen.present && moved) act("reinstall", key, def.pin);
       } else if (seen.present && seen.enabled) {
         act("disable", owned.key, owned.pin);
       }

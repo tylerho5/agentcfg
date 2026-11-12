@@ -274,3 +274,41 @@ export const codexMcpCodec: McpFileCodec = {
     return next.trim() === "" && text !== null ? null : next;
   },
 };
+
+export const PLUGINS_PART = "plugins";
+
+export const pluginsBody = (entries: { id: string; on: boolean }[]): string =>
+  [...entries].sort((a, b) => a.id.localeCompare(b.id)).map((e) => `[plugins.${tomlKey(e.id)}]\nenabled = ${e.on}`).join("\n\n");
+
+type PluginTables = Record<string, { enabled?: unknown }>;
+export const readCodexPlugins = (text: string): PluginTables =>
+  ((parseTomlText(text) as { plugins?: PluginTables }).plugins ?? {});
+
+const reEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Sets or clears `enabled` inside an existing [plugins."<id>"] table and leaves every other line alone.
+export function setCodexPluginEnabled(text: string, id: string, value: boolean | null): string {
+  const keys = [JSON.stringify(id), `'${id}'`, ...(/^[A-Za-z0-9_-]+$/.test(id) ? [id] : [])].map(reEscape).join("|");
+  const header = new RegExp(`^\\s*\\[\\s*plugins\\s*\\.\\s*(?:${keys})\\s*\\]\\s*(#.*)?$`);
+  const lines = text.split(/(?<=\n)/);
+  const body = (l: string) => l.replace(/\r?\n$/, "");
+  const start = lines.findIndex((l) => header.test(body(l)));
+  if (start < 0) throw new FormatError(`codex config has no [plugins.${tomlKey(id)}] table`);
+  let end = start + 1;
+  while (end < lines.length && !/^\s*\[/.test(lines[end]!)) end++;
+  const at = lines.slice(start + 1, end).findIndex((l) => /^\s*enabled\s*=/.test(l));
+  const idx = at < 0 ? -1 : start + 1 + at;
+  const eol = /\r?\n$/.exec(lines[start]!)?.[0] ?? (text.includes("\r\n") ? "\r\n" : "\n");
+  if (value === null) {
+    if (idx >= 0) lines.splice(idx, 1);
+  } else if (idx >= 0) {
+    lines[idx] = `enabled = ${value}${/\r?\n$/.exec(lines[idx]!)?.[0] ?? ""}`;
+  } else {
+    if (!lines[start]!.endsWith("\n")) lines[start] += eol;
+    lines.splice(start + 1, 0, `enabled = ${value}${eol}`);
+  }
+  const next = lines.join("");
+  const got = readCodexPlugins(next)[id]?.enabled;
+  if ((typeof got === "boolean" ? got : null) !== value) throw new FormatError(`codex config sets plugins.${tomlKey(id)}.enabled in a form ${NAME} cannot edit`);
+  return next;
+}
