@@ -11,6 +11,7 @@ export interface GitOptions {
   bin?: string;
   timeoutMs?: number;
   configIdentity?: boolean;
+  env?: Record<string, string | undefined>;
 }
 
 export interface GitResult {
@@ -54,7 +55,9 @@ export async function runGit(cwd: string, args: string[], opts: GitOptions = {})
     const cfg = await run(cwd, ["config", "--get", "core.sshCommand"], bin, 5_000, gitEnv(process.env, false)).catch(() => null);
     if (cfg?.status === 0 && cfg.stdout) batchSsh = false;
   }
-  return run(cwd, args, bin, opts.timeoutMs ?? 10_000, gitEnv(process.env, batchSsh, opts.configIdentity));
+  const ssh = opts.env?.GIT_SSH_COMMAND;
+  const extra = ssh && batchSsh ? { ...opts.env, GIT_SSH_COMMAND: `${ssh} -o BatchMode=yes` } : opts.env;
+  return run(cwd, args, bin, opts.timeoutMs ?? 10_000, gitEnv(extra ? { ...process.env, ...extra } : process.env, batchSsh, opts.configIdentity));
 }
 
 export const isNotRepo = (r: GitResult) => r.status === 128 && /not a git repository/i.test(r.stderr);

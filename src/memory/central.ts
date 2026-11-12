@@ -20,3 +20,9 @@ export function isHubUnreachable(reason: string): boolean {
   if (OWN_KILL.test(reason)) return false;
   return CONNECT.test(reason);
 }
+
+export function hubNetworkEnv(cfg: MemoryConfig, self: string, env: Env, gitSshCommand: string | null): Env | undefined {
+  if (!cfg.mirrorFallback || cfg.central.kind !== "device" || cfg.central.device === self) return undefined;
+  if (env.GIT_SSH_COMMAND || gitSshCommand !== null) return undefined;
+  return { GIT_SSH_COMMAND: "ssh -o ConnectTimeout=10" };
+}

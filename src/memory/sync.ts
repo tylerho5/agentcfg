@@ -10,9 +10,10 @@ import { failure, runGit, type GitResult } from "../git.js";
 import { appendJournal, utc, type JournalEvent } from "../journal.js";
 import { NAME } from "../name.js";
 import type { Change, NeedsYou, Result, Unchanged } from "../output.js";
+import { redactUrl } from "../redact.js";
 import { classifyRemote, remoteReasonLine, withLock } from "../repo.js";
 import type { SyncDeps } from "../sync.js";
-import { centralUrl } from "./central.js";
+import { centralUrl, hubNetworkEnv, isHubUnreachable } from "./central.js";
 import type { MemoryConfig } from "./config.js";
 import { conflictPath, copyIn, copyOut, forgetManifest, isNewer, type Collision } from "./copy.js";
 import { discover } from "./discover.js";
@@ -30,13 +31,13 @@ export interface MemorySyncDeps extends SyncDeps {
 const FETCH_TIMEOUT_MS = 30_000;
 const PUSH_TIMEOUT_MS = 30_000;
 const PUSH_RETRIES = 3;
-const CENTRAL = "refs/remotes/origin/main";
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const REPORT_COPY_OUT_FAILURES_AFTER = 3;
 const STALE_INDEX_LOCK_MS = 2 * 60_000;
 const MIRROR_TIMEOUT_MS = 15_000;
 const MIRROR_RETRY_MS = 60_000;
 const MIRROR_RETRY_MAX_MS = 30 * 60_000;
+const MIRROR_REMOTE = "mirror";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const at = (base: string, rel: string) => join(base, ...rel.split("/"));
@@ -55,8 +56,8 @@ async function must(clone: string, args: string[], configIdentity = false): Prom
   return r;
 }
 
-async function network(clone: string, args: string[], timeoutMs: number): Promise<GitResult> {
-  return runGit(clone, args, { timeoutMs }).catch((e: unknown) => ({ status: -1, stdout: "", stderr: message(e) }));
+async function network(clone: string, args: string[], timeoutMs: number, env?: Env): Promise<GitResult> {
+  return runGit(clone, args, env ? { timeoutMs, env } : { timeoutMs }).catch((e: unknown) => ({ status: -1, stdout: "", stderr: message(e) }));
 }
 
 async function head(clone: string, ref = "HEAD"): Promise<string | null> {
@@ -120,10 +121,15 @@ async function commitAll(clone: string, msg: string): Promise<void> {
   await must(clone, ["commit", "-q", "--no-verify", "-m", msg], true);
 }
 
-async function pointOrigin(clone: string, url: string): Promise<void> {
-  const cur = await runGit(clone, ["remote", "get-url", "origin"]);
-  if (cur.status !== 0) await must(clone, ["remote", "add", "origin", url]);
-  else if (cur.stdout !== url) await must(clone, ["remote", "set-url", "origin", url]);
+async function pointRemote(clone: string, name: string, url: string): Promise<void> {
+  const cur = await runGit(clone, ["remote", "get-url", name]);
+  if (cur.status !== 0) await must(clone, ["remote", "add", name, url]);
+  else if (cur.stdout !== url) await must(clone, ["remote", "set-url", name, url]);
+}
+
+async function sshCommand(clone: string): Promise<string | null> {
+  const r = await runGit(clone, ["config", "--get", "core.sshCommand"]);
+  return r.status === 0 && r.stdout ? r.stdout : null;
 }
 
 function fileConflict(clone: string, c: Collision, device: string, now: Date): string {
@@ -170,36 +176,39 @@ function locator(device: Device, cfg: MemoryConfig, env: Env, nowMs: number) {
 
 type Exchange =
   | { state: "ok"; pushed: number; resolved: string[]; fellBack: string[] }
-  | { state: "offline" | "failed"; reason: string; resolved: string[]; fellBack: string[] };
+  | { state: "offline" | "failed"; reason: string; resolved: string[]; fellBack: string[]; firstFetch: boolean };
 
 async function exchange(
   clone: string,
+  remote: string,
   resolve: (c: ConflictInput) => ReturnType<typeof resolveConflict>,
   fallback: (c: ConflictInput) => string,
   indexes: Record<string, string>,
   beforePush?: () => Promise<void>,
+  env?: Env,
 ): Promise<Exchange> {
+  const tracking = `refs/remotes/${remote}/main`;
   const resolved: string[] = [];
   const fellBack: string[] = [];
-  const stop = (r: GitResult, rejected = false): Exchange => {
+  const stop = (r: GitResult, rejected = false, firstFetch = false): Exchange => {
     const reason = r.stderr.trim() || `git exited ${r.status}`;
-    return { state: !rejected && classifyRemote(reason) === "offline" ? "offline" : "failed", reason, resolved, fellBack };
+    return { state: !rejected && classifyRemote(reason) === "offline" ? "offline" : "failed", reason, resolved, fellBack, firstFetch };
   };
   let rejected: GitResult | null = null;
   for (let attempt = 0; attempt <= PUSH_RETRIES; attempt++) {
-    const fetched = await network(clone, ["fetch", "-q", "--prune", "origin"], FETCH_TIMEOUT_MS);
-    if (fetched.status !== 0) return stop(fetched);
-    if ((await head(clone, CENTRAL)) !== null) {
-      if ((await head(clone)) === null) await must(clone, ["checkout", "-q", "-B", "main", CENTRAL]);
-      const merged = await mergeFetched(clone, CENTRAL, resolve, fallback, indexes);
+    const fetched = await network(clone, ["fetch", "-q", "--prune", remote], FETCH_TIMEOUT_MS, env);
+    if (fetched.status !== 0) return stop(fetched, false, attempt === 0);
+    if ((await head(clone, tracking)) !== null) {
+      if ((await head(clone)) === null) await must(clone, ["checkout", "-q", "-B", "main", tracking]);
+      const merged = await mergeFetched(clone, tracking, resolve, fallback, indexes);
       resolved.push(...merged.resolved);
       fellBack.push(...merged.fellBack.filter(Boolean));
     }
     if ((await head(clone)) === null) return { state: "ok", pushed: 0, resolved, fellBack };
-    const ahead = (await head(clone, CENTRAL)) === null ? await count(clone, "HEAD") : await count(clone, `${CENTRAL}..HEAD`);
+    const ahead = (await head(clone, tracking)) === null ? await count(clone, "HEAD") : await count(clone, `${tracking}..HEAD`);
     if (ahead === 0) return { state: "ok", pushed: 0, resolved, fellBack };
     await beforePush?.();
-    const pushed = await network(clone, ["push", "-q", "origin", "HEAD:refs/heads/main"], PUSH_TIMEOUT_MS);
+    const pushed = await network(clone, ["push", "-q", remote, "HEAD:refs/heads/main"], PUSH_TIMEOUT_MS, env);
     if (pushed.status === 0) return { state: "ok", pushed: ahead, resolved, fellBack };
     if (classifyRemote(pushed.stderr) !== "non_fast_forward") return stop(pushed);
     rejected = pushed;
@@ -224,6 +233,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
   let oldHead: string | null = null;
   let failed: string | null = null;
   let offline = false;
+  let onMirror = false;
   const storeErrors = new Map<string, string[]>();
   const skip = (id: string, error: string) => storeErrors.set(id, [...(storeErrors.get(id) ?? []), error]);
 
@@ -293,16 +303,31 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     await commitAll(clone, `${NAME}: memory from ${self}`);
     const localHead = await head(clone);
 
-    await pointOrigin(clone, centralUrl(cfg, self, env));
-    const ex = await exchange(
-      clone,
-      (input) => resolveConflict(input, cfg.resolver, run),
-      (input) => applyFallback(clone, input, self, now()),
-      Object.fromEntries(cfg.stores.map((s) => [s.id, s.index])),
-      deps.beforePush,
-    );
-    resolved = ex.resolved.length;
-    fellBack.push(...ex.fellBack);
+    await pointRemote(clone, "origin", centralUrl(cfg, self, env));
+    const resolveWith = (input: ConflictInput) => resolveConflict(input, cfg.resolver, run);
+    const fallbackWith = (input: ConflictInput) => applyFallback(clone, input, self, now());
+    const indexes = Object.fromEntries(cfg.stores.map((s) => [s.id, s.index]));
+    const hubEnv = hubNetworkEnv(cfg, self, process.env, cfg.mirrorFallback ? await sshCommand(clone) : null);
+    const ex = await exchange(clone, "origin", resolveWith, fallbackWith, indexes, deps.beforePush, hubEnv);
+    const tryMirror = cfg.mirrorFallback && cfg.mirror && cfg.central.kind === "device" && cfg.central.device !== self
+      && ex.state === "offline" && ex.firstFetch && isHubUnreachable(ex.reason);
+    let viaMirror: Exchange | null = null;
+    if (tryMirror) {
+      await pointRemote(clone, MIRROR_REMOTE, cfg.mirror!);
+      const tracking = `refs/remotes/${MIRROR_REMOTE}/main`;
+      const recent = state.usingMirror !== undefined && state.mirrorFetchedAt !== undefined
+        && now().getTime() - Date.parse(state.mirrorFetchedAt) < cfg.mirrorFallback!.pollSeconds * 1000
+        && (await head(clone, tracking)) !== null && (await count(clone, `${tracking}..HEAD`)) === 0;
+      if (recent) onMirror = true;
+      else {
+        viaMirror = await exchange(clone, MIRROR_REMOTE, resolveWith, fallbackWith, indexes, deps.beforePush)
+          .catch((e: unknown): Exchange => ({ state: "failed", reason: message(e), resolved: [], fellBack: [], firstFetch: false }));
+        onMirror = viaMirror.state === "ok";
+      }
+    }
+    const used = viaMirror ?? ex;
+    resolved = used.resolved.length;
+    fellBack.push(...used.fellBack);
     const newHead = await head(clone);
     if (newHead !== null && newHead !== localHead) pulled = await count(clone, localHead ? `${localHead}..HEAD` : "HEAD", "--no-merges");
     const ts = utc(now());
@@ -311,9 +336,24 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
       state.lastSync.pull = ts;
       state.lastSync.push = ts;
       for (const s of specs) state.lastSync.byStore[s.id] = ts;
+      delete state.usingMirror;
+    } else if (onMirror) {
+      if (viaMirror?.state === "ok") {
+        pushed = viaMirror.pushed;
+        state.usingMirror ??= { since: ts };
+        state.mirrorFetchedAt = ts;
+        state.lastSync.pull = ts;
+        state.lastSync.push = ts;
+        for (const s of specs) state.lastSync.byStore[s.id] = ts;
+      }
+      const hub = cfg.central.kind === "device" ? cfg.central.device : "";
+      unchanged.push(note("memory_using_mirror", `The hub ${hub} could not be reached (${remoteReasonLine(ex.reason)}); memory synced through the mirror ${redactUrl(cfg.mirror!)} instead, and the next sync tries the hub first`));
     } else if (ex.state === "offline") {
       offline = true;
       unchanged.push(note("memory_central_unreachable", `The central memory store could not be reached (${remoteReasonLine(ex.reason)}); local memory commits stay in ${clone} and the next sync retries`));
+      if (viaMirror && viaMirror.state !== "ok") {
+        unchanged.push(note("memory_mirror_unreachable", `The mirror ${redactUrl(cfg.mirror!)} could not be used either (${remoteReasonLine(viaMirror.reason)}); local memory commits stay in ${clone} and the next sync retries`));
+      }
     } else {
       failed = `could not exchange memory with the central store (${remoteReasonLine(ex.reason)})`;
     }
@@ -361,7 +401,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     if (out.failed.length) unchanged.push(note("memory_copy_out_failed", `Could not write these native memory files; the next sync retries: ${out.failed.join(", ")}`, out.failed));
     if (links.size) unchanged.push(note("memory_symlink_skipped", `Symlinks in memory folders or the clone were skipped: ${[...links].join(", ")}`, [...links]));
     if (out.held.length) unchanged.push(note("memory_held", `Memory for projects not on this device stays in the clone: ${out.held.join(", ")}`, out.held));
-    if (pushed) changed.push({ operation: "push", item: "memory", summary: `Pushed ${pushed} memory commit${pushed === 1 ? "" : "s"} to the central store` });
+    if (pushed) changed.push({ operation: "push", item: "memory", summary: `Pushed ${pushed} memory commit${pushed === 1 ? "" : "s"} to ${viaMirror?.state === "ok" ? "the mirror" : "the central store"}` });
     if (fellBack.length) unchanged.push(note("memory_conflict_copy", `Conflicting memory was kept as conflict copies: ${fellBack.join(", ")}`, fellBack));
 
     if (ex.state === "ok" && cfg.central.kind === "device" && cfg.central.device === self && cfg.mirror) {
@@ -403,7 +443,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     const event: JournalEvent & { pushed: number; pulled: number; resolved: number; fellBack: number } = {
       timestamp: utc(now()), event: "memory_sync", item: "memory", agent: "all", scope: `device:${self}`, layer: "memory",
       before: oldHead ?? "", after: (await head(clone).catch(() => null)) ?? "",
-      reason_code: failed ? "memory_sync_failed" : offline ? "memory_central_unreachable" : null,
+      reason_code: failed ? "memory_sync_failed" : offline ? "memory_central_unreachable" : onMirror ? "memory_using_mirror" : null,
       pushed, pulled, resolved, fellBack: fellBack.length,
     };
     const blocked = appendJournal([event]);
