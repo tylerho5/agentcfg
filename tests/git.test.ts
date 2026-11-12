@@ -1,3 +1,4 @@
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { GitError, gitEnv, runGit } from "../src/git.js";
@@ -34,6 +35,26 @@ describe("git failures", () => {
       process.env.GIT_SSH_COMMAND = "ssh -i mine";
       const own = JSON.parse((await runGit(tempDir(), dump, { bin: process.execPath })).stdout);
       expect(own.GIT_SSH_COMMAND).toBe("ssh -i mine");
+    } finally {
+      if (saved === undefined) delete process.env.GIT_SSH_COMMAND;
+      else process.env.GIT_SSH_COMMAND = saved;
+    }
+  });
+
+  it("passes a caller's GIT_SSH_COMMAND to ssh with BatchMode added, and keeps the default without one", async () => {
+    const dir = tempDir();
+    const out = join(dir, "argv");
+    const fake = join(dir, "fake-ssh.sh");
+    writeFileSync(fake, `#!/bin/sh\nprintf '%s\\n' "$@" > '${out}'\nexit 255\n`);
+    const saved = process.env.GIT_SSH_COMMAND;
+    delete process.env.GIT_SSH_COMMAND;
+    try {
+      const repo = initRepo({});
+      await runGit(repo, ["ls-remote", "somehost:/x.git"], { env: { GIT_SSH_COMMAND: `sh ${fake} -o ConnectTimeout=7` }, timeoutMs: 20_000 });
+      const argv = readFileSync(out, "utf8").split("\n");
+      expect(argv).toEqual(expect.arrayContaining(["-o", "ConnectTimeout=7", "BatchMode=yes"]));
+      expect(argv.indexOf("ConnectTimeout=7")).toBeLessThan(argv.indexOf("BatchMode=yes"));
+      expect(gitEnv({}).GIT_SSH_COMMAND).toBe("ssh -o BatchMode=yes");
     } finally {
       if (saved === undefined) delete process.env.GIT_SSH_COMMAND;
       else process.env.GIT_SSH_COMMAND = saved;
