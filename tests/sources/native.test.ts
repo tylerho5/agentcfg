@@ -225,6 +225,30 @@ it("unowned install is left alone", async () => {
   expect(state.keys).toEqual({});
 });
 
+it("claude: remove reinstalls the original when only project-scope records survive the adopt", async () => {
+  const { up, pin } = await upstream();
+  claudeSet(ORIGINAL, true);
+  const project = { scope: "project", projectPath: "/work/repo" };
+  const seeded = readJson(claudeInstalled());
+  seeded.plugins[ORIGINAL].push(project);
+  writeJson(claudeInstalled(), seeded);
+  const likeRealCli = (base: Runner): Runner => async (cmd, args) => {
+    const r = await base(cmd, args);
+    if (cmd === "claude" && args[1] === "uninstall" && args[2] === ORIGINAL) {
+      const inst = readJson(claudeInstalled());
+      inst.plugins[ORIGINAL] = [project];
+      writeJson(claudeInstalled(), inst);
+    }
+    return r;
+  };
+  const state = newState();
+  await sync(parse(policyText(up.url, pin, { claude: "native" }, { native: { claude: ORIGINAL }, adopt: true })), state, likeRealCli(fakeRunner().run));
+  const remove = fakeRunner();
+  await sync(noSource(), state, likeRealCli(remove.run));
+  expect(remove.calls.at(-1)).toEqual(["claude", "plugin", "install", ORIGINAL]);
+  expect(readJson(claudeSettings()).enabledPlugins).toEqual({ [ORIGINAL]: true });
+});
+
 it("claude: adopt then remove restores the original", async () => {
   const { up, pin } = await upstream();
   claudeSet(ORIGINAL, true);
@@ -263,6 +287,28 @@ it("pi: adopt then remove puts the original back at its index", async () => {
   await sync(noSource(), state, fakeRunner().run);
   expect(readJson(piSettings()).packages).toEqual(original);
   expect(state.keys).toEqual({});
+});
+
+it("pi: an adopted object entry keeps its other fields through adopt, a pin change and off/on", async () => {
+  const { up, pin } = await upstream();
+  const entry = { source: PI_ORIGINAL, extensions: [] };
+  writeJson(piSettings(), { packages: ["npm:foo", entry] });
+  const state = newState();
+  const text = (p: string) => policyText(up.url, p, { pi: "native" }, { native: { pi: PI_ORIGINAL }, adopt: true });
+  const policy = (p: string) => parse(text(p));
+  await sync(policy(pin), state, fakeRunner().run);
+  expect(readJson(piSettings()).packages).toEqual(["npm:foo", { source: pinTree("superpowers", pin), extensions: [] }]);
+
+  const next = up.commit({ "skills/brainstorming/SKILL.md": "b2" });
+  expect((await fetchSource("superpowers", up.url)).state).toBe("ok");
+  await ensurePinTree("superpowers", next);
+  await sync(policy(next), state, fakeRunner().run);
+  expect(readJson(piSettings()).packages).toEqual(["npm:foo", { source: pinTree("superpowers", next), extensions: [] }]);
+
+  await sync(off(text(next)), state, fakeRunner().run);
+  expect(readJson(piSettings()).packages).toEqual(["npm:foo"]);
+  await sync(policy(next), state, fakeRunner().run);
+  expect(readJson(piSettings()).packages).toEqual(["npm:foo", { source: pinTree("superpowers", next), extensions: [] }]);
 });
 
 it.each(["claude", "pi"] as const)("%s: a pin change follows the new tree", async (agent) => {
