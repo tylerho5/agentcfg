@@ -182,12 +182,16 @@ describe("plugin items", () => {
     expect(JSON.parse(readFileSync(join(fx.billing, ".claude/settings.local.json"), "utf8"))).toEqual({ enabledPlugins: { "bar@m1": false } });
   });
 
-  it("an agent with no plugin switch refuses the rule", async () => {
+  it.each([
+    [["--agent", "cursor"], "refused"],
+    [[], "applied"],
+  ])("with an agent that has no plugin switch, deny %j is %s", async (agent, status) => {
     start(`${BASE_POLICY}\n[agents.cursor]\nextends = "generic"\n`, { "devices/macbook.toml": claude("bar@m1") });
     const head = git(fx.bare, "rev-parse", "main");
-    const r = await cmd("deny", "plugin:bar", "--agent", "cursor", "--repo", "billing-worker", "--yes", "--json");
+    const r = await cmd("deny", "plugin:bar", ...agent, "--repo", "billing-worker", "--yes", "--json");
     const out = json(r.stdout);
-    expect(out.status).toBe("refused");
+    expect(out.status).toBe(status);
+    if (status === "applied") return expect(out.needs_you.filter((n) => n.reason_code === "cannot_enforce")).toEqual([]);
     expect(out.needs_you[0]!.reason_code).toBe("cannot_enforce");
     expect(git(fx.bare, "rev-parse", "main")).toBe(head);
   });

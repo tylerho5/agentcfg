@@ -251,3 +251,10 @@ it.each([
   if (need.reason_code !== "codex_untrusted") expect(r.outcomes).toEqual([]);
   else expect(parseToml(read(join(repo, ".codex/config.toml")))).toMatchObject({ plugins: { "foo@m1": { enabled: false } } });
 });
+
+it("a plugin rule that does not list an agent without a lever is not refused for it", async () => {
+  const text = `[agents.cursor]\nextends = "generic"\n[[rule]]\ndeny = ["plugin:foo"]\nto = { repos = ${JSON.stringify(REPO)} }\n`;
+  const r = await render(text, inventory([plugin("claude", "foo@m1")]));
+  expect(r.needsYou).toEqual([]);
+  expect(jsonAt(join(repo, ".claude/settings.local.json"))).toEqual({ enabledPlugins: { "foo@m1": false } });
+});
