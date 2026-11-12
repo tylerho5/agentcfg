@@ -2,7 +2,7 @@ import { parse as parseToml } from "smol-toml";
 import { POLICY_FILE } from "../name.js";
 import {
   BUILTIN_AGENT_IDS, NATIVE_AGENTS, PolicyError, VERBS, emptyPolicy, parseItemId,
-  type AgentDef, type External, type McpDef, type Policy, type Rule, type SkillSettings, type SourceDef, type SourceMode,
+  type AgentDef, type External, type McpDef, type OAuthDef, type Policy, type Rule, type SkillSettings, type SourceDef, type SourceMode,
   type Target, type Verb,
 } from "./types.js";
 
@@ -255,6 +255,11 @@ export function parsePolicy(
       if (isStrings(v.env) && v.env.every((n) => ENV_NAME.test(n))) d.env = v.env;
       else err(loc, "env must be an array of environment variable names, never values");
     }
+    if (v.oauth !== undefined) {
+      const o = readOAuth(v.oauth, `${loc}.oauth`, err);
+      if (o) d.oauth = o;
+      if (url === undefined) err(loc, "oauth applies only to url servers");
+    }
     if (inlineCredential(d)) err(loc, "contains a credential value; reference it through an env var name instead");
     policy.mcp[name] = d;
   }
@@ -330,6 +335,28 @@ export function parsePolicy(
   });
 
   return { policy, errors };
+}
+
+const OAUTH_KEYS = ["client_id", "callback_port", "scopes", "client_secret"];
+
+function readOAuth(v: unknown, loc: string, err: (l: string, m: string) => void): OAuthDef | undefined {
+  if (!isTable(v)) { err(loc, "oauth must be a table"); return undefined; }
+  const o: OAuthDef = {};
+  for (const k of Object.keys(v).filter((k) => !OAUTH_KEYS.includes(k)).sort()) err(loc, `unknown field ${k}; use ${OAUTH_KEYS.join(", ")}`);
+  const id = field(v, "client_id", "string", loc, err);
+  const scopes = field(v, "scopes", "strings", loc, err);
+  if (id !== undefined) o.client_id = id;
+  if (scopes !== undefined) o.scopes = scopes;
+  const port = v.callback_port;
+  if (port !== undefined) {
+    if (Number.isInteger(port) && (port as number) > 0 && (port as number) < 65536) o.callback_port = port as number;
+    else err(loc, "callback_port must be a port number");
+  }
+  if (v.client_secret !== undefined) {
+    if (typeof v.client_secret === "string" && ENV_NAME.test(v.client_secret)) o.client_secret = v.client_secret;
+    else err(loc, "client_secret must be the name of a stored credential, never its value");
+  }
+  return o;
 }
 
 function readTarget(v: unknown, loc: string, err: (l: string, m: string) => void): Target | undefined {

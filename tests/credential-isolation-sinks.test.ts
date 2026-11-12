@@ -300,7 +300,7 @@ describe("install never prints a repository credential from a url fragment", () 
 
 // ---- the CredentialFlow model's differential vectors -------------------------------------------------------
 // `lean/Model/CredentialFlow.lean` computes these verdicts from its own classifier; comparing them with
-// the production classifier here is what ties the model to the code. The 32 vectors and 8 repo URLs are the
+// the production classifier here is what ties the model to the code. The 33 vectors and 8 repo URLs are the
 // model's own, including the four boundary cases it pins as known gaps.
 
 const MODEL_CLASSIFIER_VECTORS: [string, boolean, { command?: string; args?: string[]; url?: string; env?: string[] }][] = [
@@ -336,6 +336,7 @@ const MODEL_CLASSIFIER_VECTORS: [string, boolean, { command?: string; args?: str
   ["empty KEY=VALUE value", false, { command: "npx", args: ["-y", "srv", "API_KEY="] }],
   ["non-secret KEY=VALUE", false, { command: "npx", args: ["-y", "srv", "-e", "LOG_LEVEL=debug"] }],
   ["env value stays out of the policy", false, { command: "npx", args: ["-y", "srv"], env: ["OPENAI_API_KEY"] }],
+  ["client secret stays out of the policy", false, { url: "https://mcp.slack.com/mcp" }],
 ];
 
 const MODEL_REDACT_CORPUS: [string, string[]][] = [

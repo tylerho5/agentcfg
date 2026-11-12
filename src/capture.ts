@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import type { Hashes, NativeServer, Servers } from "./agents/mcpserver.js";
 import { safeMessage, serverHash } from "./agents/mcpserver.js";
+import { captureOAuth, oauthKeys, projectOAuth } from "./agents/oauth.js";
 import { activeAgents, loadRegistry, type Env } from "./agents/registry.js";
 import { discoverCheckouts, listLibrary, type Checkout, type Device } from "./device.js";
 import { normalizeRemote } from "./identity.js";
@@ -14,7 +15,7 @@ import type { McpDef, Policy, Target } from "./policy/types.js";
 import { trackedPaths } from "./render/links.js";
 import { getSecret as readSecret, setSecret as storeSecret } from "./secrets.js";
 import type { State } from "./state.js";
-import { hiddenAt, ownedAt, pendingAddAt, setOwned, setPendingAdd, stampKey, surfaces, type Surface } from "./surfaces.js";
+import { hiddenAt, ownedAt, pendingAddAt, setOwned, setPendingAdd, stampKey, surfaces, type McpFormat, type Surface } from "./surfaces.js";
 import { sourceSkillNames } from "./sources/catalog.js";
 
 export interface Conflict {
@@ -48,9 +49,9 @@ export interface CaptureResult {
   refused: boolean;
 }
 
-const KNOWN = new Set(["type", "command", "args", "url", "env"]);
+const KNOWN = ["type", "command", "args", "url", "env"];
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const FIELDS = ["command", "args", "url", "env"] as const;
+const FIELDS = ["command", "args", "url", "env", "oauth"] as const;
 const EVERYWHERE = "everywhere";
 
 type Mapped = { def: McpDef; secrets: [string, string][] } | { code: string; why: string };
@@ -76,8 +77,23 @@ export function inlineSecret(url: string | undefined, args: string[]): boolean {
   return inlineCredential({ url, args });
 }
 
-export function toDef(n: NativeServer, home: string): Mapped {
-  const extra = Object.keys(n).filter((k) => !KNOWN.has(k));
+// The credential name capture stores a native client secret under, unless the policy already names one.
+export const clientSecretName = (server: string) => {
+  const base = `${server.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "")}_CLIENT_SECRET`;
+  return /^[A-Z_]/.test(base) ? base : `MCP_${base}`;
+};
+
+export interface DefOptions {
+  format?: McpFormat;
+  server?: string;
+  // the policy's name for this server's client secret, kept so a capture does not rename it
+  secretName?: string;
+}
+
+export function toDef(n: NativeServer, home: string, opts: DefOptions = {}): Mapped {
+  const spec = opts.format?.oauth;
+  const known = new Set([...KNOWN, ...oauthKeys(spec)]);
+  const extra = Object.keys(n).filter((k) => !known.has(k));
   const { type, command, args = [], url, env = {} } = n as Record<string, unknown>;
   const envOk = typeof env === "object" && env !== null && !Array.isArray(env) &&
     Object.entries(env).every(([k, v]) => ENV_NAME.test(k) && typeof v === "string");
@@ -87,23 +103,42 @@ export function toDef(n: NativeServer, home: string): Mapped {
     return { code: "capture_unsupported", why };
   }
   if (inlineCredential({ url: url as string | undefined, args })) return { code: "capture_secret_inline", why: "a credential in its url or args" };
+  const auth = captureOAuth(spec, n);
+  if ("why" in auth) return { code: "capture_unsupported", why: auth.why };
+  if (auth.oauth && !url) return { code: "capture_unsupported", why: "OAuth settings on a command server" };
   const def: McpDef = {};
   if (command) def.command = toHome(command as string, home);
   if (args.length) def.args = args.map((a) => toHome(a, home));
   if (url) def.url = url as string;
   const values = Object.entries(env as Record<string, string>).sort(([a], [b]) => a.localeCompare(b));
   if (values.length) def.env = values.map(([k]) => k);
+  if (auth.oauth) def.oauth = auth.oauth;
+  if (auth.secret !== undefined) {
+    const name = opts.secretName ?? clientSecretName(opts.server ?? "mcp");
+    def.oauth = { ...def.oauth, client_secret: name };
+    values.push([name, auth.secret]);
+  }
   if ([def.command ?? "", ...(def.args ?? [])].some(isAbsolutePath)) return { code: "capture_absolute_path", why: "an absolute path outside the home folder" };
   return { def, secrets: values };
 }
 
-const comparable = (d: McpDef) => ({ command: d.command, args: d.args ?? [], url: d.url, env: [...(d.env ?? [])].sort() });
-export const differs = (a: McpDef, b: McpDef) => FIELDS.filter((f) => JSON.stringify(comparable(a)[f]) !== JSON.stringify(comparable(b)[f]));
+// Compared through the formats the definitions came from, so a field one agent never shows (Claude's client
+// secret, an empty oauth table without a marker) is not drift.
+const comparable = (d: McpDef, formats: McpFormat[]) => ({
+  command: d.command, args: d.args ?? [], url: d.url, env: [...(d.env ?? [])].sort(),
+  oauth: formats.reduce((o, f) => projectOAuth(f.oauth, o), d.oauth),
+});
+export const differs = (a: McpDef, b: McpDef, ...formats: McpFormat[]) => {
+  const x = comparable(a, formats);
+  const y = comparable(b, formats);
+  return FIELDS.filter((f) => JSON.stringify(x[f]) !== JSON.stringify(y[f]));
+};
 
 function safeValue(d: McpDef, f: (typeof FIELDS)[number]): string {
   if (f === "command") return d.command ?? "";
   if (f === "args") return JSON.stringify(d.args ?? []);
   if (f === "env") return (d.env ?? []).join(", ");
+  if (f === "oauth") return d.oauth ? JSON.stringify(d.oauth) : "";
   if (!d.url) return "";
   try {
     const url = new URL(d.url);
@@ -211,12 +246,12 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
       const hash = serverHash(native);
       const item = `mcp:${name}`;
       if (own[name] === hash) continue;
-      const mapped = toDef(native, home);
       const pdef = policy.mcp[name];
+      const mapped = toDef(native, home, { format: s.format, server: name, secretName: pdef?.oauth?.client_secret });
       const conflict = (reason_code: Conflict["reason_code"], field: string, policy_value: string, harness_value: string, action: string) =>
         out.conflicts.push({ reason_code, item, agent: s.agent, scope: s.scope, field, policy_source: POLICY_FILE, harness_source: source, policy_value, harness_value, action });
       if (own[name] !== undefined) {
-        const f = "def" in mapped && pdef ? differs(pdef, mapped.def)[0] : undefined;
+        const f = "def" in mapped && pdef ? differs(pdef, mapped.def, s.format)[0] : undefined;
         conflict("managed_field_changed", f ?? "definition", f ? safeValue(pdef!, f) : "[redacted]", f && "def" in mapped ? safeValue(mapped.def, f) : "[redacted]",
           `${source}:${name}.${f ?? "definition"} changed outside ${NAME}. Choose which value to keep.`);
         continue;
@@ -228,7 +263,7 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
         out.needsYou.push({ reason_code: mapped.code, agent: s.agent, scope: s.scope, action });
         continue;
       }
-      const diff = pdef ? differs(pdef, mapped.def) : [];
+      const diff = pdef ? differs(pdef, mapped.def, s.format) : [];
       if (pdef && diff.length) {
         const f = diff[0]!;
         conflict("definition_conflict", f, safeValue(pdef, f), safeValue(mapped.def, f), `Choose which definition to keep for ${item}: ${POLICY_FILE} and ${s.file} differ in ${f}.`);

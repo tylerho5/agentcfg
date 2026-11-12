@@ -6,6 +6,7 @@ import { claudeCurrent, runClaudeMcp } from "../agents/claude.js";
 import { CodexRegionError, codexMcpCodec, codexTrusted } from "../agents/codex.js";
 import type { Hashes, McpFileCodec, NativeServer, Servers } from "../agents/mcpserver.js";
 import { safeMessage, serverHash } from "../agents/mcpserver.js";
+import { renderOAuth } from "../agents/oauth.js";
 import { jsonMcpCodec } from "../agents/pi.js";
 import { activeAgents, envDir, loadRegistry, projectTrusted, type Env } from "../agents/registry.js";
 import { checkoutAt, discoverCheckouts, expandHome, type Checkout, type Device } from "../device.js";
@@ -19,7 +20,7 @@ import { getSecret } from "../secrets.js";
 import { saveState, type State } from "../state.js";
 import {
   claudeConfigFile, hiddenAt, hiddenLocations, MCP_FORMATS, mcpLocation, ownedAt, ownedLocations, pendingAddAt,
-  setHidden, setOwned, setPendingAdd, stampKey as stampOf, type FileKind,
+  setHidden, setOwned, setPendingAdd, stampKey as stampOf, type FileKind, type McpFormat,
 } from "../surfaces.js";
 import { gitPath } from "../worktrees.js";
 import { applyConnectors, planConnectors, type ConnectorsAction } from "./connectors.js";
@@ -53,6 +54,8 @@ export interface ClaudeMcpAction {
   scope: string;
   desired: Servers;
   hold?: string[];
+  // client secrets by server, passed to `claude mcp add-json --client-secret`; Claude keeps them out of its config
+  clientSecrets?: Record<string, string>;
 }
 
 export type McpAction = McpFileAction | ClaudeMcpAction | ConnectorsAction | ExcludeAction;
@@ -152,15 +155,17 @@ async function readOrNull(path: string): Promise<string | null> {
   }
 }
 
-function nativeDef(def: McpDef, kind: FileKind | "claude", secrets: Record<string, string>): NativeServer {
+function nativeDef(def: McpDef, fmt: McpFormat, secrets: Record<string, string>): NativeServer {
   const home = (s: string) => s.split("{home}").join(homedir());
   const out: NativeServer = {};
-  if (kind === "claude") out.type = def.url ? "http" : "stdio";
+  if (fmt.kind === "claude") out.type = def.url ? "http" : "stdio";
   if (def.command) out.command = home(def.command);
   if (def.args?.length) out.args = def.args.map(home);
   if (def.url) out.url = def.url;
   const env = Object.fromEntries((def.env ?? []).filter((n) => n in secrets).map((n) => [n, secrets[n]!]));
   if (Object.keys(env).length) out.env = env;
+  const secret = def.oauth?.client_secret;
+  if (def.oauth && def.url) Object.assign(out, renderOAuth(fmt.oauth, def.oauth, secret === undefined ? undefined : secrets[secret]));
   return out;
 }
 
@@ -192,14 +197,16 @@ export async function planMcp(
 
   const secretCache = new Map<string, string | null>();
   const missingCred = new Set<string>();
+  const missingClientSecret = new Set<string>();
   const secretsFor = async (server: string, def: McpDef) => {
     const out: Record<string, string> = {};
-    for (const n of def.env ?? []) {
+    for (const n of [...(def.env ?? []), ...(def.oauth?.client_secret ? [def.oauth.client_secret] : [])]) {
       if (!secretCache.has(n)) secretCache.set(n, await (opts.getSecret ?? getSecret)(n));
       const v = secretCache.get(n);
       if (v != null) out[n] = v;
       else {
         missingCred.add(server);
+        if (n === def.oauth?.client_secret) missingClientSecret.add(server);
         need(`secret\0${server}\0${n}`, {
           reason_code: "credential_missing",
           action: `mcp:${server} is configured. Its local credential ${n} is missing; store ${n} in this device's credential store, then sync again.`,
@@ -248,7 +255,15 @@ export async function planMcp(
     }
     for (const s of spots) {
       const t = target(s);
-      for (const n of defined) t.action.desired[n] = nativeDef(policy.mcp[n]!, fmt.kind, await secretsFor(n, policy.mcp[n]!));
+      for (const n of defined) {
+        const d = policy.mcp[n]!;
+        const secrets = await secretsFor(n, d);
+        t.action.desired[n] = nativeDef(d, fmt, secrets);
+        const cs = d.oauth?.client_secret;
+        if (t.action.kind === "claude" && d.url && cs !== undefined && secrets[cs] !== undefined) {
+          t.action.clientSecrets = { ...t.action.clientSecrets, [n]: secrets[cs] };
+        }
+      }
     }
   };
 
@@ -364,6 +379,17 @@ export async function planMcp(
           plan.unchanged.push({
             items: [`mcp:${n}`], reason_code: "credential_missing",
             reason: `${where(a)} keeps the ${n} entry it has; its local credential is missing, so the rest of the definition was not rewritten`,
+          });
+        }
+      }
+      // Claude takes a client secret only when it adds the server, and the entry never shows it, so an entry added
+      // without it would never be rewritten once the credential is stored.
+      if (a.kind === "claude") {
+        for (const n of Object.keys(a.desired).filter((x) => missingClientSecret.has(x))) {
+          delete a.desired[n];
+          plan.unchanged.push({
+            items: [`mcp:${n}`], reason_code: "credential_missing",
+            reason: `${where(a)} leaves out ${n} until its client secret is stored; Claude takes the secret only when it adds the server`,
           });
         }
       }
@@ -565,7 +591,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
         const current = await claudeCurrent(a.config, a.cwd, owned);
         const r = reconcile(current, a.desired, owned, [], !!opts.hold, a.hold, pendingAddAt(state, loc));
         const res = await runClaudeMcp(opts.run ?? runCommand, {
-          scope: a.claudeScope, cwd: a.cwd, desired: a.desired, set: r.set, remove: r.remove, present: Object.keys(current),
+          scope: a.claudeScope, cwd: a.cwd, desired: a.desired, set: r.set, remove: r.remove, present: Object.keys(current), clientSecrets: a.clientSecrets,
         });
         const own = { ...r.own };
         const keep = (n: string) => {

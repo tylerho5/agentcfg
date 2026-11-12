@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { readClaudeMcp } from "./agents/claude.js";
 import { codexRegionStamp, outsideRegion, readCodexMcp } from "./agents/codex.js";
 import type { Hashes, Servers } from "./agents/mcpserver.js";
+import { CLAUDE_OAUTH, CODEX_OAUTH, PI_OAUTH, type OAuthSpec } from "./agents/oauth.js";
 import { readMcpJson } from "./agents/pi.js";
 import { envDir, type AgentDef, type Env } from "./agents/registry.js";
 import { expandHome, type Checkout } from "./device.js";
@@ -17,19 +18,25 @@ export interface McpFormat {
   read: (text: string, project: string | null) => Servers | null;
   restamp?: (text: string, owned: string[]) => string | undefined;
   fixed?: (text: string) => string[];
+  // how the format spells oauth; a format without one gets the url alone and finds OAuth itself
+  oauth?: OAuthSpec;
 }
 
 const json: McpFormat = { kind: "json", project: "worktree", keyPath: () => ["mcpServers"], read: (t) => readMcpJson(t) };
 
 export const MCP_FORMATS: Record<string, McpFormat> = {
-  "pi-adapter": json,
+  "pi-adapter": { ...json, oauth: PI_OAUTH },
   "mcp-json": json,
-  "codex-toml": { kind: "codex", project: "checkout", keyPath: () => ["mcp_servers"], read: (t) => readCodexMcp(t), restamp: codexRegionStamp, fixed: outsideRegion },
+  "codex-toml": {
+    kind: "codex", project: "checkout", keyPath: () => ["mcp_servers"], read: (t) => readCodexMcp(t), restamp: codexRegionStamp, fixed: outsideRegion,
+    oauth: CODEX_OAUTH,
+  },
   claude: {
     kind: "claude",
     project: "checkout",
     keyPath: (p) => (p === null ? ["mcpServers"] : ["projects", p, "mcpServers"]),
     read: (t, p) => readClaudeMcp(t, p),
+    oauth: CLAUDE_OAUTH,
   },
 };
 
