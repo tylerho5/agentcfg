@@ -373,17 +373,18 @@ function applyPi(
     return packages;
   };
   const own = (enabled: boolean) => writeKey(state, ownedKey(a.alias, a.agent), { key: a.key, pin: a.pin, enabled });
+  const withSource = (entry: unknown, source: string) => (entry !== null && typeof entry === "object" ? { ...entry, source } : source);
   switch (a.op) {
     case "install":
     case "enable":
-      editPackages(lever, (p) => (at(p, a.key) >= 0 ? p : insert(p, a.key, adopted?.index)));
+      editPackages(lever, (p) => (at(p, a.key) >= 0 ? p : insert(p, withSource(adopted?.entry, a.key), adopted?.index)));
       own(true);
       return a.op === "install" ? `Added ${a.key} to the packages` : `Turned on ${a.key}`;
     case "reinstall":
       editPackages(lever, (p) => {
         const i = at(p, owned!.key);
-        if (i < 0) return insert(p, a.key, undefined);
-        p[i] = a.key;
+        if (i < 0) return insert(p, withSource(adopted?.entry, a.key), undefined);
+        p[i] = withSource(p[i], a.key);
         return p;
       });
       own(true);
