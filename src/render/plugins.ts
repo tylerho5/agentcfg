@@ -42,11 +42,6 @@ function installsOf(entries: PluginEntry[], name: string): PluginEntry[] | "ambi
   return !qualified && new Set(hits.map((p) => p.marketplace)).size > 1 ? "ambiguous" : hits;
 }
 
-const ruleRepos = (policy: Policy): string[] => {
-  const targets = [...Object.values(policy.targets), ...policy.rules.flatMap((r) => (typeof r.to === "string" ? [] : [r.to]))];
-  return [...new Set(targets.flatMap((t) => (t.repos === undefined ? [] : [t.repos].flat())).filter((r) => !r.includes("*")))];
-};
-
 const readText = (file: string) => {
   try {
     return readFileSync(file, "utf8");
@@ -82,9 +77,9 @@ export async function planPlugins(args: PluginPlanArgs): Promise<OverridePlan> {
     const lever = def.pluginToggle;
     if (!lever) {
       if (co) continue;
-      const repos = [null, ...ruleRepos(policy)];
-      const items = [...new Set(policy.rules.flatMap((r) => r.items).filter((i) => parseItemId(i)?.kind === "plugin"))].sort();
-      for (const item of items.filter((i) => repos.some((r) => cellAt(policy, i, a, r) !== null))) {
+      // Only a rule that lists this agent asks it for something it cannot do.
+      const naming = policy.rules.filter((r) => (typeof r.to === "string" ? policy.targets[r.to] : r.to)?.agents?.includes(a));
+      for (const item of [...new Set(naming.flatMap((r) => r.items).filter((i) => parseItemId(i)?.kind === "plugin"))].sort()) {
         need({
           reason_code: "cannot_enforce", agent: a,
           action: `${agentLabel(a)} has no per-agent plugin switch, so ${NAME} cannot enforce ${item} for ${a}. Leave ${a} out of the rule.`,
