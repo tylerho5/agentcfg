@@ -23,8 +23,11 @@ Do not edit `~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`, `~/.codex/
 | "Get rid of the old-deploy skill" | `agentcfg retire old-deploy` |
 | "Why does Codex see grill-with-docs here?" | `agentcfg explain skill:grill-with-docs --agent codex` |
 | "Is everything in sync?" | `agentcfg status` |
+| "Turn Superpowers off" | `agentcfg source off superpowers`, show the plan, then rerun with `--yes` |
+| "What changed upstream in caveman?" | `agentcfg source diff caveman` |
+| "Take the new caveman" | `agentcfg source update caveman` |
 
-Items are `skill:<name>` or `mcp:<name>`. Scope a rule with `--agent <id>` and `--repo <name>` (repeat for more), or `--to <target>` for a target named in the policy.
+Items are `skill:<name>`, `mcp:<name>` or `source:<alias>`. Scope a rule with `--agent <id>` and `--repo <name>` (repeat for more), or `--to <target>` for a target named in the policy.
 
 ## Creating skills
 

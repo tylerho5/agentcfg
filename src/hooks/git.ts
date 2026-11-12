@@ -3,18 +3,18 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { chmod, readFile, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { Env } from "../agents/registry.js";
-import { checkoutAt, listLibrary, loadDevice } from "../device.js";
+import { checkoutAt, loadDevice } from "../device.js";
 import { EditConflictError, editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { runGit } from "../git.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import type { NeedsYou } from "../output.js";
-import { parsePolicy } from "../policy/parse.js";
 import { applyLinks, inside, planLinks } from "../render/links.js";
 import { applyOverrides, planOverrides } from "../render/overrides.js";
 import { withLock } from "../repo.js";
 import { loadState } from "../state.js";
 import { gitPath } from "../worktrees.js";
 import { emptyStep, launchCommand, quotePath, type Launch, type Spawner, type Step } from "./launch.js";
+import { parsePolicyAt } from "../sources/catalog.js";
 
 export const POST_CHECKOUT = "post-checkout";
 export const LOCK_WAIT_MS = 5_000;
@@ -155,7 +155,7 @@ export async function renderWorktree(cwd: string, env: Env = process.env, lockWa
   for (;;) {
     const r = await withLock(async () => {
       const state = loadState();
-      const parsed = parsePolicy(readFileSync(join(device.repo, POLICY_FILE), "utf8"), [...listLibrary(device.repo).keys()]);
+      const parsed = parsePolicyAt(device.repo, readFileSync(join(device.repo, POLICY_FILE), "utf8"));
       if (parsed.errors.length) return;
       const links = await planLinks(parsed.policy, device, wt, state, env);
       await applyLinks(links.actions.filter((a) => a.kind === "exclude" || inside(wt, a.path)), state, { prefer: device.linkKind });

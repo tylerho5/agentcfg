@@ -18,6 +18,11 @@ export const claude = (env: Env): AgentDef => ({
   loadsSkillsBeforeSessionHook: true,
   requiresProjectTrust: false,
   hook: { kind: "claude-session-start", file: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/settings.json` },
+  nativeInstall: {
+    kind: "claude-plugin",
+    installed: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/plugins/installed_plugins.json`,
+    settings: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/settings.json`,
+  },
 });
 
 // Read-only: Claude rewrites ~/.claude.json while it runs, so writes go through `claude mcp`.

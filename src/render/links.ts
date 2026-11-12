@@ -7,8 +7,9 @@ import { runGit } from "../git.js";
 import { mergeExclude } from "../gitexclude.js";
 import { NAME } from "../name.js";
 import type { Change, NeedsYou, Unchanged } from "../output.js";
-import { effective } from "../policy/resolve.js";
+import { effective, explain, expandItems, sourceMode, sourcesOf } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
+import { sourceCatalog } from "../sources/catalog.js";
 import { saveState, type State } from "../state.js";
 import { gitPath } from "../worktrees.js";
 import type { RenderOutcome } from "./outcome.js";
@@ -154,8 +155,65 @@ export async function planLinks(
   const needs = (key: string, n: NeedsYou) => {
     if (!reported.has(key)) plan.needsYou.push(n), reported.add(key);
   };
-  const userSkills = Object.fromEntries(agents.map((a) => [a, effective(policy, a, null).skills]));
+  const catalog = sourceCatalog(policy);
+  // A deny of source:x also names x's skills, which would hide a same-named copy from another provider.
+  // Names are therefore judged with source expansion left out of deny rules; providers settle the rest.
+  const nameRules: Policy = Object.keys(policy.sources).length === 0 ? policy : {
+    ...policy,
+    sources: Object.fromEntries(Object.entries(policy.sources).map(([k, d]) => [k, { ...d, skills: [] }])),
+    rules: policy.rules.map((r) => (r.verb === "deny" ? r : { ...r, items: expandItems(policy, r.items) })),
+  };
+  // The library copy counts only when skill:<n> or a bundle grants it; a source: rule never grants library folders.
+  const libraryRules: Policy = Object.keys(policy.sources).length === 0 ? policy : {
+    ...policy,
+    sources: Object.fromEntries(Object.entries(policy.sources).map(([k, d]) => [k, { ...d, skills: [] }])),
+  };
+  const known = new Set([...library.keys(), ...Object.values(catalog).flatMap((c) => [...c.skills.keys()])]);
+  const namesAt = new Map<string, string[]>();
+  const skillsFor = (a: string, repo: string | null): string[] => {
+    const key = `${a}\0${repo}`;
+    let out = namesAt.get(key);
+    if (!out) {
+      const native = (s: string) => sourcesOf(policy, s).some((x) => sourceMode(policy, x, a) === "native");
+      out = [...new Set([...effective(policy, a, repo).skills, ...known])]
+        .filter((s) => !native(s) && explain(nameRules, `skill:${s}`, a, repo).visible).sort();
+      namesAt.set(key, out);
+    }
+    return out;
+  };
+  const providersOf = (skill: string, a: string, repo: string | null) => {
+    const out: { id: string; label: string; target: string }[] = [];
+    const lib = library.get(skill);
+    if (lib && explain(libraryRules, `skill:${skill}`, a, repo).visible) out.push({ id: "library", label: "the library", target: lib });
+    for (const [x, c] of Object.entries(catalog)) {
+      const dir = c.skills.get(skill);
+      if (dir && sourceMode(policy, x, a) === "flat" && explain(policy, `source:${x}`, a, repo).visible) {
+        out.push({ id: `source:${x}`, label: `source:${x}`, target: realish(dir) });
+      }
+    }
+    return out;
+  };
+  const userSkills = Object.fromEntries(agents.map((a) => [a, skillsFor(a, null)]));
   const checkouts: Checkout[] = scope === "all" ? await discoverCheckouts(device) : [await checkoutAt(scope)];
+
+  for (const [x, c] of Object.entries(catalog)) {
+    const inUse = agents.some((a) => sourceMode(policy, x, a) === "flat"
+      && [null, ...checkouts.map((co) => co.identity)].some((r) => explain(policy, `source:${x}`, a, r).visible));
+    if (!inUse) continue;
+    if (c.tree === null) {
+      needs(`source\0${x}\0unavailable`, { reason_code: "source_unavailable", action: `source:${x} is not fetched on this device yet; its skills were skipped. Sync again when online.` });
+      continue;
+    }
+    for (const n of c.missingPicks) {
+      needs(`source\0${x}\0pick\0${n}`, { reason_code: "source_pick_missing", action: `source:${x} pick names ${n} but the pinned tree has no such skill. Fix the pick or move the pin.` });
+    }
+    for (const n of c.duplicates) {
+      needs(`source\0${x}\0dup\0${n}`, { reason_code: "source_skill_duplicate", action: `source:${x} has more than one folder named ${n}; none was linked. Narrow skills_path or pick.` });
+    }
+    for (const n of c.unsafe) {
+      needs(`source\0${x}\0unsafe\0${n}`, { reason_code: "source_skill_unsafe", action: `source:${x} has a skill folder named ${JSON.stringify(n)} that is not a safe skill name; it was skipped.` });
+    }
+  }
 
   // A name visible at user scope but not in some checkout needs a per-checkout hide. An agent with a verified
   // lever keeps its user-scope placement and hides the copy there; one without a lever is demoted to the checkout.
@@ -168,7 +226,7 @@ export async function planLinks(
     // deny would otherwise pull the link out everywhere. A full sync settles it.
     if (scope === "all") {
       for (const co of checkouts) {
-        const here = new Set(effective(policy, a, co.identity).skills);
+        const here = new Set(skillsFor(a, co.identity));
         for (const s of user) if (!here.has(s)) hidden.add(s);
       }
     }
@@ -182,19 +240,32 @@ export async function planLinks(
     placed[a] = userSkills[a]!.filter((s) => !hidden.has(s));
   }
 
-  const add = (root: string, skill: string, seers: string[], scopeId: string) => {
-    const target = library.get(skill);
-    if (!target) {
-      needs(`missing\0${skill}`, { reason_code: "skill_missing", action: `Add ${skill} to the library at ${device.repo}.` });
+  const add = (root: string, skill: string, seers: string[], scopeId: string, repo: string | null) => {
+    const providers = new Map(seers.flatMap((a) => providersOf(skill, a, repo)).map((p) => [p.id, p]));
+    if (providers.size === 0) {
+      // a skill whose only source is switched off is simply absent
+      if (sourcesOf(policy, skill).length === 0) {
+        needs(`missing\0${skill}`, { reason_code: "skill_missing", action: `Add ${skill} to the library at ${device.repo}.` });
+      }
       return;
     }
+    if (providers.size > 1) {
+      const labels = [...providers.values()].map((p) => p.label);
+      const names = labels.length === 2 ? labels.join(" and ") : `${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]}`;
+      needs(`clash\0${skill}`, {
+        reason_code: "skill_clash",
+        action: `skill:${skill} comes from ${names}; ${NAME} linked neither for ${[...seers].sort().join(", ")}. Narrow pick, deny one source for that agent, or retire the library copy.`,
+      });
+      return;
+    }
+    const target = [...providers.values()][0]!.target;
     const path = join(root, skill);
     const prev = desired.get(path);
     if (prev) prev.agents = [...new Set([...prev.agents, ...seers])].sort();
     else desired.set(path, { kind: "link", skill, target, path, agents: [...seers].sort(), scope: scopeId });
   };
 
-  const place = (scopeId: string, base: string | null, sets: Record<string, string[]>, atUser: Record<string, Set<string>> = {}) => {
+  const place = (scopeId: string, base: string | null, sets: Record<string, string[]>, atUser: Record<string, Set<string>>, repo: string | null) => {
     const rootsOf = (a: string) => {
       const def: AgentDef = registry[a]!;
       const roots = base === null ? def.skillRoots.user : def.skillRoots.project;
@@ -211,18 +282,18 @@ export async function planLinks(
           const rd = [...readers.get(root.path)!];
           const seers = rd.filter((b) => sets[b]!.includes(skill));
           if (seers.length === rd.length) {
-            add(root.path, skill, seers, scopeId);
+            add(root.path, skill, seers, scopeId, repo);
             continue;
           }
           // A reader that already links the skill at user scope does not need this copy, and the override
           // files below hide it from that reader, so the family folder can still serve the seers.
           if (seers.length > 0 && rd.every((b) => seers.includes(b) || atUser[b]?.has(skill))) {
-            add(root.path, skill, seers, scopeId);
+            add(root.path, skill, seers, scopeId, repo);
             continue;
           }
           for (const b of seers) {
             const own = rootsOf(b).find((r) => r.kind === "specific" && [...readers.get(r.path)!].every((c) => seers.includes(c)));
-            if (own) add(own.path, skill, [b], scopeId);
+            if (own) add(own.path, skill, [b], scopeId, repo);
             else needs(`root\0${b}\0${skill}\0${scopeId}`, {
               reason_code: "no_agent_root", agent: b, scope: scopeId,
               action: `${skill} is visible to ${b} but not to every agent reading ${root.path}, and ${b} has no folder of its own there. Change the rules so they agree.`,
@@ -241,17 +312,17 @@ export async function planLinks(
       const wt = co.worktrees.find((w) => inside(w, p));
       if (!wt) continue;
       const readers = agents.filter((a) => registry[a]!.skillRoots.project.some((r) => realish(join(wt, r.path)) === root));
-      return readers.length > 0 && readers.every((a) => effective(policy, a, co.identity).skills.includes(skill));
+      return readers.length > 0 && readers.every((a) => skillsFor(a, co.identity).includes(skill));
     }
     return false;
   };
 
   const covered: string[] = [];
   const held = new Set<string>();
-  if (scope === "all") place("user", null, placed);
+  if (scope === "all") place("user", null, placed, {}, null);
   for (const co of checkouts) {
     const scopeId = `repo:${co.identity ?? co.path}`;
-    const repoSkills = Object.fromEntries(agents.map((a) => [a, effective(policy, a, co.identity).skills])) as Record<string, string[]>;
+    const repoSkills = Object.fromEntries(agents.map((a) => [a, skillsFor(a, co.identity)])) as Record<string, string[]>;
     const sets = Object.fromEntries(agents.map((a) => {
       const user = new Set(userSkills[a]);
       const kept = new Set(placed[a]);
@@ -261,7 +332,7 @@ export async function planLinks(
     let checked = true;
     for (const wt of co.worktrees) {
       covered.push(wt);
-      place(scopeId, wt, sets, atUser);
+      place(scopeId, wt, sets, atUser, co.identity);
       const here = [...desired.keys()].filter((p) => inside(wt, p));
       const owned = Object.keys(state.links).filter((p) => inside(wt, p));
       const released = releasedAt(state).filter((p) => inside(wt, p));
@@ -296,7 +367,7 @@ export async function planLinks(
         held.add(p);
         const skill = basename(p);
         const readers = agents.filter((a) => registry[a]!.skillRoots.project.some((r) => realish(join(wt, r.path)) === realish(dirname(p))));
-        if (readers.some((a) => !effective(policy, a, co.identity).skills.includes(skill))) {
+        if (readers.some((a) => !skillsFor(a, co.identity).includes(skill))) {
           plan.needsYou.push({
             reason_code: "cannot_enforce", scope: scopeId,
             action: `${p} is tracked by git, so ${NAME} cannot remove it, but the rules exclude skill:${skill} in this checkout. Remove it from the repo or change the rules.`,

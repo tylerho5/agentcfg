@@ -6,9 +6,10 @@ import { configDir, listLibrary } from "./device.js";
 import { failure, GitError, runGit, type GitOptions, type GitResult } from "./git.js";
 import { mergeExclude } from "./gitexclude.js";
 import { NAME, POLICY_FILE } from "./name.js";
-import { addRule, defineItem, removeRule, ruleId, setExport, upsertTarget } from "./policy/edit.js";
+import { addRule, defineItem, removeRule, ruleId, setExport, upsertTarget, writeSource } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
-import type { McpDef, Policy, Rule, SkillSettings, Target } from "./policy/types.js";
+import type { McpDef, Policy, Rule, SkillSettings, SourceFields, Target } from "./policy/types.js";
+import { sourceSkillNames } from "./sources/catalog.js";
 import { redactUrl } from "./redact.js";
 
 export type PullState = "ok" | "dirty" | "ahead" | "diverged" | "offline" | "fetch_failed";
@@ -125,7 +126,8 @@ type ReplayOp =
   | { kind: "mcp"; name: string; def: McpDef }
   | { kind: "skill"; name: string; def: SkillSettings }
   | { kind: "bundle"; name: string; items: string[] }
-  | { kind: "export"; repo: string; skills: Record<string, string> };
+  | { kind: "export"; repo: string; skills: Record<string, string> }
+  | { kind: "source"; alias: string; def: SourceFields | null };
 
 const sortKeys = (v: unknown): unknown =>
   Array.isArray(v) ? v.map(sortKeys) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, sortKeys((v as Record<string, unknown>)[k])])) : v;
@@ -185,6 +187,16 @@ function opsBetween(before: Policy, after: Policy): ReplayOp[] {
   for (const [name, items] of Object.entries(after.bundles)) {
     if (canon(before.bundles[name]) !== canon(items)) ops.push({ kind: "bundle", name, items });
   }
+  const fields = (d: Policy["sources"][string] | undefined): SourceFields | null => {
+    if (!d) return null;
+    const { skills: _skills, ...rest } = d;
+    return rest;
+  };
+  for (const alias of new Set([...Object.keys(before.sources), ...Object.keys(after.sources)])) {
+    const was = fields(before.sources[alias]);
+    const now = fields(after.sources[alias]);
+    if (canon(was) !== canon(now)) ops.push({ kind: "source", alias, def: now });
+  }
   for (const [repo, skills] of Object.entries(after.exports)) {
     const was = before.exports[repo] ?? {};
     const changed = Object.fromEntries(Object.entries(skills).filter(([k, v]) => was[k] !== v));
@@ -194,14 +206,15 @@ function opsBetween(before: Policy, after: Policy): ReplayOp[] {
 }
 
 function applyOp(text: string, op: ReplayOp, library: string[], ruleAliases: Map<string, string>): string {
+  const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t));
   switch (op.kind) {
     case "rule": return addRule(text, op.rule).text;
     case "unrule": {
       const id = ruleAliases.get(op.id) ?? op.id;
-      return parsePolicy(text, library).policy.rules.some((r) => (r.id ?? ruleId(r)) === id) ? removeRule(text, id) : text;
+      return parse(text).policy.rules.some((r) => (r.id ?? ruleId(r)) === id) ? removeRule(text, id) : text;
     }
     case "rule_items": {
-      const rules = parsePolicy(text, library).policy.rules;
+      const rules = parse(text).policy.rules;
       const idOf = (r: Rule) => r.id ?? ruleId(r);
       const same = rules.filter((r) => r.verb === op.rule.verb && canon(r.to) === canon(op.rule.to));
       const id = ruleAliases.get(op.rule.id!) ?? op.rule.id;
@@ -221,6 +234,7 @@ function applyOp(text: string, op: ReplayOp, library: string[], ruleAliases: Map
     case "skill": return defineItem(text, `skill:${op.name}`, op.def);
     case "bundle": return defineItem(text, `bundle:${op.name}`, op.items);
     case "export": return setExport(text, op.repo, op.skills);
+    case "source": return writeSource(text, op.alias, op.def);
   }
 }
 
@@ -286,9 +300,9 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
     const before = (await show(repo, `${c}^:${POLICY_FILE}`)) ?? "# policy\n";
     const after = await show(repo, `${c}:${POLICY_FILE}`);
     if (after === null) return false;
-    const pa = parsePolicy(after, library);
+    const pa = parsePolicy(after, library, sourceSkillNames(after));
     if (pa.errors.length) return false;
-    const pb = parsePolicy(before, library);
+    const pb = parsePolicy(before, library, sourceSkillNames(before));
     if (pb.errors.length) continue;
     let ops: ReplayOp[];
     try {
@@ -302,7 +316,7 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
       } catch {
         return false;
       }
-      if (parsePolicy(text, library).errors.length) return false;
+      if (parsePolicy(text, library, sourceSkillNames(text)).errors.length) return false;
     }
   }
 

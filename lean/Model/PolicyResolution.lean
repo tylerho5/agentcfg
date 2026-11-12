@@ -33,8 +33,8 @@ Assumptions, i.e. the places where the model is smaller than the code:
    (`links.ts:145-155`). The `--here` path, which skips demotion, is not modelled.
 4. A demoting agent has a project skill root, so `links.ts:150-157` takes the `placed` branch
    instead of the `cannot_enforce` bail-out, which keeps the whole user placement.
-5. `bundle:` expansion, `undefinedMcp`, externals beyond the plugin lever, worktree path
-   collisions and git-tracked files are out of scope. `use_plugin` is kept as a verb because
+5. `bundle:` and `source:` expansion is modelled in section 11. `undefinedMcp`, externals
+   beyond the plugin lever, worktree path collisions and git-tracked files are out of scope. `use_plugin` is kept as a verb because
    `Rule.verb` has it, but it never contributes to `visible` (`resolve.ts:61`).
 -/
 
@@ -672,5 +672,236 @@ def vectors : List Vector := [
 #eval do
   for v in vectors do
     IO.println s!"VECTOR {v.name} rules={rulesCanon v.rules} retired={v.retired v.item} item={v.item.tag} agent={v.agent.tag} scope={v.scope.tag} visible={explain ⟨v.rules, v.retired⟩ v.item v.agent v.scope}"
+
+/-! ## 11. Group expansion (`bundle:` and `source:`)
+
+`expandItems` (`src/policy/resolve.ts:47-55`) replaces a `bundle:` or `source:` id in a rule's
+items with its members before `explain` asks which rules name the item, so a group rule acts as
+one rule per member. A `source:` id also keeps its own token; the model's universe has no item
+for it, so only the members are modelled. `agentcfg source off` is a deny of the group with no
+`agents` or `repos`. -/
+
+inductive Group
+  | g0
+  deriving DecidableEq, Repr, BEq
+
+inductive Ref
+  | item (i : Item)
+  | group (g : Group)
+  deriving DecidableEq, Repr
+
+structure GRule where
+  verb : Verb
+  ref : Ref
+  agents : Option (List Agent)
+  repos : Option (List Pat)
+  deriving DecidableEq, Repr
+
+/-- An item rule maps to itself; a group rule maps to one `Rule` per member of `m g`. -/
+def expandRule (m : Group → ItemSet) (r : GRule) : List Rule :=
+  match r.ref with
+  | .item i => [⟨r.verb, i, r.agents, r.repos⟩]
+  | .group g => allItems.filterMap fun i => if m g i then some ⟨r.verb, i, r.agents, r.repos⟩ else none
+
+def expandRules (m : Group → ItemSet) (rs : List GRule) : List Rule := rs.flatMap (expandRule m)
+
+def gexplain (m : Group → ItemSet) (retired : ItemSet) (rs : List GRule) (i : Item) (a : Agent)
+    (s : Scope) : Bool :=
+  explain ⟨expandRules m rs, retired⟩ i a s
+
+/-- `agentcfg source off <alias>`: `deny source:<alias>` at the `everywhere` scope. -/
+def offRule (g : Group) : GRule := ⟨.deny, .group g, none, none⟩
+
+theorem mem_allItems (i : Item) : i ∈ allItems := by
+  cases i <;> simp [allItems]
+
+/-- Rules appended after the list that name only other items leave an item's visibility alone. -/
+theorem visible_append_other (rules extra : List Rule) (item : Item) (a : Agent) (s : Scope)
+    (h : ∀ r ∈ extra, r.item ≠ item) :
+    visible (rules ++ extra) item a s = visible rules item a s := by
+  have key : ∀ (v : Verb) (P : Rule → Prop),
+      (∃ r ∈ rules ++ extra, r.verb = v ∧ r.item = item ∧ P r) ↔
+        (∃ r ∈ rules, r.verb = v ∧ r.item = item ∧ P r) := by
+    intro v P
+    constructor
+    · rintro ⟨r, hr, hv, hi, hp⟩
+      rcases List.mem_append.mp hr with hr | hr
+      · exact ⟨r, hr, hv, hi, hp⟩
+      · exact absurd hi (h r hr)
+    · rintro ⟨r, hr, hv, hi, hp⟩
+      exact ⟨r, List.mem_append_left extra hr, hv, hi, hp⟩
+  apply bool_eq_of_iff_true
+  rw [visible_iff, visible_iff]
+  have hg : HasGive (rules ++ extra) item a s ↔ HasGive rules item a s := key _ _
+  have hf : HasFailingOnly (rules ++ extra) item a s ↔ HasFailingOnly rules item a s := key _ _
+  have hd : HasDeny (rules ++ extra) item a s ↔ HasDeny rules item a s := key _ _
+  rw [hg, hf, hd]
+
+theorem expandRules_append (m : Group → ItemSet) (rs ts : List GRule) :
+    expandRules m (rs ++ ts) = expandRules m rs ++ expandRules m ts := by
+  simp [expandRules]
+
+theorem mem_expand_off (m : Group → ItemSet) (g : Group) (r : Rule) :
+    r ∈ expandRules m [offRule g] ↔ ∃ i, m g i = true ∧ r = ⟨.deny, i, none, none⟩ := by
+  simp only [expandRules, List.flatMap_cons, List.flatMap_nil, List.append_nil, expandRule,
+    offRule, List.mem_filterMap]
+  constructor
+  · rintro ⟨i, -, hi⟩
+    by_cases hm : m g i = true
+    · simp only [hm, ite_true, Option.some.injEq] at hi
+      exact ⟨i, hm, hi.symm⟩
+    · simp [hm] at hi
+  · rintro ⟨i, hm, rfl⟩
+    exact ⟨i, mem_allItems i, by simp [hm]⟩
+
+/-- Turning a group off hides every member, whatever rules came before. -/
+theorem group_off_hides_members (m : Group → ItemSet) (ret : ItemSet) (rs : List GRule)
+    (g : Group) (i : Item) (a : Agent) (s : Scope) (h : m g i = true) :
+    gexplain m ret (rs ++ [offRule g]) i a s = false := by
+  unfold gexplain explain
+  split
+  · rfl
+  · apply deny_wins
+    refine ⟨⟨.deny, i, none, none⟩, ?_, rfl, rfl, rfl⟩
+    rw [expandRules_append]
+    exact List.mem_append_right _ ((mem_expand_off m g _).mpr ⟨i, h, rfl⟩)
+
+/-- Turning a group off leaves every item outside it as it was. -/
+theorem group_off_leaves_nonmembers (m : Group → ItemSet) (ret : ItemSet) (rs : List GRule)
+    (g : Group) (i : Item) (a : Agent) (s : Scope) (h : m g i = false) :
+    gexplain m ret (rs ++ [offRule g]) i a s = gexplain m ret rs i a s := by
+  unfold gexplain explain
+  split
+  · rfl
+  · rw [expandRules_append]
+    apply visible_append_other
+    intro r hr hri
+    obtain ⟨j, hj, rfl⟩ := (mem_expand_off m g r).mp hr
+    simp only at hri
+    rw [hri, h] at hj
+    exact Bool.noConfusion hj
+
+/-- A skill deny inside a given group hides that skill and leaves its sibling visible. -/
+theorem skill_deny_inside_group (m : Group → ItemSet) (g : Group) (i j : Item) (a : Agent)
+    (s : Scope) (_hi : m g i = true) (hj : m g j = true) (hne : i ≠ j) :
+    let rs : List GRule := [⟨.give, .group g, none, none⟩, ⟨.deny, .item i, none, none⟩]
+    gexplain m (fun _ => false) rs i a s = false ∧ gexplain m (fun _ => false) rs j a s = true := by
+  have hmem : ∀ v, (⟨v, j, none, none⟩ : Rule) ∈ expandRule m ⟨v, .group g, none, none⟩ := by
+    intro v
+    simp only [expandRule, List.mem_filterMap]
+    exact ⟨j, mem_allItems j, by simp [hj]⟩
+  refine ⟨?_, ?_⟩
+  · simp only [gexplain, explain, Bool.false_eq_true, ite_false]
+    apply deny_wins
+    exact ⟨⟨.deny, i, none, none⟩, by simp [expandRules, expandRule], rfl, rfl, rfl⟩
+  · simp only [gexplain, explain, Bool.false_eq_true, ite_false]
+    apply any_give
+    · refine ⟨⟨.give, j, none, none⟩, ?_, rfl, rfl, rfl⟩
+      simp only [expandRules, List.flatMap_cons, List.mem_append]
+      exact Or.inl (hmem .give)
+    · intro r hr hv _
+      simp only [expandRules, List.flatMap_cons, List.flatMap_nil, List.append_nil,
+        List.mem_append] at hr
+      rcases hr with hr | hr
+      · simp only [expandRule, List.mem_filterMap] at hr
+        obtain ⟨k, -, hk⟩ := hr
+        by_cases hm : m g k = true
+        · simp only [hm, ite_true, Option.some.injEq] at hk
+          rw [← hk] at hv
+          cases hv
+        · simp [hm] at hk
+      · simp only [expandRule, List.mem_singleton] at hr
+        rw [hr] at hv
+        cases hv
+    · intro r hr hv hri
+      simp only [expandRules, List.flatMap_cons, List.flatMap_nil, List.append_nil,
+        List.mem_append] at hr
+      rcases hr with hr | hr
+      · simp only [expandRule, List.mem_filterMap] at hr
+        obtain ⟨k, -, hk⟩ := hr
+        by_cases hm : m g k = true
+        · simp only [hm, ite_true, Option.some.injEq] at hk
+          rw [← hk] at hv
+          cases hv
+        · simp [hm] at hk
+      · simp only [expandRule, List.mem_singleton] at hr
+        rw [hr] at hri
+        exact absurd hri hne
+
+/-- Every group rule naming `g0` over the verbs that affect `visible` and every target. -/
+def groupRules : List GRule :=
+  [Verb.give, Verb.only, Verb.deny].flatMap fun v =>
+    [none, some [.a0], some [.a1]].flatMap fun ag =>
+      [none, some [.star], some [.named .r0], some [.named .r1]].map fun rp =>
+        ⟨v, .group .g0, ag, rp⟩
+
+def gsubsetsUpTo (k : Nat) : List GRule → List (List GRule)
+  | [] => [[]]
+  | x :: xs =>
+    gsubsetsUpTo k xs ++ (if k == 0 then [] else (gsubsetsUpTo (k - 1) xs).map fun s => x :: s)
+
+def itemRules : List GRule :=
+  allItems.flatMap fun i => (rulesFor i).map fun r => ⟨r.verb, .item r.item, r.agents, r.repos⟩
+
+/-- Membership functions, rule sets of at most `k` group and item rules, items, agents and scopes
+that break `group_off_hides_members` or `group_off_leaves_nonmembers`. -/
+def badGroupOff (k : Nat) : List (Nat × List GRule × Item × Agent × Scope) :=
+  (List.range 4).flatMap fun mask =>
+    let m : Group → ItemSet := fun _ j => match j with
+      | .itA => bit mask 0
+      | .itB => bit mask 1
+    (gsubsetsUpTo k (groupRules ++ itemRules)).flatMap fun rs =>
+      allItems.flatMap fun i =>
+        allAgents.flatMap fun a =>
+          allScopes.filterMap fun s =>
+            let off := gexplain m notRetired (rs ++ [offRule .g0]) i a s
+            let ok := if m .g0 i then off == false else off == gexplain m notRetired rs i a s
+            if ok then none else some (mask, rs, i, a, s)
+
+#guard (badGroupOff 3).isEmpty
+
+def Ref.tag : Ref → String
+  | .item i => s!"skill:{i.tag}"
+  | .group .g0 => "source:g0"
+
+def GRule.canon (r : GRule) : String :=
+  s!"{Verb.tag r.verb} {Ref.tag r.ref} agents={OptListAgent.tag r.agents} repos={OptListPat.tag r.repos}"
+
+def membersCanon (s : ItemSet) : String :=
+  "[" ++ String.intercalate "," ((allItems.filter s).map Item.tag) ++ "]"
+
+structure GVector where
+  name : String
+  members : ItemSet
+  rules : List GRule
+  item : Item
+  agent : Agent
+  scope : Scope
+  expected : Bool
+
+def bothItems : ItemSet := fun _ => true
+def onlyA : ItemSet := fun i => itemEq i .itA
+
+def giveG0 : GRule := ⟨.give, .group .g0, none, none⟩
+
+def gvectors : List GVector := [
+  { name := "source-give-member", members := bothItems, rules := [giveG0],
+    item := .itA, agent := .a0, scope := .user, expected := true },
+  { name := "source-off-hides-member", members := bothItems, rules := [giveG0, offRule .g0],
+    item := .itA, agent := .a0, scope := .user, expected := false },
+  { name := "source-skill-deny-sibling", members := bothItems,
+    rules := [giveG0, ⟨.deny, .item .itA, none, none⟩],
+    item := .itB, agent := .a0, scope := .user, expected := true },
+  { name := "source-off-leaves-nonmember", members := onlyA,
+    rules := [⟨.give, .item .itB, none, none⟩, offRule .g0],
+    item := .itB, agent := .a0, scope := .user, expected := true }
+]
+
+#guard gvectors.all (fun v =>
+  gexplain (fun _ => v.members) notRetired v.rules v.item v.agent v.scope == v.expected)
+
+#eval do
+  for v in gvectors do
+    IO.println s!"VECTOR {v.name} g0={membersCanon v.members} rules=[{String.intercalate " ; " (v.rules.map GRule.canon)}] item={v.item.tag} agent={v.agent.tag} scope={v.scope.tag} visible={gexplain (fun _ => v.members) notRetired v.rules v.item v.agent v.scope}"
 
 end PolicyResolution

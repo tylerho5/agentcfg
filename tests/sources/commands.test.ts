@@ -1,0 +1,161 @@
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { run } from "../../src/cli.js";
+import { pinTree } from "../../src/sources/cache.js";
+import { BASE_POLICY, setupCli, writeRemote, type Fixture } from "../helpers/cli-fixture.js";
+import { makeUpstream, type Upstream } from "../helpers/upstream.js";
+
+vi.setConfig({ testTimeout: 30_000 });
+
+let fx: Fixture;
+
+afterEach(() => fx?.restore());
+
+const FILES = { "skills/cat/grilling/SKILL.md": "---\nname: grilling\n---\nask\n", "README.md": "readme\n" };
+const pinOf = (sha: string) => new RegExp(`pin\\s*=\\s*"${sha}"`);
+const link = () => join(fx.home, ".claude", "skills", "grilling");
+const sh = (...argv: string[]) => run(argv, fx.deps);
+const json = async (...argv: string[]) => {
+  const r = await sh(...argv, "--json");
+  return { code: r.code, out: JSON.parse(r.stdout) as Record<string, any> };
+};
+
+async function added(): Promise<Upstream> {
+  const up = makeUpstream(FILES);
+  fx = setupCli(BASE_POLICY);
+  expect((await sh("source", "add", "matt", up.url, "--yes")).code).toBe(0);
+  return up;
+}
+
+describe("source commands", { timeout: 30_000 }, () => {
+  it("add plans, then applies with --yes", async () => {
+    const up = makeUpstream(FILES);
+    fx = setupCli(BASE_POLICY);
+    const before = fx.policy();
+    const planned = await sh("source", "add", "matt", up.url);
+    expect(planned.code).toBe(2);
+    expect(fx.policy()).toBe(before);
+    expect(existsSync(link())).toBe(false);
+
+    expect((await sh("source", "add", "matt", up.url, "--yes")).code).toBe(0);
+    const remote = fx.remotePolicy();
+    expect(remote).toContain("[sources.matt]");
+    expect(remote).toMatch(pinOf(up.head()));
+    expect(remote).toMatch(/give = \["source:matt"\]/);
+    expect(existsSync(link())).toBe(true);
+  });
+
+  it("add refuses a credential URL", async () => {
+    fx = setupCli(BASE_POLICY);
+    const r = await sh("source", "add", "matt", "https://tok@github.com/o/r", "--json", "--yes");
+    expect(r.code).toBe(2);
+    expect(r.stdout).toContain("url_has_credentials");
+    expect(r.stdout).not.toContain("tok@");
+    expect(fx.policy()).toBe(BASE_POLICY);
+  });
+
+  it("off and on", async () => {
+    await added();
+    expect((await sh("source", "off", "matt", "--yes")).code).toBe(0);
+    expect(existsSync(link())).toBe(false);
+    expect(fx.policy()).toContain('deny = ["source:matt"]');
+    const log = await json("log");
+    expect(log.out.events.some((e: { subject?: string }) => e.subject?.includes("source:matt"))).toBe(true);
+
+    expect((await sh("source", "on", "matt", "--yes")).code).toBe(0);
+    expect(existsSync(link())).toBe(true);
+    expect(fx.policy()).not.toContain('deny = ["source:matt"]');
+
+    const again = await json("source", "on", "matt");
+    expect(again.code).toBe(0);
+    expect(again.out.status).toBe("no_change");
+  });
+
+  it("on clears an agent-only deny captured from an in-agent switch-off", async () => {
+    await added();
+    writeRemote(fx, "agentcfg.toml", `${fx.policy()}\n[[rule]]\ndeny = ["source:matt"]\nto   = { agents = ["claude"] }\n`);
+    expect((await sh("sync", "--yes")).code).toBe(0);
+    expect(existsSync(link())).toBe(false);
+
+    const on = await json("source", "on", "matt", "--yes");
+    expect(on.code).toBe(0);
+    expect(on.out.status).not.toBe("no_change");
+    expect(fx.policy()).not.toContain('deny = ["source:matt"]');
+    expect(existsSync(link())).toBe(true);
+  });
+
+  it("update moves the pin and prunes the old tree", async () => {
+    const up = await added();
+    const old = up.head();
+    const next = up.commit({ "skills/cat/grilling/SKILL.md": "---\nname: grilling\n---\nnew\n" });
+    expect((await sh("source", "update", "matt", "--yes")).code).toBe(0);
+    expect(fx.policy()).toMatch(pinOf(next));
+    expect(realpathSync(link())).toContain(join("pins", next));
+    expect(existsSync(pinTree("matt", old))).toBe(false);
+
+    expect((await sh("source", "update", "matt", "--to", old, "--yes")).code).toBe(0);
+    expect(fx.policy()).toMatch(pinOf(old));
+    expect(realpathSync(link())).toContain(join("pins", old));
+  });
+
+  it("diff --json lists commits, per-skill patches and changes outside skills", async () => {
+    const up = await added();
+    up.commit({ "skills/cat/grilling/SKILL.md": "---\nname: grilling\n---\nnew line\n", "README.md": "changed\n" }, "tweak");
+    const d = await json("source", "diff", "matt");
+    expect(d.code).toBe(0);
+    expect(d.out.behind).toBe(1);
+    expect(d.out.commits).toHaveLength(1);
+    expect(d.out.commits[0].subject).toBe("tweak");
+    expect(d.out.skills).toEqual([expect.objectContaining({ name: "grilling", status: "modified", patch: expect.stringContaining("+new line") })]);
+    expect(d.out.outside).toEqual([{ path: "README.md", status: "modified" }]);
+  });
+
+  it("remove drops the entry, its rules and the link", async () => {
+    await added();
+    expect((await sh("source", "remove", "matt", "--yes")).code).toBe(0);
+    expect(fx.policy()).not.toContain("[sources.matt]");
+    expect(fx.policy()).not.toContain("source:matt");
+    expect(existsSync(link())).toBe(false);
+  });
+
+  it("--dry-run writes nothing", async () => {
+    const up = makeUpstream(FILES);
+    fx = setupCli(BASE_POLICY);
+    const dry = await sh("source", "add", "matt", up.url, "--dry-run");
+    expect(dry.code).toBe(2);
+    expect(fx.policy()).toBe(BASE_POLICY);
+    expect(existsSync(link())).toBe(false);
+
+    expect((await sh("source", "add", "matt", up.url, "--yes")).code).toBe(0);
+    const policy = fx.policy();
+    expect((await sh("source", "off", "matt", "--dry-run")).code).toBe(2);
+    expect(fx.policy()).toBe(policy);
+    expect(existsSync(link())).toBe(true);
+    const old = up.head();
+    up.commit({ "skills/cat/grilling/SKILL.md": "---\nname: grilling\n---\nnew\n" });
+    expect((await sh("source", "update", "matt", "--dry-run")).code).toBe(2);
+    expect(fx.policy()).toBe(policy);
+    expect(realpathSync(link())).toContain(join("pins", old));
+  });
+
+  it("matrix and explain know the source", async () => {
+    await added();
+    const m = await json("matrix");
+    expect(m.out.effect.some((e: { item: string }) => e.item === "source:matt")).toBe(true);
+    const e = await sh("explain", "skill:grilling");
+    expect(e.stdout).toContain("source:matt");
+  });
+
+  it("add refuses an existing alias and a missing pick", async () => {
+    const up = await added();
+    const dup = await json("source", "add", "matt", up.url, "--yes");
+    expect(dup.code).toBe(2);
+    expect(dup.out.status).toBe("refused");
+    expect(JSON.stringify(dup.out)).toContain("source_exists");
+    const pick = await json("source", "add", "other", up.url, "--pick", "nope", "--yes");
+    expect(pick.code).toBe(2);
+    expect(JSON.stringify(pick.out)).toContain("source_pick_missing");
+    expect(readFileSync(join(fx.clone, "agentcfg.toml"), "utf8")).not.toContain("[sources.other]");
+  });
+});

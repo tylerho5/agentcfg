@@ -92,3 +92,17 @@ detects (vectors.all)
 -   | .star, _ => true
 +   | .star, .user => false
 +   | .star, .repo _ => true
+
+# A group rule expands to nothing, so `source off` leaves every member as it was. Caught by
+# group_off_hides_members, #guard (badGroupOff 3).isEmpty and the group vector guard.
+mutation group rule expands to no members
+detects group_off_hides_members
+-   | .group g => allItems.filterMap fun i => if m g i then some ⟨r.verb, i, r.agents, r.repos⟩ else none
++   | .group _ => []
+
+# A group rule expands to its first member only, so turning a group off leaves later members
+# visible. Caught by group_off_hides_members and #guard (badGroupOff 3).isEmpty.
+mutation off rule targets the first member only
+detects group_off_hides_members
+-   | .group g => allItems.filterMap fun i => if m g i then some ⟨r.verb, i, r.agents, r.repos⟩ else none
++   | .group g => (allItems.filterMap fun i => if m g i then some ⟨r.verb, i, r.agents, r.repos⟩ else none).take 1
