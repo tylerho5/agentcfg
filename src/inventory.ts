@@ -2,6 +2,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 
 import { join } from "node:path";
 import { parse as parseToml, stringify } from "smol-toml";
 import type { Device } from "./device.js";
+import { NAME } from "./name.js";
 import type { External } from "./policy/types.js";
 
 export interface PluginEntry {
@@ -116,6 +117,14 @@ export function writeInventory(repo: string, inv: DeviceInventory): boolean {
   writeFileSync(tmp, stringify({ device: inv.device, observed_at: inv.observedAt, ...next }));
   renameSync(tmp, file);
   return true;
+}
+
+const NATIVE_TREE = new RegExp(`[\\\\/]${NAME}[\\\\/]sources[\\\\/]([^\\\\/]+)[\\\\/]pins[\\\\/]`);
+
+// The source alias of an install agentcfg made for a native-mode source; null for the agent's own plugins.
+export function nativeSourceOf(p: Pick<PluginEntry, "id" | "marketplace">): string | null {
+  if (p.marketplace?.startsWith(`${NAME}-`)) return p.marketplace.slice(NAME.length + 1);
+  return NATIVE_TREE.exec(p.id)?.[1] ?? null;
 }
 
 const SCOPE_RANK: Record<string, number> = { everywhere: 3, user: 2, project: 1 };
