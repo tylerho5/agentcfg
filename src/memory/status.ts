@@ -5,6 +5,7 @@ import { needs, note, result } from "../commands/common.js";
 import { NAME } from "../name.js";
 import type { Effect, NeedsYou, Result } from "../output.js";
 import type { SyncDeps } from "../sync.js";
+import { centralUrl, mirrorDivergedAction } from "./central.js";
 import { unresolvedNeedsYou } from "./discover.js";
 import { isReady, memoryReady } from "./ready.js";
 import { expandPath } from "./spec.js";
@@ -64,6 +65,10 @@ export async function memoryStatus(deps: SyncDeps = {}): Promise<MemoryStatus | 
   const needsYou: NeedsYou[] = [...unresolved];
   if (conflicts.length) {
     needsYou.push(needs("memory_conflict_copies", `${conflicts.length} conflict cop${conflicts.length === 1 ? "y" : "ies"} in ${join(repo, ".conflicts")}; compare each with the live fact, keep what you want, then delete the copy`));
+  }
+
+  if (state.mirrorDiverged && cfg.mirror && cfg.central.kind === "device") {
+    needsYou.push(needs("memory_mirror_diverged", mirrorDivergedAction(cfg.mirror, centralUrl(cfg, cfg.central.device, env), state.mirrorDiverged.reason)));
   }
 
   const effect: Effect[] = stores.map((s) => ({

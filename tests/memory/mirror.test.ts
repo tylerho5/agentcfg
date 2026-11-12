@@ -336,4 +336,35 @@ describe("memory mirror fallback", { timeout: 60_000 }, () => {
     expect(g(mirror, "rev-parse", "main")).toBe(g(hubBare, "rev-parse", "main"));
     expect(loadMemoryState(h.stateFile).mirroredHead).toBe(g(hubBare, "rev-parse", "main"));
   });
+
+  it("an unrelated mirror is left alone while the hub keeps syncing", async () => {
+    const t0 = Date.now();
+    const at = (s: number) => ({ now: () => new Date(t0 + s * 1000) });
+    const { hubBare, mirror, h, a, claudeA } = topology();
+    rmSync(mirror, { recursive: true, force: true });
+    bareRepo("mirror", "# other\n");
+    const before = g(mirror, "rev-parse", "main");
+    const claudeH = h.claude(h.project("proj"));
+    put(join(claudeH, "h.md"), fact("h"));
+    put(join(claudeA, "a.md"), fact("a"));
+    const statusCodes = async () => needsCodes((await memoryStatus({})) as { needsYou: { reason_code: string }[] });
+
+    await a.sync(at(0));
+    const r = await h.sync(at(0));
+    expect(needsCodes(r)).toEqual(["memory_mirror_diverged"]);
+    expect(r.needsYou[0]!.action).toContain("push --force");
+    expect(r.needsYou[0]!.action).toContain(mirror);
+    expect(g(hubBare, "show", "main:claude/home/proj/h.md") + "\n").toBe(fact("h"));
+    expect(g(hubBare, "show", "main:claude/home/proj/a.md") + "\n").toBe(fact("a"));
+    expect(g(mirror, "rev-parse", "main")).toBe(before);
+    expect(g(h.clone, "rev-list", "--max-parents=0", "HEAD").split("\n")).toHaveLength(1);
+    expect(g(h.clone, "status", "--porcelain")).toBe("");
+    expect(await statusCodes()).toContain("memory_mirror_diverged");
+
+    g(hubBare, "push", "--force", mirror, "refs/heads/main:refs/heads/main");
+    const fixed = await h.sync(at(61));
+    expect(needsCodes(fixed)).not.toContain("memory_mirror_diverged");
+    expect(loadMemoryState(h.stateFile).mirrorDiverged).toBeUndefined();
+    expect(await statusCodes()).not.toContain("memory_mirror_diverged");
+  });
 });
