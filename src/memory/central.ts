@@ -12,3 +12,11 @@ export function centralUrl(cfg: MemoryConfig, self: string, env: Env = process.e
   if (!ssh) throw new Error(`memory.toml: devices.${hub}.ssh is required when central is device:${hub}`);
   return `${ssh}:${bare.replace(/\\/g, "/")}`;
 }
+
+const OWN_KILL = /\bgit \S+ failed: timed out\b/;
+const CONNECT = /could not resolve (host|hostname)|name or service not known|temporary failure in name resolution|no such host is known|connect to host \S+ port \d+: (connection refused|connection timed out|operation timed out|no route to host|network is unreachable|host is down)|failed to connect to \S+ port \d+/i;
+
+export function isHubUnreachable(reason: string): boolean {
+  if (OWN_KILL.test(reason)) return false;
+  return CONNECT.test(reason);
+}
