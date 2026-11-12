@@ -225,6 +225,30 @@ it("unowned install is left alone", async () => {
   expect(state.keys).toEqual({});
 });
 
+it("claude: remove reinstalls the original when only project-scope records survive the adopt", async () => {
+  const { up, pin } = await upstream();
+  claudeSet(ORIGINAL, true);
+  const project = { scope: "project", projectPath: "/work/repo" };
+  const seeded = readJson(claudeInstalled());
+  seeded.plugins[ORIGINAL].push(project);
+  writeJson(claudeInstalled(), seeded);
+  const likeRealCli = (base: Runner): Runner => async (cmd, args) => {
+    const r = await base(cmd, args);
+    if (cmd === "claude" && args[1] === "uninstall" && args[2] === ORIGINAL) {
+      const inst = readJson(claudeInstalled());
+      inst.plugins[ORIGINAL] = [project];
+      writeJson(claudeInstalled(), inst);
+    }
+    return r;
+  };
+  const state = newState();
+  await sync(parse(policyText(up.url, pin, { claude: "native" }, { native: { claude: ORIGINAL }, adopt: true })), state, likeRealCli(fakeRunner().run));
+  const remove = fakeRunner();
+  await sync(noSource(), state, likeRealCli(remove.run));
+  expect(remove.calls.at(-1)).toEqual(["claude", "plugin", "install", ORIGINAL]);
+  expect(readJson(claudeSettings()).enabledPlugins).toEqual({ [ORIGINAL]: true });
+});
+
 it("claude: adopt then remove restores the original", async () => {
   const { up, pin } = await upstream();
   claudeSet(ORIGINAL, true);

@@ -122,7 +122,8 @@ const piPackages = (file: string): unknown[] => {
 
 export function observeNative(lever: NativeLever, key: string): { present: boolean; enabled: boolean } {
   if (lever.kind === "claude-plugin") {
-    const present = key in asRecord(readJsonObject(lever.installed).plugins);
+    const installs = asRecord(readJsonObject(lever.installed).plugins)[key];
+    const present = Array.isArray(installs) && installs.some((e) => asRecord(e).scope === undefined || asRecord(e).scope === "user");
     return { present, enabled: present && asRecord(readJsonObject(lever.settings).enabledPlugins)[key] !== false };
   }
   if (lever.kind === "codex-plugin") {
