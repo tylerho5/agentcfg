@@ -156,3 +156,29 @@ describe("device.toml memory_repo", () => {
     expect(loadDevice().memoryRepo).toBe(join(home, "agent-memory"));
   });
 });
+
+describe("mirror_fallback", () => {
+  const on = (text: string) => `mirror_fallback = true\n${text}`;
+
+  it("is absent unless mirror_fallback = true", () => {
+    expect(parseMemoryConfig(SPEC_EXAMPLE).mirrorFallback).toBeUndefined();
+    expect(parseMemoryConfig(`mirror_fallback = false\n${SPEC_EXAMPLE}`).mirrorFallback).toBeUndefined();
+  });
+
+  it.each([
+    ["no timing value", on(SPEC_EXAMPLE), 60],
+    ["mirror_poll_seconds = 120", on(`${SPEC_EXAMPLE}mirror_poll_seconds = 120\n`), 120],
+    ["mirror_poll_seconds = 0", on(`${SPEC_EXAMPLE}mirror_poll_seconds = 0\n`), 60],
+  ])("parses %s", (_name, text, pollSeconds) => {
+    expect(parseMemoryConfig(text).mirrorFallback).toEqual({ pollSeconds });
+  });
+
+  it.each([
+    ["a remote central", on(SPEC_EXAMPLE.replace(/^central = .*$/m, 'central = "remote:git@github.com:o/m.git"')), 'memory.toml: mirror_fallback needs central = "device:<name>"'],
+    ["no mirror", on(SPEC_EXAMPLE.replace(/^mirror .*\n/m, "")), "memory.toml: mirror_fallback needs a mirror URL"],
+    ["a non-boolean value", `mirror_fallback = "yes"\n${SPEC_EXAMPLE}`, "memory.toml: mirror_fallback must be true or false"],
+    ["a mirror with a token", on(SPEC_EXAMPLE.replace(/^mirror .*$/m, 'mirror = "https://tok@github.com/o/m.git"')), "memory.toml: mirror must not carry a username or token when mirror_fallback is on"],
+  ])("refuses %s", (_name, text, message) => {
+    expect(() => parseMemoryConfig(text)).toThrow(message);
+  });
+});
