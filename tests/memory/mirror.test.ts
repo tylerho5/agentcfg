@@ -1,0 +1,260 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Runner } from "../../src/exec.js";
+import { NAME } from "../../src/name.js";
+import { hubNetworkEnv } from "../../src/memory/central.js";
+import { parseMemoryConfig } from "../../src/memory/config.js";
+import { loadMemoryState } from "../../src/memory/state.js";
+import { resetProjectCache } from "../../src/memory/strategies.js";
+import { memoryStatus } from "../../src/memory/status.js";
+import { memorySync, type MemorySyncDeps } from "../../src/memory/sync.js";
+import { git, tempDir } from "../helpers/git.js";
+
+const MERGED = "---\nname: x\ndescription: merged\n---\nmerged\n";
+const fact = (body: string) => `---\nname: x\ndescription: d\n---\n${body}\n`;
+const stub: Runner = async () => ({ status: 0, stdout: MERGED, stderr: "" });
+
+const DOWN = "ssh: connect to host hub port 22: Connection refused";
+const SLOW = "Connection timed out during banner exchange";
+const AUTH = "hub: Permission denied (publickey).";
+
+const ENV_KEYS = ["HOME", "USERPROFILE", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_SSH_COMMAND", "GIT_SSH_VARIANT"];
+let saved: Record<string, string | undefined>;
+let root: string;
+
+const put = (file: string, text: string) => {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, text);
+};
+const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : null);
+const g = (cwd: string, ...args: string[]) =>
+  execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
+
+function bareRepo(name: string, toml?: string): string {
+  const bare = join(root, `${name}.git`);
+  git(root, "init", "-q", "--bare", "-b", "main", bare);
+  if (toml !== undefined) {
+    const seed = join(root, `${name}-seed`);
+    git(root, "clone", "-q", bare, seed);
+    git(seed, "checkout", "-q", "-B", "main");
+    writeFileSync(join(seed, "memory.toml"), toml);
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "seed");
+    git(seed, "push", "-q", "-u", "origin", "main");
+  }
+  return bare;
+}
+
+interface Dev {
+  name: string;
+  home: string;
+  clone: string;
+  stateFile: string;
+  claude: (project: string) => string;
+  project: (name: string) => string;
+  sync: (extra?: Partial<MemorySyncDeps>) => ReturnType<typeof memorySync>;
+}
+
+function device(name: string, bare: string): Dev {
+  const home = join(root, `home-${name}`);
+  const clone = join(home, "memory");
+  const claudeDir = join(home, ".claude");
+  mkdirSync(join(claudeDir, "projects"), { recursive: true });
+  git(root, "clone", "-q", bare, clone);
+  put(
+    join(home, ".config", NAME, "device.toml"),
+    `device = "${name}"\nrepo = ${JSON.stringify(join(home, "skills"))}\nmemory_repo = ${JSON.stringify(clone)}\n`,
+  );
+  const vars = { HOME: home, USERPROFILE: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, "gitconfig") };
+  const env = { ...process.env, ...vars, CLAUDE_CONFIG_DIR: claudeDir };
+  const claudeSlug = (p: string) => p.replace(/[^A-Za-z0-9]/g, "-");
+  return {
+    name,
+    home,
+    clone,
+    stateFile: join(home, ".config", NAME, "memory.json"),
+    project: (p) => {
+      const dir = join(home, p);
+      mkdirSync(dir, { recursive: true });
+      return dir;
+    },
+    claude: (project) => {
+      const slugDir = join(claudeDir, "projects", claudeSlug(project));
+      put(join(slugDir, "s.jsonl"), JSON.stringify({ cwd: project }) + "\n");
+      mkdirSync(join(slugDir, "memory"), { recursive: true });
+      return join(slugDir, "memory");
+    },
+    sync: (extra = {}) => {
+      Object.assign(process.env, vars);
+      resetProjectCache();
+      return memorySync({ env, run: stub, ...extra });
+    },
+  };
+}
+
+const hubToml = (r: string) => `central = "device:hub"
+mirror = "${r}/mirror.git"
+mirror_fallback = true
+[devices.hub]
+ssh = "hub"
+bare_repo = "${r}/hub.git"
+[devices.a]
+[devices.b]
+[resolver]
+command = ["stub-resolver"]
+timeout_s = 5
+`;
+
+const hub = (mode: string) => writeFileSync(join(root, "hub-state"), mode);
+
+let parties = 0;
+function thirdParty(file: string, text: string): void {
+  const dir = join(root, `third-${parties++}`);
+  git(root, "clone", "-q", join(root, "mirror.git"), dir);
+  put(join(dir, ...file.split("/")), text);
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "--author", `x <x@${NAME}>`, "-m", `${NAME}: memory from x`);
+  git(dir, "push", "-q", "origin", "HEAD:refs/heads/main");
+}
+
+function topology(toml: (t: string) => string = (t) => t) {
+  const hubBare = join(root, "hub.git");
+  const mirror = bareRepo("mirror");
+  bareRepo("hub", toml(hubToml(root)));
+  const h = device("hub", hubBare);
+  const a = device("a", hubBare);
+  const b = device("b", hubBare);
+  const claudeA = a.claude(a.project("proj"));
+  return { hubBare, mirror, h, a, b, claudeA };
+}
+
+const unchangedCodes = (r: { unchanged: { reason_code: string }[] }) => r.unchanged.map((u) => u.reason_code);
+const needsCodes = (r: { needsYou: { reason_code: string }[] }) => r.needsYou.map((n) => n.reason_code);
+
+beforeEach(() => {
+  saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+  root = tempDir();
+  writeFileSync(
+    join(root, "ssh.sh"),
+    `#!/bin/sh
+mode=$(cat '${root}/hub-state' 2>/dev/null)
+for last; do :; done
+case "$mode" in
+  all:*) echo "\${mode#all:}" >&2; exit 255 ;;
+  push:*) case "$last" in git-receive-pack*) echo "\${mode#push:}" >&2; exit 255 ;; esac ;;
+esac
+exec sh -c "git \${last#git-}"
+`,
+  );
+  hub("");
+  process.env.GIT_SSH_COMMAND = `sh ${root}/ssh.sh`;
+  process.env.GIT_SSH_VARIANT = "simple";
+});
+
+afterEach(() => {
+  for (const [k, v] of Object.entries(saved)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+describe("memory mirror fallback", { timeout: 60_000 }, () => {
+  it("a client whose hub refuses the connection syncs through the mirror and returns to the hub next pass", async () => {
+    const { hubBare, mirror, h, a, claudeA } = topology();
+    await h.sync();
+    await a.sync();
+    hub(`all:${DOWN}`);
+    put(join(claudeA, "x.md"), fact("x"));
+
+    const r = await a.sync();
+    expect(r.needsYou).toEqual([]);
+    expect(unchangedCodes(r)).toContain("memory_using_mirror");
+    expect(unchangedCodes(r)).not.toContain("memory_central_unreachable");
+    expect(g(mirror, "show", "main:claude/home/proj/x.md") + "\n").toBe(fact("x"));
+    expect(loadMemoryState(a.stateFile).usingMirror?.since).toBeDefined();
+    expect(g(a.clone, "remote").split("\n")).toContain("mirror");
+    expect(unchangedCodes((await memoryStatus({})) as { unchanged: { reason_code: string }[] })).toContain("memory_using_mirror");
+
+    hub("");
+    const back = await a.sync();
+    expect(back.needsYou).toEqual([]);
+    expect(unchangedCodes(back)).not.toContain("memory_using_mirror");
+    expect(loadMemoryState(a.stateFile).usingMirror).toBeUndefined();
+    expect(g(hubBare, "show", "main:claude/home/proj/x.md") + "\n").toBe(fact("x"));
+    expect(unchangedCodes((await memoryStatus({})) as { unchanged: { reason_code: string }[] })).not.toContain("memory_using_mirror");
+  });
+
+  it.each([
+    ["the sshd is slow", undefined, `all:${SLOW}`, "unchanged", "memory_central_unreachable"],
+    ["only the push fails", undefined, `push:${DOWN}`, "unchanged", "memory_central_unreachable"],
+    ["the hub refuses the key", undefined, `all:${AUTH}`, "needsYou", "memory_sync_failed"],
+    ["mirror_fallback is off", (t: string) => t.replace("mirror_fallback = true\n", ""), `all:${DOWN}`, "unchanged", "memory_central_unreachable"],
+  ] as const)("does not use the mirror when %s", async (_n, toml, mode, where, code) => {
+    const { mirror, h, a, claudeA } = topology(toml);
+    await h.sync();
+    await a.sync();
+    const before = g(mirror, "rev-parse", "main");
+    hub(mode);
+    put(join(claudeA, "x.md"), fact("x"));
+
+    const r = await a.sync();
+    expect(where === "unchanged" ? unchangedCodes(r) : needsCodes(r)).toContain(code);
+    expect(unchangedCodes(r)).not.toContain("memory_using_mirror");
+    expect(g(mirror, "rev-parse", "main")).toBe(before);
+    expect(g(a.clone, "remote").split("\n")).not.toContain("mirror");
+  });
+
+  it.each([
+    ["a missing mirror", () => rmSync(join(root, "mirror.git"), { recursive: true, force: true })],
+    ["a mirror with unrelated history", () => {
+      rmSync(join(root, "mirror.git"), { recursive: true, force: true });
+      bareRepo("mirror", "# other\n");
+    }],
+  ])("reports %s as memory_mirror_unreachable, never a failed sync", async (_n, breakMirror) => {
+    const { h, a, claudeA } = topology();
+    await h.sync();
+    await a.sync();
+    breakMirror();
+    hub(`all:${DOWN}`);
+    put(join(claudeA, "x.md"), fact("x"));
+
+    const r = await a.sync();
+    expect(unchangedCodes(r)).toEqual(expect.arrayContaining(["memory_central_unreachable", "memory_mirror_unreachable"]));
+    expect(r.needsYou).toEqual([]);
+    expect(loadMemoryState(a.stateFile).usingMirror).toBeUndefined();
+    expect(g(a.clone, "show", "HEAD:claude/home/proj/x.md") + "\n").toBe(fact("x"));
+  });
+
+  const ON = parseMemoryConfig(`central = "device:hub"\nmirror = "https://example.com/m.git"\nmirror_fallback = true\n[devices.hub]\nssh = "hub"\nbare_repo = "/h.git"\n`);
+  const OFF = parseMemoryConfig(`central = "device:hub"\nmirror = "https://example.com/m.git"\n[devices.hub]\nssh = "hub"\nbare_repo = "/h.git"\n`);
+  it.each([
+    ["feature off", OFF, "a", {}, null, undefined],
+    ["this device is the hub", ON, "hub", {}, null, undefined],
+    ["the user set GIT_SSH_COMMAND", ON, "a", { GIT_SSH_COMMAND: "ssh -i k" }, null, undefined],
+    ["the user set core.sshCommand", ON, "a", {}, "ssh -i k", undefined],
+    ["a client with the feature on and no ssh command configured", ON, "a", {}, null, { GIT_SSH_COMMAND: "ssh -o ConnectTimeout=10" }],
+  ])("hubNetworkEnv: %s", (_n, cfg, self, env, sshCommand, want) => {
+    expect(hubNetworkEnv(cfg, self, env, sshCommand)).toEqual(want);
+  });
+
+  it("a client on the mirror fetches it at most every mirror_poll_seconds, but pushes a local note at once", async () => {
+    const t0 = Date.now();
+    const at = (s: number) => ({ now: () => new Date(t0 + s * 1000) });
+    const { mirror, h, a, claudeA } = topology();
+    await h.sync(at(0));
+    await a.sync(at(0));
+    hub(`all:${DOWN}`);
+    expect(unchangedCodes(await a.sync(at(0)))).toContain("memory_using_mirror");
+    thirdParty("claude/home/proj/m.md", fact("m"));
+
+    expect(unchangedCodes(await a.sync(at(30)))).toContain("memory_using_mirror");
+    expect(read(join(claudeA, "m.md"))).toBeNull();
+
+    put(join(claudeA, "y.md"), fact("y"));
+    expect(unchangedCodes(await a.sync(at(40)))).toContain("memory_using_mirror");
+    expect(g(mirror, "show", "main:claude/home/proj/y.md") + "\n").toBe(fact("y"));
+    expect(read(join(claudeA, "m.md"))).toBe(fact("m"));
+  });
+});

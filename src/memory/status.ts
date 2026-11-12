@@ -73,6 +73,9 @@ export async function memoryStatus(deps: SyncDeps = {}): Promise<MemoryStatus | 
   const last = state.lastSync;
   const unchanged = [
     note("memory_last_sync", last.push || last.pull ? `Last sync: pull ${last.pull ?? "never"}, push ${last.push ?? "never"}` : "Memory has not synced yet"),
+    ...(state.usingMirror && cfg.central.kind === "device"
+      ? [note("memory_using_mirror", `Syncing through the mirror since ${state.usingMirror.since}; the hub ${cfg.central.device} did not answer on the last sync`)]
+      : []),
     ...(state.held.length ? [note("memory_held", `Memory for projects not on this device stays in the clone: ${state.held.join(", ")}`, state.held)] : []),
   ];
 
