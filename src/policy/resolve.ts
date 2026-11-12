@@ -1,7 +1,7 @@
 import { ruleId } from "./edit.js";
 import { normalizeRemote, repoMatches } from "../identity.js";
 import { BUILTIN_AGENT_IDS, parseItemId } from "./types.js";
-import type { External, Policy, Rule, SourceMode, Target, Verb } from "./types.js";
+import type { Policy, Rule, SourceMode, Target, Verb } from "./types.js";
 
 export interface RuleRef {
   id: string;
@@ -10,16 +10,10 @@ export interface RuleRef {
   to: string | Target;
 }
 
-export interface ExternalRef {
-  id: string;
-  entry: Readonly<External>;
-}
-
 export interface Explanation {
   visible: boolean;
   decidedBy: RuleRef[];
   blockedGrants: RuleRef[];
-  external?: ExternalRef;
   retired?: boolean;
   undefinedMcp?: boolean;
 }
@@ -82,8 +76,6 @@ export function explain(p: Policy, item: string, agent: string, repo: string | n
   const denies = naming("deny").filter((r) => ruleMatches(p, r, agent, repo));
 
   const out: Explanation = { visible: false, decidedBy: [], blockedGrants: [] };
-  const ext = Object.entries(p.external).find(([, e]) => e.provides.includes(item));
-  if (ext) out.external = { id: ext[0], entry: ext[1] };
   if (parsed?.kind === "mcp" && !(parsed.name in p.mcp)) out.undefinedMcp = true;
 
   if (parsed?.kind === "skill" && p.skills[parsed.name]?.lifecycle === "retired") {

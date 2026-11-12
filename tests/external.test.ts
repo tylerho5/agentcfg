@@ -2,8 +2,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { checkoutAt, type Device } from "../src/device.js";
-import { checkControl, discoverExternal, parseConnectors, type ExternalOptions } from "../src/external.js";
-import { writeExternal } from "../src/policy/edit.js";
+import { checkControl, discoverExternal, discoverInventory, parseConnectors, type ExternalOptions } from "../src/external.js";
+import type { PluginEntry } from "../src/inventory.js";
 import type { Rule } from "../src/policy/types.js";
 import { git, initRepo, tempDir } from "./helpers/git.js";
 
@@ -111,11 +111,70 @@ describe("discoverExternal", () => {
     put(join(repoPath, ".mcp.json"), JSON.stringify({ version: 1 }));
     expect((await discover())["repo-mcp:github.com/acme/app"]).toBeUndefined();
   });
+});
 
-  it("writeExternal output is stable across runs", async () => {
-    const first = writeExternal("[skills]\n", await discover());
-    const second = writeExternal(first, await discover());
-    expect(second).toBe(first);
+describe("discoverInventory", () => {
+  const skill = (dir: string, name: string) => put(join(dir, "skills", name, "SKILL.md"), "x");
+  const entry = (p: Partial<PluginEntry> & Pick<PluginEntry, "agent" | "id" | "name">): PluginEntry => ({
+    marketplace: null, scope: "user", projects: [], enabled: true, installPath: null, skills: [], mcp: [], ...p,
+  });
+  const fixtures: Record<PluginEntry["agent"], () => PluginEntry[]> = {
+    claude: () => {
+      const initech = join(root, "claude/plugins/cache/synced/corp-skills/1.0.0");
+      skill(initech, "executing-plans");
+      put(join(initech, ".mcp.json"), JSON.stringify({ pg: { command: "pg" } }));
+      put(join(initech, ".claude-plugin/plugin.json"), JSON.stringify({ mcpServers: { lint: { command: "lint" } } }));
+      const notion = join(root, "claude/plugins/cache/official/notion/0.1.0");
+      put(join(root, "claude/plugins/installed_plugins.json"), JSON.stringify({ version: 2, plugins: {
+        "corp-skills@synced": [{ scope: "user", installPath: initech }, { scope: "local", projectPath: "/w/app", installPath: initech }],
+        "notion@official": [{ scope: "project", projectPath: "/w/site", installPath: notion }],
+      } }));
+      put(join(root, "claude/settings.json"), JSON.stringify({ enabledPlugins: { "corp-skills@synced": true, "notion@official": false } }));
+      return [
+        entry({ agent: "claude", id: "corp-skills@synced", name: "corp-skills", marketplace: "synced", projects: ["/w/app"], installPath: initech, skills: ["executing-plans"], mcp: ["lint", "pg"] }),
+        entry({ agent: "claude", id: "notion@official", name: "notion", marketplace: "official", scope: "project", projects: ["/w/site"], enabled: false, installPath: notion }),
+      ];
+    },
+    codex: () => {
+      const gh = join(root, "codex/plugins/cache/openai-curated/github/1.2.0");
+      skill(gh, "review");
+      put(join(gh, ".codex-plugin/plugin.json"), JSON.stringify({ mcpServers: { gh: { command: "gh" } } }));
+      put(join(root, "codex/plugins/cache/openai-curated/github/1.1.0/x"), "");
+      put(join(root, "codex/config.toml"), '[plugins."github@openai-curated"]\nenabled = true\n\n[plugins."ember@th-local"]\nenabled = false\n\n[plugins."docs@openai-bundled"]\n');
+      return [
+        entry({ agent: "codex", id: "github@openai-curated", name: "github", marketplace: "openai-curated", installPath: gh, skills: ["review"], mcp: ["gh"] }),
+        entry({ agent: "codex", id: "ember@th-local", name: "ember", marketplace: "th-local", enabled: false }),
+        entry({ agent: "codex", id: "docs@openai-bundled", name: "docs", marketplace: "openai-bundled" }),
+      ];
+    },
+    pi: () => {
+      const usage = join(root, "pi/npm/node_modules/@narumitw/pi-usage");
+      skill(usage, "usage");
+      const search = join(root, "pi/git/github.com/someone/pi-web-search");
+      put(join(search, "package.json"), "{}");
+      const local = join(root, "local/ext");
+      put(join(local, "package.json"), JSON.stringify({ name: "@me/local-tools" }));
+      const off = { extensions: [], skills: [], prompts: [], themes: [] };
+      put(join(root, "pi/settings.json"), JSON.stringify({ packages: [
+        "npm:@narumitw/pi-usage@1.2.0",
+        { source: "git:github.com/someone/pi-web-search@v1", ...off },
+        { source: local, extensions: [] },
+        "C:\\Users\\me\\pkgs\\win-ext",
+      ] }));
+      return [
+        entry({ agent: "pi", id: "npm:@narumitw/pi-usage@1.2.0", name: "pi-usage", installPath: usage, skills: ["usage"] }),
+        entry({ agent: "pi", id: "git:github.com/someone/pi-web-search@v1", name: "pi-web-search", enabled: false, installPath: search }),
+        entry({ agent: "pi", id: local, name: "local-tools", installPath: local }),
+        entry({ agent: "pi", id: "C:\\Users\\me\\pkgs\\win-ext", name: "win-ext" }),
+      ];
+    },
+  };
+
+  it.each(Object.keys(fixtures) as PluginEntry["agent"][])("reads %s plugins into entries named by the agent's plugin name", async (agent) => {
+    const want = fixtures[agent]();
+    const env = { CLAUDE_CONFIG_DIR: join(root, "claude"), CODEX_HOME: join(root, "codex"), PI_CODING_AGENT_DIR: join(root, "pi") };
+    const inv = await discoverInventory(device, { env, managedSettingsFile: join(root, "none.json"), run: async () => ({ status: 1, stdout: "", stderr: "" }), checkouts: [] });
+    expect(inv.plugins).toEqual(want);
   });
 });
 

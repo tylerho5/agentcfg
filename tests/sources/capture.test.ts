@@ -5,7 +5,6 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { discoverExternal } from "../../src/external.js";
 import { addRule } from "../../src/policy/edit.js";
 import { parsePolicy } from "../../src/policy/parse.js";
-import { mergeExternal } from "../../src/sync.js";
 import { captureNative, sourcePluginNames } from "../../src/sources/capture.js";
 import { pinTree } from "../../src/sources/cache.js";
 import type { State } from "../../src/state.js";
@@ -149,10 +148,6 @@ it("external skips source plugins", async () => {
   const found = await discoverExternal(device, { ...opts, sourcePlugins: ["superpowers"] });
   expect(found["plugin:other"]).toBeDefined();
   expect(found["plugin:superpowers"]).toBeUndefined();
-
-  const e = { agents: ["claude"], provides: [] };
-  expect(mergeExternal({ "plugin:superpowers": e }, {}, [], ["superpowers"])["plugin:superpowers"]).toBeUndefined();
-  expect(mergeExternal({ "plugin:superpowers": e, "plugin:other": e }, {}, [], [])).toHaveProperty("plugin:superpowers");
 });
 
 it("sourcePluginNames reads native ids and owned claude keys", () => {

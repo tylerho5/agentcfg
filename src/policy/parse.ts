@@ -11,10 +11,10 @@ type Table = Record<string, unknown>;
 const isTable = (v: unknown): v is Table => typeof v === "object" && v !== null && !Array.isArray(v);
 
 // A2: the external plugin entry that provides a plugin skill, by plain or qualified id.
-export function pluginProvider(policy: Policy, item: string): string | null {
+export function pluginProvider(external: Record<string, Readonly<External>>, item: string): string | null {
   const parsed = parseItemId(item);
   if (parsed?.kind !== "skill") return null;
-  for (const [id, entry] of Object.entries(policy.external)) {
+  for (const [id, entry] of Object.entries(external)) {
     if (!id.startsWith("plugin:")) continue;
     const plugin = id.slice("plugin:".length);
     if (entry.provides.includes(item) || entry.provides.includes(`skill:${plugin}:${parsed.name}`)) return id;
@@ -215,6 +215,7 @@ function readSource(
 
 export function parsePolicy(
   text: string, libraryNames: string[], sourceSkills: Record<string, string[] | null> = {},
+  external: Record<string, Readonly<External>> = {},
 ): { policy: Policy; errors: PolicyError[] } {
   const policy = emptyPolicy();
   const errors: PolicyError[] = [];
@@ -329,20 +330,6 @@ export function parsePolicy(
     policy.exports[name] = v as Record<string, string>;
   }
 
-  for (const [name, v] of Object.entries(tableOf("external"))) {
-    const loc = `external.${name}`;
-    if (!isTable(v)) { err(loc, "expected a table"); continue; }
-    const e: External = {
-      agents: field(v, "agents", "strings", loc, err) ?? [],
-      provides: field(v, "provides", "strings", loc, err) ?? [],
-    };
-    for (const k of ["owner", "scope", "control"] as const) {
-      const x = field(v, k, "string", loc, err);
-      if (x !== undefined) e[k] = x;
-    }
-    policy.external[name] = Object.freeze(e);
-  }
-
   for (const [alias, v] of Object.entries(tableOf("sources"))) {
     const def = readSource(alias, v, policy, sourceSkills, err);
     if (def) policy.sources[alias] = def;
@@ -352,7 +339,7 @@ export function parsePolicy(
   const rules = doc.rule;
   if (rules !== undefined && !Array.isArray(rules)) err("rule", "[[rule]] must be an array of tables");
   (Array.isArray(rules) ? rules : []).forEach((raw, i) => {
-    const rule = readRule(raw, i, policy, library, seenIds, err);
+    const rule = readRule(raw, i, policy, library, external, seenIds, err);
     if (rule) policy.rules.push(rule);
   });
 
@@ -413,7 +400,8 @@ function readTarget(v: unknown, loc: string, err: (l: string, m: string) => void
 }
 
 function readRule(
-  raw: unknown, index: number, policy: Policy, library: Set<string>, seenIds: Set<string>, err: (l: string, m: string) => void,
+  raw: unknown, index: number, policy: Policy, library: Set<string>, external: Record<string, Readonly<External>>,
+  seenIds: Set<string>, err: (l: string, m: string) => void,
 ): Rule | undefined {
   if (!isTable(raw)) { err(`rule ${index + 1}`, "expected a table"); return undefined; }
   const id = typeof raw.id === "string" ? raw.id : undefined;
@@ -436,7 +424,7 @@ function readRule(
     if (!parsed) { err(loc, `bad item id "${item}"; use skill:, mcp:, bundle: or source:`); ok = false; continue; }
     if (parsed.kind === "skill" && !parsed.name.includes(":") && !library.has(parsed.name) && !sourceKnown(parsed.name)) {
       // A2: a use_plugin skill may live only in an external plugin; the plugin provides it.
-      if (!(verb === "use_plugin" && pluginProvider(policy, item))) {
+      if (!(verb === "use_plugin" && pluginProvider(external, item))) {
         err(loc, `unknown skill ${item}`);
         ok = false;
       }

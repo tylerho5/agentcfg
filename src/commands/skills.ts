@@ -8,7 +8,7 @@ import { addRule, defineItem, upsertTarget } from "../policy/edit.js";
 import { appendJournal, utc } from "../journal.js";
 import { realOr } from "../sync.js";
 import { commitAndRender, mutate, propose, refineConfig } from "./change.js";
-import { closest, commandLine, listText, note, needs, refused, result, unknown, type Invocation } from "./common.js";
+import { closest, commandLine, externalOf, listText, note, needs, refused, result, unknown, type Invocation } from "./common.js";
 import { isResolved, resolveTarget, type TargetFlags } from "./items.js";
 
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -76,7 +76,7 @@ export function retire(inv: Invocation, input: string): Promise<Result> {
     const since = (inv.deps.clock ?? (() => new Date()))().toISOString().slice(0, 10);
     const copies = [
       ...Object.entries(ws.policy.exports).filter(([, skills]) => name in skills).map(([repo]) => repo),
-      ...Object.entries(ws.policy.external).filter(([k, e]) => k.startsWith("repo-skills:") && e.provides.includes(item)).map(([k]) => k.slice("repo-skills:".length)),
+      ...Object.entries(externalOf(ws)).filter(([k, e]) => k.startsWith("repo-skills:") && e.provides.includes(item)).map(([k]) => k.slice("repo-skills:".length)),
     ];
     const servers = Object.entries(ws.policy.mcp).filter(([, d]) => d.skills?.includes(name)).map(([m]) => `mcp:${m}`);
     return {
