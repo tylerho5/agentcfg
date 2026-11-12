@@ -113,11 +113,12 @@ agentcfg can also sync agent memory (the per-project fact files an agent writes 
 The repo holds a `memory.toml` that says where devices meet. There are two topologies:
 
 - A git remote. Every device fetches from and pushes to the same URL (`central = "remote:<url>"`). Nothing has to stay on.
-- A hub device. One always-on device keeps a bare repo that the others reach over SSH, and pushes it to `mirror` as a backup (`central = "device:<name>"`). Sync is faster, since the hub's daemon polls every 5 seconds against 15 for a remote.
+- A hub device. One always-on device keeps a bare repo that the others reach over SSH, and pushes it to `mirror` as a backup (`central = "device:<name>"`). Sync is faster, since the hub's daemon polls every 5 seconds against 15 for a remote. With `mirror_fallback = true`, the mirror also serves as a fallback when the hub is down.
 
 ```toml
 central = "device:workstation"
 mirror  = "git@github.com:you/agent-memory.git"
+mirror_fallback = true             # optional: devices sync through the mirror when the hub is down
 
 [devices.workstation]
 ssh       = "you@workstation"         # how the other devices reach the hub
@@ -132,7 +133,9 @@ timeout_s = 90
 
 Every project's Claude memory syncs by default. To keep work repos out, list them in `[exclude].paths` (for example `~/code/<employer>/**`); entries add to the built-in scratch and temp exclusions.
 
-The hub pushes to `mirror` with `git push --mirror`, which overwrites the mirror's refs. Treat the mirror as a backup and do not push to it from elsewhere.
+The hub pushes to `mirror` with `git push --mirror`, which overwrites the mirror's refs. Treat the mirror as a backup and do not push to it from elsewhere. With `mirror_fallback = true` this changes: the mirror is a second meeting point. It needs `central = "device:<name>"` and a mirror URL with no username or token, since every device uses it.
+
+When a client cannot reach the hub (a refused or failed connection, not a slow hub), it syncs through the mirror and reports `memory_using_mirror`; the next sync tries the hub first. Its ssh calls to the hub use `-o ConnectTimeout=10` unless `GIT_SSH_COMMAND` or `core.sshCommand` is set. If the mirror cannot be used either, it reports `memory_mirror_unreachable` and keeps its commits locally. The hub merges the mirror into `main` at most every `mirror_poll_seconds` (under `[timing]`, default 60) and before each push, reporting `memory_mirror_merged`, and publishes only `main` to the mirror, by fast-forward. If the mirror has history the hub cannot merge, the hub leaves it alone and reports `memory_mirror_diverged` with a `git push --force` command that replaces the mirror's `main` with the hub's; it keeps syncing and looks at the mirror again after about a minute.
 
 To move to a different hub or to a git remote, change `central` in `memory.toml` on the device that holds the central copy first and push it. For a new hub, run `agentcfg memory install` on it so it creates its bare repo. Other devices pick up the new `central` on their next poll without a watcher restart.
 

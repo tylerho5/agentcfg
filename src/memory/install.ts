@@ -14,7 +14,7 @@ import { redactUrl } from "../redact.js";
 import { remoteReasonLine } from "../repo.js";
 import { loadState, saveState } from "../state.js";
 import { centralUrl } from "./central.js";
-import { loadMemoryConfig, parseMemoryConfig, type MemoryConfig } from "./config.js";
+import { hasUserinfo, loadMemoryConfig, parseMemoryConfig, type MemoryConfig } from "./config.js";
 import { DEFAULT_CLAUDE_RESOLVER } from "./resolver.js";
 import { expandPath } from "./spec.js";
 import { identify, memorySync, type MemorySyncDeps } from "./sync.js";
@@ -31,8 +31,6 @@ export interface MemoryInstallRequest {
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const tomlKey = (name: string) => (/^[A-Za-z0-9_-]+$/.test(name) ? name : JSON.stringify(name));
-
-const hasUserinfo = (url: string) => /^https?:\/\/[^/@?#]*@/i.test(url);
 
 const freshConfig = (repoUrl: string, device: string) =>
   `central = ${JSON.stringify(`remote:${repoUrl}`)}\n\n[devices.${tomlKey(device)}]\n\n[resolver]\ncommand   = ${JSON.stringify(DEFAULT_CLAUDE_RESOLVER)}\ntimeout_s = 90\n`;
