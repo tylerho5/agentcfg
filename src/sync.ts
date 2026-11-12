@@ -16,7 +16,6 @@ import { BUNDLED_SKILL, ensureBundledSkill } from "./install.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, exitCode, renderJson, renderText, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
 import { writeExternal } from "./policy/edit.js";
-import { parsePolicy } from "./policy/parse.js";
 import type { External, Policy } from "./policy/types.js";
 import { classifyRemote, commitAndPush, dirtyPaths, ensureIgnore, fetchFailureAction, pull, pushFailureAction, withLock, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
@@ -25,6 +24,10 @@ import { applyOverrides, planOverrides, type OverrideAction } from "./render/ove
 import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js";
 import { getSecret, setSecret } from "./secrets.js";
 import { loadState, saveState, type State } from "./state.js";
+import { pinTree, pruneTrees } from "./sources/cache.js";
+import { captureNative, sourcePluginNames } from "./sources/capture.js";
+import { parsePolicyAt, refreshSources } from "./sources/catalog.js";
+import { applyNative, planNative } from "./sources/native.js";
 
 export type Stage = "pull" | "intake" | "capture" | "external" | "commit" | "render" | "journal";
 export type StageState = "done" | "not_run" | "failed";
@@ -146,9 +149,11 @@ export function mergeExternal(
   previous: Record<string, Readonly<External>>,
   found: Record<string, External>,
   reported: readonly string[] = [],
+  dropPlugins: readonly string[] = [],
 ): Record<string, Readonly<External>> {
   const out: Record<string, Readonly<External>> = {};
   for (const [k, v] of Object.entries(previous)) {
+    if (k.startsWith("plugin:") && dropPlugins.includes(k.slice("plugin:".length))) continue;
     if (!k.startsWith("connector:") || !reported.includes(k)) out[k] = v;
   }
   for (const [k, v] of Object.entries(found)) {
@@ -348,14 +353,20 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     out.needsYou.push({ reason_code: "policy_unreadable", action: `Could not read ${policyFile} (${safeMessage(e)}); fix it, then sync again.` });
     return finish(ctx, device, out, notes, pullState);
   }
-  const libraryNames = () => [...listLibrary(repo).keys()];
-  const parsed = parsePolicy(text, libraryNames());
+  try {
+    const refreshed = await refreshSources(text);
+    out.needsYou.push(...refreshed.needsYou);
+    notes.push(...refreshed.notes);
+  } catch (e) {
+    out.needsYou.push({ reason_code: "source_fetch_failed", action: `Could not refresh the sources (${safeMessage(e)}); fix it, then sync again.` });
+  }
+  const parsed = parsePolicyAt(repo, text);
   let missingSkills = false;
   let policy: Policy;
   if (parsed.errors.length) {
     // A rule naming a skill the remote has but this clone lacks must not stop render everywhere.
     const names = parsed.errors.map((e) => /^unknown skill skill:(.+)$/.exec(e.message)?.[1]).filter((n): n is string => !!n);
-    const fallback = names.length === parsed.errors.length ? parsePolicy(text, [...new Set([...libraryNames(), ...names])]) : null;
+    const fallback = names.length === parsed.errors.length ? parsePolicyAt(repo, text, names) : null;
     if (!fallback || fallback.errors.length) {
       out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${parsed.errors[0]!.message}); fix it, then sync again.` });
       return finish(ctx, device, out, notes, pullState);
@@ -384,7 +395,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     const original = text;
     const adopted: string[] = [];
     const accept = (next: string): boolean => {
-      const p = parsePolicy(next, libraryNames());
+      const p = parsePolicyAt(repo, next);
       if (p.errors.length) {
         out.needsYou.push({ reason_code: "policy_invalid", action: `${NAME} edits would leave ${POLICY_FILE} invalid (${p.errors[0]!.message}); they were not written. Sync again, or fix the file.` });
         return false;
@@ -438,26 +449,29 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
         notes.push(note("definition_conflict", `${POLICY_FILE} defines ${c.field}=${c.policy_value}. The ${agentLabel(c.agent)} config defines ${harness}. ${NAME} kept both files`));
       }
       if (cap.refused) return;
-      if (cap.text !== text) {
-        if (!accept(cap.text)) return;
-        writeAtomic(policyFile, cap.text);
-        text = cap.text;
+      const afterCapture = parsePolicyAt(repo, cap.text);
+      const native = captureNative(cap.text, afterCapture.errors.length ? policy : afterCapture.policy, draft, ctx.env);
+      if (native.text !== text) {
+        if (!accept(native.text)) return;
+        writeAtomic(policyFile, native.text);
+        text = native.text;
       }
       Object.assign(state, { links: draft.links, keys: draft.keys, hashes: draft.hashes });
       storeNote(out, saveState(state));
-      out.changed.push(...cap.changes);
-      out.effect.push(...cap.effects);
-      out.counts.captured_changes = cap.changes.length;
+      out.changed.push(...cap.changes, ...native.changes);
+      out.effect.push(...cap.effects, ...native.effects);
+      out.counts.captured_changes = cap.changes.length + native.changes.length;
       captured = true;
     });
 
     await stage("external", async () => {
-      const current = parsePolicy(text, libraryNames());
+      const current = parsePolicyAt(repo, text);
       if (current.errors.length) return;
       const previous = current.policy.external;
-      const found = await discoverExternal(scoped, { env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile });
+      const sourcePlugins = sourcePluginNames(current.policy, state);
+      const found = await discoverExternal(scoped, { env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile, sourcePlugins });
       const reported = reportedConnectors(state);
-      const merged = mergeExternal(previous, found, reported);
+      const merged = mergeExternal(previous, found, reported, sourcePlugins);
       // Carried-forward queries keep ownership; observing an existing key does not claim it.
       const before = connectorKeys(previous);
       const now = connectorKeys(found);
@@ -485,7 +499,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       recordOwnEdits(repo, state, text !== original, adopted, ignore);
       storeNote(out, saveState(state));
     }
-    if (parsePolicy(text, libraryNames()).errors.length) {
+    if (parsePolicyAt(repo, text).errors.length) {
       out.stages.commit = "failed";
       out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} is invalid; nothing was committed. Fix the file, then sync again.` });
     } else {
@@ -548,6 +562,40 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       }
     }
     out.changed.push(...res.changed);
+  });
+
+  await unit("all", async () => {
+    const plan = planNative(policy, state, ctx.env);
+    renderNeeds.push(...plan.needsYou);
+    if (!plan.actions.length) return;
+    const res = await applyNative(plan.actions, state, ctx.run, ctx.env);
+    storeNote(out, saveState(state));
+    renderNeeds.push(...res.needsYou);
+    out.changed.push(...res.changed);
+    out.effect.push(...res.effects);
+    for (const a of plan.actions) {
+      const destination = `native:${a.agent}:${a.alias}`;
+      const failed = res.needsYou.find((n) => n.agent === a.agent && n.action.includes(`source:${a.alias}`));
+      const effect = res.effects.find((e) => e.agent === a.agent && e.item === `source:${a.alias}`);
+      if (failed) {
+        out.render.push({ destination, agent: a.agent, scope: "user", item: `source:${a.alias}`, layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: failed.reason_code });
+      } else if (effect) {
+        touched.add(destination);
+        out.render.push({ destination, agent: a.agent, scope: "user", item: `source:${a.alias}`, layer: "config", before: effect.before, after: effect.after, state: "applied" });
+      }
+    }
+  });
+
+  await unit("all", async () => {
+    const owned = Object.entries(state.keys).flatMap(([k, v]) => {
+      const alias = /^native:([^:]+):/.exec(k)?.[1];
+      const pin = alias ? ownedPin(v) : undefined;
+      return alias && pin ? [pinTree(alias, pin)] : [];
+    });
+    for (const [alias, def] of Object.entries(policy.sources)) {
+      const current = pinTree(alias, def.pin);
+      await pruneTrees(alias, (tree) => tree === current || owned.includes(tree) || Object.values(state.links).some((t) => inside(tree, t)));
+    }
   });
 
   for (const co of checkouts) {
@@ -628,6 +676,15 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   return finish(ctx, device, out, notes, pullState);
 }
 
+function ownedPin(value: string): string | undefined {
+  try {
+    const pin = (JSON.parse(value) as { pin?: unknown }).pin;
+    return typeof pin === "string" ? pin : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const OWN_EDITS = "sync:uncommitted";
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const mentions = (text: string, item: string) => new RegExp(`(^|[\\s(])${escapeRe(item)}(?=$|[\\s.,;:)])`).test(text);
@@ -700,7 +757,7 @@ export function uncommitted(repo: string, paths: string[], e?: unknown): NeedsYo
 
 async function commitOwnEdits(device: Device, out: SyncResult, state: State, paths: string[]): Promise<boolean> {
   const repo = device.repo;
-  if (parsePolicy(readFileSync(join(repo, POLICY_FILE), "utf8"), [...listLibrary(repo).keys()]).errors.length) {
+  if (parsePolicyAt(repo, readFileSync(join(repo, POLICY_FILE), "utf8")).errors.length) {
     out.needsYou.push(uncommitted(repo, paths, new Error(`${POLICY_FILE} is invalid`)));
     return false;
   }

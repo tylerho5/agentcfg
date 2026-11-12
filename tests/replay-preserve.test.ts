@@ -75,3 +75,30 @@ it("semantic replay preserves a committed deletion alongside both policy edits",
   expect(text).toContain('agents = ["claude"]');
   expect(git(b, "status", "--porcelain")).toBe("");
 }, 30_000);
+
+it("replays a local pin move onto a diverged remote", async () => {
+  const pinA = "a".repeat(40);
+  const pinB = "b".repeat(40);
+  const seed = `[targets]\neverywhere = { repos = "*" }\n\n[sources.s]\nrepo = "https://example.com/o/r"\npin = "${pinA}"\n`;
+  const root = tempDir();
+  const bare = remote(root, seed);
+  const a = join(root, "a");
+  const b = join(root, "b");
+  for (const clone of [a, b]) {
+    git(root, "clone", "-q", bare, clone);
+    git(clone, "config", "user.name", "test");
+    git(clone, "config", "user.email", "test@example.com");
+  }
+  const fileA = join(a, "agentcfg.toml");
+  writeFileSync(fileA, addRule(readFileSync(fileA, "utf8"), { verb: "deny", items: ["mcp:one"], to: "everywhere" }).text);
+  git(a, "commit", "-qam", "agentcfg: deny");
+  git(a, "push", "-q");
+  const fileB = join(b, "agentcfg.toml");
+  writeFileSync(fileB, readFileSync(fileB, "utf8").replace(pinA, pinB));
+  git(b, "commit", "-qam", "agentcfg: update pin");
+  expect((await pull(b)).state).not.toBe("diverged");
+  const text = readFileSync(fileB, "utf8");
+  expect(text).toContain(pinB);
+  expect(text).not.toContain(pinA);
+  expect(parsePolicy(text, [], { s: null }).policy.rules).toHaveLength(1);
+}, 30_000);

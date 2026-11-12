@@ -19,11 +19,11 @@ import { normalizeRemote } from "./identity.js";
 import { adopt, type IntakeCandidate } from "./intake.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import type { Change, Effect, NeedsYou, Result } from "./output.js";
-import { parsePolicy } from "./policy/parse.js";
 import { redactUrl } from "./redact.js";
 import { commitAndPush } from "./repo.js";
 import { loadState, saveState, type State } from "./state.js";
 import { sync, type SyncDeps } from "./sync.js";
+import { parsePolicyAt } from "./sources/catalog.js";
 
 export const BUNDLED_SKILL = "managing-agent-config";
 export const BUNDLED_STAMP = ".agentcfg.json";
@@ -87,7 +87,7 @@ async function ensureClone(repoUrl: string, safeUrl: string, repo: string, step:
 
 function agentsOf(repo: string, env: NodeJS.ProcessEnv | Record<string, string | undefined>) {
   try {
-    const parsed = parsePolicy(readFileSync(join(repo, POLICY_FILE), "utf8"), [...listLibrary(repo).keys()]);
+    const parsed = parsePolicyAt(repo, readFileSync(join(repo, POLICY_FILE), "utf8"));
     if (!parsed.errors.length) {
       const registry = loadRegistry(parsed.policy, env);
       return { registry, agents: activeAgents(parsed.policy).filter((a) => registry[a]) };

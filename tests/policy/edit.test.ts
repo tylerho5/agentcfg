@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { addRule, defineItem, removeRule, ruleId, upsertTarget, writeExternal } from "../../src/policy/edit.js";
+import { addRule, defineItem, dropItem, removeRule, ruleId, upsertTarget, writeExternal, writeSource } from "../../src/policy/edit.js";
 import { parsePolicy } from "../../src/policy/parse.js";
-import type { Rule } from "../../src/policy/types.js";
+import type { Rule, SourceFields } from "../../src/policy/types.js";
 
 const contract = readFileSync(new URL("../fixtures/agentcfg.toml", import.meta.url), "utf8");
 const library = [
@@ -215,5 +215,51 @@ describe("writeExternal", () => {
     const emptied = edited(text, () => writeExternal(text, {}));
     expect(emptied).toContain("# 4 · External");
     expect(parse(emptied).policy.external).toEqual({});
+  });
+});
+
+describe("writeSource", () => {
+  const sha = (c: string) => c.repeat(40);
+  const def: SourceFields = {
+    repo: "https://github.com/obra/superpowers", ref: "main", pin: sha("a"), skillsPath: "skills",
+    modes: { claude: "native", codex: "flat" }, native: { claude: "superpowers@claude-plugins-official" }, adopt: false,
+  };
+  const blockOf = (text: string) => /\[sources\.matt\][^[]*/.exec(text)?.[0] ?? "";
+  const outside = (text: string) => text.replace(/\[sources\.matt\][^[]*/, "");
+  const added = edited(contract, () => writeSource(contract, "matt", def));
+
+  it.each([
+    ["adds a source", () => added, { matt: { ...def, skills: null } }],
+    ["changes only the pin", () => writeSource(added, "matt", { ...def, pin: sha("b") }), { matt: { ...def, pin: sha("b"), skills: null } }],
+    ["adopt and pick round trip", () => writeSource(added, "matt", { ...def, adopt: true, pick: ["grilling"] }), { matt: { ...def, adopt: true, pick: ["grilling"], skills: ["grilling"] } }],
+    ["removes a source", () => writeSource(added, "matt", null), {}],
+  ])("%s", (_n, run, expected) => {
+    expect(parse(edited(contract, run)).policy.sources).toEqual(expected);
+  });
+
+  it("leaves every byte outside the block unchanged on add and remove", () => {
+    expect(outside(added).replace(/\n+/g, "\n")).toBe(contract.replace(/\n+/g, "\n"));
+    expect(writeSource(added, "matt", null)).toBe(contract);
+    const pinned = writeSource(added, "matt", { ...def, pin: sha("b") });
+    expect(outside(pinned)).toBe(outside(added));
+    expect(blockOf(pinned)).toContain(sha("b"));
+  });
+
+  it("places [sources] after [bundles] and before [targets]", () => {
+    expect(added.indexOf("[sources.matt]")).toBeGreaterThan(added.indexOf("[bundles]"));
+    expect(added.indexOf("[sources.matt]")).toBeLessThan(added.indexOf("[targets]"));
+  });
+});
+
+describe("dropItem", () => {
+  const base = '[targets]\nall = { repos = "*" }\n\n[[rule]]\nid = "keep"\ngive = ["source:x", "skill:pr"]\nto = "all"\n\n[[rule]]\nid = "gone"\ngive = ["source:x"]\nto = "all"\n';
+  const sources = '[sources.x]\nrepo = "https://github.com/o/r"\npin = "' + "a".repeat(40) + '"\n\n';
+
+  it("removes the item from a multi-item rule and deletes a rule left empty", () => {
+    const text = dropItem(sources + base, "source:x");
+    const { policy, errors } = parsePolicy(text, ["pr"]);
+    expect(errors).toEqual([]);
+    expect(policy.rules).toEqual([{ id: "keep", verb: "give", items: ["skill:pr"], to: "all" }]);
+    expect(text).not.toContain("gone");
   });
 });

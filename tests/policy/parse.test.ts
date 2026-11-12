@@ -235,4 +235,108 @@ to = { repos = "*" }
     expect(errors).toHaveLength(1);
     expect(policy.rules).toEqual([]);
   });
+
+  describe("sources", () => {
+    const sha = (c: string) => c.repeat(40);
+    const superpowers = {
+      repo: "https://github.com/obra/superpowers",
+      native: '{ claude = "superpowers@claude-plugins-official", pi = "git:github.com/obra/superpowers" }',
+    };
+    const block = (alias: string, o: Record<string, string> = {}) => {
+      const f = { repo: '"https://github.com/o/r"', pin: `"${sha("a")}"`, ...o };
+      return `[sources.${alias}]\n${Object.entries(f).map(([k, v]) => `${k} = ${v}`).join("\n")}\n`;
+    };
+    const design = `
+[sources.superpowers]
+repo = "${superpowers.repo}"
+ref = "main"
+pin = "${sha("0")}"
+skills_path = "skills"
+modes = { claude = "native", pi = "native", codex = "flat" }
+native = ${superpowers.native}
+
+[sources.pstack]
+repo = "https://github.com/tylerho5/fork"
+ref = "main"
+pin = "${sha("1")}"
+skills_path = "gen/skills"
+modes = { claude = "flat", pi = "flat", codex = "flat" }
+
+[sources.matt]
+repo = "https://github.com/mattpocock/skills"
+pin = "${sha("2")}"
+skills_path = "skills"
+pick = ["grilling"]
+modes = { claude = "flat", pi = "flat", codex = "flat" }
+`;
+    const targets = '[targets]\neverywhere = { repos = "*" }\n';
+
+    it("parses the design's three sources", () => {
+      const { policy, errors } = parse(design);
+      expect(errors).toEqual([]);
+      expect(policy.sources["superpowers"]).toEqual({
+        repo: superpowers.repo, ref: "main", pin: sha("0"), skillsPath: "skills",
+        modes: { claude: "native", pi: "native", codex: "flat" },
+        native: { claude: "superpowers@claude-plugins-official", pi: "git:github.com/obra/superpowers" },
+        adopt: false, skills: null,
+      });
+      expect(policy.sources["matt"]?.ref).toBe("main");
+      expect(policy.sources["matt"]?.skills).toEqual(["grilling"]);
+    });
+
+    it("sourceSkills argument wins over pick", () => {
+      const { policy } = parsePolicy(design, [], { matt: ["grilling"], superpowers: ["brainstorming", "tdd"] });
+      expect(policy.sources["superpowers"]?.skills).toEqual(["brainstorming", "tdd"]);
+    });
+
+    it.each([
+      ["alias", block("Super_Powers"), "sources.Super_Powers", "alias"],
+      ["credential", block("a", { repo: '"https://tok@github.com/o/r"' }), "sources.a", "credential"],
+      ["credential query", block("a", { repo: '"https://github.com/o/r?access_token=x"' }), "sources.a", "credential"],
+      ["credential fragment", block("a", { repo: '"https://github.com/o/r#frag"' }), "sources.a", "credential"],
+      ["full commit sha", block("a", { pin: '"main"' }), "sources.a", "full commit sha"],
+      ["skills_path", block("a", { skills_path: '"../x"' }), "sources.a", "skills_path"],
+      ["flat or native", block("a", { modes: '{ claude = "both" }' }), "sources.a", "flat or native"],
+      ["native", block("a", { modes: '{ generic = "native" }' }), "sources.a", "native"],
+      [
+        "unknown source",
+        `${targets}[[rule]]\ngive = ["source:nope"]\nto = "everywhere"\n`,
+        "rule 1", "unknown source",
+      ],
+      [
+        "flat mode",
+        `${block("superpowers", { modes: '{ claude = "native" }' })}[[rule]]\ngive = ["source:superpowers"]\nto = { repos = "github.com/a/b" }\n`,
+        "rule 1", "flat mode",
+      ],
+      [
+        "flat mode",
+        `${block("superpowers", { modes: '{ claude = "native" }', pick: '["brainstorming"]' })}${targets}[[rule]]\ndeny = ["skill:brainstorming"]\nto = "everywhere"\n`,
+        "rule 1", "flat mode",
+      ],
+    ])("refuses: %s", (_n, text, location, fragment) => {
+      const { errors } = parse(text);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.location.startsWith(location)).toBe(true);
+      expect(errors[0]?.message).toContain(fragment);
+      expect(errors[0]?.message).not.toMatch(/\btok\b/);
+    });
+
+    it("a username-only ssh url is not a credential", () => {
+      const { errors } = parse(block("a", { repo: '"ssh://git@github.com/o/r.git"' }));
+      expect(errors).toEqual([]);
+    });
+
+    it("deny of one native-source skill for a flat agent parses", () => {
+      const text = `${block("superpowers", { modes: '{ claude = "native" }', pick: '["brainstorming"]' })}[[rule]]\ndeny = ["skill:brainstorming"]\nto = { agents = ["codex"] }\n`;
+      expect(parse(text).errors).toEqual([]);
+    });
+
+    it("unknown skill is accepted while a source tree is unknown", () => {
+      const rule = '[[rule]]\ngive = ["skill:ghost"]\nto = { repos = "*" }\n';
+      expect(parse(`${block("a")}${rule}`).errors).toEqual([]);
+      const known = parsePolicy(`${block("a")}${rule}`, [], { a: ["real"] });
+      expect(known.errors).toHaveLength(1);
+      expect(known.errors[0]?.message).toContain("unknown skill");
+    });
+  });
 });

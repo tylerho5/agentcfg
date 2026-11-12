@@ -7,11 +7,11 @@ import { normalizeRemote, repoMatches } from "../identity.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type NeedsYou, type Result, type Status, type Unchanged } from "../output.js";
 import { ruleId } from "../policy/edit.js";
-import { explain, type Explanation, type RuleRef } from "../policy/resolve.js";
-import { parsePolicy } from "../policy/parse.js";
+import { expandItems, explain, type Explanation, type RuleRef } from "../policy/resolve.js";
 import { parseItemId, type Policy, type Rule, type Target } from "../policy/types.js";
 import { readDevice, type SyncDeps } from "../sync.js";
 import { findSecret, secretRefusal } from "./secret.js";
+import { parsePolicyAt } from "../sources/catalog.js";
 
 export interface Flags {
   json: boolean;
@@ -139,7 +139,7 @@ export async function loadWorkspace(deps: SyncDeps): Promise<Workspace | Result>
     return refused("policy_unreadable", { effectNote: "None.", unchanged: `Could not read ${POLICY_FILE} (${safeMessage(e)})`, needs: `Fix ${join(device.repo, POLICY_FILE)}`, next: "Fix the file, then retry" });
   }
   const library = listLibrary(device.repo);
-  const parsed = parsePolicy(text, [...library.keys()]);
+  const parsed = parsePolicyAt(device.repo, text);
   if (parsed.errors.length) {
     const secret = findSecret(text);
     return secret ? secretRefusal(secret, ["all"], "everywhere") : invalid(parsed.errors[0]!.message, parsed.errors[0]!.location);
@@ -232,6 +232,7 @@ export function knownItems(ws: Workspace): string[] {
     ...[...ws.library.keys(), ...Object.keys(p.skills)].map((s) => `skill:${s}`),
     ...Object.keys(p.mcp).map((m) => `mcp:${m}`),
     ...Object.keys(p.bundles).map((b) => `bundle:${b}`),
+    ...Object.entries(p.sources).flatMap(([alias, s]) => [`source:${alias}`, ...(s.skills ?? []).map((n) => `skill:${n}`)]),
     ...p.rules.flatMap((r) => r.items),
     ...Object.values(p.external).flatMap((e) => e.provides),
   ];
@@ -306,13 +307,7 @@ export const isWide = (t: Target) => {
 
 export const explainAt = (p: Policy, item: string, agent: string, s: Scope) => explain(p, item, agent, s.repo);
 
-export function expandItems(p: Policy, items: string[]): string[] {
-  return [...new Set(items.flatMap((i) => {
-    const parsed = parseItemId(i);
-    if (parsed?.kind !== "bundle") return [i];
-    return (p.bundles[parsed.name] ?? []).map((s) => (parseItemId(s) ? s : `skill:${s}`));
-  }))];
-}
+export { expandItems };
 
 export function quoteArg(a: string): string {
   return /^[\w@%+=:,./-]+$/.test(a) ? a : `"${a.replace(/(["\\$`])/g, "\\$1")}"`;

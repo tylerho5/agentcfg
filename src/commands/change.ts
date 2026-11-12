@@ -8,7 +8,6 @@ import { checkControl } from "../external.js";
 import { appendJournal, utc } from "../journal.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type NeedsYou, type Result, type Unchanged } from "../output.js";
-import { parsePolicy } from "../policy/parse.js";
 import { visible } from "../policy/resolve.js";
 import { parseItemId, type Policy, type Rule, type Target } from "../policy/types.js";
 import { classifyRemote, commitAndPush, fetchFailureAction, pull, pushFailureAction, remoteReasonLine, withLock } from "../repo.js";
@@ -20,6 +19,7 @@ import {
   type Invocation, type Scope, type Workspace,
 } from "./common.js";
 import { findSecret, secretRefusal } from "./secret.js";
+import { parsePolicyAt } from "../sources/catalog.js";
 
 export interface Proposal {
   op: string;
@@ -30,6 +30,7 @@ export interface Proposal {
   rule?: Rule;
   plugin?: string;
   edit: (text: string) => string;
+  extraEffect?: (state: Effect["state"]) => Effect[];
   alreadyText?: () => string;
   noOpIfInvisible?: boolean;
   skipPlan?: boolean;
@@ -118,9 +119,9 @@ export async function mutate(inv: Invocation, fn: (ws: Workspace) => Promise<Res
   }
 }
 
-export const propose = (inv: Invocation, build: (ws: Workspace) => Proposal | Result) =>
-  mutate(inv, (ws) => {
-    const p = build(ws);
+export const propose = (inv: Invocation, build: (ws: Workspace) => Proposal | Result | Promise<Proposal | Result>) =>
+  mutate(inv, async (ws) => {
+    const p = await build(ws);
     return "status" in p ? p : apply(inv, ws, p);
   });
 
@@ -348,7 +349,7 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
     return invalid((e as Error).message, POLICY_FILE);
   }
   if (next === ws.text) return noChange(ws, p, p.alreadyText?.());
-  const parsed = parsePolicy(next, [...ws.library.keys(), ...(p.libraryExtra ?? [])]);
+  const parsed = parsePolicyAt(ws.repo, next, p.libraryExtra ?? []);
   if (parsed.errors.length) return invalid(parsed.errors[0]!.message, parsed.errors[0]!.location);
   const after = parsed.policy;
   const items = expandItems(after, expandItems(ws.policy, p.items));
@@ -367,7 +368,7 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
   const rows = (state: Effect["state"]): Effect[] =>
     compact(p.plugin
       ? pairs.map((p) => ({ item: p.item, agent: p.agent, scope: p.scope.id, layer: "config", before: p.before, after: p.after, state }))
-      : [...policyRows(pairs, state), ...configRows(pairs, state)]);
+      : [...policyRows(pairs, state), ...configRows(pairs, state), ...(p.extraEffect?.(state) ?? [])]);
   const draft = structuredClone(loadState());
   const links = await planLinks(after, ws.device, "all", draft, inv.deps.env);
   const mcp = await planMcp(after, ws.device, "all", draft, { env: inv.deps.env, getSecret: inv.deps.getSecret });

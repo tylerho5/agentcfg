@@ -21,6 +21,11 @@ export type SkillHideLever = { kind: "claude-skill-overrides"; file: string; key
 export type McpHideLever =
   | { kind: "codex-mcp-enabled"; file: string }
   | { kind: "pi-mcp-disabled"; file: string };
+// Where the agent records its own plugin or package installs, for native-mode sources.
+export type NativeLever =
+  | { kind: "claude-plugin"; installed: string; settings: string }
+  | { kind: "codex-plugin"; config: string }
+  | { kind: "pi-package"; settings: string };
 
 export interface AgentDef {
   id: string;
@@ -29,6 +34,7 @@ export interface AgentDef {
   hideRepoCopy?: { kind: string; file: string; key: string; match: string };
   skillHide?: SkillHideLever;
   mcpHide?: McpHideLever;
+  nativeInstall?: NativeLever;
   manualOnly?: ManualOnlyMarker;
   pluginOverride?: { file: string; key: string };
   reload?: "live" | "session";

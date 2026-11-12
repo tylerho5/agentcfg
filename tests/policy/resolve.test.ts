@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parsePolicy } from "../../src/policy/parse.js";
-import { effective, explain, matrix, visible } from "../../src/policy/resolve.js";
+import { effective, expandItems, explain, matrix, sourcesOf, visible } from "../../src/policy/resolve.js";
 import type { Policy } from "../../src/policy/types.js";
 
 const contract = readFileSync(new URL("../fixtures/agentcfg.toml", import.meta.url), "utf8");
@@ -114,6 +114,7 @@ describe("effective", () => {
       mcp: ["context7", "discord", "exa"],
       usePlugin: ["skill:gh-stack"],
       undefinedMcp: ["context7", "exa"],
+      sources: [],
     });
     expect(effective(policy, "claude", FLY).mcp).not.toContain("discord");
   });
@@ -134,5 +135,64 @@ describe("matrix", () => {
     expect(m.columns.at(-1)).toBe("user");
     const row = m.rows.find((r) => r.item === "mcp:atlas")!;
     expect(Object.fromEntries(m.columns.map((c, i) => [c, row.cells[i]!.on]))["user"]).toBe(false);
+  });
+});
+
+describe("source: items resolve like a bundle", () => {
+  const sha = "a".repeat(40);
+  const make = (modes = "{ claude = \"flat\" }", extra = "") =>
+    parsePolicy(
+      `[targets]\neverywhere = { repos = "*" }\n\n[sources.s]\nrepo = "https://github.com/o/r"\npin = "${sha}"\nmodes = ${modes}\n\n[[rule]]\ngive = ["source:s"]\nto = "everywhere"\n${extra}`,
+      [],
+      { s: ["a", "b"] },
+    );
+  const flat = make();
+  const repos = [null, "github.com/x/y"];
+  const denied = make("{ claude = \"flat\" }", '\n[[rule]]\ndeny = ["source:s"]\nto = "everywhere"\n');
+
+  it("expands to the token and its skills", () => {
+    expect(flat.errors).toEqual([]);
+    expect(expandItems(flat.policy, ["source:s", "skill:a"])).toEqual(["source:s", "skill:a", "skill:b"]);
+    expect(sourcesOf(flat.policy, "a")).toEqual(["s"]);
+  });
+
+  it("shows its skills and token to a flat agent", () => {
+    const e = effective(flat.policy, "codex", null);
+    expect(e.skills).toEqual(expect.arrayContaining(["a", "b"]));
+    expect(e.sources).toEqual(["s"]);
+  });
+
+  const cases = ["claude", "codex", "pi"].flatMap((a) => repos.map((r) => [a, r] as const));
+  it.each(cases)("deny source:s hides everything for %s in %s", (agent, repo) => {
+    expect(denied.errors).toEqual([]);
+    const e = effective(denied.policy, agent, repo);
+    expect(e.skills).not.toContain("a");
+    expect(e.skills).not.toContain("b");
+    expect(e.sources).toEqual([]);
+    const x = explain(denied.policy, "source:s", agent, repo);
+    expect(x.visible).toBe(false);
+    expect(x.decidedBy.some((d) => d.verb === "deny")).toBe(true);
+  });
+
+  it("deny skill for one agent hides only that skill there", () => {
+    const { policy: p, errors } = make("{ claude = \"flat\" }", '\n[[rule]]\ndeny = ["skill:a"]\nto = { agents = ["codex"] }\n');
+    expect(errors).toEqual([]);
+    expect(effective(p, "codex", null).skills).toEqual(expect.arrayContaining(["b"]));
+    expect(effective(p, "codex", null).skills).not.toContain("a");
+    expect(effective(p, "claude", null).skills).toEqual(expect.arrayContaining(["a", "b"]));
+  });
+
+  it("a native source drops its skills for that agent only", () => {
+    const { policy: p, errors } = make('{ claude = "native" }');
+    expect(errors).toEqual([]);
+    const claude = effective(p, "claude", null);
+    expect(claude.skills).not.toContain("a");
+    expect(claude.skills).not.toContain("b");
+    expect(claude.sources).toEqual(["s"]);
+    expect(effective(p, "codex", null).skills).toEqual(expect.arrayContaining(["a", "b"]));
+  });
+
+  it("matrix has a source:s row", () => {
+    expect(matrix(flat.policy, { repo: null }).rows.map((r) => r.item)).toContain("source:s");
   });
 });

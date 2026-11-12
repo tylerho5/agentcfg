@@ -1,6 +1,6 @@
 export const BUILTIN_AGENT_IDS = ["claude", "pi", "codex", "generic"] as const;
 
-export type ItemKind = "skill" | "mcp" | "bundle";
+export type ItemKind = "skill" | "mcp" | "bundle" | "source";
 export type Verb = "give" | "only" | "deny" | "use_plugin";
 export const VERBS: readonly Verb[] = ["give", "only", "deny", "use_plugin"];
 
@@ -46,10 +46,28 @@ export interface External {
   control?: string;
 }
 
+export type SourceMode = "flat" | "native";
+export const NATIVE_AGENTS = ["claude", "codex", "pi"] as const;
+
+export interface SourceDef {
+  repo: string;
+  ref: string;
+  pin: string;
+  skillsPath: string;
+  pick?: string[];
+  modes: Record<string, SourceMode>;
+  native: Record<string, string>;
+  adopt: boolean;
+  skills: string[] | null;
+}
+
+export type SourceFields = Omit<SourceDef, "skills">;
+
 export interface Policy {
   skills: Record<string, SkillSettings>;
   mcp: Record<string, McpDef>;
   bundles: Record<string, string[]>;
+  sources: Record<string, SourceDef>;
   agents: Record<string, AgentDef>;
   targets: Record<string, Target>;
   rules: Rule[];
@@ -65,10 +83,10 @@ export class PolicyError extends Error {
 }
 
 export const emptyPolicy = (): Policy => ({
-  skills: {}, mcp: {}, bundles: {}, agents: {}, targets: {}, rules: [], exports: {}, external: {},
+  skills: {}, mcp: {}, bundles: {}, sources: {}, agents: {}, targets: {}, rules: [], exports: {}, external: {},
 });
 
 export function parseItemId(id: string): { kind: ItemKind; name: string } | undefined {
-  const m = /^(skill|mcp|bundle):(.+)$/.exec(id);
+  const m = /^(skill|mcp|bundle|source):(.+)$/.exec(id);
   return m ? { kind: m[1] as ItemKind, name: m[2]! } : undefined;
 }

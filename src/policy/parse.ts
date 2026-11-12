@@ -1,8 +1,9 @@
 import { parse as parseToml } from "smol-toml";
 import { POLICY_FILE } from "../name.js";
 import {
-  BUILTIN_AGENT_IDS, PolicyError, VERBS, emptyPolicy, parseItemId,
-  type AgentDef, type External, type McpDef, type Policy, type Rule, type SkillSettings, type Target, type Verb,
+  BUILTIN_AGENT_IDS, NATIVE_AGENTS, PolicyError, VERBS, emptyPolicy, parseItemId,
+  type AgentDef, type External, type McpDef, type Policy, type Rule, type SkillSettings, type SourceDef, type SourceMode,
+  type Target, type Verb,
 } from "./types.js";
 
 type Table = Record<string, unknown>;
@@ -84,6 +85,18 @@ export function urlCredential(value: string): boolean {
   }
 }
 
+// userinfo, a query string or a fragment. A bare `git@` user on an ssh URL is the transport's login, not a secret.
+export function sourceUrlCredential(url: string): boolean {
+  if (!URL_LIKE.test(url)) return false;
+  try {
+    const u = new URL(url);
+    const sshLogin = /^(git\+)?ssh:$/.test(u.protocol) && !u.password;
+    return Boolean(u.password || (u.username && !sshLogin)) || u.search.length > 1 || u.hash.length > 1;
+  } catch {
+    return false;
+  }
+}
+
 const headerCredential = (value: string): boolean => {
   const m = /^([A-Za-z][A-Za-z0-9_-]*)\s*:\s*\S/.exec(value.trim());
   return m !== null && credentialName(m[1]!);
@@ -127,7 +140,71 @@ const tomlError = (e: unknown): string => {
   return `invalid TOML${typeof line === "number" ? ` (line ${line})` : ""}`;
 };
 
-export function parsePolicy(text: string, libraryNames: string[]): { policy: Policy; errors: PolicyError[] } {
+const SOURCE_ALIAS = /^[a-z0-9][a-z0-9-]*$/;
+const FULL_SHA = /^[0-9a-f]{40}$/;
+const NATIVE_TEXT = NATIVE_AGENTS.join(", ");
+const isNativeAgent = (a: string) => (NATIVE_AGENTS as readonly string[]).includes(a);
+
+function readSource(
+  alias: string, v: unknown, policy: Policy, sourceSkills: Record<string, string[] | null>, report: (l: string, m: string) => void,
+): SourceDef | undefined {
+  const loc = `sources.${alias}`;
+  if (!SOURCE_ALIAS.test(alias)) { report(loc, "alias must be lowercase letters, digits and hyphens"); return undefined; }
+  if (!isTable(v)) { report(loc, "expected a table"); return undefined; }
+  let bad = false;
+  const err = (l: string, m: string) => { bad = true; report(l, m); };
+
+  const repo = field(v, "repo", "string", loc, err);
+  if (v.repo === undefined) err(loc, "repo is required");
+  else if (repo !== undefined && sourceUrlCredential(repo)) err(loc, "repo carries a credential; use the device's git authentication instead");
+  const ref = field(v, "ref", "string", loc, err) ?? "main";
+  const pin = field(v, "pin", "string", loc, err);
+  if (v.pin === undefined) err(loc, "pin is required");
+  else if (pin !== undefined && !FULL_SHA.test(pin)) err(loc, "pin must be a full commit sha (40 hex characters)");
+  const skillsPath = field(v, "skills_path", "string", loc, err) ?? "skills";
+  if (/^([\\/]|[A-Za-z]:)/.test(skillsPath) || skillsPath.split(/[\\/]/).includes("..")) {
+    err(loc, "skills_path must be a relative path inside the repo");
+  }
+  const pick = field(v, "pick", "strings", loc, err);
+  const adopt = field(v, "adopt", "boolean", loc, err) ?? false;
+
+  const knownAgents = new Set([...BUILTIN_AGENT_IDS.filter((a) => a !== "generic"), ...Object.keys(policy.agents)]);
+  const modes: Record<string, SourceMode> = {};
+  if (v.modes !== undefined) {
+    if (!isTable(v.modes)) err(loc, "modes must be a table of agent = flat or native");
+    else {
+      for (const [agent, mode] of Object.entries(v.modes)) {
+        if (mode !== "flat" && mode !== "native") err(loc, `mode for ${agent} must be flat or native`);
+        else if (mode === "native" && !isNativeAgent(agent)) err(loc, `native mode is only available for ${NATIVE_TEXT}, not ${agent}`);
+        else if (!knownAgents.has(agent)) err(loc, `unknown agent "${agent}" in modes`);
+        else modes[agent] = mode;
+      }
+    }
+  }
+  const native: Record<string, string> = {};
+  if (v.native !== undefined) {
+    if (!isTable(v.native) || !Object.values(v.native).every((x) => typeof x === "string")) {
+      err(loc, "native must be a table of agent = id");
+    } else {
+      for (const [agent, id] of Object.entries(v.native) as [string, string][]) {
+        if (!isNativeAgent(agent)) err(loc, `native ids exist only for ${NATIVE_TEXT}, not ${agent}`);
+        else native[agent] = id;
+      }
+    }
+  }
+  if (bad) return undefined;
+
+  const def: SourceDef = {
+    repo: repo!, ref, pin: pin!, skillsPath, modes, native, adopt,
+    skills: alias in sourceSkills ? sourceSkills[alias]! : pick ?? null,
+  };
+  if (pick !== undefined) def.pick = pick;
+  return def;
+}
+
+export function parsePolicy(
+  text: string, libraryNames: string[], sourceSkills: Record<string, string[] | null> = {},
+): { policy: Policy; errors: PolicyError[] } {
   const policy = emptyPolicy();
   const errors: PolicyError[] = [];
   const err = (location: string, message: string) => errors.push(new PolicyError(message, location));
@@ -239,6 +316,11 @@ export function parsePolicy(text: string, libraryNames: string[]): { policy: Pol
     policy.external[name] = Object.freeze(e);
   }
 
+  for (const [alias, v] of Object.entries(tableOf("sources"))) {
+    const def = readSource(alias, v, policy, sourceSkills, err);
+    if (def) policy.sources[alias] = def;
+  }
+
   const seenIds = new Set<string>();
   const rules = doc.rule;
   if (rules !== undefined && !Array.isArray(rules)) err("rule", "[[rule]] must be an array of tables");
@@ -279,11 +361,14 @@ function readRule(
   const items = raw[verb];
   if (!isStrings(items)) { err(loc, `${verb} must be an array of item ids`); return undefined; }
 
+  const sources = Object.values(policy.sources);
+  const sourceKnown = (name: string) => sources.some((d) => d.skills === null || d.skills.includes(name));
+
   let ok = true;
   for (const item of items) {
     const parsed = parseItemId(item);
-    if (!parsed) { err(loc, `bad item id "${item}"; use skill:, mcp: or bundle:`); ok = false; continue; }
-    if (parsed.kind === "skill" && !parsed.name.includes(":") && !library.has(parsed.name)) {
+    if (!parsed) { err(loc, `bad item id "${item}"; use skill:, mcp:, bundle: or source:`); ok = false; continue; }
+    if (parsed.kind === "skill" && !parsed.name.includes(":") && !library.has(parsed.name) && !sourceKnown(parsed.name)) {
       // A2: a use_plugin skill may live only in an external plugin; the plugin provides it.
       if (!(verb === "use_plugin" && pluginProvider(policy, item))) {
         err(loc, `unknown skill ${item}`);
@@ -292,6 +377,10 @@ function readRule(
     }
     if (parsed.kind === "bundle" && !(parsed.name in policy.bundles)) {
       err(loc, `unknown bundle ${item}`);
+      ok = false;
+    }
+    if (parsed.kind === "source" && !(parsed.name in policy.sources)) {
+      err(loc, `unknown source ${item}`);
       ok = false;
     }
   }
@@ -307,6 +396,8 @@ function readRule(
     if (!target) return undefined;
     to = target;
   }
+
+  if (ok) ok = checkNativeRule(verb, items, target, policy, loc, err);
 
   if (verb === "give" && (target.repos === undefined || target.repos === "*" || (Array.isArray(target.repos) && target.repos.includes("*")))) {
     for (const item of items) {
@@ -325,6 +416,33 @@ function readRule(
     seenIds.add(id);
   }
   return rule;
+}
+
+const wholeRepos = (t: Target) =>
+  t.repos === undefined || t.repos === "*" || (Array.isArray(t.repos) && t.repos.includes("*"));
+
+// A native source is delivered by the agent's own install, so only user-scope rules for the whole source can reach it.
+function checkNativeRule(
+  verb: Verb, items: string[], target: Target, policy: Policy, loc: string, err: (l: string, m: string) => void,
+): boolean {
+  const defaults = BUILTIN_AGENT_IDS.filter((a) => a !== "generic");
+  let ok = true;
+  for (const item of items) {
+    const parsed = parseItemId(item);
+    const defs = parsed?.kind === "source" ? [policy.sources[parsed.name]]
+      : parsed?.kind === "skill" && verb === "deny" ? Object.values(policy.sources).filter((d) => d.skills?.includes(parsed.name))
+      : [];
+    for (const def of defs) {
+      if (!def || (parsed?.kind === "source" && wholeRepos(target))) continue;
+      const agents = target.agents ?? [...new Set([...Object.keys(def.modes), ...defaults])];
+      const agent = agents.find((a) => def.modes[a] === "native");
+      if (!agent) continue;
+      err(loc, `${item} is delivered natively in ${agent}, so this rule cannot narrow it; switch ${agent} to flat mode for per-repo or per-skill control`);
+      ok = false;
+      break;
+    }
+  }
+  return ok;
 }
 
 function checkPaths(v: unknown, loc: string, err: (l: string, m: string) => void): void {

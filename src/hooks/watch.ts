@@ -1,16 +1,16 @@
 import { existsSync, readFileSync, statSync, watch as fsWatch, type FSWatcher } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { activeAgents, builtinAgents, DEFAULT_ACTIVE, loadRegistry, type AgentDef, type Env } from "../agents/registry.js";
-import { configDir, discoverCheckouts, expandHome, listLibrary } from "../device.js";
+import { configDir, discoverCheckouts, expandHome } from "../device.js";
 import { startMemoryDaemon } from "../memory/daemon.js";
 import { isReady, memoryReady } from "../memory/ready.js";
 import { memorySync } from "../memory/sync.js";
 import { SETTLE_MS } from "../intake.js";
 import { POLICY_FILE } from "../name.js";
-import { parsePolicy } from "../policy/parse.js";
 import { surfaces } from "../surfaces.js";
 import { readDevice, sync, type SyncDeps } from "../sync.js";
 import { claimWatcher, WATCH_PID } from "./timer.js";
+import { parsePolicyAt } from "../sources/catalog.js";
 
 export { WATCH_PID };
 
@@ -162,7 +162,7 @@ export async function watchTargets(env: Env = process.env): Promise<WatchTarget[
   let registry: Record<string, AgentDef> = builtinAgents(env);
   let agents = DEFAULT_ACTIVE;
   try {
-    const parsed = parsePolicy(readFileSync(policyFile, "utf8"), [...listLibrary(device.repo).keys()]);
+    const parsed = parsePolicyAt(device.repo, readFileSync(policyFile, "utf8"));
     if (!parsed.errors.length) {
       registry = loadRegistry(parsed.policy, env);
       agents = activeAgents(parsed.policy).filter((a) => registry[a]);
