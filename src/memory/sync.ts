@@ -331,20 +331,16 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     fellBack.push(...used.fellBack);
     const bare = centralUrl(cfg, self, env);
     const isHub = cfg.central.kind === "device" && cfg.central.device === self;
-    const backoff = (): string => {
+    const mirrorBackoff = (reason: string) => {
       const retry = state.mirrorRetry;
       const delayMs = retry ? Math.min(retry.delayMs * 2, MIRROR_RETRY_MAX_MS) : MIRROR_RETRY_MS;
       state.mirrorRetry = { at: new Date(now().getTime() + delayMs).toISOString(), delayMs };
-      return state.mirrorRetry.at;
-    };
-    const mirrorBackoff = (reason: string) => {
-      const next = backoff();
-      unchanged.push(note("memory_mirror_failed", `Could not mirror ${bare} (${remoteReasonLine(reason)}); the next try is at ${next}`));
+      unchanged.push(note("memory_mirror_failed", `Could not mirror ${bare} (${remoteReasonLine(reason)}); the next try is at ${state.mirrorRetry.at}`));
     };
     let mirrorMerged = 0;
     const diverged = (url: string, reason: string) => {
       state.mirrorDiverged = { at: utc(now()), reason };
-      backoff();
+      state.mirrorRetry = { at: new Date(now().getTime() + MIRROR_RETRY_MS).toISOString(), delayMs: MIRROR_RETRY_MS };
       needsYou.push(needs("memory_mirror_diverged", mirrorDivergedAction(url, bare, reason)));
     };
     const reconcileMirror = async (url: string, pollSeconds: number): Promise<void> => {

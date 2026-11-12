@@ -360,9 +360,10 @@ describe("memory mirror fallback", { timeout: 60_000 }, () => {
     expect(g(h.clone, "rev-list", "--max-parents=0", "HEAD").split("\n")).toHaveLength(1);
     expect(g(h.clone, "status", "--porcelain")).toBe("");
     expect(await statusCodes()).toContain("memory_mirror_diverged");
+    expect(needsCodes(await h.sync(at(61)))).toEqual(["memory_mirror_diverged"]);
 
     g(hubBare, "push", "--force", mirror, "refs/heads/main:refs/heads/main");
-    const fixed = await h.sync(at(61));
+    const fixed = await h.sync(at(122));
     expect(needsCodes(fixed)).not.toContain("memory_mirror_diverged");
     expect(loadMemoryState(h.stateFile).mirrorDiverged).toBeUndefined();
     expect(await statusCodes()).not.toContain("memory_mirror_diverged");
