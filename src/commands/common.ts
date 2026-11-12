@@ -4,7 +4,7 @@ import { safeMessage } from "../agents/mcpserver.js";
 import { activeAgents, loadRegistry, type AgentDef } from "../agents/registry.js";
 import { discoverCheckouts, listLibrary, type Checkout, type Device } from "../device.js";
 import { normalizeRemote, repoMatches } from "../identity.js";
-import { externalUnion, nativeSourceOf, pluginsUnion, readInventories, type DeviceInventory, type PluginEntry } from "../inventory.js";
+import { externalUnion, nativeSourceOf, readInventories, type DeviceInventory, type PluginEntry } from "../inventory.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type NeedsYou, type Result, type Status, type Unchanged } from "../output.js";
 import { ruleId } from "../policy/edit.js";
@@ -233,7 +233,24 @@ export function resolvedState(e: Explanation): string {
   return "unselected";
 }
 
-const pluginIds = (p: PluginEntry) => [`plugin:${p.name}`, ...(p.marketplace !== null ? [`plugin:${p.name}@${p.marketplace}`] : [])];
+type Install = { device: string; p: PluginEntry };
+
+const installs = (ws: Pick<Workspace, "inventory">): Install[] =>
+  Object.values(ws.inventory).flatMap((inv) => inv.plugins.filter((p) => !nativeSourceOf(p)).map((p) => ({ device: inv.device, p })));
+
+// A name is ambiguous when one agent on one device has it from two marketplaces; only then does it take the qualified form.
+const ambiguous = (own: Install[], name: string) => {
+  const hits = own.filter((h) => h.p.name === name);
+  return hits.some((a) => hits.some((b) => a.device === b.device && a.p.agent === b.p.agent && a.p.marketplace !== b.p.marketplace));
+};
+
+const qualifiedForms = (own: Install[], name: string) =>
+  [...new Set(own.flatMap((h) => (h.p.name === name && h.p.marketplace !== null ? [`plugin:${name}@${h.p.marketplace}`] : [])))].sort();
+
+function pluginItems(ws: Workspace): string[] {
+  const own = installs(ws);
+  return [...new Set(own.map((h) => h.p.name))].flatMap((n) => (ambiguous(own, n) ? qualifiedForms(own, n) : [`plugin:${n}`]));
+}
 
 export function knownItems(ws: Workspace): string[] {
   const p = ws.policy;
@@ -244,27 +261,37 @@ export function knownItems(ws: Workspace): string[] {
     ...Object.entries(p.sources).flatMap(([alias, s]) => [`source:${alias}`, ...(s.skills ?? []).map((n) => `skill:${n}`)]),
     ...p.rules.flatMap((r) => r.items),
     ...Object.values(externalOf(ws)).flatMap((e) => e.provides),
-    ...pluginsUnion(ws.inventory).filter((p) => !nativeSourceOf(p)).flatMap(pluginIds),
+    ...pluginItems(ws),
   ];
 }
 
-// A native-source install is governed by its source; a bare name two marketplaces give one agent on one device needs its marketplace.
-function checkPlugin(ws: Workspace, name: string): Result | null {
-  const matches = (p: PluginEntry) => (name.includes("@") ? p.marketplace !== null && `${p.name}@${p.marketplace}` === name : p.name === name);
-  const hits = Object.values(ws.inventory).flatMap((inv) => inv.plugins.filter(matches).map((p) => ({ device: inv.device, p })));
-  const own = hits.filter((h) => !nativeSourceOf(h.p));
-  if (!own.length) {
-    const alias = hits.map((h) => nativeSourceOf(h.p)).find((a) => a !== null);
+// A native-source install is governed by its source. `<name>@<marketplace>` is the qualified form only when that
+// marketplace provides <name> somewhere, so a scoped package name such as `@scope/pkg` stays a plain name.
+function checkPlugin(ws: Workspace, item: string): Result | null {
+  const all = Object.values(ws.inventory).flatMap((inv) => inv.plugins);
+  const at = item.lastIndexOf("@");
+  const qualified = at > 0 && all.some((p) => p.name === item.slice(0, at) && p.marketplace === item.slice(at + 1));
+  const name = qualified ? item.slice(0, at) : item;
+  const own = installs(ws);
+  if (!own.some((h) => h.p.name === name)) {
+    const alias = all.filter((p) => p.name === name).map(nativeSourceOf).find((a) => a !== null);
     return alias ? refused("unknown_item", {
       effectNote: "None. This plugin is a native source install.",
-      unchanged: `${POLICY_FILE} and harness files. plugin:${name} is the native install of source:${alias}, which ${NAME} turns on and off through that source`,
+      unchanged: `${POLICY_FILE} and harness files. plugin:${item} is the native install of source:${alias}, which ${NAME} turns on and off through that source`,
       needs: `Name the source instead: source:${alias}`,
       next: `Use source:${alias} and retry`,
     }) : null;
   }
-  const clash = own.some((a) => own.some((b) => a.device === b.device && a.p.agent === b.p.agent && a.p.marketplace !== b.p.marketplace));
-  if (!clash) return null;
-  const forms = [...new Set(own.flatMap((h) => (h.p.marketplace !== null ? [`plugin:${h.p.name}@${h.p.marketplace}`] : [])))].sort();
+  if (qualified && !ambiguous(own, name)) {
+    return refused("unknown_item", {
+      effectNote: "None. The plugin name needs no marketplace.",
+      unchanged: `${POLICY_FILE} and harness files. Every device has plugin:${name} from one marketplace per agent, so it takes the plain form`,
+      needs: `Use plugin:${name}`,
+      next: `Use plugin:${name} and retry`,
+    });
+  }
+  if (qualified || !ambiguous(own, name)) return null;
+  const forms = qualifiedForms(own, name);
   return refused("ambiguous_plugin", {
     effectNote: "None. The plugin name is ambiguous.",
     unchanged: `${POLICY_FILE} and harness files. More than one marketplace provides plugin:${name} to one agent on one device: ${listText(forms)}`,
