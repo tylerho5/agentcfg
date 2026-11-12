@@ -141,29 +141,33 @@ describe("A2: use-plugin names the plugin copy", () => {
 });
 
 describe("plugin items", () => {
-  const entry = (id: string) => {
-    const [name, marketplace] = id.split("@");
-    return `[[plugins]]\nagent = "claude"\nid = "${id}"\nname = "${name}"\nmarketplace = "${marketplace}"\nscope = "user"\nprojects = []\nenabled = true\nskills = []\nmcp = []\n`;
+  const entry = (agent: string, id: string, name: string, marketplace?: string) =>
+    `[[plugins]]\nagent = "${agent}"\nid = "${id}"\nname = "${name}"\n${marketplace ? `marketplace = "${marketplace}"\n` : ""}scope = "user"\nprojects = []\nenabled = true\nskills = []\nmcp = []\n`;
+  const claude = (id: string) => entry("claude", id, id.split("@")[0]!, id.split("@")[1]);
+  const inventory = {
+    "devices/mbp.toml": claude("foo@m1") + claude("foo@m2") + claude("superpowers@agentcfg-superpowers") + entry("pi", "../pkg", "@scope/pkg"),
+    "devices/other.toml": claude("bar@m1"),
   };
-  const deny = (item: string) => cmd("deny", item, "--agent", "claude", "--repo", "billing-worker", "--yes", "--json");
 
-  it("refuses an unqualified name two marketplaces provide on one device, and takes the qualified form", async () => {
-    start(BASE_POLICY, { "devices/mbp.toml": entry("foo@m1") + entry("foo@m2"), "devices/other.toml": entry("bar@m1") });
-    const ambiguous = json((await deny("plugin:foo")).stdout);
-    expect(ambiguous.status).toBe("refused");
-    expect(ambiguous.needs_you[0]!.reason_code).toBe("ambiguous_plugin");
-    expect(ambiguous.unchanged[0]!.reason).toContain("plugin:foo@m1 and plugin:foo@m2");
-
-    const r = await deny("plugin:foo@m1");
+  it.each([
+    ["plugin:foo", "ambiguous_plugin", "plugin:foo@m1 and plugin:foo@m2"],
+    ["plugin:foo@m1", null, ""],
+    ["plugin:bar@m1", "unknown_item", "Use plugin:bar"],
+    ["plugin:bar", null, ""],
+    ["plugin:@scope/pkg", null, ""],
+    ["plugin:superpowers", "unknown_item", "source:superpowers"],
+  ])("deny %s", async (item, refusal, text) => {
+    start(BASE_POLICY, inventory);
+    const r = await cmd("deny", item, "--agent", "claude", "--repo", "billing-worker", "--yes", "--json");
+    const out = json(r.stdout);
+    if (refusal) {
+      expect(out.status).toBe("refused");
+      expect(out.needs_you[0]!.reason_code).toBe(refusal);
+      expect(`${out.unchanged[0]!.reason} ${out.needs_you[0]!.action}`).toContain(text);
+      return;
+    }
     expect(r.code).toBe(0);
-    expect(fx.remotePolicy()).toContain('deny = ["plugin:foo@m1"]');
-    expect(json(r.stdout).effect).toContainEqual(expect.objectContaining({ item: "plugin:foo@m1", agent: "claude", layer: "policy", before: "observed", after: "denied" }));
-  });
-
-  it("points a native-source install at its source", async () => {
-    start(BASE_POLICY, { "devices/mbp.toml": entry("superpowers@agentcfg-superpowers") });
-    const out = json((await deny("plugin:superpowers")).stdout);
-    expect(out.status).toBe("refused");
-    expect(out.needs_you[0]!.action).toContain("source:superpowers");
+    expect(fx.remotePolicy()).toContain(`deny = ["${item}"]`);
+    expect(out.effect).toContainEqual(expect.objectContaining({ item, agent: "claude", layer: "policy", before: "observed", after: "denied" }));
   });
 });
