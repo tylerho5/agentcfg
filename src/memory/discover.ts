@@ -2,11 +2,13 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { normalize } from "node:path";
 import type { Env } from "../agents/registry.js";
+import type { Checkout } from "../device.js";
 import type { NeedsYou } from "../output.js";
 import type { MemoryConfig } from "./config.js";
 import { forgetFolder } from "./copy.js";
+import { candidates, nativeOf, placements, untracked } from "./files.js";
 import { isExcluded, projectKey } from "./keys.js";
-import { expandPath, type FolderStoreSpec, type StoreSpec } from "./spec.js";
+import { expandPath, type FileStoreSpec, type FolderStoreSpec, type StoreSpec } from "./spec.js";
 import type { FolderEntry, MemoryState } from "./state.js";
 import { cachedRoot, listFolders, newPass, projectOf, type DiscoverPass } from "./strategies.js";
 
@@ -16,7 +18,10 @@ const RECHECK_MS = 5 * 60_000;
 export interface Discovery {
   stores: Record<string, FolderEntry[]>;
   skipped: { id: string; error: string; absent?: boolean }[];
+  unchecked: { store: string; folder: string }[];
 }
+
+const recent = (f: FolderEntry, now: Date) => f.lastChecked !== undefined && now.getTime() - Date.parse(f.lastChecked) < RECHECK_MS;
 
 const keyFor = (root: string, cfg: MemoryConfig, env: Env, home: string, pass: DiscoverPass): Promise<string | null> => {
   if (isExcluded(root, cfg.excludePaths, env)) return Promise.resolve(null);
@@ -60,38 +65,84 @@ async function resolve(
   return { ...entry, key, status: "mapped" };
 }
 
-export async function discover(cfg: MemoryConfig, state: MemoryState, env: Env, now: Date): Promise<Discovery> {
+// A tracked name is no slot and loses its base, so its copy never reads as a deletion; a failed check fails closed.
+async function fileEntries(
+  spec: FileStoreSpec, state: MemoryState, cfg: MemoryConfig, env: Env, home: string, checkouts: Checkout[], now: Date, pass: DiscoverPass,
+  unchecked: Discovery["unchecked"],
+): Promise<Record<string, FolderEntry>> {
+  const next: Record<string, FolderEntry> = {};
+  for (const { folder, key: fixed } of placements(spec, env, checkouts)) {
+    const id = `${spec.id}:${folder}`;
+    const prior = state.folders[id];
+    const names = candidates(spec, { folder, key: fixed ?? null }, state, env);
+    const base = { store: spec.id, folder, firstSeen: prior?.firstSeen ?? now.toISOString(), lastChecked: now.toISOString() };
+    let entry: FolderEntry;
+    if (fixed !== undefined) entry = { ...base, key: fixed, status: "mapped" };
+    else if (prior?.status === "mapped" && prior.project !== undefined) {
+      entry = recent(prior, now) ? prior : await recheck(spec, { ...prior, project: prior.project }, state, cfg, env, home, now, pass);
+    } else if (prior !== undefined && recent(prior, now)) entry = prior;
+    else if (names.length || prior) {
+      const key = await keyFor(folder, cfg, env, home, pass).catch(() => undefined);
+      if (key === undefined) continue;
+      entry = { ...base, key, status: key === null ? "excluded" : "mapped", project: folder };
+    } else continue;
+    if (entry.status === "mapped") {
+      const free = await untracked(folder, names);
+      if (free === "failed") unchecked.push({ store: spec.id, folder });
+      else for (const n of names) if (!free.has(n)) delete state.manifest[nativeOf(folder, n)];
+      entry = { ...entry, names: free === "failed" ? [] : names.filter((n) => free.has(n)) };
+    }
+    next[id] = entry;
+  }
+  return next;
+}
+
+async function folderEntries(
+  spec: FolderStoreSpec, state: MemoryState, cfg: MemoryConfig, env: Env, home: string, now: Date, pass: DiscoverPass,
+): Promise<Record<string, FolderEntry>> {
+  const present = listFolders(spec, env);
+  const known = Object.values(state.folders).filter((f) => f.store === spec.id).length;
+  const listed = known === present.length && present.every((f) => state.folders[`${spec.id}:${f}`] !== undefined);
+  const next: Record<string, FolderEntry> = {};
+  for (const folder of present) {
+    const id = `${spec.id}:${folder}`;
+    const prior = state.folders[id];
+    if (isExcluded(folder, cfg.excludeFolders, env)) {
+      next[id] = { store: spec.id, folder, key: null, status: "excluded", firstSeen: prior?.firstSeen ?? now.toISOString() };
+    } else if (prior?.status === "mapped" && prior.project !== undefined) {
+      if (!existsSync(prior.project)) next[id] = { ...prior, key: null, status: "gone" };
+      else if (recent(prior, now)) next[id] = prior;
+      else next[id] = await recheck(spec, { ...prior, project: prior.project }, state, cfg, env, home, now, pass);
+    } else if (listed && prior !== undefined && recent(prior, now)) {
+      next[id] = prior;
+    } else {
+      next[id] = await resolve(spec, folder, prior, cfg, env, home, cachedRoot, now, pass);
+    }
+  }
+  return next;
+}
+
+export async function discover(
+  cfg: MemoryConfig, state: MemoryState, env: Env, now: Date, checkouts: () => Promise<Checkout[]> = async () => [],
+): Promise<Discovery> {
   const home = env.HOME ?? env.USERPROFILE ?? homedir();
-  const result: Discovery = { stores: {}, skipped: [...cfg.storeErrors] };
+  const result: Discovery = { stores: {}, skipped: [...cfg.storeErrors], unchecked: [] };
   const pass = newPass();
 
   for (const spec of cfg.stores) {
-    if (!spec.enabled || spec.kind !== "folders") continue;
+    if (!spec.enabled) continue;
     try {
-      const root = expandPath(spec.root, {}, env);
-      if (!existsSync(root)) {
-        result.skipped.push({ id: spec.id, error: `store root ${root} does not exist`, absent: true });
-        continue;
-      }
-      const present = listFolders(spec, env);
-      const known = Object.values(state.folders).filter((f) => f.store === spec.id).length;
-      const listed = known === present.length && present.every((f) => state.folders[`${spec.id}:${f}`] !== undefined);
-      const next: Record<string, FolderEntry> = {};
-      const recent = (f: FolderEntry) => f.lastChecked !== undefined && now.getTime() - Date.parse(f.lastChecked) < RECHECK_MS;
-      for (const folder of present) {
-        const id = `${spec.id}:${folder}`;
-        const prior = state.folders[id];
-        if (isExcluded(folder, cfg.excludeFolders, env)) {
-          next[id] = { store: spec.id, folder, key: null, status: "excluded", firstSeen: prior?.firstSeen ?? now.toISOString() };
-        } else if (prior?.status === "mapped" && prior.project !== undefined) {
-          if (!existsSync(prior.project)) next[id] = { ...prior, key: null, status: "gone" };
-          else if (recent(prior)) next[id] = prior;
-          else next[id] = await recheck(spec, { ...prior, project: prior.project }, state, cfg, env, home, now, pass);
-        } else if (listed && prior !== undefined && recent(prior)) {
-          next[id] = prior;
-        } else {
-          next[id] = await resolve(spec, folder, prior, cfg, env, home, cachedRoot, now, pass);
+      let next: Record<string, FolderEntry>;
+      if (spec.kind === "files") {
+        const found = spec.scope === "project" ? await checkouts() : [];
+        next = await fileEntries(spec, state, cfg, env, home, found, now, pass, result.unchecked);
+      } else {
+        const root = expandPath(spec.root, {}, env);
+        if (!existsSync(root)) {
+          result.skipped.push({ id: spec.id, error: `store root ${root} does not exist`, absent: true });
+          continue;
         }
+        next = await folderEntries(spec, state, cfg, env, home, now, pass);
       }
       for (const id of Object.keys(state.folders)) if (state.folders[id]!.store === spec.id) delete state.folders[id];
       Object.assign(state.folders, next);

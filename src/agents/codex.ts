@@ -25,6 +25,7 @@ export const codex = (env: Env): AgentDef => {
     requiresProjectTrust: false,
     hook: { kind: "codex-hook", file: `${dir}/hooks.json` },
     nativeInstall: { kind: "codex-plugin", config: `${dir}/config.toml` },
+    instructions: { user: { dir, files: ["AGENTS.md", "AGENTS.override.md"] }, project: ["AGENTS.md", "AGENTS.override.md"] },
   };
 };
 
