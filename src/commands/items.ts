@@ -2,10 +2,10 @@ import { NAME, POLICY_FILE } from "../name.js";
 import type { Result } from "../output.js";
 import { addRule, removeRule, ruleId, upsertTarget } from "../policy/edit.js";
 import type { RuleRef } from "../policy/resolve.js";
-import { parseItemId, type Rule, type Target, type Verb } from "../policy/types.js";
+import type { Rule, Target, Verb } from "../policy/types.js";
 import { propose } from "./change.js";
 import {
-  canonicalDef, checkAgents, checkItem, closest, pluginFor, refused, resolveRepo, ruleName, ruleText, targetDef, targetLabel, unknown, usage,
+  canonicalDef, checkAgents, checkItem, closest, note, refused, resolveRepo, result, ruleName, ruleText, targetDef, targetLabel, unknown, usage,
   type Invocation, type Workspace,
 } from "./common.js";
 
@@ -56,50 +56,30 @@ const refOf = (ws: Workspace, id: string): RuleRef | undefined => {
   return r && { id, verb: r.verb, items: r.items, to: r.to };
 };
 
-const SUMMARY: Record<Verb, (item: string, target: string) => string> = {
+type RuleVerb = Exclude<Verb, "use_plugin">;
+
+const SUMMARY: Record<RuleVerb, (item: string, target: string) => string> = {
   give: (i, t) => `Gave ${i} to ${t}`,
   only: (i, t) => `Limited ${i} to ${t}`,
   deny: (i, t) => `Denied ${i} for ${t}`,
-  use_plugin: (i, t) => `Set ${i} to use the plugin copy for ${t}`,
 };
 
-// A2: use-plugin selects a plugin's copy of a skill. The qualified id names the plugin; the rule names the skill.
-function pluginRequest(ws: Workspace, raw: string): { item: string; plugin: string } | ReturnType<typeof refused> {
-  const qualified = /^skill:[^:]+:(.+)$/.exec(raw);
-  const item = qualified ? `skill:${qualified[1]}` : raw;
-  if (parseItemId(item)?.kind !== "skill") {
-    return refused("plugin_missing", {
-      effectNote: "None. This item has no plugin copy.",
-      unchanged: `use-plugin needs a skill. ${raw} is not one`,
-      needs: "Name a skill with skill:<name>", next: "Retry with skill:<name>",
-    });
-  }
-  const plugin = pluginFor(ws, item);
-  if (!plugin) {
-    return refused("plugin_missing", {
-      effectNote: "None. No plugin provides it.",
-      unchanged: `No [external] plugin entry provides ${item}. A use_plugin rule would hide the copy with nothing replacing it`,
-      needs: "Install the plugin that provides it, or give the skill instead",
-      next: `Run ${NAME} explain ${item} to see what selects it`,
-    });
-  }
-  return { item, plugin };
+export async function usePlugin(item: string): Promise<Result> {
+  return result("no_change", {
+    unchanged: [note("deprecated", `use-plugin is deprecated: a plugin's copy of a skill now wins over ${NAME}'s link without a rule, and use_plugin rules do nothing. Nothing was written. To use ${NAME}'s copy of ${item} instead, deny the plugin that delivers it`)],
+  });
 }
 
-export function ruleCommand(inv: Invocation, verb: Verb, item: string, f: TargetFlags): Promise<Result> {
+export function ruleCommand(inv: Invocation, verb: RuleVerb, item: string, f: TargetFlags): Promise<Result> {
   return propose(inv, (ws) => {
-    const plugin = verb === "use_plugin" ? pluginRequest(ws, item) : null;
-    if (plugin && "status" in plugin) return plugin;
-    const wanted = plugin ? plugin.item : item;
-    const bad = plugin ? null : checkItem(ws, wanted);
+    const bad = checkItem(ws, item);
     if (bad) return bad;
     const t = resolveTarget(ws, f);
     if (!isResolved(t)) return t;
-    const rule: Rule = { verb, items: [wanted], to: t.to };
+    const rule: Rule = { verb, items: [item], to: t.to };
     let id = "";
     return {
-      op: verb, summary: SUMMARY[verb](wanted, t.label), items: [wanted], targets: [t.target], targetAgents: t.target.agents, rule,
-      ...(plugin ? { plugin: plugin.plugin } : {}),
+      op: verb, summary: SUMMARY[verb](item, t.label), items: [item], targets: [t.target], targetAgents: t.target.agents, rule,
       edit: (text) => {
         const r = addRule(text, rule);
         id = r.id;

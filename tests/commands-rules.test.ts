@@ -105,38 +105,19 @@ describe("A1: commands whose edit changes no selection still write", () => {
   });
 });
 
-describe("A2: use-plugin names the plugin copy", () => {
-  beforeEach(() => {
+describe("use-plugin", () => {
+  it("prints a deprecation and writes nothing", async () => {
     start(BASE_POLICY, { "devices/mbp.toml": PLUGIN });
     installClaudePlugin(fx.home, "org-skills@acme", ["gh-stack", "rpr"]);
-  });
-
-  it("normalizes a qualified id and writes the bare skill", async () => {
-    const r = await cmd("use-plugin", "skill:org-skills:rpr", "--agent", "claude", "--repo", "billing-worker", "--yes", "--json");
-    expect(r.code).toBe(0);
-    expect(fx.remotePolicy()).toContain('use_plugin = ["skill:rpr"]');
-    expect(fx.remotePolicy()).not.toContain('use_plugin = ["skill:org-skills:rpr"]');
-    const out = json(r.stdout);
-    expect(out.effect).toContainEqual(expect.objectContaining({ item: "skill:rpr", agent: "claude", layer: "config", before: "personal", after: "plugin:org-skills", state: "applied" }));
-    const settings = JSON.parse(readFileSync(join(fx.billing, ".claude/settings.local.json"), "utf8")) as { skillOverrides?: Record<string, string> };
-    expect(settings.skillOverrides).toEqual({ rpr: "off" });
-  });
-
-  it("refuses a skill no plugin provides", async () => {
     const head = git(fx.bare, "rev-parse", "main");
-    const r = await cmd("use-plugin", "skill:humanizer", "--agent", "claude", "--repo", "billing-worker", "--json");
-    expect(r.code).toBe(2);
-    const out = json(r.stdout);
-    expect(out.needs_you[0]!.reason_code).toBe("plugin_missing");
-    expect(out.unchanged[0]!.reason).toContain("No [external] plugin entry provides skill:humanizer");
-    expect(git(fx.bare, "rev-parse", "main")).toBe(head);
-  });
-
-  it("takes the spec form with the bare skill name", async () => {
-    const r = await cmd("use-plugin", "skill:rpr", "--agent", "claude", "--repo", "billing-worker", "--yes");
+    const before = fx.policy();
+    const r = await cmd("use-plugin", "skill:rpr", "--agent", "claude", "--repo", "billing-worker", "--yes", "--json");
     expect(r.code).toBe(0);
-    expect(fx.remotePolicy()).toContain('use_plugin = ["skill:rpr"]');
-    expect(r.stdout).toContain("plugin:org-skills");
+    const out = json(r.stdout);
+    expect(out.status).toBe("no_change");
+    expect(out.unchanged[0]!.reason).toContain("use-plugin is deprecated");
+    expect(fx.policy()).toBe(before);
+    expect(git(fx.bare, "rev-parse", "main")).toBe(head);
   });
 });
 

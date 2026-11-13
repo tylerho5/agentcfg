@@ -166,3 +166,6 @@ export function externalLabel(invs: Record<string, DeviceInventory>, key: string
 
 export const deviceExternal = (device: Pick<Device, "repo" | "device">): Record<string, Readonly<External>> =>
   readInventories(device.repo)[device.device]?.external ?? {};
+
+export const deviceInventory = (device: Pick<Device, "repo" | "device">): DeviceInventory =>
+  readInventories(device.repo)[device.device] ?? { device: device.device, observedAt: "", plugins: [], external: {} };

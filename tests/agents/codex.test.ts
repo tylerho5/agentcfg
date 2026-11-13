@@ -1,6 +1,6 @@
 import { parse } from "smol-toml";
 import { describe, expect, it } from "vitest";
-import { codexMcpCodec, codexPartHash, codexRawPartHash, readCodexRegion, replaceCodexPart } from "../../src/agents/codex.js";
+import { codexMcpCodec, codexPartHash, codexRawPartHash, readCodexRegion, repairCodexRegion, replaceCodexPart } from "../../src/agents/codex.js";
 
 const skills = `[[skills.config]]\npath = "/a b/SKILL.md"\nenabled = false\n`;
 
@@ -56,5 +56,16 @@ describe("codex managed part stamp", () => {
     const legacy = codexRawPartHash(readCodexRegion(text)["mcp"]!);
     expect(legacy).not.toBe(codexMcpCodec.stamp!(text));
     expect(codexMcpCodec.view(text, {}, legacy).edited).toBe(false);
+  });
+});
+
+describe("codex region repair", () => {
+  it("keeps the plugin tables agentcfg owns and moves the rest", () => {
+    const own = replaceCodexPart("", "plugins", `[plugins."a@m"]\nenabled = false`);
+    const added = own.replace(/^# agentcfg managed region end/m, `\n[marketplaces.m]\nsource = "o/r"\n\n[plugins."b@m"]\nenabled = true\n# agentcfg managed region end`);
+    const fixed = repairCodexRegion(added, ["a@m"])!;
+    expect(fixed.moved).toEqual(["[marketplaces.m]", '[plugins."b@m"]']);
+    expect(fixed.text).toBe(`[marketplaces.m]\nsource = "o/r"\n\n[plugins."b@m"]\nenabled = true\n${own}`);
+    expect(repairCodexRegion(fixed.text, ["a@m"])).toBeNull();
   });
 });

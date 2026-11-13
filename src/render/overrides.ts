@@ -11,14 +11,13 @@ import { editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { setMember, setPath } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
-import { deviceExternal } from "../inventory.js";
-import { pluginProvider } from "../policy/parse.js";
 import { effective } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
 import { saveState, type State } from "../state.js";
-import { gitPath } from "../worktrees.js";
-import { inside, realish, trackedPaths, writeExclude, type ExcludeAction } from "./links.js";
+import { gitPath, trackedPaths } from "../worktrees.js";
+import { inside, realish, writeExclude, type ExcludeAction } from "./links.js";
 import type { RenderOutcome } from "./outcome.js";
+import { pluginSkills, pluginStates, type PluginStates } from "./plugin-state.js";
 
 export * from "./exports.js";
 
@@ -118,12 +117,12 @@ function duplicateFolders(root: string, visible: Set<string>): string[] {
 
 export async function planOverrides(
   policy: Policy, device: Device, co: Checkout, state: State, env: Env = process.env,
+  plugins: PluginStates = pluginStates(policy, device, state, env),
 ): Promise<OverridePlan> {
   const registry = loadRegistry(policy, env);
   const agents = activeAgents(policy).filter((a) => registry[a]);
   const library = listLibrary(device.repo);
   const plan: OverridePlan = { actions: [], needsYou: [], unchanged: [] };
-  const external = deviceExternal(device);
   const scopeId = `repo:${co.identity ?? co.path}`;
   const visible = (a: string) =>
     new Set([...effective(policy, a, co.identity).skills, ...effective(policy, a, null).skills].filter((s) => library.has(s)));
@@ -149,11 +148,15 @@ export async function planOverrides(
   let sawJson = false;
   const jsonFiles: string[] = [];
 
-  // A repo-scoped deny of a skill linked at user scope: an agent with a skill lever turns the copy off there,
-  // and one without a lever has already been demoted to the checkout by planLinks.
+  // A skill linked at user scope that a repo-scoped deny or a plugin on in this checkout takes over: an agent with a
+  // skill lever turns the copy off there, and one without a lever has already been demoted to the checkout by planLinks.
+  const { inventory } = plugins;
+  const [userOn, hereOn] = await Promise.all([plugins.at(null), plugins.at(co)]);
   const hidden = (a: string): string[] => {
     const at = new Set(effective(policy, a, co.identity).skills);
-    return effective(policy, a, null).skills.filter((s) => !at.has(s) && library.has(s)).sort();
+    const atUser = pluginSkills(inventory, a, userOn[a]);
+    const here = pluginSkills(inventory, a, hereOn[a]);
+    return effective(policy, a, null).skills.filter((s) => library.has(s) && !atUser.has(s) && (!at.has(s) || here.has(s))).sort();
   };
   // A project copy that duplicates a link the agent really has at user scope is hidden by its own lever.
   // Rule-level visibility is not enough: an agent demoted to the checkout has no user copy to prefer.
@@ -168,7 +171,6 @@ export async function planOverrides(
 
   interface Want { file: string; key: string; shape: "list" | "map"; entries: Set<string>; hide: Set<string>; tracked: string; agent: string }
   const wants = new Map<string, Want>();
-  const pluginSaid = new Set<string>();
   const want = (file: string, key: string, shape: Want["shape"], tracked: string, agent: string): Want => {
     const id = `${file}\0${key}`;
     if (!wants.has(id)) wants.set(id, { file, key, shape, entries: new Set(), hide: new Set(), tracked, agent });
@@ -188,24 +190,6 @@ export async function planOverrides(
       } else if (hide?.kind === "codex-skills-config") {
         for (const r of def.skillRoots.project.filter((x) => x.kind === "family")) {
           for (const f of hideable(a, wt, duplicateFolders(join(wt, r.path), visible(a)))) codexEntries.push(join(wt, r.path, f, "SKILL.md"));
-        }
-      }
-      if (def.pluginOverride) {
-        // A2/R46: the rule prefers a plugin's copy, so the override names the skill and only exists while a
-        // plugin entry provides it. Without one, the personal copy stays; hiding it would leave no copy at all.
-        const w = want(join(wt, def.pluginOverride.file), def.pluginOverride.key, "map", "tracked_settings", a);
-        for (const i of effective(policy, a, co.identity).usePlugin.filter((x) => x.startsWith("skill:"))) {
-          if (!pluginProvider(external, i)) {
-            if (!pluginSaid.has(i)) {
-              plan.needsYou.push({
-                reason_code: "dependency_missing", agent: a, scope: scopeId,
-                action: `${i} is set to use the plugin copy, but no [external] plugin entry provides it. Install that plugin or replace the use_plugin rule with give.`,
-              });
-              pluginSaid.add(i);
-            }
-            continue;
-          }
-          w.entries.add(i.split(":").at(-1)!);
         }
       }
       if (def.skillHide) {
@@ -244,9 +228,7 @@ export async function planOverrides(
               ? `${w.file} is tracked by git, so ${NAME} cannot clear ${names} there. ${names} stays as it is in this repo until the file stops being tracked or the rules change.`
               : w.tracked === "no_local_lever"
                 ? `${w.file} is tracked by git, so Pi has no local way to hide the repo copy of ${names}. ${NAME} does not edit tracked files; remove the repo copy through repo review.`
-                : w.hide.size
-                  ? `${w.file} is tracked by git, so ${NAME} cannot hide ${names} in this repo. ${names} stays visible there until the file stops being tracked or the rules change.`
-                  : `${w.file} is tracked by git; ${NAME} does not edit it. Turn off ${names} there through repo review.`,
+                : `${w.file} is tracked by git, so ${NAME} cannot hide ${names} in this repo. ${names} stays visible there until the file stops being tracked or the rules change.`,
           });
         }
         if (stale.length && entries.length) {

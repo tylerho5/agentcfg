@@ -2,7 +2,7 @@ import { externalFiles } from "../inventory.js";
 import { formatLogLine, log, logResult, type LogLine } from "../journal.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type Result } from "../output.js";
-import { effective, explain, matrix, sourceMode, sourcesOf, type Explanation } from "../policy/resolve.js";
+import { explain, matrix, sourceMode, sourcesOf, type Explanation } from "../policy/resolve.js";
 import { checkExport, exportPatch, resolveExport } from "../render/exports.js";
 import { planSync, status } from "../status.js";
 import { sync } from "../sync.js";
@@ -12,12 +12,6 @@ import {
 } from "./common.js";
 
 const isWorkspace = (w: Workspace | Result): w is Workspace => "policy" in w;
-
-function pluginOf(ws: Workspace, item: string): string | null {
-  const name = item.replace(/^skill:/, "");
-  const hit = Object.entries(externalOf(ws)).find(([k, e]) => k.startsWith("plugin:") && e.provides.some((p) => p.startsWith("skill:") && p.endsWith(`:${name}`)));
-  return hit ? hit[0].slice("plugin:".length) : null;
-}
 
 function externalNote(ws: Workspace, item: string): string {
   const hit = Object.entries(externalOf(ws)).find(([, e]) => e.provides.includes(item));
@@ -39,11 +33,6 @@ function reason(ws: Workspace, item: string, agent: string, scope: Scope, e: Exp
   else if (only) text = `${loc(only)} limits ${item} to ${targetLabel(ws, only.to)}. ${over ? `That only takes precedence over the give at ${loc(over)}` : "No rule gives it here either"}`;
   else if (e.observed) text = `No rule names ${item} for ${agentLabel(agent)} in ${scopeLabel(ws, scope.id)}. ${NAME} leaves it as the agent has it`;
   else text = `No rule gives ${item} to ${agentLabel(agent)} in ${scopeLabel(ws, scope.id)}. Nothing selects it`;
-  if (ws.registry[agent]?.pluginOverride && effective(ws.policy, agent, scope.repo).usePlugin.includes(item)) {
-    const rule = ws.policy.rules.find((r) => r.verb === "use_plugin" && r.items.includes(item));
-    const plugin = pluginOf(ws, item);
-    text += `. ${rule ? `A use_plugin rule (${ruleText(ws, rule)})` : "A use_plugin rule"} selects the ${plugin ? `${plugin} ` : ""}plugin copy for ${agentLabel(agent)}`;
-  }
   if (item.startsWith("skill:")) {
     for (const alias of sourcesOf(ws.policy, item.slice("skill:".length))) {
       text += sourceMode(ws.policy, alias, agent) === "native"

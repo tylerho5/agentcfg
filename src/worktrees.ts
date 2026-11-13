@@ -1,4 +1,4 @@
-import { normalize } from "node:path";
+import { normalize, relative, sep } from "node:path";
 import { failure, GitError, isNotRepo, runGit, type GitOptions } from "./git.js";
 
 async function revParse(dir: string, args: string[], opts?: GitOptions): Promise<string> {
@@ -29,4 +29,13 @@ export async function listWorktrees(repo: string, opts?: GitOptions): Promise<st
     if (path && !prunable) paths.push(normalize(path));
   }
   return paths;
+}
+
+export async function trackedPaths(worktree: string, paths: string[]): Promise<Set<string> | null> {
+  if (paths.length === 0) return new Set();
+  const rels = paths.map((p) => relative(worktree, p).split(sep).join("/"));
+  const r = await runGit(worktree, ["--literal-pathspecs", "ls-files", "-z", "--", ...rels]).catch(() => null);
+  if (r?.status !== 0) return null;
+  const files = r.stdout.split("\0").filter(Boolean);
+  return new Set(paths.filter((_, i) => files.some((f) => f === rels[i] || f.startsWith(`${rels[i]}/`))));
 }
