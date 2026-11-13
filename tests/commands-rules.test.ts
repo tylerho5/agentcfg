@@ -234,17 +234,36 @@ describe("--repo by path or URL", () => {
     expect(ws.repos).toContainEqual({ identity: "github.com/acme/app", names: ["app"] });
   });
 
-  it("refuses a folder name two repos share, and a URL or path picks one", async () => {
-    const acme = checkout("acme");
-    const other = checkout("other");
+  const twoApps = (targets = "") => {
+    if (targets) {
+      fx.restore();
+      start(BASE_POLICY.replace('pi-only     = { agents = ["pi"] }', `$&\n${targets}`));
+    }
+    const dirs = { acme: checkout("acme"), other: checkout("other") };
     const seen = (dir: string) => JSON.stringify({ path: dir, lastSeen: "2026-11-01T12:00:00.000Z" });
-    writeFileSync(join(fx.home, ".config/agentcfg/owned.json"), JSON.stringify({ keys: { "seen:github.com/acme/app": seen(acme), "seen:github.com/other/app": seen(other) } }));
-    const head = git(fx.bare, "rev-parse", "main");
-    const out = json((await deny("app")).stdout);
-    expect(out.needs_you[0]!.reason_code).toBe("ambiguous_repo");
-    expect(out.unchanged[0]!.reason).toContain("github.com/acme/app and github.com/other/app");
-    expect(commits(head)).toBe("0");
+    writeFileSync(join(fx.home, ".config/agentcfg/owned.json"), JSON.stringify({ keys: { "seen:github.com/acme/app": seen(dirs.acme), "seen:github.com/other/app": seen(dirs.other) } }));
+    return dirs;
+  };
 
+  it.each([
+    ["no target has the name", "", () => "app", "ambiguous_repo", "github.com/acme/app and github.com/other/app"],
+    ["a target has the exact name", 'app = { repos = "github.com/acme/app" }', () => "app", null, 'to = { repos = "github.com/acme/app", agents = ["codex"] }'],
+    ["both automatic names are taken", 'app = { repos = "github.com/x/app" }\nother-app = { repos = "github.com/y/app" }', (d: { other: string }) => d.other, "ambiguous_repo", "no free target name"],
+  ])("when two repos share a folder name and %s", async (_n, targets, arg, refusal, text) => {
+    const dirs = twoApps(targets);
+    const head = git(fx.bare, "rev-parse", "main");
+    const out = json((await deny(arg(dirs))).stdout);
+    if (refusal) {
+      expect(out.needs_you[0]!.reason_code).toBe(refusal);
+      expect(out.unchanged[0]!.reason).toContain(text);
+      return expect(commits(head)).toBe("0");
+    }
+    expect(out.status).toBe("applied");
+    expect(git(fx.bare, "show", out.commit, "--", "agentcfg.toml")).toContain(text);
+  });
+
+  it("a URL or path picks one of two repos that share a folder name", async () => {
+    const { acme } = twoApps();
     expect(json((await deny("https://github.com/other/app.git")).stdout).status).toBe("applied");
     expect(fx.remotePolicy()).toMatch(/^app\s+= \{ repos = "github.com\/other\/app" \}$/m);
     expect(json((await deny(acme)).stdout).status).toBe("applied");

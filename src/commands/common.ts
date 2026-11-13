@@ -396,6 +396,8 @@ export async function resolveRepo(ws: Pick<Workspace, "policy" | "repos" | "cwd"
     const known = ws.repos.find((r) => r.identity.toLowerCase() === co.identity!.toLowerCase())?.identity ?? co.identity;
     return withTarget(ws, input, known, (ws.platform === "win32" ? win32 : posix).basename(co.path), opts);
   }
+  const named = [ws.policy.targets[input]?.repos ?? []].flat();
+  if (named.length === 1 && !named[0]!.includes("*")) return { identity: normalizeRemote(named[0]!) };
   const byName = ws.repos.filter((r) => r.names.includes(input));
   if (byName.length > 1) return ambiguousRepo(input, byName.map((r) => r.identity));
   if (byName.length) return withTarget(ws, input, byName[0]!.identity, input, opts);
