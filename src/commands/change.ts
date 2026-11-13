@@ -34,6 +34,8 @@ export interface Proposal {
   alreadyText?: () => string;
   noOpIfInvisible?: boolean;
   skipPlan?: boolean;
+  // needs --yes even when no selection changes
+  confirm?: boolean;
   libraryExtra?: string[];
   paths?: string[];
   beforeWrite?: () => void;
@@ -382,7 +384,7 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
     unchanged: [note("cannot_enforce", `${POLICY_FILE} and harness files. The requested selection cannot be enforced; nothing was written`)],
     needsYou: cannot, next: [`Fix the items under Needs you, then retry.`],
   });
-  const wide = !p.skipPlan && needsPlan(ws, p, after, items, scopes);
+  const wide = !p.skipPlan && (!!p.confirm || needsPlan(ws, p, after, items, scopes));
   if (inv.flags.dryRun || (wide && !inv.flags.yes)) return planned(inv, rows("planned"), wide);
 
   try {
