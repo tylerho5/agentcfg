@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { addRule, defineItem, dropItem, removeRule, ruleId, upsertTarget, writeExternal, writeSource } from "../../src/policy/edit.js";
+import { addRule, defineItem, dropItem, removeMcp, removeRule, ruleId, setMcpIgnore, upsertTarget, writeExternal, writeSource } from "../../src/policy/edit.js";
 import { parsePolicy } from "../../src/policy/parse.js";
 import type { Rule, SourceFields } from "../../src/policy/types.js";
 
@@ -261,5 +261,31 @@ describe("dropItem", () => {
     expect(errors).toEqual([]);
     expect(policy.rules).toEqual([{ id: "keep", verb: "give", items: ["skill:pr"], to: "all" }]);
     expect(text).not.toContain("gone");
+  });
+});
+
+describe("setMcpIgnore", () => {
+  const head = '[agents.codex.mcp]\nformat = "codex-toml"\n';
+  it.each([
+    ["adds a table", "", ["node_repl"], true, '[agents.codex.mcp]\nignore = ["node_repl"]\n'],
+    ["extends a list beside other keys", `${head}ignore = ["a"]\n`, ["a", "b"], true, `${head}ignore = ["a", "b"]\n`],
+    ["drops the key and an emptied table", '[agents.codex.mcp]\nignore = ["a"]\n', [], true, ""],
+    ["keeps an emptied table when asked", '[agents.codex.mcp]\nignore = ["a"]\n', [], false, "[agents.codex.mcp]\n"],
+    ["keeps other keys when the list empties", `${head}ignore = ["a"]\n`, [], true, head],
+  ])("%s", (_n, text, names, dropEmpty, expected) => {
+    expect(setMcpIgnore(text, "codex", names, dropEmpty)).toBe(expected);
+    expect(parsePolicy(expected, []).errors).toEqual([]);
+  });
+
+  it("refuses an inline mcp table it cannot edit in place", () => {
+    expect(() => setMcpIgnore('[agents.codex]\nmcp = { file = "x" }\n', "codex", ["a"], true)).toThrow(/inline/);
+  });
+});
+
+describe("removeMcp", () => {
+  it("removes the server table and its native sub-tables and leaves the others", () => {
+    const keep = '[mcp.other]\ncommand = "o"\n';
+    const text = `${keep}\n[mcp.cu]\ncommand = "cu"\n\n[mcp.cu.native.codex]\nstartup_timeout_sec = 5\n`;
+    expect(removeMcp(text, "cu")).toBe(keep);
   });
 });

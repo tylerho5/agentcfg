@@ -306,6 +306,41 @@ function defineMcp(doc: Doc, name: string, def: McpDef) {
   if (subtables.length) doc.splice(fresh().contentEnd + 1, 0, ...subtables);
 }
 
+export function removeMcp(text: string, name: string): string {
+  const doc = new Doc(text);
+  const hits = doc.blocks().filter((b) => !b.array && b.family === "mcp" && (b.sub === name || b.sub?.startsWith(`${name}.`)));
+  for (const b of hits.reverse()) doc.removeLines(b.header, b.contentEnd);
+  const table = doc.tableBlock("mcp");
+  const inline = table && scanEntries(doc.lines, table).find((e) => e.key === name);
+  if (inline) doc.removeLines(inline.start, inline.end);
+  return doc.text;
+}
+
+// Sets [agents.<id>.mcp] ignore; an empty list removes the key, and the table too when dropEmpty and nothing else is in it.
+export function setMcpIgnore(text: string, agent: string, names: string[], dropEmpty: boolean): string {
+  const doc = new Doc(text);
+  const parent = doc.tableBlock("agents", agent);
+  if (parent && scanEntries(doc.lines, parent).some((e) => e.key === "mcp" || e.key.startsWith("mcp."))) {
+    throw new Error(`[agents.${agent}] sets mcp inline; add ignore there by hand`);
+  }
+  const sub = `${agent}.mcp`;
+  const block = doc.tableBlock("agents", sub);
+  if (!names.length) {
+    if (!block) return text;
+    const entry = scanEntries(doc.lines, block).find((e) => e.key === "ignore");
+    if (entry) doc.lines.splice(entry.start, entry.end - entry.start + 1);
+    const left = doc.tableBlock("agents", sub)!;
+    if (dropEmpty && !scanEntries(doc.lines, left).length) doc.removeLines(left.header, left.contentEnd);
+    return doc.text;
+  }
+  if (!block) {
+    doc.insertTable(FAMILY_RANK["agents"]!, [`[agents.${bareKey(agent)}.mcp]`, `ignore = ${render(names)}`], (b) => !b.array && b.family === "agents");
+    return doc.text;
+  }
+  doc.setKey(block, scanEntries(doc.lines, block), "ignore", render(names));
+  return doc.text;
+}
+
 const SOURCE_KEYS = ["repo", "ref", "pin", "skills_path", "pick", "modes", "native", "adopt"] as const;
 
 function sourceEntries(def: SourceFields): [string, Value][] {

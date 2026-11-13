@@ -240,6 +240,7 @@ export const codexMcpCodec: McpFileCodec = {
       owned,
       fixed: outsideRegion(raw).filter((n) => !off.has(n)),
       edited: part !== undefined && codexPartHash(part) !== stamp && codexRawPartHash(part) !== stamp,
+      region: Object.keys(readCodexMcp(part ?? "")),
     };
   },
   hidden: (text) => readDisabledPart(text ?? ""),
@@ -255,12 +256,19 @@ export const codexMcpCodec: McpFileCodec = {
     const outside = outsideRegion(raw).filter((n) => !off.has(n));
     // Write only what this run sets or what the region already holds: an owned server the user removed
     // elsewhere (an adopted table outside the region) must not be resurrected by a rebuild of the region.
-    const inRegion = new Set(Object.keys(readCodexMcp(readCodexRegion(raw)[MCP_PART] ?? "")));
+    const region = readCodexMcp(readCodexRegion(raw)[MCP_PART] ?? "");
+    const inRegion = new Set(Object.keys(region));
     const mine = Object.fromEntries(Object.keys(w.own)
       .filter((n) => w.desired[n] && !outside.includes(n) && (w.set.includes(n) || inRegion.has(n)))
       .map((n) => [n, w.desired[n]!]));
+    const freed = Object.fromEntries((w.release ?? []).filter((n) => inRegion.has(n) && !(n in mine)).map((n) => [n, region[n]!]));
     const withMcp = replaceCodexPart(raw, MCP_PART, mcpServersBody(mine));
-    const next = replaceCodexPart(withMcp, MCP_DISABLED_PART, disabledServersBody([...off]));
+    let next = replaceCodexPart(withMcp, MCP_DISABLED_PART, disabledServersBody([...off]));
+    if (Object.keys(freed).length) {
+      const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+      const body = mcpServersBody(freed).split("\n").join(eol);
+      next = `${next}${next === "" || next.endsWith("\n") ? "" : eol}${next === "" ? "" : eol}${body}${eol}`;
+    }
     return next.trim() === "" && text !== null ? null : next;
   },
 };

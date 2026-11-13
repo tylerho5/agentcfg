@@ -6,6 +6,7 @@ import { Command, CommanderError } from "commander";
 import { failed } from "./commands/change.js";
 import type { Invocation } from "./commands/common.js";
 import { importCommand } from "./commands/import.js";
+import { ignoreCommand } from "./commands/ignore.js";
 import { revoke, ruleCommand, targetCommand } from "./commands/items.js";
 import { explainCommand, exportPatchCommand, formatEvents, logCommand, matrixCommand, statusCommand, syncCommand } from "./commands/query.js";
 import { adoptPath, newSkill, retire } from "./commands/skills.js";
@@ -70,6 +71,11 @@ const COMMANDS: CommandSpec[] = [
     description: "Remove an item from the rules at a target", handler: (inv, [item], o) => revoke(inv, item, o.id as string | undefined, targets(o)),
   },
   { name: "use-plugin", args: "<item>", options: TARGET, description: "Prefer the plugin copy of an item", handler: verb("use_plugin") },
+  ...(["ignore", "unignore"] as const).map((mode): CommandSpec => ({
+    name: mode, args: "<item>", options: [["--agent <id>", "An agent; repeat for more", "list"]],
+    description: mode === "ignore" ? "Leave an MCP server to the agent: capture skips it and render stops owning it" : "Take an MCP server off an agent's ignore list",
+    handler: (inv, [item], o) => ignoreCommand(inv, mode, item!, o.agent as string[]),
+  })),
   { name: "new", args: "<skill>", options: TARGET, description: "Create a skill in the library", handler: (inv, [name], o) => newSkill(inv, name!, targets(o)) },
   { name: "adopt", args: "<path>", description: "Adopt a skill folder into the library", handler: (inv, [path]) => adoptPath(inv, path!) },
   { name: "retire", args: "<skill>", description: "Retire a skill and remove its managed links", handler: (inv, [name]) => retire(inv, name!) },
