@@ -177,6 +177,7 @@ const COMMANDS: CommandSpec[] = [
       },
     ],
   },
+  { name: "ui", description: "Browse projects and toggle items per agent", raw: async (_a, deps) => (await import("./ui/app.js")).uiMain(deps) },
   { name: "watch", description: "Watch agent config and skill folders and sync on change", raw: (_a, deps) => watchMain(deps) },
   { name: "hook", args: "[args...]", description: "Entry point for agent and git hooks", hidden: true, raw: hook },
 ];
