@@ -1,6 +1,7 @@
-import type { StoreSpec } from "./spec.js";
+import type { FolderStoreSpec } from "./spec.js";
 
-export const CLAUDE_SPEC: StoreSpec = {
+export const CLAUDE_SPEC: FolderStoreSpec = {
+  kind: "folders",
   id: "claude",
   root: "{env:CLAUDE_CONFIG_DIR|~/.claude}/projects",
   folders: "*/memory",

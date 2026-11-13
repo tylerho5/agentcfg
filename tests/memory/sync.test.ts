@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Runner } from "../../src/exec.js";
@@ -183,6 +183,56 @@ describe("memorySync", { timeout: 30_000 }, () => {
     const piB = join(b.home, ".pi/agent/memory", `--${join(b.home, "proj").replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
     expect(read(join(piB, "MEMORY.md"))).toBe("- [X](x.md)\n");
     expect(loadMemoryState(join(b.home, ".config", NAME, "memory.json")).manifest[join(piB, "MEMORY.md")]).toBeDefined();
+  });
+
+  describe("instruction files", () => {
+    const KEY = "example.com/o/proj";
+    function checkoutOn(d: Dev) {
+      const proj = join(d.home, "code", "proj");
+      mkdirSync(proj, { recursive: true });
+      git(proj, "init", "-q", "-b", "main");
+      git(proj, "commit", "-q", "--allow-empty", "-m", "init");
+      git(proj, "remote", "add", "origin", `https://${KEY}.git`);
+      appendFileSync(join(d.home, ".config", NAME, "device.toml"), `search_roots = [${JSON.stringify(join(d.home, "code"))}]\n`);
+      return proj;
+    }
+    const memoryBlock = (proj: string) =>
+      /# agentcfg-memory managed begin\n([\s\S]*?)# agentcfg-memory managed end/.exec(read(join(proj, ".git/info/exclude")) ?? "")?.[1] ?? null;
+
+    it("an untracked project file reaches the other device's checkout and is excluded there, and a tracked one stays with git", async () => {
+      const { a, b } = pair();
+      const [projA, projB] = [checkoutOn(a), checkoutOn(b)];
+      put(join(projA, "AGENTS.md"), "tracked");
+      git(projA, "add", "AGENTS.md");
+      git(projA, "commit", "-q", "-m", "agents");
+      put(join(projA, "AGENTS.override.md"), "override");
+
+      expect((await a.sync()).needsYou).toEqual([]);
+      expect((await b.sync()).needsYou).toEqual([]);
+      expect(read(join(projB, "AGENTS.override.md"))).toBe("override");
+      expect(memoryBlock(projB)).toBe("/AGENTS.override.md\n");
+      expect(memoryBlock(projA)).toBeNull();
+      expect(existsSync(join(a.clone, "project-instructions", ...KEY.split("/"), "AGENTS.md"))).toBe(false);
+    });
+
+    it("conflicting edits to an instruction file keep a conflict copy and never call the resolver", async () => {
+      const { a, b } = pair();
+      const calls: string[] = [];
+      const run: Runner = async (cmd, args, opts) => (calls.push(cmd), stub(cmd, args, opts));
+      const user = (d: Dev) => join(d.home, ".claude", "CLAUDE.md");
+      put(user(a), "base\n");
+      await a.sync({ run });
+      await b.sync({ run });
+      expect(read(user(b))).toBe("base\n");
+
+      put(user(a), "from a\n");
+      put(user(b), "from b\n");
+      await a.sync({ run });
+      await b.sync({ run });
+      expect(calls).toEqual([]);
+      expect(readdirSync(join(b.clone, ".conflicts", "user-instructions", "claude"))).toHaveLength(1);
+      expect(committedMarkers(b.clone)).toEqual([]);
+    });
   });
 
   function lateJoin(bFiles: Record<string, string>) {
