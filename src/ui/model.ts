@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import { checkoutAt, type Checkout } from "../device.js";
-import { canonicalDef, knownItems, seenRepos, targetDef, type Workspace } from "../commands/common.js";
+import { canonicalDef, knownItems, listText, ruleName, seenRepos, targetDef, type Workspace } from "../commands/common.js";
 import { normalizeRemote } from "../identity.js";
 import { installsOf, nativeSourceOf, type DeviceInventory, type PluginEntry } from "../inventory.js";
 import { agentLabel } from "../output.js";
@@ -25,6 +25,9 @@ export interface Invocation {
   id?: string;
   argv: string[];
 }
+
+// A toggle the model will not run, with the reason to show.
+export interface Refusal { refused: true; reason: string }
 
 export const USER_SCOPE: Project = { name: "user scope", identity: null, path: null };
 
@@ -101,6 +104,20 @@ function leverReason(ctx: Context, item: string, agent: string, found: PluginEnt
   return null;
 }
 
+// A deny or only the cell's own toggle cannot revoke: a give would not turn it on, so the rule must change where it is.
+function blocked(ctx: Context, item: string, agents: string[], target: Target): string | null {
+  const p = ctx.ws.policy;
+  const refs = agents.flatMap((a) => {
+    const e = explain(p, item, a, ctx.repo);
+    return e.visible ? [] : e.decidedBy;
+  });
+  if (!refs.length || revokable(p, item, target, agents, ctx.repo, true)) return null;
+  const names = [...new Set(refs.map((r) => ruleName(ctx.ws, r)))];
+  return `blocked by ${listText(names)}; change it there`;
+}
+
+const cellTarget = (repo: string | null, agents?: string[]): Target => ({ ...(repo ? { repos: repo } : {}), ...(agents ? { agents } : {}) });
+
 function cell(ctx: Context, item: string, agent: string): Cell {
   const ro = (reason: string | null) => (ctx.viewOnly ? { reason: "view-only: another device" } : reason === null ? null : { reason });
   const p = ctx.ws.policy;
@@ -110,13 +127,14 @@ function cell(ctx: Context, item: string, agent: string): Cell {
     if (live.some((v) => v.tracked)) return { state: "on", readOnly: ro("set by a tracked project file"), tracked: true };
     const decided = cellAt(p, item, agent, ctx.repo);
     const state: CellState = decided ?? (live.length ? "observed" : "unset");
-    return { state, readOnly: ro(viaPluginLever(p, item, agent) ? leverReason(ctx, item, agent, found) : null), tracked: false };
+    const lever = viaPluginLever(p, item, agent) ? leverReason(ctx, item, agent, found) : null;
+    return { state, readOnly: ro(lever ?? blocked(ctx, item, [agent], cellTarget(ctx.repo, [agent]))), tracked: false };
   }
   const parsed = parseItemId(item)!;
   const by = parsed.kind === "skill" ? pluginSkills(ctx.inventory, agent, ctx.on[agent]).get(parsed.name) : undefined;
   if (by?.length) return { state: "plugin", readOnly: ro(`delivered by ${by.map((b) => b.label).join(", ")}`), tracked: false };
   const e = explain(p, item, agent, ctx.repo);
-  return { state: e.visible ? "on" : e.decidedBy.length ? "off" : "unset", readOnly: ro(null), tracked: false };
+  return { state: e.visible ? "on" : e.decidedBy.length ? "off" : "unset", readOnly: ro(blocked(ctx, item, [agent], cellTarget(ctx.repo, [agent]))), tracked: false };
 }
 
 const GROUP = { plugin: "plugin", source: "plugin", mcp: "mcp", skill: "skill" } as const;
@@ -162,11 +180,16 @@ function revokable(p: Policy, item: string, target: Target, agents: string[], re
   return moved ? { rule, byId } : null;
 }
 
-export async function toggle(ws: Workspace, project: Project, item: string, agents: string[]): Promise<Invocation> {
+export async function toggle(ws: Workspace, project: Project, item: string, agents: string[]): Promise<Invocation | Refusal> {
   const ctx = await context(ws, project, ws.device.device);
-  const turnOn = !agents.every((a) => ON.has(cell(ctx, item, a).state));
+  const cells = agents.map((a) => cell(ctx, item, a));
+  const locked = cells.find((c) => c.readOnly)?.readOnly;
+  if (locked) return { refused: true, reason: locked.reason };
+  const turnOn = !cells.every((c) => ON.has(c.state));
   const all = ws.agents.length === new Set(agents).size && ws.agents.every((a) => agents.includes(a));
-  const target: Target = { ...(project.identity ? { repos: project.identity } : {}), ...(all ? {} : { agents }) };
+  const target = cellTarget(project.identity, all ? undefined : agents);
+  const stuck = turnOn ? blocked(ctx, item, agents, target) : null;
+  if (stuck) return { refused: true, reason: stuck };
   const scope = { ...(all ? {} : { agents: [...agents] }), ...(project.identity ? { repo: project.identity } : {}) };
   const flags = [...(scope.agents ?? []).flatMap((a) => ["--agent", a]), ...(scope.repo ? ["--repo", scope.repo] : [])];
   const undo = revokable(ws.policy, item, target, agents, project.identity, turnOn);
