@@ -118,6 +118,8 @@ it.each([
     want: () => ({ command: "give", item: "skill:alpha", agents: ["claude"], repo: "github.com/o/app", argv: ["give", "skill:alpha", "--agent", "claude", "--repo", "github.com/o/app"] }) },
   { name: "denies an observed-on plugin at user scope without --repo", text: "", project: USER_SCOPE, item: "plugin:loose", agents: ["claude"],
     want: () => ({ command: "deny", item: "plugin:loose", agents: ["claude"], argv: ["deny", "plugin:loose", "--agent", "claude"] }) },
+  { name: "sends --repo '*' for an all-agents toggle at user scope", text: "", project: USER_SCOPE, item: "skill:alpha", agents: ALL,
+    want: () => ({ command: "give", item: "skill:alpha", repo: "*", argv: ["give", "skill:alpha", "--repo", "*"] }) },
   { name: "omits --agent for an all-agents toggle", text: "", project: APP, item: "skill:alpha", agents: ["pi", "claude", "codex"],
     want: () => ({ command: "give", item: "skill:alpha", repo: "github.com/o/app", argv: ["give", "skill:alpha", "--repo", "github.com/o/app"] }) },
   { name: "denies when revoking the matching rule would leave the cell on", text: ONE + rule("give", ["skill:alpha"], `{ repos = "*" }`), project: APP, item: "skill:alpha", agents: ["claude"],

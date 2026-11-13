@@ -195,7 +195,7 @@ export async function toggle(ws: Workspace, project: Project, item: string, agen
   const turnOn = !cells.every((c) => ON.has(c.state));
   const all = ws.agents.length === new Set(agents).size && ws.agents.every((a) => agents.includes(a));
   const target = cellTarget(project.identity, all ? undefined : agents);
-  const repo = repoArg(ws, project);
+  const repo = repoArg(ws, project) ?? (all ? "*" : null);
   const scope = { ...(all ? {} : { agents: [...agents] }), ...(repo ? { repo } : {}) };
   const flags = [...(scope.agents ?? []).flatMap((a) => ["--agent", a]), ...(scope.repo ? ["--repo", scope.repo] : [])];
   const undo = revokable(ws.policy, item, target, agents, project.identity, turnOn);
