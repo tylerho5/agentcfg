@@ -7,7 +7,7 @@ import { editFile, type EditOptions } from "../fsedit.js";
 import { setMember } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import type { Change, NeedsYou, Unchanged } from "../output.js";
-import type { Policy } from "../policy/types.js";
+import type { External } from "../policy/types.js";
 import type { State } from "../state.js";
 
 const KEY = "disableClaudeAiConnectors";
@@ -42,7 +42,7 @@ export interface ConnectorsPlan {
   unchanged: Unchanged[];
 }
 
-export async function planConnectors(policy: Policy, claudeAgents: AgentDef[], state: State, env: Env): Promise<ConnectorsPlan> {
+export async function planConnectors(external: Record<string, Readonly<External>>, claudeAgents: AgentDef[], state: State, env: Env): Promise<ConnectorsPlan> {
   const out: ConnectorsPlan = { unchanged: [] };
   if (!claudeAgents.length) return out;
   const file = expandHome(join(envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude"), "settings.json"));
@@ -51,7 +51,7 @@ export async function planConnectors(policy: Policy, claudeAgents: AgentDef[], s
   if (s !== "same") out.action = { kind: "connectors", file, disable };
   else if (disable) out.unchanged.push({ items: [KEY], reason_code: "in_sync", reason: `${file} already disables claude.ai connectors` });
   if (disable) {
-    for (const [id, e] of Object.entries(policy.external)) {
+    for (const [id, e] of Object.entries(external)) {
       const connector = id.startsWith("connector:") || (/claude\.ai/i.test(e.owner ?? "") && e.provides.some((p) => p.startsWith("mcp:")));
       if (connector) out.unchanged.push({ items: e.provides.length ? [...e.provides] : [id], reason_code: "connectors_off", reason: `${id} is a claude.ai connector; [agents.claude] connectors = "off" keeps it off` });
     }

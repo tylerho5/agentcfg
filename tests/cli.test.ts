@@ -55,8 +55,10 @@ to   = "pi-only"
 
 [exports]
 billing = { pr = "mirror" }
+`;
 
-# 4 · External (written by agentcfg; read-only)
+const INVENTORY = `device = "macbook"
+
 [external."plugin:org-skills"]
 owner    = "Acme org, managed settings"
 agents   = ["claude"]
@@ -83,6 +85,8 @@ function setup() {
   git(dir, "init", "-q", "-b", "main", seed);
   git(seed, "remote", "add", "origin", bare);
   writeFileSync(join(seed, "agentcfg.toml"), POLICY);
+  mkdirSync(join(seed, "devices"));
+  writeFileSync(join(seed, "devices/macbook.toml"), INVENTORY);
   for (const s of ["pr", "to-spec", "grill-with-docs"]) skill(seed, s);
   git(seed, "add", "-A");
   git(seed, "commit", "-q", "-m", "seed");
@@ -143,7 +147,7 @@ describe("item commands", () => {
   it("refuses a rule against an org plugin with exit 2, naming the [external] entry", async () => {
     const r = await cmd("deny", "skill:org-skills:executing-plans", "--agent", "claude");
     expect(r.code).toBe(2);
-    expect(r.stdout).toContain('[external."plugin:org-skills"] records this org plugin');
+    expect(r.stdout).toContain('[external."plugin:org-skills"] in devices/macbook.toml records this org plugin');
     expect(policyText()).toBe(POLICY);
   });
 
@@ -152,7 +156,7 @@ describe("item commands", () => {
     [["give", "mcp:datadog", "--repo", "billing-worker"], "acme/billing-worker"],
   ])("%j applies to an item the policy owns although a team repo also commits it", async (argv, written) => {
     const team = `\n[external."repo-skills:github.com/friend/side-project"]\nowner    = "repo team"\nagents   = ["codex", "pi"]\nscope    = "repo:github.com/friend/side-project"\nprovides = ["skill:pr", "mcp:datadog"]\ncontrol  = "personal copy wins a name clash; otherwise none"\n`;
-    writeFileSync(join(fx.clone, "agentcfg.toml"), POLICY + team);
+    writeFileSync(join(fx.clone, "devices/macbook.toml"), INVENTORY + team);
     git(fx.clone, "commit", "-qam", "team entry");
     git(fx.clone, "push", "-q");
     const r = await cmd(...argv);
@@ -323,7 +327,7 @@ const TEMPLATES: Record<string, Shape> = {
   ],
   refusedExternal: [
     L(String.raw`Changed: Nothing\.`), many(String.raw`Effect: \S+ \| \S+ x \S+ \| external \| (\S+) -> \1\.`),
-    L(String.raw`Unchanged: agentcfg\.toml \[external\."[^"]+"\] records this .+\. ${NAME} cannot change it\.`),
+    L(String.raw`Unchanged: \[external\."[^"]+"\] in devices/\S+\.toml records this .+\. ${NAME} cannot change it\.`),
     L(String.raw`Needs you: .+\.`), L(String.raw`Next: .+\.`),
   ],
   refusedSensitive: [

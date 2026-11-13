@@ -7,7 +7,8 @@ import { discoverCheckouts, expandHome, listLibrary, type Device } from "./devic
 import { NAME, POLICY_FILE } from "./name.js";
 import type { Change, NeedsYou } from "./output.js";
 import { addRule, upsertTarget } from "./policy/edit.js";
-import { createDirLink, linkKey, trackedPaths, yamlGet, type LinkOptions } from "./render/links.js";
+import { createDirLink, linkKey, yamlGet, type LinkOptions } from "./render/links.js";
+import { trackedPaths } from "./worktrees.js";
 import { loadState, saveState, type State } from "./state.js";
 import { parsePolicyAt } from "./sources/catalog.js";
 

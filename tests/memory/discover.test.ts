@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parseMemoryConfig, type MemoryConfig } from "../../src/memory/config.js";
 import { discover, unresolvedNeedsYou } from "../../src/memory/discover.js";
+import type { FolderStoreSpec } from "../../src/memory/spec.js";
 import { loadMemoryState, saveMemoryState, type MemoryState } from "../../src/memory/state.js";
 import { resetProjectCache } from "../../src/memory/strategies.js";
 import { tempDir } from "../helpers/git.js";
@@ -134,7 +135,7 @@ describe("discover", () => {
   });
 
   it("a store that matches transcripts to folders lists them once per pass", async () => {
-    const pi = cfg.stores.find((x) => x.id === "pi")!;
+    const pi = cfg.stores.find((x) => x.id === "pi") as FolderStoreSpec;
     const files = "{root}/../sessions/*/*.jsonl";
     cfg = { ...cfg, stores: [{ ...pi, project: { strategy: "jsonl-field", files, field: "cwd", line: "first", match: "folder" } }] };
     for (const n of ["a", "b", "c"]) makeFolder(`--${project(n).slice(1).replace(/[/\\:]/g, "-")}--`, join(home, n));
@@ -145,7 +146,7 @@ describe("discover", () => {
   });
 
   it("a store whose root is missing is skipped and the other store still maps", async () => {
-    cfg = { ...cfg, stores: [{ ...cfg.stores[0]!, id: "claude", root: join(dir, "nope"), enabled: true }, ...cfg.stores.filter((s) => s.id === "pi")] };
+    cfg = { ...cfg, stores: [{ ...(cfg.stores[0] as FolderStoreSpec), id: "claude", root: join(dir, "nope"), enabled: true }, ...cfg.stores.filter((s) => s.id === "pi")] };
     makeFolder("--a--", project("a"));
     const r = await discover(cfg, state, env, T0);
     expect(r.skipped).toMatchObject([{ id: "claude" }]);

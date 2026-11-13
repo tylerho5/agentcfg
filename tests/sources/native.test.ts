@@ -198,6 +198,15 @@ it.each([
   expect(planNative(off(text), state, ENV).actions).toEqual([]);
 });
 
+it.each(["claude", "codex", "pi"] as const)("%s: a repo-only rule leaves the owned user-scope install as it is", async (agent) => {
+  const { up, pin } = await upstream();
+  const text = policyText(up.url, pin, { [agent]: "native" });
+  const state = newState();
+  await sync(parse(text), state, fakeRunner().run);
+  const repoOnly = addRule(text.slice(0, text.indexOf("[[rule]]")), { verb: "deny", items: ["source:superpowers"], to: { agents: [agent], repos: "github.com/o/app" } }).text;
+  expect(planNative(parse(repoOnly), state, ENV).actions).toEqual([]);
+});
+
 it.each(["claude", "codex"] as const)("%s: on reinstalls an owned install that was switched off and then removed", async (agent) => {
   const { up, pin } = await upstream();
   const text = policyText(up.url, pin, { [agent]: "native" });

@@ -3,12 +3,13 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, r
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { configDir, listLibrary } from "./device.js";
+import { externalUnion, readInventories } from "./inventory.js";
 import { failure, GitError, runGit, type GitOptions, type GitResult } from "./git.js";
 import { mergeExclude } from "./gitexclude.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import { addRule, defineItem, removeRule, ruleId, setExport, upsertTarget, writeSource } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
-import type { McpDef, Policy, Rule, SkillSettings, SourceFields, Target } from "./policy/types.js";
+import type { External, McpDef, Policy, Rule, SkillSettings, SourceFields, Target } from "./policy/types.js";
 import { sourceSkillNames } from "./sources/catalog.js";
 import { redactUrl } from "./redact.js";
 
@@ -205,8 +206,8 @@ function opsBetween(before: Policy, after: Policy): ReplayOp[] {
   return ops;
 }
 
-function applyOp(text: string, op: ReplayOp, library: string[], ruleAliases: Map<string, string>): string {
-  const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t));
+function applyOp(text: string, op: ReplayOp, library: string[], external: Record<string, Readonly<External>>, ruleAliases: Map<string, string>): string {
+  const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t), external);
   switch (op.kind) {
     case "rule": return addRule(text, op.rule).text;
     case "unrule": {
@@ -294,15 +295,16 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
   if (remoteText === null) return false;
 
   const library = [...new Set([...listLibrary(repo).keys(), ...(await libraryAt(repo, ref))])];
+  const external = externalUnion(readInventories(repo));
   let text = remoteText;
   const ruleAliases = new Map<string, string>();
   for (const c of commits) {
     const before = (await show(repo, `${c}^:${POLICY_FILE}`)) ?? "# policy\n";
     const after = await show(repo, `${c}:${POLICY_FILE}`);
     if (after === null) return false;
-    const pa = parsePolicy(after, library, sourceSkillNames(after));
+    const pa = parsePolicy(after, library, sourceSkillNames(after), external);
     if (pa.errors.length) return false;
-    const pb = parsePolicy(before, library, sourceSkillNames(before));
+    const pb = parsePolicy(before, library, sourceSkillNames(before), external);
     if (pb.errors.length) continue;
     let ops: ReplayOp[];
     try {
@@ -312,11 +314,11 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
     }
     for (const op of ops) {
       try {
-        text = applyOp(text, op, library, ruleAliases);
+        text = applyOp(text, op, library, external, ruleAliases);
       } catch {
         return false;
       }
-      if (parsePolicy(text, library, sourceSkillNames(text)).errors.length) return false;
+      if (parsePolicy(text, library, sourceSkillNames(text), external).errors.length) return false;
     }
   }
 
