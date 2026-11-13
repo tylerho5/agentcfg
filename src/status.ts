@@ -72,7 +72,7 @@ function readersOf(registry: Record<string, AgentDef>, agents: string[], dir: st
 }
 
 // Which agent and scope owns a native MCP location.
-function locate(registry: Record<string, AgentDef>, agents: string[], checkouts: Checkout[], loc: string): { agent: string; scope: string; repo: string | null } | null {
+export function locate(registry: Record<string, AgentDef>, agents: string[], checkouts: Checkout[], loc: string): { agent: string; scope: string; repo: string | null } | null {
   if (loc === "claude:user") return agents.includes("claude") ? { agent: "claude", scope: "user", repo: null } : null;
   if (loc.startsWith("claude:local:")) {
     const path = loc.slice("claude:local:".length);

@@ -10,7 +10,7 @@ import { parsePolicy } from "../../src/policy/parse.js";
 import { applyMcp, planMcp, type McpApplyOptions } from "../../src/render/mcp.js";
 import { serverHash } from "../../src/agents/mcpserver.js";
 import { loadState, saveState, stateFile } from "../../src/state.js";
-import { mcpLocation, setOwned } from "../../src/surfaces.js";
+import { mcpLocation, ownedAt, setOwned } from "../../src/surfaces.js";
 import { git, tempDir } from "../helpers/git.js";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
@@ -414,5 +414,30 @@ describe("MCP rendering", () => {
     expect(again.needsYou).toEqual([]);
     await run(DEFS);
     expect(claudeCalls.map((c) => [c.args.join(" "), c.cwd])).toEqual([["mcp remove -s local atlas", a]]);
+  });
+});
+
+describe("a server the agent ignores", () => {
+  const ctx = { command: "npx", args: ["-y", "ctx"] };
+  const given = DEFS + rule("give", ["ctx"], "everywhere");
+  const adopted = () => {
+    write(codexUser(), `[mcp_servers.ctx]\ncommand = "npx"\nargs = ["-y", "ctx"]\n`);
+    const state = loadState();
+    setOwned(state, mcpLocation("codex", codexUser()), { ctx: serverHash(ctx) });
+    saveState(state);
+  };
+  const codexEntry = () => (parse(read(codexUser())) as { mcp_servers: Record<string, unknown> }).mcp_servers.ctx;
+
+  it.each([
+    ["Codex entry agentcfg wrote into its region", "codex", () => run(given), "codex", codexUser, codexEntry],
+    ["Codex entry adopted outside the region", "codex", adopted, "codex", codexUser, codexEntry],
+    ["Pi entry agentcfg wrote", "pi", () => run(given), "json", piUser, () => json(piUser()).mcpServers.ctx],
+  ] as const)("%s is released and kept through a later write", async (_label, agent, seed, kind, file, entry) => {
+    await seed();
+    const { needsYou } = await run(`${DEFS}[agents.${agent}.mcp]\nignore = ["ctx"]\n\n${rule("give", ["datadog"], "everywhere")}`);
+    expect(entry()).toEqual(ctx);
+    expect(ownedAt(loadState(), mcpLocation(kind, file())).ctx).toBeUndefined();
+    expect(needsYou.filter((n) => n.action.includes("ctx"))).toEqual([]);
+    if (kind === "codex") expect(readCodexRegion(read(codexUser())).mcp).not.toContain("ctx");
   });
 });
