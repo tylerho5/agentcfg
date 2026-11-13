@@ -167,10 +167,10 @@ export function App({ ws: initial, deps, run = commandRunner(deps) }: AppProps) 
   useInput((input, key) => {
     if (busy) return;
     if (panel?.kind === "confirm") {
-      if (input === "y" || key.return) {
+      if (input === "y") {
         setPanel(null);
         void apply(panel.cmd, true);
-      } else if (input === "n" || key.escape) {
+      } else if (input === "n" || key.escape || key.return) {
         setPanel(null);
         setStatus(["Cancelled. Nothing was written."]);
       }

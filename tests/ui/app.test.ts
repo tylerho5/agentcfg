@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createElement } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { loadWorkspace, refused, type Workspace } from "../../src/commands/common.js";
+import { loadWorkspace, refused, result, type Workspace } from "../../src/commands/common.js";
 import { App } from "../../src/ui/app.js";
 import { toggle, USER_SCOPE } from "../../src/ui/model.js";
 import { setupCli, type Fixture } from "../helpers/cli-fixture.js";
@@ -49,6 +49,26 @@ it("renders the projects and grid, and space runs the model's toggle invocation"
     await vi.waitFor(() => expect(run).toHaveBeenCalled());
     expect(run).toHaveBeenCalledWith(await toggle(ws, USER_SCOPE, "skill:pr", ["claude"]), false);
     await until(app.lastFrame, "Unchanged: Unknown repo: x.");
+  } finally {
+    app.unmount();
+  }
+});
+
+it.each([["y", true], ["\r", false], ["n", false]])("a plan that needs --yes is applied by %j: %s", async (key, applies) => {
+  fx = setupCli();
+  const ws = (await loadWorkspace(fx.deps)) as Workspace;
+  const run = vi.fn(async (_cmd: unknown, yes: boolean) =>
+    yes ? result("no_change") : result("planned", { needsYou: [{ reason_code: "confirmation_required", action: "Review this effect" }] }));
+  const app = render(createElement(App, { ws, deps: fx.deps, run }));
+  try {
+    await until(app.lastFrame, "skill:pr");
+    await press(app, "\u001B[B");
+    await press(app, " ");
+    await until(app.lastFrame, "Apply it? [y] yes");
+    await press(app, key);
+    if (!applies) await until(app.lastFrame, "Cancelled. Nothing was written.");
+    else await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2), WAIT);
+    expect(run.mock.calls.map((c) => c[1])).toEqual(applies ? [false, true] : [false]);
   } finally {
     app.unmount();
   }
