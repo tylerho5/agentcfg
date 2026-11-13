@@ -256,7 +256,11 @@ it.each([
 it.each([
   { agent: "claude", file: ".claude/settings.local.json", id: "foo@m1", hand: (f: string) => putJson(f, { enabledPlugins: { "foo@m1": true } }) },
   { agent: "pi", file: ".pi/settings.json", id: "npm:foo", hand: (f: string) => putJson(f, { packages: [PI_ON] }) },
-] as const)("$agent: a checkout entry changed in the agent goes under Needs you and is left as it is", async ({ agent, file, id, hand }) => {
+  {
+    agent: "pi", file: ".pi/settings.json", id: "npm:foo", same: true,
+    hand: (f: string) => putJson(f, { packages: [{ themes: ["!**"], prompts: ["!**"], skills: ["!**"], extensions: ["!**"], autoload: false, source: "npm:foo" }] }),
+  },
+] as const)("$agent: a checkout entry the agent rewrote is left as it is and goes under Needs you only when its value changed", async ({ agent, file, id, hand, ...row }) => {
   const repo = join(home, "code/app");
   mkdirSync(repo, { recursive: true });
   git(repo, "init", "-q", "-b", "main");
@@ -282,8 +286,9 @@ it.each([
   const state = loadState();
   expect(captureNative(rules, policy, state, ENV, inv).text).toBe(rules);
   const needs = await sync();
+  expect(readFileSync(path, "utf8")).toBe(edited);
+  if ("same" in row) return expect(needs).toEqual([]);
   expect(needs).toEqual([expect.objectContaining({ reason_code: "plugin_changed_in_checkout", agent })]);
   expect(needs[0]!.action).toContain(path);
   expect(needs[0]!.action).toContain("plugin:foo");
-  expect(readFileSync(path, "utf8")).toBe(edited);
 });
