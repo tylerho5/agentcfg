@@ -44,6 +44,8 @@ export interface McpFileAction {
   hold?: string[];
   // the agent this file is rendered for, when more than one shares the format
   agent?: string;
+  // servers the agent manages itself: agentcfg drops its ownership and leaves the entries in place
+  release?: string[];
 }
 
 export interface ClaudeMcpAction {
@@ -56,6 +58,7 @@ export interface ClaudeMcpAction {
   hold?: string[];
   // client secrets by server, passed to `claude mcp add-json --client-secret`; Claude keeps them out of its config
   clientSecrets?: Record<string, string>;
+  release?: string[];
 }
 
 export type McpAction = McpFileAction | ClaudeMcpAction | ConnectorsAction | ExcludeAction;
@@ -171,16 +174,24 @@ function nativeDef(def: McpDef, fmt: McpFormat, agent: string, secrets: Record<s
   return out;
 }
 
-async function preview(a: Located, state: State, hold: boolean): Promise<Reconcile> {
+// Ownership minus the servers the agent manages itself, so reconcile neither rewrites nor removes them.
+function ownedFor(a: Located, state: State): Hashes {
   const owned = ownedAt(state, locOf(a));
-  if (a.kind === "claude") return reconcile(await claudeCurrent(a.config, a.cwd, owned), a.desired, owned, [], hold, a.hold, pendingAddAt(state, locOf(a)));
+  for (const n of a.release ?? []) delete owned[n];
+  return owned;
+}
+
+// move: released entries still inside the block agentcfg writes, which a write must carry out of it.
+async function preview(a: Located, state: State, hold: boolean): Promise<Reconcile & { move: string[] }> {
+  const owned = ownedFor(a, state);
+  if (a.kind === "claude") return { ...reconcile(await claudeCurrent(a.config, a.cwd, owned), a.desired, owned, [], hold, a.hold, pendingAddAt(state, locOf(a))), move: [] };
   const v = CODECS[a.kind].view(await readOrNull(a.file), owned, state.hashes[stampKey(a)], hiddenAt(state, locOf(a)));
-  return reconcile(v.current, a.desired, v.owned, v.fixed, hold, a.hold);
+  return { ...reconcile(v.current, a.desired, v.owned, v.fixed, hold, a.hold), move: (a.release ?? []).filter((n) => v.region?.includes(n)) };
 }
 
 // Native state of one destination, for decisions the plan makes before it writes anything.
 async function currentAt(a: Located, state: State): Promise<Hashes> {
-  const owned = ownedAt(state, locOf(a));
+  const owned = ownedFor(a, state);
   if (a.kind === "claude") return claudeCurrent(a.config, a.cwd, owned);
   return CODECS[a.kind].view(await readOrNull(a.file), owned, state.hashes[stampKey(a)], hiddenAt(state, locOf(a))).current;
 }
@@ -269,10 +280,12 @@ export async function planMcp(
     }
   };
 
-  const userNames = Object.fromEntries(agents.map((a) => [a, effective(policy, a, null).mcp])) as Record<string, string[]>;
+  const ignored = (a: string) => policy.agents[a]?.mcp?.ignore ?? [];
+  const wanted = (a: string, repo: string | null) => effective(policy, a, repo).mcp.filter((n) => !ignored(a).includes(n));
+  const userNames = Object.fromEntries(agents.map((a) => [a, wanted(a, null)])) as Record<string, string[]>;
   const checkouts: Checkout[] = scope === "all" ? await discoverCheckouts(device) : [await checkoutAt(scope)];
   const repoNames = Object.fromEntries(checkouts.map((co) => [
-    co.path, Object.fromEntries(agents.map((a) => [a, effective(policy, a, co.identity).mcp])),
+    co.path, Object.fromEntries(agents.map((a) => [a, wanted(a, co.identity)])),
   ])) as Record<string, Record<string, string[]>>;
 
   // A server visible at user scope but not in some checkout needs a per-checkout hide. An agent with a verified
@@ -363,6 +376,19 @@ export async function planMcp(
     } else {
       target({ action: { kind: kind as FileKind, file: path, scope: scopeOf(co), desired: {} }, base, checkout: co ?? null });
     }
+  }
+
+  // A destination releases the servers every agent that writes it ignores.
+  for (const t of targets.values()) {
+    const a = t.action;
+    const at = agents.filter((x) => {
+      const m = registry[x]!.mcp;
+      if (MCP_FORMATS[m.format]?.kind !== a.kind) return false;
+      if (a.kind === "claude") return claudeConfig(x) === a.config;
+      return (!!m.user && expandHome(m.user) === a.file) || (t.base !== null && !!m.project && join(t.base, m.project) === a.file);
+    });
+    const release = at.length ? ignored(at[0]!).filter((n) => at.every((x) => ignored(x).includes(n))) : [];
+    if (release.length) a.release = release;
   }
 
   const excludes = new Map<string, { co: Checkout; paths: string[] }>();
@@ -474,7 +500,7 @@ export async function planMcp(
         });
       }
     }
-    let r: Reconcile;
+    let r: Reconcile & { move: string[] };
     try {
       r = await preview(a, state, !!opts.hold);
     } catch (e) {
@@ -486,7 +512,7 @@ export async function planMcp(
     }
     const owned = ownedAt(state, loc);
     const pendingHide = (a.kind === "claude" ? [] : (a.hide ?? []));
-    const quiet = !pendingAddAt(state, loc).length && !r.set.length && !r.remove.length && !r.hand.length && !r.collide.length && !r.stuck.length &&
+    const quiet = !pendingAddAt(state, loc).length && !r.set.length && !r.remove.length && !r.hand.length && !r.collide.length && !r.stuck.length && !r.move.length &&
       JSON.stringify(r.own) === JSON.stringify(Object.fromEntries(Object.entries(owned).sort())) &&
       pendingHide.filter((n) => !hideOwned.includes(n)).length === 0 && hideOwned.filter((n) => !pendingHide.includes(n)).length === 0;
     if (quiet) {
@@ -588,7 +614,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
         continue;
       }
       const loc = locOf(a);
-      const owned = ownedAt(state, loc);
+      const owned = ownedFor(a, state);
       if (a.kind === "claude") {
         const current = await claudeCurrent(a.config, a.cwd, owned);
         const r = reconcile(current, a.desired, owned, [], !!opts.hold, a.hold, pendingAddAt(state, loc));
@@ -628,19 +654,21 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
         let blocked = false;
         let written: string | null | undefined;
         let hidden: string[] = [];
+        let move: string[] = [];
         await editFile(a.file, (cur) => {
           const v = codec.view(cur, owned, state.hashes[stampKey(a)], hiddenAt(state, loc));
           current = v.current;
           r = reconcile(v.current, a.desired, v.owned, v.fixed, !!opts.hold, a.hold);
+          move = (a.release ?? []).filter((n) => v.region?.includes(n));
           const clash = new Set(Object.keys(r.own));
           const hideSet = (a.hide ?? []).filter((n) => !hideOwnedH.includes(n) && !clash.has(n));
           const hideRemove = hideOwnedH.filter((n) => !(a.hide ?? []).includes(n));
           hidden = [...hideOwnedH.filter((n) => !hideRemove.includes(n)), ...hideSet].sort();
-          const writes = r.set.length > 0 || r.remove.length > 0 || hideSet.length > 0 || hideRemove.length > 0;
+          const writes = r.set.length > 0 || r.remove.length > 0 || hideSet.length > 0 || hideRemove.length > 0 || move.length > 0;
           blocked = (writes && !!v.edited) || (r.hand.length > 0 && !!codec.blockOnHand);
           written = blocked || !writes
             ? undefined
-            : codec.write(cur, { desired: a.desired, set: r.set, remove: r.remove, own: r.own, hide: { set: hideSet, remove: hideRemove } });
+            : codec.write(cur, { desired: a.desired, set: r.set, remove: r.remove, own: r.own, hide: { set: hideSet, remove: hideRemove }, release: move });
           return written;
         }, opts);
         if (blocked) {
@@ -658,6 +686,9 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
         if (!blocked) setHidden(state, loc, hidden);
         if (Object.keys(r!.own).length === 0 && !hidden.length) delete state.keys[`exclude:${a.file}`];
         report(a, r!, current);
+        if (!blocked && written !== undefined) {
+          for (const n of move) out.changed.push({ operation: "mcp_release", item: `mcp:${n}`, summary: `Moved mcp:${n} out of the ${NAME} region in ${a.file}` });
+        }
         for (const n of hidden.filter((x) => !hideOwnedH.includes(x))) {
           out.changed.push({ operation: "mcp_hide", item: `mcp:${n}`, summary: `Hid mcp:${n} in ${a.scope}` });
           out.outcomes.push({ item: `mcp:${n}`, agent: agentOf(a), scope: a.scope, layer: "config", before: "enabled", after: "disabled", state: "applied", file: a.file });

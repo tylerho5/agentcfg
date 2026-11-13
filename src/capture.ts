@@ -352,7 +352,7 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
     const pending = pendingAddAt(opts.state, s.location);
     setPendingAdd(opts.state, s.location, pending.filter((name) => !(name in servers)));
     for (const name of Object.keys(own).sort()) {
-      if (name in servers || pending.includes(name)) continue;
+      if (name in servers || pending.includes(name) || ignored.includes(name)) continue;
       const item = `mcp:${name}`;
       delete own[name];
       ownChanged = true;
