@@ -192,7 +192,7 @@ function revokable(p: Policy, item: string, target: Target, agents: string[], re
 }
 
 // A repo the commands do not know yet goes by its checkout path, so the command registers a target for it.
-const repoArg = (ws: Workspace, project: Project) =>
+export const repoArg = (ws: Workspace, project: Project) =>
   project.identity && project.path && !ws.repos.some((r) => key(r.identity) === key(project.identity!)) ? project.path : project.identity;
 
 export async function toggle(ws: Workspace, project: Project, item: string, agents: string[]): Promise<Invocation | Refusal> {
