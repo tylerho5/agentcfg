@@ -7,7 +7,7 @@ import { capture } from "./capture.js";
 import { checkoutAt, configDir, discoverCheckouts, expandHome, listLibrary, loadDevice, type Checkout, type Device } from "./device.js";
 import type { Runner } from "./exec.js";
 import { runCommand } from "./exec.js";
-import { discoverExternal } from "./external.js";
+import { discoverExternal, SCOPE_RANK } from "./external.js";
 import { ensureGitHooks } from "./hooks/git.js";
 import { installedLaunch, type Launch } from "./hooks/launch.js";
 import { runGit } from "./git.js";
@@ -25,7 +25,7 @@ import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js
 import { getSecret, setSecret } from "./secrets.js";
 import { loadState, saveState, type State } from "./state.js";
 import { pinTree, pruneTrees } from "./sources/cache.js";
-import { captureNative, sourcePluginNames } from "./sources/capture.js";
+import { captureNative, sourcePlugins } from "./sources/capture.js";
 import { parsePolicyAt, refreshSources } from "./sources/catalog.js";
 import { applyNative, planNative } from "./sources/native.js";
 
@@ -127,10 +127,10 @@ function canonicalExternal(e: Record<string, Readonly<External>>): string {
   }));
 }
 
-const SCOPE_RANK: Record<string, number> = { everywhere: 3, user: 2, project: 1 };
 const union = (a: readonly string[], b: readonly string[]) => [...new Set([...a, ...b])].sort();
 
 const CONNECTORS_REPORTED = "external:connectors";
+const PLUGINS_REPORTED = "external:plugins";
 
 const connectorKeys = (e: Record<string, unknown>) => Object.keys(e).filter((k) => k.startsWith("connector:")).sort();
 
@@ -143,17 +143,48 @@ function reportedConnectors(state: State): string[] {
   }
 }
 
+type AgentsByKey = Readonly<Record<string, readonly string[]>>;
+
+function reportedPlugins(state: State): Record<string, string[]> {
+  try {
+    const v = JSON.parse(state.keys[PLUGINS_REPORTED] ?? "{}") as unknown;
+    if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+    return Object.fromEntries(Object.entries(v).filter((e): e is [string, string[]] =>
+      Array.isArray(e[1]) && e[1].every((a) => typeof a === "string")));
+  } catch {
+    return {};
+  }
+}
+
+// The agents of each plugin entry this device added; a device drops only what it added once the plugin is gone.
+export function nextReportedPlugins(previous: Record<string, Readonly<External>>, found: Record<string, External>, reported: AgentsByKey) {
+  const out: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(found)) {
+    if (!k.startsWith("plugin:")) continue;
+    const mine = v.agents.filter((a) => reported[k]?.includes(a) || !previous[k]?.agents.includes(a));
+    if (mine.length) out[k] = mine;
+  }
+  return out;
+}
+
 // R24/R42: entries merge by key across devices. A connector entry stays until the device that reported it
 // stops listing it; another device's connector is kept, so devices with different claude.ai logins converge.
 export function mergeExternal(
   previous: Record<string, Readonly<External>>,
   found: Record<string, External>,
   reported: readonly string[] = [],
-  dropPlugins: readonly string[] = [],
+  plugins: { managed?: AgentsByKey; reported?: AgentsByKey } = {},
 ): Record<string, Readonly<External>> {
   const out: Record<string, Readonly<External>> = {};
   for (const [k, v] of Object.entries(previous)) {
-    if (k.startsWith("plugin:") && dropPlugins.includes(k.slice("plugin:".length))) continue;
+    if (k.startsWith("plugin:")) {
+      const name = k.slice("plugin:".length);
+      const gone = (a: string) => plugins.reported?.[k]?.includes(a) && !found[k]?.agents.includes(a);
+      const agents = v.agents.filter((a) => !plugins.managed?.[a]?.includes(name) && !gone(a));
+      if (agents.length === v.agents.length) out[k] = v;
+      else if (agents.length) out[k] = { ...v, agents };
+      continue;
+    }
     if (!k.startsWith("connector:") || !reported.includes(k)) out[k] = v;
   }
   for (const [k, v] of Object.entries(found)) {
@@ -468,10 +499,18 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       const current = parsePolicyAt(repo, text);
       if (current.errors.length) return;
       const previous = current.policy.external;
-      const sourcePlugins = sourcePluginNames(current.policy, state);
-      const found = await discoverExternal(scoped, { env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile, sourcePlugins });
+      const { managed, aliases } = sourcePlugins(current.policy, state, ctx.env);
+      const found = await discoverExternal(scoped, {
+        env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile, managedPlugins: managed, sourceAliases: aliases,
+      });
       const reported = reportedConnectors(state);
-      const merged = mergeExternal(previous, found, reported, sourcePlugins);
+      const mine = reportedPlugins(state);
+      const merged = mergeExternal(previous, found, reported, { managed, reported: mine });
+      const nextMine = nextReportedPlugins(previous, found, mine);
+      if (JSON.stringify(nextMine) !== JSON.stringify(mine)) {
+        state.keys[PLUGINS_REPORTED] = JSON.stringify(nextMine);
+        storeNote(out, saveState(state));
+      }
       // Carried-forward queries keep ownership; observing an existing key does not claim it.
       const before = connectorKeys(previous);
       const now = connectorKeys(found);

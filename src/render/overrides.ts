@@ -165,7 +165,7 @@ export async function planOverrides(
         // plugin entry provides it. Without one, the personal copy stays; hiding it would leave no copy at all.
         const w = want(join(wt, def.pluginOverride.file), def.pluginOverride.key, "map", "tracked_settings", a);
         for (const i of effective(policy, a, co.identity).usePlugin.filter((x) => x.startsWith("skill:"))) {
-          if (!pluginProvider(policy, i)) {
+          if (!pluginProvider(policy, i, a)) {
             if (!pluginSaid.has(i)) {
               plan.needsYou.push({
                 reason_code: "dependency_missing", agent: a, scope: scopeId,

@@ -5,9 +5,10 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { discoverExternal } from "../../src/external.js";
 import { addRule } from "../../src/policy/edit.js";
 import { parsePolicy } from "../../src/policy/parse.js";
-import { mergeExternal } from "../../src/sync.js";
-import { captureNative, sourcePluginNames } from "../../src/sources/capture.js";
+import { mergeExternal, nextReportedPlugins } from "../../src/sync.js";
+import { captureNative, sourcePlugins } from "../../src/sources/capture.js";
 import { pinTree } from "../../src/sources/cache.js";
+import type { External } from "../../src/policy/types.js";
 import type { State } from "../../src/state.js";
 import { tempDir } from "../helpers/git.js";
 
@@ -130,40 +131,64 @@ it("a source still switched on in the agent is left alone", () => {
   expect(existsSync(codexConfig())).toBe(false);
 });
 
-it("external skips source plugins", async () => {
+it("external skips a source plugin only for the agent agentcfg manages it in", async () => {
   putJson(join(home, "installed.json"), {
     plugins: {
       "superpowers@claude-plugins-official": [{ scope: "user" }],
       "other@x": [{ scope: "user" }],
     },
   });
+  put(codexConfig(), stringifyToml({ plugins: { "superpowers@claude-plugins-official": { enabled: true } } }));
   const device = { device: "t", repo: join(home, "policy"), searchRoots: [], linkKind: "symlink" as const };
-  const opts = {
+  const found = await discoverExternal(device, {
+    env: {},
     pluginsFile: join(home, "installed.json"),
     managedSettingsFile: join(home, "none.json"),
     run: async () => ({ status: 1, stdout: "", stderr: "" }),
     checkouts: [],
-  };
-  const all = await discoverExternal(device, opts);
-  expect(Object.keys(all)).toEqual(expect.arrayContaining(["plugin:other", "plugin:superpowers"]));
-  const found = await discoverExternal(device, { ...opts, sourcePlugins: ["superpowers"] });
-  expect(found["plugin:other"]).toBeDefined();
-  expect(found["plugin:superpowers"]).toBeUndefined();
-
-  const e = { agents: ["claude"], provides: [] };
-  expect(mergeExternal({ "plugin:superpowers": e }, {}, [], ["superpowers"])["plugin:superpowers"]).toBeUndefined();
-  expect(mergeExternal({ "plugin:superpowers": e, "plugin:other": e }, {}, [], [])).toHaveProperty("plugin:superpowers");
+    managedPlugins: { claude: ["superpowers"] },
+  });
+  expect(found["plugin:other"]?.agents).toEqual(["claude"]);
+  expect(found["plugin:superpowers"]?.agents).toEqual(["codex"]);
 });
 
-it("sourcePluginNames reads native ids and owned claude keys", () => {
+it.each([
+  ["strips an agent agentcfg manages", { managed: { claude: ["superpowers"] } }, [], ["codex"]],
+  ["drops agents this device added once they are gone", { reported: { "plugin:superpowers": ["codex"] } }, [], ["claude"]],
+  ["keeps agents this device added while it still finds them", { reported: { "plugin:superpowers": ["codex"] } }, ["codex"], ["claude", "codex"]],
+  ["keeps agents another device added", {}, [], ["claude", "codex"]],
+  ["drops the entry when no agent is left", { managed: { claude: ["superpowers"], codex: ["superpowers"] } }, [], undefined],
+])("mergeExternal %s", (_n, plugins, foundAgents, agents) => {
+  const previous = { "plugin:superpowers": { agents: ["claude", "codex"], provides: ["skill:superpowers:a"] } };
+  const found: Record<string, External> = foundAgents.length ? { "plugin:superpowers": { agents: [...foundAgents], provides: [] } } : {};
+  const merged = mergeExternal(previous, found, [], plugins)["plugin:superpowers"];
+  expect(merged?.agents).toEqual(agents);
+  if (merged) expect(merged.provides).toEqual(["skill:superpowers:a"]);
+});
+
+it("nextReportedPlugins claims only the agents this device added", () => {
+  const e = (agents: string[]) => ({ agents, provides: [] });
+  const previous = { "plugin:a": e(["claude"]), "plugin:b": e(["codex"]) };
+  const found = { "plugin:a": e(["claude", "codex"]), "plugin:b": e(["codex"]), "plugin:c": e(["claude"]) };
+  expect(nextReportedPlugins(previous, found, { "plugin:b": ["codex"] })).toEqual({
+    "plugin:a": ["codex"], "plugin:b": ["codex"], "plugin:c": ["claude"],
+  });
+});
+
+it("sourcePlugins names what agentcfg manages per agent and which plugins copy a source", () => {
   const text = [
     "[sources.superpowers]",
     'repo = "https://example.com/sp.git"',
     `pin = "${PIN}"`,
-    'modes = { claude = "native" }',
+    'modes = { claude = "native", codex = "flat", pi = "native" }',
     'native = { claude = "superpowers@claude-plugins-official", pi = "git:github.com/obra/superpowers" }',
     "",
+    "[sources.tools]",
+    'repo = "https://example.com/tools.git"',
+    `pin = "${PIN}"`,
+    "",
   ].join("\n");
+  putJson(join(pinTree("tools", PIN), ".claude-plugin", "plugin.json"), { name: "toolkit" });
   const state: State = {
     file: join(home, "owned.json"),
     links: {},
@@ -173,5 +198,10 @@ it("sourcePluginNames reads native ids and owned claude keys", () => {
       "native:matt:pi": JSON.stringify({ key: "/p", pin: PIN, enabled: true }),
     },
   };
-  expect(sourcePluginNames(parse(text), state)).toEqual(["grilling", "superpowers"]);
+  const { policy, errors } = parsePolicy(text, [], { superpowers: [], tools: [] });
+  expect(errors).toEqual([]);
+  expect(sourcePlugins(policy, state, ENV)).toEqual({
+    managed: { claude: ["grilling", "superpowers"] },
+    aliases: { superpowers: ["superpowers"], toolkit: ["tools"] },
+  });
 });

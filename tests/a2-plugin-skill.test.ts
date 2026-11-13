@@ -19,6 +19,12 @@ control = "none"
     expect(pluginProvider(policy, "skill:gh-stack")).toBe("plugin:org-skills");
   });
 
+  it("counts a plugin only for the agents it serves", () => {
+    const { policy } = parsePolicy(`${PLUGIN}\n${rule("skill:gh-stack")}`, []);
+    expect(pluginProvider(policy, "skill:gh-stack", "claude")).toBe("plugin:org-skills");
+    expect(pluginProvider(policy, "skill:gh-stack", "codex")).toBeNull();
+  });
+
   it("still accepts the qualified plugin id", () => {
     const { errors } = parsePolicy(`${PLUGIN}\n${rule("skill:org-skills:gh-stack")}`, []);
     expect(errors).toEqual([]);
