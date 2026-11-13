@@ -43,6 +43,28 @@ to   = "pi-only"
 
 An agent sees an item in a repo when any `give` matches, every `only` matches and no `deny` matches. Rule order does not matter. Items are `skill:<name>`, `mcp:<name>`, `bundle:<name>` or `source:<alias>`. Repos are identified by their `origin` remote. The `[external]` part is written by agentcfg and lists org plugins and team-committed skills, read-only.
 
+### MCP servers
+
+A server is either a local command (`command`, `args`, `env`) or a remote `url`. A url server can carry OAuth settings:
+
+```toml
+[mcp.slack]
+url   = "https://mcp.slack.com/mcp"
+oauth = { client_id = "1601185624273.8899143856786", callback_port = 3118, scopes = ["search:read"], client_secret = "SLACK_CLIENT_SECRET" }
+
+[mcp.notion]
+url   = "https://mcp.notion.com/mcp"
+oauth = {}                             # uses OAuth, no pre-registered client
+```
+
+Every `oauth` field is optional. `client_secret`, like each `env` entry, is the name of a credential in the device's credential store, never the value. Access tokens stay in each agent's own store. Each agent gets its own spelling:
+
+| Agent | Native entry |
+|---|---|
+| Claude Code | `"oauth": { "clientId", "callbackPort", "scopes": "a b" }`. The client secret goes through `claude mcp add-json --client-secret` and never appears in `~/.claude.json`. `oauth = {}` writes no `oauth` key. |
+| Pi | `"auth": "oauth"` and `"oauth": { "clientId", "clientSecret", "redirectUri": "http://localhost:<port>/callback", "scope": "a b" }`. |
+| Codex | `scopes = [...]` and `oauth = { client_id, client_secret, callback_port, callback_url = "http://localhost:<port>/callback" }` on the server table. |
+
 ## Commands
 
 | Command | What it does |
@@ -185,7 +207,7 @@ Exit codes: 0 done, 1 done but needs you, 2 refused (including a plan waiting fo
 - Anything in a native config file that agentcfg did not write. It records a hash of each key or block it owns.
 - Plugin and package entries, except those it created for a source or was told to adopt (`adopt = true`).
 
-Secrets are referenced by environment variable name in the policy. A literal secret found in a native file is moved to the device's credential store and replaced by its name.
+Secrets are referenced by name in the policy: environment variable names under `env`, and a credential name for `oauth.client_secret`. A literal secret found in a native file is moved to the device's credential store and replaced by its name; a captured client secret is stored as `<SERVER>_CLIENT_SECRET` unless the policy already names one.
 
 ## Platforms
 

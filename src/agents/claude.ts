@@ -56,6 +56,7 @@ export interface ClaudeOps {
   set: string[];
   remove: string[];
   present: string[];
+  clientSecrets?: Record<string, string>;
 }
 
 export interface ClaudeOutcome {
@@ -71,7 +72,8 @@ export interface ClaudeOutcome {
 // Never edits ~/.claude.json: Claude rewrites it while sessions run.
 export async function runClaudeMcp(run: Runner, ops: ClaudeOps): Promise<ClaudeOutcome> {
   const out: ClaudeOutcome = { set: [], remove: [], collide: [], failed: [], missing: false, pendingAdd: [] };
-  const claude = (args: string[]) => run("claude", ["mcp", ...args], ops.cwd ? { cwd: ops.cwd } : {});
+  const claude = (args: string[], env?: NodeJS.ProcessEnv) =>
+    run("claude", ["mcp", ...args], { ...(ops.cwd ? { cwd: ops.cwd } : {}), ...(env ? { env: { ...process.env, ...env } } : {}) });
   const sc = ["-s", ops.scope];
   for (const n of ops.remove) {
     try {
@@ -98,7 +100,11 @@ export async function runClaudeMcp(run: Runner, ops: ClaudeOps): Promise<ClaudeO
       }
     }
     try {
-      const res = await claude(["add-json", ...sc, n, JSON.stringify(ops.desired[n])]);
+      // Claude reads MCP_CLIENT_SECRET instead of prompting, and stores the secret in its own credential store.
+      const secret = ops.clientSecrets?.[n];
+      const res = secret === undefined
+        ? await claude(["add-json", ...sc, n, JSON.stringify(ops.desired[n])])
+        : await claude(["add-json", ...sc, n, JSON.stringify(ops.desired[n]), "--client-secret"], { MCP_CLIENT_SECRET: secret });
       if (res.status === 0) out.set.push(n);
       else if (/already exists/i.test(res.stderr)) out.collide.push(n);
       else {

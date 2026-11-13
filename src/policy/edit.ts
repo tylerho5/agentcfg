@@ -283,6 +283,10 @@ export function defineItem(text: string, id: string, def: SkillSettings | string
 
 function defineMcp(doc: Doc, name: string, def: McpDef) {
   const want = Object.entries(def).filter(([, v]) => v !== undefined) as [string, Value][];
+  // A hand-written [mcp.<name>.oauth] table would clash with the inline value written below.
+  for (const b of doc.blocks().filter((b) => !b.array && b.family === "mcp" && b.sub?.startsWith(`${name}.`)).reverse()) {
+    doc.removeLines(b.header, b.contentEnd);
+  }
   const block = doc.tableBlock("mcp", name);
   if (!block) {
     const header = `[mcp.${bareKey(name)}]`;
