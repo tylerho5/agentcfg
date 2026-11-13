@@ -65,6 +65,17 @@ Every `oauth` field is optional. `client_secret`, like each `env` entry, is the 
 | Pi | `"auth": "oauth"` and `"oauth": { "clientId", "clientSecret", "redirectUri": "http://localhost:<port>/callback", "scope": "a b" }`. |
 | Codex | `scopes = [...]` and `oauth = { client_id, client_secret, callback_port, callback_url = "http://localhost:<port>/callback" }` on the server table. |
 
+Settings that only one agent has go in a `native.<agent>` table, which is merged into that agent's entry and no other:
+
+```toml
+[mcp.notion.native.pi]
+directTools  = "search"
+includeTools = ["notion-search", "notion-fetch"]
+excludeTools = ["notion-query-data-sources"]
+```
+
+A captured native key that the fields above do not cover lands in this table. A native table cannot set `command`, `args`, `url`, `env`, `oauth`, `type`, `auth` or `scopes`, and a key that carries a credential (an `Authorization` header, a token, a client secret) is refused there as it is everywhere else in the policy.
+
 ## Commands
 
 | Command | What it does |
