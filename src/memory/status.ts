@@ -49,7 +49,7 @@ export async function memoryStatus(deps: SyncDeps = {}): Promise<MemoryStatus | 
 
   const stores: StoreStatus[] = cfg.stores.map((s) => {
     let skipped: string | null = null;
-    if (s.enabled) {
+    if (s.enabled && s.kind === "folders") {
       const root = expandPath(s.root, {}, env);
       if (!existsSync(root)) skipped = `store root ${root} does not exist`;
     }

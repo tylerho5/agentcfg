@@ -41,7 +41,7 @@ Each command prints five lines: Changed, Effect, Unchanged, Needs you, Next. Exi
 
 ## Connecting a memory store
 
-Claude Code's memory syncs with no setup. Any other agent's memory is a store spec: a `[stores.<id>]` table in `memory.toml` at the root of the user's memory repo. Edit that file by hand. A spec answers five questions:
+Claude Code's memory syncs with no setup, and so do instruction files (`CLAUDE.md`, `AGENTS.md` and their local overrides) through the built-in `user-instructions` and `project-instructions` stores, which take no spec. Any other agent's memory is a store spec: a `[stores.<id>]` table in `memory.toml` at the root of the user's memory repo. Edit that file by hand. A spec answers five questions:
 
 - `root`: where the store's folders live, e.g. `"{env:PI_CODING_AGENT_DIR|~/.pi/agent}/memory"`. `~` and `{env:NAME|fallback}` expand.
 - `folders`: which paths under the root are one project's memory folder (`*`, or `*/memory`).

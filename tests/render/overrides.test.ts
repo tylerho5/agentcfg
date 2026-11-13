@@ -56,6 +56,8 @@ const device = (): Device => ({ device: "t", repo: lib, searchRoots: [join(home,
 const everywhere = (items: string[], verb = "give") =>
   `[targets]\neverywhere = { repos = "*" }\n` + `[[rule]]\n${verb} = [${items.map((s) => `"skill:${s}"`).join(",")}]\nto = "everywhere"\n`;
 
+const CLAUDE_DENY = `[[rule]]\ndeny = ["skill:gh-stack"]\nto = { agents = ["claude"], repos = "github.com/o/app" }\n`;
+
 async function run(text: string, at = repo) {
   const { policy, errors } = parsePolicy(text, readdirSync(lib));
   expect(errors).toEqual([]);
@@ -223,7 +225,7 @@ describe("personal copy wins", () => {
 
   it.each([
     ["pi", "skills", (t: string) => t.replace('"!pr"', '"!other"'), "pr", () => everywhere(["pr"])],
-    ["claude", "skillOverrides", (t: string) => t.replace('"off"', '"on"'), "gh-stack", () => `[external."plugin:org-skills"]\nagents = ["claude"]\nprovides = ["skill:gh-stack"]\n[targets]\neverywhere = { repos = "*" }\n[[rule]]\nuse_plugin = ["skill:gh-stack"]\nto = "everywhere"\n`],
+    ["claude", "skillOverrides", (t: string) => t.replace('"off"', '"on"'), "gh-stack", () => everywhere(["gh-stack"]) + CLAUDE_DENY],
   ])("a hand edit of an owned %s entry is reported and left alone", async (agent, _key, tweak, name, policyText) => {
     library([name]);
     if (agent === "pi") repoCopy(name);
@@ -284,19 +286,3 @@ describe("personal copy wins", () => {
   });
 });
 
-const PLUGIN_POLICY = `[external."plugin:org-skills"]\nagents = ["claude"]\nprovides = ["skill:gh-stack"]\n[targets]\neverywhere = { repos = "*" }\n[[rule]]\nuse_plugin = ["skill:gh-stack"]\nto = "everywhere"\n`;
-
-describe("use_plugin", () => {
-  it("use_plugin gh-stack writes skillOverrides gh-stack:off only", async () => {
-    library(["gh-stack"]);
-    commitAll();
-    const file = join(repo, ".claude/settings.local.json");
-    write(file, JSON.stringify({ permissions: { allow: ["x"] }, skillOverrides: { mine: "on" } }));
-    await run(PLUGIN_POLICY);
-    expect(json(file)).toEqual({ permissions: { allow: ["x"] }, skillOverrides: { mine: "on", "gh-stack": "off" } });
-    expect(existsSync(piFile())).toBe(false);
-    expect(exclude()).toContain("/.claude/settings.local.json");
-    await run(`[targets]\neverywhere = { repos = "*" }\n`);
-    expect(json(file)).toEqual({ permissions: { allow: ["x"] }, skillOverrides: { mine: "on" } });
-  });
-});

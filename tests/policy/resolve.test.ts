@@ -66,13 +66,6 @@ describe("deny", () => {
   });
 });
 
-describe("use_plugin (raw rule match, before per-agent plugin support)", () => {
-  it("lists skill:gh-stack for every agent in side-project only", () => {
-    for (const a of agents) expect(effective(policy, a, FLY).usePlugin).toEqual(["skill:gh-stack"]);
-    for (const r of [BILLING, FLOW, null]) expect(effective(policy, "claude", r).usePlugin).toEqual([]);
-  });
-});
-
 describe("rule order never matters", () => {
   const repos = [BILLING, FLOW, FLY, null];
   it.each([1, 2, 3, 4, 5])("seed %i", (seed) => {
@@ -98,23 +91,19 @@ describe("explain", () => {
     expect(e.blockedGrants).toEqual([]);
   });
 
-  it("returns the external entry that provides the item", () => {
-    expect(explain(policy, "skill:org-skills:gh-stack", "claude", FLY).external).toMatchObject({ id: "plugin:org-skills" });
-  });
-
   it("flags an mcp item with no definition", () => {
     expect(explain(policy, "mcp:exa", "pi", FLY)).toMatchObject({ visible: true, undefinedMcp: true });
   });
 });
 
 describe("effective", () => {
-  it("lists sorted visible skills and mcp, and use_plugin items", () => {
+  it("lists sorted visible skills and mcp", () => {
     expect(effective(policy, "pi", FLY)).toEqual({
       skills: ["clear-writing", "committing-changes", "humanizer", "pr", "rpr"],
       mcp: ["context7", "discord", "exa"],
-      usePlugin: ["skill:gh-stack"],
       undefinedMcp: ["context7", "exa"],
       sources: [],
+      plugins: { on: [], off: [] },
     });
     expect(effective(policy, "claude", FLY).mcp).not.toContain("discord");
   });

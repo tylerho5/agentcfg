@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { addRule, defineItem, dropItem, removeMcp, removeRule, ruleId, setMcpIgnore, upsertTarget, writeExternal, writeSource } from "../../src/policy/edit.js";
+import { addRule, defineItem, dropItem, removeMcp, removeRule, ruleId, setMcpIgnore, stripExternal, upsertTarget, writeSource } from "../../src/policy/edit.js";
 import { parsePolicy } from "../../src/policy/parse.js";
 import type { Rule, SourceFields } from "../../src/policy/types.js";
 
@@ -69,7 +69,7 @@ describe("addRule", () => {
     const { text } = addRule(spaced, rule);
     expect(text).toContain("\r\n\r\n[[rule]]\r\nid");
     expect(text.replace(/\r\n/g, "")).not.toContain("\n");
-    const ext = writeExternal(contract.replace(/\n/g, "\r\n"), { "plugin:a": { agents: ["pi"], provides: [] } });
+    const ext = stripExternal(contract.replace(/\n/g, "\r\n"));
     expect(ext.replace(/\r\n/g, "")).not.toContain("\n");
     expect(parse(text).errors).toEqual([]);
   });
@@ -159,62 +159,22 @@ describe("defineItem", () => {
   });
 });
 
-describe("writeExternal", () => {
-  const entries = {
-    "plugin:b": { owner: "Org", agents: ["claude"], scope: "everywhere", provides: ["skill:b:x"], control: "none" },
-    "plugin:a": { agents: ["pi"], provides: [] },
-  };
+describe("stripExternal", () => {
+  const head = contract.slice(0, contract.indexOf("# 4 "));
+  const rule = '[[rule]]\ngive = ["bundle:core"]\nto   = "billing"\n';
 
-  it("replaces only the external section, sorted by key, and is idempotent", () => {
-    const once = edited(contract, () => writeExternal(contract, entries));
-    const head = contract.slice(0, contract.indexOf("[external."));
-    expect(once.startsWith(head)).toBe(true);
-    expect(once.indexOf('[external."plugin:a"]')).toBeLessThan(once.indexOf('[external."plugin:b"]'));
-    expect(parse(once).policy.external["plugin:b"]).toEqual(entries["plugin:b"]);
-    expect(parse(once).policy.external["plugin:org-skills"]).toBeUndefined();
-    expect(writeExternal(once, { ...entries })).toBe(once);
+  it.each([
+    ["the trailing section", contract, head.replace(/\n+$/, "\n")],
+    ["a section with a rule below it", `${contract}\n${rule}`, `${head}${rule}`],
+    ["a block below a hand-written table", `${head}${rule}\n[external."plugin:z"]\nagents = ["pi"]\nprovides = []\n`, `${head}${rule}`],
+  ])("removes %s and is idempotent", (_n, before, after) => {
+    const once = edited(before, () => stripExternal(before));
+    expect(once).toBe(after);
+    expect(stripExternal(once)).toBe(once);
   });
 
-  it("keeps a rule appended below the external entries and stays idempotent", () => {
-    const tail = '\n[[rule]]\ngive = ["bundle:core"]\nto   = "billing"\n';
-    const withTail = contract + tail;
-    const once = edited(withTail, () => writeExternal(withTail, entries));
-    expect(once.endsWith(tail)).toBe(true);
-    expect(parse(once).policy.rules).toHaveLength(8);
-    expect(writeExternal(once, { ...entries })).toBe(once);
-  });
-
-  it("writes one copy when an external block sits below a hand-written table", () => {
-    const messy = contract + '\n[[rule]]\ngive = ["bundle:core"]\nto   = "billing"\n\n[external."plugin:z"]\nagents = ["pi"]\nprovides = []\n';
-    const once = edited(messy, () => writeExternal(messy, entries));
-    expect(once.match(/\[external\./g)).toHaveLength(2);
-    expect(Object.keys(parse(once).policy.external)).toEqual(["plugin:a", "plugin:b"]);
-    expect(parse(once).policy.rules).toHaveLength(8);
-    expect(writeExternal(once, { ...entries })).toBe(once);
-  });
-
-  it("keeps a blank line before the next table when only the comment exists", () => {
-    const commentOnly = "# 4 · External (x)\n\n[[rule]]\ngive = [\"bundle:core\"]\nto = \"t\"\n";
-    const text = writeExternal(commentOnly, { "plugin:a": { agents: ["pi"], provides: [] } });
-    expect(text).toMatch(/provides = \[\]\n\n\[\[rule\]\]/);
-  });
-
-  it("keeps a free-standing comment between the section and a later table", () => {
-    const note = "# hand note: keep me";
-    const text = contract + `\n${note}\n\n[[rule]]\ngive = ["bundle:core"]\nto   = "billing"\n`;
-    const once = edited(text, () => writeExternal(text, entries));
-    expect(once).toContain(`\n\n${note}\n\n[[rule]]`);
-    expect(writeExternal(once, { ...entries })).toBe(once);
-  });
-
-  it("appends the section when missing and can empty it", () => {
-    const noExt = contract.slice(0, contract.indexOf("# 4 "));
-    const text = edited(noExt, () => writeExternal(noExt, entries));
-    expect(text.startsWith(noExt)).toBe(true);
-    expect(text).toContain("# 4 · External");
-    const emptied = edited(text, () => writeExternal(text, {}));
-    expect(emptied).toContain("# 4 · External");
-    expect(parse(emptied).policy.external).toEqual({});
+  it("returns a policy without the section unchanged", () => {
+    expect(stripExternal(head)).toBe(head);
   });
 });
 

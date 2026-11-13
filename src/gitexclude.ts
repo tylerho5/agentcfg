@@ -30,3 +30,11 @@ export function mergeExclude(current: string, block: string[], marker: string): 
   }
   return prefix + render(eol, hasSep) + suffix;
 }
+
+export function blockLines(current: string, marker: string): string[] {
+  const lines = current.split(/\r?\n/);
+  const b = lines.indexOf(`# ${marker} managed begin`);
+  const e = lines.indexOf(`# ${marker} managed end`);
+  if (b < 0 || e < b) return [];
+  return lines.slice(b + 1, e).filter((l) => l !== `# ${marker} separator inserted`);
+}

@@ -1,10 +1,12 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { parse as parseToml } from "smol-toml";
 import { builtinAgents, envDir, type Env } from "./agents/registry.js";
-import { discoverCheckouts, type Checkout, type Device } from "./device.js";
+import { discoverCheckouts, expandHome, type Checkout, type Device } from "./device.js";
 import { runCommand, type Runner } from "./exec.js";
 import { runGit } from "./git.js";
+import type { DeviceInventory, PluginEntry } from "./inventory.js";
 import type { External, Rule, Verb } from "./policy/types.js";
 
 export type ExternalEntries = Record<string, External>;
@@ -18,6 +20,7 @@ export interface ExternalOptions {
   checkouts?: Checkout[];
   previous?: Record<string, Readonly<External>>;
   sourcePlugins?: string[];
+  now?: Date;
 }
 
 // Entry ids: plugin:<name>, connector:<name>, repo-skills:<identity>, repo-mcp:<identity>.
@@ -108,6 +111,14 @@ export function mcpServerNames(doc: unknown, bareMap = false): string[] {
   return bareMap && vals.length > 0 && vals.every((v) => v && typeof v === "object" && !Array.isArray(v)) ? Object.keys(d) : [];
 }
 
+function pluginContents(dir: string | null, manifest: string | null): { skills: string[]; mcp: string[] } {
+  if (!dir) return { skills: [], mcp: [] };
+  const skills = dirs(join(dir, "skills")).filter((s) => hasFile(join(dir, "skills", s, "SKILL.md")));
+  const declared = manifest ? obj(readJson(join(dir, manifest))).mcpServers : undefined;
+  const fromManifest = typeof declared === "string" ? mcpServerNames(readJson(join(dir, declared)), true) : Object.keys(obj(declared));
+  return { skills: uniq(skills), mcp: uniq([...mcpServerNames(readJson(join(dir, ".mcp.json")), true), ...fromManifest]) };
+}
+
 function plugins(opts: Required<Pick<ExternalOptions, "pluginsFile" | "managedSettingsFile">> & { skip?: ReadonlySet<string> }, out: ExternalEntries) {
   const managed = new Set(
     Object.entries(obj(obj(readJson(opts.managedSettingsFile)).enabledPlugins)).filter(([, v]) => v === true).map(([k]) => pluginName(k)),
@@ -122,10 +133,8 @@ function plugins(opts: Required<Pick<ExternalOptions, "pluginsFile" | "managedSe
       const i = obj(inst);
       if (typeof i.scope === "string") cur.scopes.add(i.scope);
       if (typeof i.installPath !== "string") continue;
-      for (const s of dirs(join(i.installPath, "skills"))) {
-        if (hasFile(join(i.installPath, "skills", s, "SKILL.md"))) cur.provides.push(`skill:${name}:${s}`);
-      }
-      for (const m of mcpServerNames(readJson(join(i.installPath, ".mcp.json")), true)) cur.provides.push(`mcp:${m}`);
+      const c = pluginContents(i.installPath, CLAUDE_MANIFEST);
+      cur.provides.push(...c.skills.map((s) => `skill:${name}:${s}`), ...c.mcp.map((m) => `mcp:${m}`));
     }
     found.set(name, cur);
   }
@@ -140,6 +149,85 @@ function plugins(opts: Required<Pick<ExternalOptions, "pluginsFile" | "managedSe
       control: CONTROLS.plugin.text,
     };
   }
+}
+
+const CLAUDE_MANIFEST = ".claude-plugin/plugin.json";
+const CODEX_MANIFEST = ".codex-plugin/plugin.json";
+const str = (v: unknown) => (typeof v === "string" ? v : null);
+const lastSegment = (p: string) => p.split(/[\\/]/).filter(Boolean).at(-1) ?? p;
+
+function plugin(agent: PluginEntry["agent"], id: string, at: Pick<PluginEntry, "scope" | "projects" | "enabled" | "installPath">, manifest: string): PluginEntry {
+  const i = id.indexOf("@");
+  return {
+    agent, id, name: i > 0 ? id.slice(0, i) : id, marketplace: i > 0 ? id.slice(i + 1) : null, ...at,
+    projects: uniq(at.projects), ...pluginContents(at.installPath, manifest),
+  };
+}
+
+function claudePlugins(installedFile: string, settingsFile: string): PluginEntry[] {
+  const enabled = obj(obj(readJson(settingsFile)).enabledPlugins);
+  return Object.entries(obj(obj(readJson(installedFile)).plugins)).map(([id, installs]) => {
+    const list = (Array.isArray(installs) ? installs : []).map(obj);
+    const user = list.find((i) => i.scope === "user");
+    return plugin("claude", id, {
+      scope: user || !list.length ? "user" : "project",
+      projects: list.filter((i) => i !== user).flatMap((i) => str(i.projectPath) ?? []),
+      enabled: enabled[id] === true,
+      installPath: str(user?.installPath) ?? list.map((i) => str(i.installPath)).find((p) => p !== null) ?? null,
+    }, CLAUDE_MANIFEST);
+  });
+}
+
+function codexPlugins(dir: string): PluginEntry[] {
+  let doc: Record<string, unknown>;
+  try {
+    doc = parseToml(readFileSync(join(dir, "config.toml"), "utf8")) as Record<string, unknown>;
+  } catch {
+    return [];
+  }
+  return Object.entries(obj(doc.plugins)).map(([id, v]) => {
+    const [name, marketplace] = [id.split("@")[0]!, id.split("@")[1]];
+    const base = marketplace ? join(dir, "plugins", "cache", marketplace, name) : null;
+    const version = base ? dirs(base).sort().at(-1) : undefined;
+    return plugin("codex", id, {
+      scope: "user", projects: [], enabled: obj(v).enabled !== false, installPath: base && version ? join(base, version) : null,
+    }, CODEX_MANIFEST);
+  });
+}
+
+const NPM_SOURCE = /^npm:((?:@[^/@]+\/)?[^/@]+)/;
+const PI_FILTERS = ["extensions", "skills", "prompts", "themes"] as const;
+
+// git:github.com/o/r@ref, https://github.com/o/r.git and ssh://git@github.com/o/r all install under git/github.com/o/r.
+function gitRepoPath(source: string): string | null {
+  const m = /^(?:git:|https?:\/\/|ssh:\/\/)(.+)$/.exec(source);
+  if (!m) return null;
+  let rest = m[1]!.replace(/^[^@/]+@/, "").replace(/^([^/:]+):/, "$1/");
+  const at = rest.indexOf("@", rest.lastIndexOf("/"));
+  if (at >= 0) rest = rest.slice(0, at);
+  return rest.replace(/\.git$/, "");
+}
+
+function piPackage(dir: string, raw: unknown): PluginEntry | null {
+  const o = typeof raw === "string" ? { source: raw } : obj(raw);
+  const source = str(o.source);
+  if (!source) return null;
+  const npm = NPM_SOURCE.exec(source)?.[1];
+  const git = npm ? null : gitRepoPath(source);
+  const local = npm || git ? null : /^([A-Za-z]:[\\/]|[\\/])/.test(source) ? source : join(dir, source);
+  const path = npm ? join(dir, "npm", "node_modules", ...npm.split("/")) : git ? join(dir, "git", ...git.split("/")) : local!;
+  const installPath = existsSync(path) ? path : null;
+  const pkgName = local && installPath ? str(obj(readJson(join(installPath, "package.json"))).name) : null;
+  return {
+    agent: "pi", id: source, name: lastSegment(npm ?? git ?? pkgName ?? source), marketplace: null, scope: "user", projects: [],
+    enabled: !PI_FILTERS.every((k) => Array.isArray(o[k]) && (o[k] as unknown[]).length === 0),
+    installPath, ...pluginContents(installPath, null),
+  };
+}
+
+function piPlugins(dir: string): PluginEntry[] {
+  const pkgs = obj(readJson(join(dir, "settings.json"))).packages;
+  return (Array.isArray(pkgs) ? pkgs : []).flatMap((p) => piPackage(dir, p) ?? []);
 }
 
 export function parseConnectors(stdout: string): string[] {
@@ -176,7 +264,7 @@ async function tracked(dir: string, paths: string[]): Promise<string[]> {
   return r.status === 0 ? r.stdout.split("\0").filter(Boolean) : [];
 }
 
-async function repos(env: Env, checkouts: Checkout[], out: ExternalEntries) {
+async function repos(env: Env, checkouts: Checkout[], previous: Record<string, Readonly<External>>, out: ExternalEntries) {
   const agents = Object.values(builtinAgents(env)).filter((a) => a.id !== "generic");
   const roots = [...new Set(agents.flatMap((a) => a.skillRoots.project.map((r) => r.path)))];
   const mcpFiles = [...new Set(agents.flatMap((a) => (a.mcp.project ? [a.mcp.project] : [])))];
@@ -212,6 +300,12 @@ async function repos(env: Env, checkouts: Checkout[], out: ExternalEntries) {
   };
   add(skills, "repo-skills", CONTROLS.repoSkills);
   add(servers, "repo-mcp", CONTROLS.repoMcp);
+  // A scan scoped to one checkout keeps what earlier scans saw in the others.
+  const scanned = new Set(checkouts.map((c) => c.identity));
+  for (const [k, v] of Object.entries(previous)) {
+    const id = /^repo-(?:skills|mcp):(.+)$/.exec(k)?.[1];
+    if (id && !scanned.has(id)) out[k] = { ...v };
+  }
 }
 
 export async function discoverExternal(device: Device, opts: ExternalOptions = {}): Promise<ExternalEntries> {
@@ -223,6 +317,17 @@ export async function discoverExternal(device: Device, opts: ExternalOptions = {
     skip: new Set(opts.sourcePlugins),
   }, out);
   await connectors(opts.run ?? runCommand, opts.previous ?? {}, out);
-  await repos(env, opts.checkouts ?? (await discoverCheckouts(device)), out);
+  await repos(env, opts.checkouts ?? (await discoverCheckouts(device)), opts.previous ?? {}, out);
   return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+export async function discoverInventory(device: Device, opts: ExternalOptions = {}): Promise<DeviceInventory> {
+  const env = opts.env ?? process.env;
+  const claudeDir = expandHome(envDir(env, "CLAUDE_CONFIG_DIR", join(homedir(), ".claude")));
+  const plugins = [
+    ...claudePlugins(opts.pluginsFile ?? join(claudeDir, "plugins", "installed_plugins.json"), join(claudeDir, "settings.json")),
+    ...codexPlugins(expandHome(envDir(env, "CODEX_HOME", join(homedir(), ".codex")))),
+    ...piPlugins(expandHome(envDir(env, "PI_CODING_AGENT_DIR", join(homedir(), ".pi", "agent")))),
+  ];
+  return { device: device.device, observedAt: (opts.now ?? new Date()).toISOString(), plugins, external: await discoverExternal(device, opts) };
 }

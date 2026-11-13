@@ -10,4 +10,5 @@ export const generic = (): AgentDef => ({
   reload: "session",
   loadsSkillsBeforeSessionHook: false,
   requiresProjectTrust: false,
+  instructions: { project: ["AGENTS.md"] },
 });

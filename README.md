@@ -41,7 +41,7 @@ only = ["mcp:discord"]
 to   = "pi-only"
 ```
 
-An agent sees an item in a repo when any `give` matches, every `only` matches and no `deny` matches. Rule order does not matter. Items are `skill:<name>`, `mcp:<name>`, `bundle:<name>` or `source:<alias>`. Repos are identified by their `origin` remote. The `[external]` part is written by agentcfg and lists org plugins and team-committed skills, read-only.
+An agent sees an item in a repo when any `give` matches, every `only` matches and no `deny` matches. Rule order does not matter. Items are `skill:<name>`, `mcp:<name>`, `bundle:<name>` or `source:<alias>`. Repos are identified by their `origin` remote. Each device's sync records what it observes (installed plugins, org plugins, connectors and team-committed skills) in `devices/<device>.toml` in the skills repo, read-only.
 
 ### MCP servers
 
@@ -95,7 +95,7 @@ Capture skips an ignored server for that agent, and render neither writes nor re
 | `only <item>` | Limit an item to the named target |
 | `deny <item>` | Deny an item for the named target |
 | `revoke [item]` | Remove an item from the rules at a target, or one rule by `--id` |
-| `use-plugin <item>` | Prefer the plugin copy of an item |
+| `use-plugin <item>` | Deprecated; prints a notice and writes nothing |
 | `ignore <item> --agent <id>` | Leave an MCP server to the agent: capture skips it and agentcfg stops owning its entry |
 | `unignore <item> --agent <id>` | Take an MCP server off an agent's ignore list |
 | `new <skill>` | Create a skill in the library |
@@ -136,7 +136,7 @@ modes       = { claude = "flat", codex = "flat", pi = "flat" }
 
 `agentcfg source add matt <repo> --pick grilling` writes the table, pinned to the head of `ref`, and a rule that gives `source:matt` to everywhere. The source works like a bundle: `source:matt` stands for its skills, so `deny skill:<name>` hides one skill of a flat source.
 
-Each agent takes a source in one of two modes. In `flat` mode agentcfg links each skill folder from the pinned tree into the agent's skill folders, as it does for library skills; hooks, subagent definitions, commands and MCP servers in the source are not delivered. In `native` mode agentcfg installs the source through the agent's own plugin (Claude Code, Codex) or package (Pi) entry, from a local marketplace named `agentcfg-<alias>` that points at the pinned tree, so hooks keep working. Native mode takes only user-scope and per-agent rules. `--native <agent>=<id>` records the agent's own id for the source (for example `superpowers@claude-plugins-official`), and `--adopt` lets agentcfg replace an existing install of that id; `source remove` puts the original back. `source mode <alias>` changes these later: `--mode codex=native --native codex=<id> --adopt` moves Codex to native without touching the other agents. If two providers give one skill name to an agent (two sources, or a source and the library), agentcfg links neither and lists both under Needs you.
+Each agent takes a source in one of two modes. In `flat` mode agentcfg links each skill folder from the pinned tree into the agent's skill folders, as it does for library skills; hooks, subagent definitions, commands and MCP servers in the source are not delivered. In `native` mode agentcfg installs the source through the agent's own plugin (Claude Code, Codex) or package (Pi) entry, from a local marketplace named `agentcfg-<alias>` that points at the pinned tree, so hooks keep working. Native mode takes only user-scope and per-agent rules. `--native <agent>=<id>` records the agent's own id for the source (for example `superpowers@claude-plugins-official`), and `--adopt` lets agentcfg replace an existing install of that id; `source remove` puts the original back. `source mode <alias>` changes these later: `--mode codex=native --native codex=<id> --adopt` moves Codex to native without touching the other agents. If two providers give one skill name to an agent (two sources, or a source and the library), agentcfg links neither and lists both under Needs you. A plugin that is on for an agent, at user scope or in a checkout, also counts as a provider. When a plugin and an agentcfg link would give an agent the same skill, agentcfg skips its link there (`duplicate_skipped` under Unchanged, with the `deny plugin:<name>` rule that would bring the link back); when two plugins give the same skill, it lists them under Needs you (`duplicate_plugins`). Existing `use_plugin` rules do nothing.
 
 Sync fetches each source but never moves the pin, so an upstream push reaches no agent until you update. `status` lists a source that is behind. `source diff <alias>` prints the upstream commits since the pin, then the changes grouped by skill folder; changes outside `skills_path` are listed without patches. It runs through `$PAGER` on a terminal, and `--json` gives the same data. `source update <alias>` moves the pin (`--to <sha>` rolls back), commits, pushes and re-renders.
 
@@ -207,6 +207,32 @@ folders = ["~/.claude/projects/-private-tmp-*/memory"]
 To connect another agent's memory, add a `[stores.<id>]` spec to `memory.toml`. A custom store stays off until it has `enabled = true`, so run `memory check-store <id>` until it is clean, then add that line. The bundled `managing-agent-config` skill has a "Connecting a memory store" section an agent can follow.
 
 When two devices change the same fact, the resolver command (Claude Code by default) merges the two versions. Index files (`MEMORY.md`) merge line by line, with no model call. If it fails, times out or returns something that is not valid memory markdown, the newer version stays in place and the other is saved under `.conflicts/<store>/<key>/` in the clone. `memory status` lists those copies.
+
+### Instruction files
+
+Memory sync also carries agent instruction files, through two built-in stores that are on by default.
+
+| Store | Files | Key |
+|---|---|---|
+| `user-instructions` | Claude: `CLAUDE.md` in `CLAUDE_CONFIG_DIR` (default `~/.claude`). Codex: `AGENTS.md`, `AGENTS.override.md` in `CODEX_HOME` (default `~/.codex`). Pi: `AGENTS.md`, `CLAUDE.md`, `AGENTS.override.md` in `PI_CODING_AGENT_DIR` (default `~/.pi/agent`) | The agent's name, so a file lands in the right folder when the config dir differs between devices |
+| `project-instructions` | `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md` and `.claude/CLAUDE.md` at the root of each git checkout under `search_roots` | The project's key, as for memory |
+
+A file syncs only while git does not track it on that device. A tracked file already travels with its repo, so agentcfg neither copies it in nor writes over it. If git cannot answer for a checkout, its files are left alone and `memory sync` reports `memory_tracked_check_failed`. A file that is a symlink (such as `CLAUDE.md -> AGENTS.md`) is skipped.
+
+When git starts tracking a file that synced before, the last synced copy stays in the memory repo, because another device may still keep its copy untracked. Delete it from the memory repo by hand once no device needs it.
+
+Before agentcfg creates a project file that did not exist, it adds the file's path to a `# agentcfg-memory` block in the repo's `info/exclude`. The file then stays out of `git status`, and a later pull that brings a tracked version can replace it. To commit such a file, use `git add -f`. agentcfg never removes lines from that block.
+
+Conflicting edits to an instruction file skip the resolver: the newer version stays and the other is saved under `.conflicts/`. `memory check-store project-instructions` lists, for each checkout, the files that sync and the ones git tracks.
+
+Either store can be turned off in `memory.toml`. Their tables take only `enabled`:
+
+```toml
+[stores.project-instructions]
+enabled = false
+```
+
+`[exclude].paths` keeps checkouts out, as it does for memory. Linked worktrees, project folders that are not git checkouts, and instruction files in subdirectories do not sync.
 
 ## Output
 

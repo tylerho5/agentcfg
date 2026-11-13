@@ -25,6 +25,8 @@ export const codex = (env: Env): AgentDef => {
     requiresProjectTrust: false,
     hook: { kind: "codex-hook", file: `${dir}/hooks.json` },
     nativeInstall: { kind: "codex-plugin", config: `${dir}/config.toml` },
+    instructions: { user: { dir, files: ["AGENTS.md", "AGENTS.override.md"] }, project: ["AGENTS.md", "AGENTS.override.md"] },
+    pluginToggle: { kind: "codex-plugins", user: `${dir}/config.toml`, checkout: ".codex/config.toml" },
   };
 };
 
@@ -161,6 +163,74 @@ export function replaceCodexPart(text: string, part: string, body: string): stri
   return next;
 }
 
+const HEADER = /^\s*\[\[?\s*(plugins|marketplaces)\s*[.\]]/;
+const ANY_HEADER = /^\s*\[/;
+
+// Moves [plugins.*] and [marketplaces.*] tables that `codex plugin add` left inside the region to just above it.
+// Tables in the plugins part whose id is in ownedPlugins are agentcfg's own and stay.
+export function repairCodexRegion(text: string, ownedPlugins: string[] = []): { text: string; moved: string[] } | null {
+  let region: Region | null;
+  try {
+    region = findRegion(text);
+  } catch {
+    return null;
+  }
+  if (!region) return null;
+  const lines = text.slice(region.start, region.end).split(/(?<=\n)/);
+  const strip = (l: string) => l.replace(/\r?\n$/, "");
+  const kept: string[] = [];
+  const moved: string[] = [];
+  const headers: string[] = [];
+  let part = "";
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]!;
+    const m = PART.exec(strip(l));
+    if (m) part = m[1]!;
+    const h = HEADER.exec(strip(l));
+    const root = h?.[1];
+    let foreign = false;
+    if (root === "marketplaces") foreign = true;
+    else if (root === "plugins") {
+      let id: string | undefined;
+      try {
+        id = Object.keys((parseTomlText(strip(l)).plugins ?? {}) as object)[0];
+      } catch {
+        id = undefined;
+      }
+      foreign = part !== PLUGINS_PART || id === undefined || !ownedPlugins.includes(id);
+    }
+    if (!foreign) {
+      kept.push(l);
+      continue;
+    }
+    headers.push(strip(l).trim());
+    let end = i + 1;
+    while (end < lines.length && !ANY_HEADER.test(lines[end]!) && !PART.test(strip(lines[end]!)) && !lines[end]!.startsWith(END)) end++;
+    if (end < lines.length && !ANY_HEADER.test(lines[end]!) && strip(lines[end]!) === "") end++;
+    moved.push(...lines.slice(i, end));
+    i = end - 1;
+  }
+  if (moved.length === 0) return null;
+  const markerAt = (l: string) => PART.test(strip(l)) || l.startsWith(END);
+  const body: string[] = [];
+  for (const l of kept) {
+    if (markerAt(l)) while (body.length && strip(body[body.length - 1]!).trim() === "" && !markerAt(body[body.length - 1]!)) body.pop();
+    body.push(l);
+  }
+  const eol = region.eol;
+  const before = text.slice(0, region.start);
+  const lead = before === "" || /(\r?\n){2}$/.test(before) ? "" : (before.endsWith("\n") ? "" : eol) + eol;
+  let tables = moved.join("");
+  if (!tables.endsWith("\n")) tables += eol;
+  const next = before + lead + tables + body.join("") + text.slice(region.end);
+  try {
+    parseTomlText(next);
+  } catch {
+    return null;
+  }
+  return { text: next, moved: headers };
+}
+
 export const SKILLS_PART = "skills-config";
 
 export const skillsConfigBody = (skillMdPaths: string[]): string =>
@@ -272,3 +342,41 @@ export const codexMcpCodec: McpFileCodec = {
     return next.trim() === "" && text !== null ? null : next;
   },
 };
+
+export const PLUGINS_PART = "plugins";
+
+export const pluginsBody = (entries: { id: string; on: boolean }[]): string =>
+  [...entries].sort((a, b) => a.id.localeCompare(b.id)).map((e) => `[plugins.${tomlKey(e.id)}]\nenabled = ${e.on}`).join("\n\n");
+
+type PluginTables = Record<string, { enabled?: unknown }>;
+export const readCodexPlugins = (text: string): PluginTables =>
+  ((parseTomlText(text) as { plugins?: PluginTables }).plugins ?? {});
+
+const reEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Sets or clears `enabled` inside an existing [plugins."<id>"] table and leaves every other line alone.
+export function setCodexPluginEnabled(text: string, id: string, value: boolean | null): string {
+  const keys = [JSON.stringify(id), `'${id}'`, ...(/^[A-Za-z0-9_-]+$/.test(id) ? [id] : [])].map(reEscape).join("|");
+  const header = new RegExp(`^\\s*\\[\\s*plugins\\s*\\.\\s*(?:${keys})\\s*\\]\\s*(#.*)?$`);
+  const lines = text.split(/(?<=\n)/);
+  const body = (l: string) => l.replace(/\r?\n$/, "");
+  const start = lines.findIndex((l) => header.test(body(l)));
+  if (start < 0) throw new FormatError(`codex config has no [plugins.${tomlKey(id)}] table`);
+  let end = start + 1;
+  while (end < lines.length && !/^\s*\[/.test(lines[end]!)) end++;
+  const at = lines.slice(start + 1, end).findIndex((l) => /^\s*enabled\s*=/.test(l));
+  const idx = at < 0 ? -1 : start + 1 + at;
+  const eol = /\r?\n$/.exec(lines[start]!)?.[0] ?? (text.includes("\r\n") ? "\r\n" : "\n");
+  if (value === null) {
+    if (idx >= 0) lines.splice(idx, 1);
+  } else if (idx >= 0) {
+    lines[idx] = `enabled = ${value}${/\r?\n$/.exec(lines[idx]!)?.[0] ?? ""}`;
+  } else {
+    if (!lines[start]!.endsWith("\n")) lines[start] += eol;
+    lines.splice(start + 1, 0, `enabled = ${value}${eol}`);
+  }
+  const next = lines.join("");
+  const got = readCodexPlugins(next)[id]?.enabled;
+  if ((typeof got === "boolean" ? got : null) !== value) throw new FormatError(`codex config sets plugins.${tomlKey(id)}.enabled in a form ${NAME} cannot edit`);
+  return next;
+}
