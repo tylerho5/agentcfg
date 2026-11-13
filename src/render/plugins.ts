@@ -3,11 +3,12 @@ import { join } from "node:path";
 import { codexTrusted } from "../agents/codex.js";
 import { projectTrusted, type AgentDef, type Env } from "../agents/registry.js";
 import { expandHome, type Checkout } from "../device.js";
-import { nativeSourceOf, type DeviceInventory, type PluginEntry } from "../inventory.js";
+import { installsOf, nativeSourceOf, type DeviceInventory, type PluginEntry } from "../inventory.js";
 import { NAME } from "../name.js";
 import { agentLabel, type NeedsYou } from "../output.js";
 import { effective, explain, sourceMode } from "../policy/resolve.js";
 import { parseItemId, type Policy } from "../policy/types.js";
+import { changedInCheckout } from "../sources/capture.js";
 import type { State } from "../state.js";
 import { gitPath } from "../worktrees.js";
 import { trackedPaths } from "./links.js";
@@ -31,15 +32,6 @@ function cellAt(policy: Policy, item: string, agent: string, repo: string | null
   if (e.visible) return "on";
   if (parseItemId(item)?.kind === "plugin") return e.observed ? null : "off";
   return e.decidedBy.length ? "off" : null;
-}
-
-// `<name>@<marketplace>` is the qualified form only when this device has that pair, as in checkItem.
-function installsOf(entries: PluginEntry[], name: string): PluginEntry[] | "ambiguous" {
-  const own = entries.filter((p) => !nativeSourceOf(p));
-  const at = name.lastIndexOf("@");
-  const qualified = at > 0 && own.some((p) => p.name === name.slice(0, at) && p.marketplace === name.slice(at + 1));
-  const hits = qualified ? own.filter((p) => `${p.name}@${p.marketplace}` === name) : own.filter((p) => p.name === name);
-  return !qualified && new Set(hits.map((p) => p.marketplace)).size > 1 ? "ambiguous" : hits;
 }
 
 const readText = (file: string) => {
@@ -121,7 +113,7 @@ export async function planPlugins(args: PluginPlanArgs): Promise<OverridePlan> {
       const restore = priors.filter((id) => here.has(id) && !want.some((w) => w.id === id)).map((id) => ({ id, item: items[id]!, on: false }));
       const drop = priors.filter((id) => !here.has(id));
       if (want.length || restore.length || drop.length) {
-        plan.actions.push({ kind: "plugin", lever: lever.kind, agent: a, scope: "user", file: expandHome(lever.user), checkout: false, want, restore, drop, items });
+        plan.actions.push({ kind: "plugin", lever: lever.kind, agent: a, scope: "user", file: expandHome(lever.user), checkout: false, want, restore, drop, keep: [], items });
       }
       continue;
     }
@@ -169,7 +161,17 @@ export async function planPlugins(args: PluginPlanArgs): Promise<OverridePlan> {
         });
         continue;
       }
-      plan.actions.push({ kind: "plugin", lever: lever.kind, agent: a, scope: scopeId, file, checkout: true, want, restore: [], drop: [], items });
+      const keep = changedInCheckout(state, lever.kind, file, want);
+      for (const w of want.filter((x) => keep.includes(x.id))) {
+        need({
+          reason_code: "plugin_changed_in_checkout", agent: a, scope: scopeId,
+          action: `${w.item} was changed in ${agentLabel(a)} in ${file} after ${NAME} turned it ${w.on ? "on" : "off"} there, so ${NAME} left it as it is. Change the rules to match, or set it back, then sync again.`,
+        });
+      }
+      plan.actions.push({
+        kind: "plugin", lever: lever.kind, agent: a, scope: scopeId, file, checkout: true,
+        want: want.filter((w) => !keep.includes(w.id)), restore: [], drop: [], keep, items,
+      });
       written.push(file);
       if (!want.length) continue;
       const names = [...new Set(want.map((w) => w.item))].join(", ");

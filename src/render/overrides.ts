@@ -51,8 +51,9 @@ export interface PluginWant {
   on: boolean;
 }
 
-// One plugin settings file of one agent. In a checkout, entries agentcfg owns that `want` drops are removed;
-// at user scope, `restore` puts back the recorded prior value and `drop` forgets the prior of a plugin gone from this device.
+// One plugin settings file of one agent. In a checkout, entries agentcfg owns that `want` drops are removed, except `keep`,
+// which stay owned and as the file has them; at user scope, `restore` puts back the recorded prior value and `drop` forgets
+// the prior of a plugin gone from this device.
 export interface PluginAction {
   kind: "plugin";
   lever: PluginToggleLever["kind"];
@@ -63,6 +64,7 @@ export interface PluginAction {
   want: PluginWant[];
   restore: PluginWant[];
   drop: string[];
+  keep: string[];
   items: Record<string, string>;
 }
 
@@ -515,8 +517,8 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
   return out;
 }
 
-type Val = boolean | null;
-interface Prior {
+export type Val = boolean | null;
+export interface Prior {
   value: Val;
   wrote: boolean;
   entry?: unknown;
@@ -533,12 +535,36 @@ const piEnabled = (e: unknown) => !(isObj(e) && PI_FILTERS.every((k) => Array.is
 const piObject = (e: unknown): Record<string, unknown> => (isObj(e) ? { ...e } : { source: e });
 
 const priorKey = (agent: string, id: string) => `pluginprior:${agent}:${id}`;
-function readPrior(state: State, agent: string, id: string): Prior | null {
+export function readPrior(state: State, agent: string, id: string): Prior | null {
   try {
     const v = JSON.parse(state.keys[priorKey(agent, id)] ?? "null") as unknown;
     return isObj(v) && typeof v.wrote === "boolean" ? (v as unknown as Prior) : null;
   } catch {
     return null;
+  }
+}
+
+const wroteKey = (file: string) => `pluginwrote:${file}`;
+// The value agentcfg last wrote for each plugin entry it owns in a checkout file.
+export function readWrote(state: State, file: string): Record<string, boolean> {
+  try {
+    const v = JSON.parse(state.keys[wroteKey(file)] ?? "{}") as unknown;
+    return isObj(v) ? (v as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
+
+// A plugin's on/off value as the file text has it, or undefined when the file cannot be read.
+export function pluginValue(lever: PluginAction["lever"], text: string, id: string, checkout: boolean): Val | undefined {
+  try {
+    if (!checkout || lever === "codex-plugins") return userDoc(lever, text).get(id).value;
+    const doc = objectDoc(text).doc;
+    if (lever === "json-map") return bool(isObj(doc.enabledPlugins) ? doc.enabledPlugins[id] : undefined);
+    const entry = (Array.isArray(doc.packages) ? doc.packages : []).find((e) => piSource(e) === id);
+    return entry === undefined ? null : JSON.stringify(entry) !== JSON.stringify(piOff(id));
+  } catch {
+    return undefined;
   }
 }
 
@@ -570,6 +596,7 @@ function reportPlugin(out: OverrideResult, a: PluginAction, id: string, before: 
 async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideResult) {
   const key = PLUGIN_KEY[a.lever];
   const owned = readOwned(state, a.file, key);
+  const keep = a.keep.filter((id) => owned.includes(id));
   const wanted = new Map(a.want.map((w) => [w.id, w]));
   let before = new Map<string, Val>();
   let mine: PluginWant[] = [];
@@ -610,7 +637,7 @@ async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideR
       if (had !== undefined && !isObj(had)) throw new Error(`${key} is not an object`);
       const map: Record<string, unknown> = { ...(had ?? {}) };
       before = new Map(owned.map((id) => [id, bool(map[id])]));
-      for (const id of owned) if (!wanted.has(id)) delete map[id];
+      for (const id of owned) if (!wanted.has(id) && !keep.includes(id)) delete map[id];
       for (const w of a.want) claim(w.id in map, w, map[w.id] === w.on);
       for (const w of mine) map[w.id] = w.on;
       if (JSON.stringify(had ?? {}) === JSON.stringify(map)) return undefined;
@@ -620,7 +647,7 @@ async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideR
     if (had !== undefined && !Array.isArray(had)) throw new Error(`${key} is not an array`);
     let list: unknown[] = [...((had as unknown[] | undefined) ?? [])];
     before = new Map(owned.map((id) => [id, list.some((e) => piSource(e) === id) ? false : null]));
-    list = list.filter((e) => !(owned.includes(piSource(e) ?? "") && !wanted.has(piSource(e)!)));
+    list = list.filter((e) => !(owned.includes(piSource(e) ?? "") && !wanted.has(piSource(e)!) && !keep.includes(piSource(e)!)));
     for (const w of a.want) {
       const i = list.findIndex((e) => piSource(e) === w.id);
       claim(i >= 0, w, i >= 0 && JSON.stringify(list[i]) === JSON.stringify(piOff(w.id)));
@@ -639,13 +666,17 @@ async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideR
     return;
   }
   const now = mine.map((w) => w.id);
-  writeOwned(state, a.file, key, now);
+  writeOwned(state, a.file, key, [...now, ...keep]);
+  const prev = readWrote(state, a.file);
+  const wrote = Object.fromEntries([...keep.filter((id) => id in prev).map((id) => [id, prev[id]!]), ...mine.map((w) => [w.id, w.on])]);
+  if (Object.keys(wrote).length) state.keys[wroteKey(a.file)] = JSON.stringify(wrote);
+  else delete state.keys[wroteKey(a.file)];
   if (a.lever === "codex-plugins") {
     if (now.length) state.hashes[hashKey] = codexPartHash(pluginsBody(mine));
     else delete state.hashes[hashKey];
   }
   if (!ownsAny(state, a.file)) delete state.keys[`exclude:${a.file}`];
-  for (const id of [...new Set([...owned, ...now])].sort()) {
+  for (const id of [...new Set([...owned, ...now])].filter((id) => !keep.includes(id)).sort()) {
     reportPlugin(out, a, id, owned.includes(id) ? before.get(id) ?? null : null, now.includes(id) ? wanted.get(id)!.on : null);
   }
   if (hand.length) {

@@ -405,7 +405,8 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       }
       if (cap.refused) return;
       const afterCapture = parsePolicyAt(repo, cap.text);
-      const native = captureNative(cap.text, afterCapture.errors.length ? policy : afterCapture.policy, draft, ctx.env);
+      const inventory = readInventories(repo)[device.device];
+      const native = captureNative(cap.text, afterCapture.errors.length ? policy : afterCapture.policy, draft, ctx.env, inventory);
       if (native.text !== text) {
         if (!accept(native.text)) return;
         writeAtomic(policyFile, native.text);
