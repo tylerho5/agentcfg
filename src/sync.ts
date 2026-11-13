@@ -552,7 +552,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       notes.push(...plan.unchanged);
       const excludes = plan.actions.filter((a): a is ExcludeAction => a.kind === "exclude");
       for (const a of plan.actions.filter((x): x is Exclude<OverrideAction, ExcludeAction> => x.kind !== "exclude")) {
-        const agent = a.kind === "codex" ? "codex" : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.pluginOverride?.file].some((f) => f && a.file.endsWith(`${sep}${normalize(f)}`))) ?? "all";
+        const agent = a.kind === "codex" ? "codex" : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.skillHide?.file].some((f) => f && a.file.endsWith(`${sep}${normalize(f)}`))) ?? "all";
         await unit(agent, async () => {
           const res = await applyOverrides([a, ...excludes], state);
           renderNeeds.push(...res.needsYou);
@@ -638,6 +638,14 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       }
     }
   });
+
+  const usePlugin = [...new Set(policy.rules.filter((r) => r.verb === "use_plugin").flatMap((r) => r.items))].sort();
+  if (usePlugin.length) {
+    notes.push({
+      items: usePlugin, reason_code: "deprecated",
+      reason: `use_plugin rules in ${POLICY_FILE} do nothing now: a plugin's copy of a skill wins over ${NAME}'s link without a rule. Remove them when convenient`,
+    });
+  }
 
   const conflicted = (n: NeedsYou) =>
     DEDUPED.has(n.reason_code) && captureConflicts.some((c) => c.scope === n.scope && mentions(n.action, c.item));

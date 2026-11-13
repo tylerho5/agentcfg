@@ -6,13 +6,13 @@ import { expandHome, type Checkout } from "../device.js";
 import { installsOf, nativeSourceOf, type DeviceInventory, type PluginEntry } from "../inventory.js";
 import { NAME } from "../name.js";
 import { agentLabel, type NeedsYou } from "../output.js";
-import { effective, explain, sourceMode } from "../policy/resolve.js";
+import { effective, sourceMode } from "../policy/resolve.js";
 import { parseItemId, type Policy } from "../policy/types.js";
 import { changedInCheckout } from "../sources/capture.js";
 import type { State } from "../state.js";
-import { gitPath } from "../worktrees.js";
-import { trackedPaths } from "./links.js";
+import { gitPath, trackedPaths } from "../worktrees.js";
 import { PLUGIN_KEY, readOwned, type OverridePlan, type PluginWant } from "./overrides.js";
+import { cellAt } from "./plugin-state.js";
 
 export interface PluginPlanArgs {
   policy: Policy;
@@ -22,16 +22,6 @@ export interface PluginPlanArgs {
   state: State;
   checkout: Checkout | null;
   env?: Env;
-}
-
-type CellState = "on" | "off" | null;
-
-// A source cell no rule decides is left as the agent has it, like an unmanaged plugin.
-function cellAt(policy: Policy, item: string, agent: string, repo: string | null): CellState {
-  const e = explain(policy, item, agent, repo);
-  if (e.visible) return "on";
-  if (parseItemId(item)?.kind === "plugin") return e.observed ? null : "off";
-  return e.decidedBy.length ? "off" : null;
 }
 
 const readText = (file: string) => {
