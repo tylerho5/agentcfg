@@ -213,13 +213,13 @@ describe("--repo by path or URL", () => {
   });
 
   it.each([
-    ["is not a git checkout", (d: string) => mkdirSync(d, { recursive: true }), "not inside a git checkout"],
-    ["has no origin", () => checkout("acme", false), "has no origin remote"],
-  ])("refuses a path that %s", async (_n, make, text) => {
-    const dir = join(fx.home, "work", "acme", "app");
-    make(dir);
+    ["a path that is not a git checkout", (d: string) => (mkdirSync(d, { recursive: true }), d), "not inside a git checkout"],
+    ["a path that has no origin", () => checkout("acme", false), "has no origin remote"],
+    ["a URL with no repo path", () => "https://github.com", "names no repo path"],
+  ])("refuses %s", async (_n, make, text) => {
+    const arg = make(join(fx.home, "work", "acme", "app"));
     const head = git(fx.bare, "rev-parse", "main");
-    const out = json((await deny(dir)).stdout);
+    const out = json((await deny(arg)).stdout);
     expect(out.needs_you[0]!.reason_code).toBe("unknown_repo");
     expect(out.unchanged[0]!.reason).toContain(text);
     expect(commits(head)).toBe("0");
@@ -266,7 +266,8 @@ describe("--repo by path or URL", () => {
     const { acme } = twoApps();
     expect(json((await deny("https://github.com/other/app.git")).stdout).status).toBe("applied");
     expect(fx.remotePolicy()).toMatch(/^app\s+= \{ repos = "github.com\/other\/app" \}$/m);
-    expect(json((await deny(acme)).stdout).status).toBe("applied");
+    const out = json((await deny(acme)).stdout);
+    expect(out.changed.map((c) => c.summary)).toEqual(["Added target acme-app for github.com/acme/app", "Denied skill:pr for Codex in acme-app"]);
     expect(fx.remotePolicy()).toMatch(/^acme-app\s+= \{ repos = "github.com\/acme\/app" \}$/m);
   });
 });
