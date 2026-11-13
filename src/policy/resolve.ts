@@ -1,7 +1,7 @@
 import { ruleId } from "./edit.js";
 import { normalizeRemote, repoMatches } from "../identity.js";
 import { BUILTIN_AGENT_IDS, parseItemId } from "./types.js";
-import type { External, Policy, Rule, SourceMode, Target, Verb } from "./types.js";
+import type { Policy, Rule, SourceMode, Target, Verb } from "./types.js";
 
 export interface RuleRef {
   id: string;
@@ -10,26 +10,22 @@ export interface RuleRef {
   to: string | Target;
 }
 
-export interface ExternalRef {
-  id: string;
-  entry: Readonly<External>;
-}
-
 export interface Explanation {
   visible: boolean;
   decidedBy: RuleRef[];
   blockedGrants: RuleRef[];
-  external?: ExternalRef;
   retired?: boolean;
   undefinedMcp?: boolean;
+  // a plugin cell no rule matches: agentcfg leaves the agent's own state alone
+  observed?: boolean;
 }
 
 export interface Effective {
   skills: string[];
   mcp: string[];
-  usePlugin: string[];
   undefinedMcp: string[];
   sources: string[];
+  plugins: { on: string[]; off: string[] };
 }
 
 export interface Cell {
@@ -82,8 +78,6 @@ export function explain(p: Policy, item: string, agent: string, repo: string | n
   const denies = naming("deny").filter((r) => ruleMatches(p, r, agent, repo));
 
   const out: Explanation = { visible: false, decidedBy: [], blockedGrants: [] };
-  const ext = Object.entries(p.external).find(([, e]) => e.provides.includes(item));
-  if (ext) out.external = { id: ext[0], entry: ext[1] };
   if (parsed?.kind === "mcp" && !(parsed.name in p.mcp)) out.undefinedMcp = true;
 
   if (parsed?.kind === "skill" && p.skills[parsed.name]?.lifecycle === "retired") {
@@ -97,6 +91,7 @@ export function explain(p: Policy, item: string, agent: string, repo: string | n
   } else {
     out.decidedBy = refs([...failing, ...denies]);
     if (out.decidedBy.length > 0) out.blockedGrants = refs(grants);
+    else if (parsed?.kind === "plugin") out.observed = true;
   }
   return out;
 }
@@ -114,12 +109,15 @@ function candidates(p: Policy): string[] {
 }
 
 export function effective(p: Policy, agent: string, repo: string | null): Effective {
-  const out: Effective = { skills: [], mcp: [], usePlugin: [], undefinedMcp: [], sources: [] };
+  const out: Effective = { skills: [], mcp: [], undefinedMcp: [], sources: [], plugins: { on: [], off: [] } };
   const nativeSkill = (name: string) => sourcesOf(p, name).some((a) => sourceMode(p, a, agent) === "native");
   for (const item of candidates(p)) {
     const parsed = parseItemId(item)!;
     if (parsed.kind === "source") {
       if (explain(p, item, agent, repo).visible) out.sources.push(parsed.name);
+    } else if (parsed.kind === "plugin") {
+      const e = explain(p, item, agent, repo);
+      if (!e.observed) (e.visible ? out.plugins.on : out.plugins.off).push(parsed.name);
     } else if (parsed.kind === "skill" || parsed.kind === "mcp") {
       const e = explain(p, item, agent, repo);
       if (!e.visible) continue;
@@ -128,8 +126,6 @@ export function effective(p: Policy, agent: string, repo: string | null): Effect
       if (e.undefinedMcp) out.undefinedMcp.push(parsed.name);
     }
   }
-  const plugin = p.rules.filter((r) => r.verb === "use_plugin" && ruleMatches(p, r, agent, repo));
-  out.usePlugin = [...new Set(plugin.flatMap((r) => expandItems(p, r.items)))].sort();
   return out;
 }
 

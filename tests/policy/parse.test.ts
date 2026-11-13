@@ -107,7 +107,6 @@ scoped = { repos = "github.com/o/*" }
     ["windows backslash", '[mcp.a]\ncommand = "C:\\\\Users\\\\x\\\\node.exe"'],
     ["tilde", '[mcp.a]\ncommand = "~/bin/node"'],
     ["target repo", '[targets]\nt = { repos = "/Users/x/code/r" }'],
-    ["external provides", '[external."plugin:p"]\nprovides = ["/abs/skill"]'],
     ["flag value", '[mcp.a]\ncommand = "srv"\nargs = ["--config=/opt/x/c.json"]'],
     ["key=value arg", '[mcp.a]\ncommand = "srv"\nargs = ["root=C:/Users/x"]'],
   ])("absolute path in any value is an error: %s", (_n, text) => {
@@ -157,19 +156,6 @@ scoped = { repos = "github.com/o/*" }
     expect(inlineCredential({ args })).toBe(refused);
   });
 
-  it("[external] entries load as read-only", () => {
-    const { policy } = parse(contract);
-    const ext = policy.external["plugin:org-skills"];
-    expect(ext).toEqual({
-      owner: "Acme org, managed settings",
-      agents: ["claude"],
-      scope: "everywhere",
-      provides: ["skill:org-skills:query-db", "skill:org-skills:executing-plans"],
-      control: "none",
-    });
-    expect(Object.isFrozen(ext)).toBe(true);
-  });
-
   it("user [agents.opencode] extends generic", () => {
     const { policy, errors } = parse(contract);
     expect(errors).toEqual([]);
@@ -187,7 +173,6 @@ scoped = { repos = "github.com/o/*" }
   it.each([
     ["sensitive as string", '[mcp.a]\nsensitive = "true"', "mcp.a", /sensitive must be a boolean/],
     ["args as string", '[mcp.a]\nargs = "node"', "mcp.a", /args must be an array of strings/],
-    ["provides as string", '[external.p]\nprovides = "skill:x"', "external.p", /provides must be an array of strings/],
     ["connectors as number", "[agents.claude]\nconnectors = 1", "agents.claude", /connectors must be a string/],
   ])("a wrong-typed field is reported: %s", (_n, text, location, message) => {
     const { errors } = parse(text);
@@ -305,11 +290,6 @@ modes = { claude = "flat", pi = "flat", codex = "flat" }
       ],
       [
         "flat mode",
-        `${block("superpowers", { modes: '{ claude = "native" }' })}[[rule]]\ngive = ["source:superpowers"]\nto = { repos = "github.com/a/b" }\n`,
-        "rule 1", "flat mode",
-      ],
-      [
-        "flat mode",
         `${block("superpowers", { modes: '{ claude = "native" }', pick: '["brainstorming"]' })}${targets}[[rule]]\ndeny = ["skill:brainstorming"]\nto = "everywhere"\n`,
         "rule 1", "flat mode",
       ],
@@ -324,6 +304,24 @@ modes = { claude = "flat", pi = "flat", codex = "flat" }
     it("a username-only ssh url is not a credential", () => {
       const { errors } = parse(block("a", { repo: '"ssh://git@github.com/o/r.git"' }));
       expect(errors).toEqual([]);
+    });
+
+    it.each([
+      ["the registry", undefined, 0],
+      ["claude has a plugin toggle", new Set(["claude"]), 0],
+      ["claude has none", new Set<string>(), 1],
+    ])("a repo-scoped rule on a native source, %s", (_n, toggles, count) => {
+      const text = `${block("superpowers", { modes: '{ claude = "native" }' })}[[rule]]\ndeny = ["source:superpowers"]\nto = { agents = ["claude"], repos = "github.com/a/b" }\n`;
+      const { errors } = parsePolicy(text, library, {}, {}, toggles);
+      expect(errors).toHaveLength(count);
+      if (count) expect(errors[0]?.message).toContain("flat mode");
+    });
+
+    it("accepts plugin items, unqualified and qualified", () => {
+      const text = '[[rule]]\ndeny = ["plugin:corp-skills", "plugin:foo@m1"]\nto = { agents = ["codex"], repos = "github.com/a/b" }\n';
+      const { policy, errors } = parse(text);
+      expect(errors).toEqual([]);
+      expect(policy.rules[0]?.items).toEqual(["plugin:corp-skills", "plugin:foo@m1"]);
     });
 
     it("deny of one native-source skill for a flat agent parses", () => {

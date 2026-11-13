@@ -51,7 +51,6 @@ describe("A8: status lists a bundle grant a rule blocks", () => {
 
 describe("A9: status reports a rule that exceeds an [external] control", () => {
   const plugin = `
-# 4 · External (written by agentcfg; read-only)
 [external."plugin:org-skills"]
 owner    = "Acme org, managed settings"
 agents   = ["claude"]
@@ -60,7 +59,7 @@ provides = ["skill:org-skills:executing-plans"]
 control  = "none"
 `;
   beforeEach(() => {
-    fx = setupCli(`${BASE_POLICY}${plugin}\n[[rule]]\ndeny = ["skill:org-skills:executing-plans"]\nto   = "everywhere"\n`);
+    fx = setupCli(`${BASE_POLICY}\n[[rule]]\ndeny = ["skill:org-skills:executing-plans"]\nto   = "everywhere"\n`, { "devices/macbook.toml": plugin });
   });
 
   it("names the rule line and the entry instead of reporting every config in sync", async () => {
@@ -70,7 +69,7 @@ control  = "none"
     const n = out.needs_you.find((x) => x.reason_code === "external_read_only");
     expect(n).toBeDefined();
     expect(n!.action).toMatch(/agentcfg\.toml:\d+ asks to deny skill:org-skills:executing-plans/);
-    expect(n!.action).toContain('[external."plugin:org-skills"]');
+    expect(n!.action).toContain('[external."plugin:org-skills"] in devices/macbook.toml');
     expect(out.effect).toContainEqual(expect.objectContaining({ item: "skill:org-skills:executing-plans", layer: "external" }));
   });
 });

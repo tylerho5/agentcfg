@@ -22,9 +22,10 @@ import {
   claudeConfigFile, hiddenAt, hiddenLocations, MCP_FORMATS, mcpLocation, ownedAt, ownedLocations, pendingAddAt,
   setHidden, setOwned, setPendingAdd, stampKey as stampOf, type FileKind, type McpFormat,
 } from "../surfaces.js";
-import { gitPath } from "../worktrees.js";
+import { gitPath, trackedPaths } from "../worktrees.js";
+import { deviceExternal } from "../inventory.js";
 import { applyConnectors, planConnectors, type ConnectorsAction } from "./connectors.js";
-import { inside, trackedPaths, writeExclude, type ExcludeAction, type LinkScope } from "./links.js";
+import { inside, writeExclude, type ExcludeAction, type LinkScope } from "./links.js";
 import type { RenderOutcome } from "./outcome.js";
 
 export { normalizeServer, serverHash, type NativeServer } from "../agents/mcpserver.js";
@@ -530,7 +531,7 @@ export async function planMcp(
   if (scope === "all") {
     const claudeAgents = agents.map((a) => registry[a]!).filter((d) => d.mcp.format === "claude");
     try {
-      const c = await planConnectors(policy, claudeAgents, state, env);
+      const c = await planConnectors(deviceExternal(device), claudeAgents, state, env);
       if (c.action) plan.actions.push(c.action);
       plan.unchanged.push(...c.unchanged);
     } catch (e) {

@@ -7,12 +7,12 @@ import { failed } from "./commands/change.js";
 import type { Invocation } from "./commands/common.js";
 import { importCommand } from "./commands/import.js";
 import { ignoreCommand } from "./commands/ignore.js";
-import { revoke, ruleCommand, targetCommand } from "./commands/items.js";
+import { revoke, ruleCommand, targetCommand, usePlugin } from "./commands/items.js";
 import { explainCommand, exportPatchCommand, formatEvents, logCommand, matrixCommand, statusCommand, syncCommand } from "./commands/query.js";
 import { adoptPath, newSkill, retire } from "./commands/skills.js";
-import { sourceAdd, sourceDiff, sourceRemove, sourceSwitch, sourceUpdate } from "./commands/sources.js";
+import { sourceAdd, sourceDiff, sourceRemove, sourceSetMode, sourceSwitch, sourceUpdate } from "./commands/sources.js";
 import { gitHook, gitHookBounded } from "./hooks/git.js";
-import { installedLaunch, spawnDetached } from "./hooks/launch.js";
+import { CHECKOUT_FLAG, installedLaunch, spawnDetached } from "./hooks/launch.js";
 import { watchMain } from "./hooks/watch.js";
 import { installDevice } from "./install.js";
 import { checkStore } from "./memory/check.js";
@@ -55,12 +55,12 @@ interface CommandSpec {
 const TARGET: CommandSpec["options"] = [
   ["--to <target>", "A target named in the policy"],
   ["--agent <id>", "An agent; repeat for more", "list"],
-  ["--repo <name>", "A repo by folder name, target name or identity; repeat for more", "list"],
+  ["--repo <repo>", "A repo by folder name, target name, URL or checkout path; repeat for more", "list"],
 ];
 
 const targets = (o: Opts) => ({ to: o.to as string | undefined, agent: o.agent as string[], repo: o.repo as string[] });
 
-const verb = (v: "give" | "only" | "deny" | "use_plugin"): Handler => (inv, [item], o) => ruleCommand(inv, v, item!, targets(o));
+const verb = (v: "give" | "only" | "deny"): Handler => (inv, [item], o) => ruleCommand(inv, v, item!, targets(o));
 
 const COMMANDS: CommandSpec[] = [
   { name: "give", args: "<item>", options: TARGET, description: "Give an item to agents in a scope", handler: verb("give") },
@@ -70,7 +70,7 @@ const COMMANDS: CommandSpec[] = [
     name: "revoke", args: "[item]", options: [...TARGET!, ["--id <rule-id>", "Remove one rule by its id"]],
     description: "Remove an item from the rules at a target", handler: (inv, [item], o) => revoke(inv, item, o.id as string | undefined, targets(o)),
   },
-  { name: "use-plugin", args: "<item>", options: TARGET, description: "Prefer the plugin copy of an item", handler: verb("use_plugin") },
+  { name: "use-plugin", args: "<item>", options: TARGET, description: "Deprecated: a plugin's copy of a skill wins without a rule", handler: (_inv, [item]) => usePlugin(item!) },
   ...(["ignore", "unignore"] as const).map((mode): CommandSpec => ({
     name: mode, args: "<item>", options: [["--agent <id>", "An agent; repeat for more", "list"]],
     description: mode === "ignore" ? "Leave an MCP server to the agent: capture skips it and render stops owning it" : "Take an MCP server off an agent's ignore list",
@@ -142,6 +142,15 @@ const COMMANDS: CommandSpec[] = [
       { name: "on", args: "<alias>", description: "Turn a source on for every agent", handler: (inv, [alias]) => sourceSwitch(inv, alias!, true) },
       { name: "off", args: "<alias>", description: "Turn a source off for every agent", handler: (inv, [alias]) => sourceSwitch(inv, alias!, false) },
       {
+        name: "mode", args: "<alias>", description: "Change how agents take a source",
+        options: [
+          ["--mode <agent=mode>", "flat or native for one agent; repeat for more", "list"],
+          ["--native <agent=id>", "The agent's own id for the source, to recognize an existing install; repeat for more", "list"],
+          ["--adopt", "Take over an existing native install of the source"],
+        ],
+        handler: (inv, [alias], o) => sourceSetMode(inv, alias!, { mode: o.mode as string[], native: o.native as string[], adopt: !!o.adopt }),
+      },
+      {
         name: "update", args: "<alias>", options: [["--to <sha>", "Move to this commit instead of the branch head"]],
         description: "Move a source's pin", handler: (inv, [alias], o) => sourceUpdate(inv, alias!, { to: o.to as string | undefined }),
       },
@@ -177,6 +186,7 @@ const COMMANDS: CommandSpec[] = [
       },
     ],
   },
+  { name: "ui", description: "Browse projects and toggle items per agent", raw: async (_a, deps) => (await import("./ui/app.js")).uiMain(deps) },
   { name: "watch", description: "Watch agent config and skill folders and sync on change", raw: (_a, deps) => watchMain(deps) },
   { name: "hook", args: "[args...]", description: "Entry point for agent and git hooks", hidden: true, raw: hook },
 ];
@@ -192,11 +202,12 @@ async function hook([kind, ...rest]: string[], deps: SyncDeps): Promise<void> {
     } else if (kind === "git-render") {
       await gitHook(rest, cwd, deps.env);
     } else if (kind === "sync") {
-      const jobs: Promise<unknown>[] = [sync({ scope: "all", quiet: true }, deps)];
+      const at = rest[0] === CHECKOUT_FLAG ? rest[1] : undefined;
+      const jobs: Promise<unknown>[] = [sync({ scope: "all", quiet: true, withCwd: !!at }, at ? { ...deps, cwd: at } : deps)];
       if (isReady(memoryReady())) jobs.push(memorySync(deps));
       await Promise.allSettled(jobs);
     }
-    else if (kind) spawnDetached(installedLaunch(), ["hook", "sync"]);
+    else if (kind) spawnDetached(installedLaunch(), ["hook", "sync", CHECKOUT_FLAG, cwd]);
   } catch {
     // a hook never reports failure; status shows what the last sync did
   }

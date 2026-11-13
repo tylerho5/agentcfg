@@ -3,8 +3,12 @@ import { homedir } from "node:os";
 import type { Hashes, NativeServer, Servers } from "./agents/mcpserver.js";
 import { canon, mapStrings, safeMessage, serverHash } from "./agents/mcpserver.js";
 import { captureOAuth, oauthKeys, projectOAuth } from "./agents/oauth.js";
+import { PLUGINS_PART, repairCodexRegion } from "./agents/codex.js";
+import { editFile } from "./fsedit.js";
+import { readOwned } from "./render/overrides.js";
 import { activeAgents, loadRegistry, type Env } from "./agents/registry.js";
 import { discoverCheckouts, listLibrary, type Checkout, type Device } from "./device.js";
+import { externalUnion, readInventories } from "./inventory.js";
 import { normalizeRemote } from "./identity.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, type Change, type Effect, type NeedsYou } from "./output.js";
@@ -12,7 +16,7 @@ import { addRule, defineItem, upsertTarget } from "./policy/edit.js";
 import { isAbsolutePath, inlineCredential, nativeCredential, parsePolicy, urlCredential } from "./policy/parse.js";
 import { explain, visible } from "./policy/resolve.js";
 import { MCP_COMMON_KEYS, type McpDef, type Policy, type Target } from "./policy/types.js";
-import { trackedPaths } from "./render/links.js";
+import { trackedPaths } from "./worktrees.js";
 import { getSecret as readSecret, setSecret as storeSecret } from "./secrets.js";
 import type { State } from "./state.js";
 import { hiddenAt, ownedAt, pendingAddAt, setOwned, setPendingAdd, stampKey, surfaces, type McpFormat, type Surface } from "./surfaces.js";
@@ -38,6 +42,7 @@ export interface CaptureOptions {
   libraryNames?: string[];
   getSecret?: (name: string) => Promise<string | null>;
   setSecret?: (name: string, value: string) => Promise<unknown>;
+  repairCodexRegion?: boolean;
 }
 
 export interface CaptureResult {
@@ -212,7 +217,8 @@ export async function readSurface(s: Surface, needsYou: NeedsYou[]): Promise<{ s
 export async function capture(device: Device, policyText: string, opts: CaptureOptions): Promise<CaptureResult> {
   const out: CaptureResult = { text: policyText, changes: [], effects: [], conflicts: [], needsYou: [], refused: false };
   const library = opts.libraryNames ?? [...listLibrary(device.repo).keys()];
-  const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t));
+  const external = externalUnion(readInventories(device.repo));
+  const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t), external);
   const first = parse(policyText);
   if (first.errors.length) {
     out.refused = true;
@@ -249,6 +255,22 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
 
   for (const s of surfaces(registry, agents, checkouts, env)) {
     if (owned.has(s.location)) continue;
+    if (opts.repairCodexRegion && s.format.kind === "codex") {
+      const owners = readOwned(opts.state, s.file, PLUGINS_PART);
+      let moved: string[] = [];
+      try {
+        await editFile(s.file, (cur) => {
+          const fix = cur === null ? null : repairCodexRegion(cur, owners);
+          moved = fix?.moved ?? [];
+          return fix?.text;
+        });
+      } catch {
+        moved = [];
+      }
+      if (moved.length) {
+        out.changes.push({ operation: "codex_region_repaired", item: s.file, summary: `Moved ${moved.join(", ")} out of the ${NAME} region in ${s.file}` });
+      }
+    }
     const read = await readSurface(s, out.needsYou);
     const own = { ...ownedAt(opts.state, s.location) };
     owned.set(s.location, own);

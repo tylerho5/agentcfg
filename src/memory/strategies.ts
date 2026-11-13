@@ -5,7 +5,7 @@ import type { Env } from "../agents/registry.js";
 import { runCommand, type Runner } from "../exec.js";
 import { globPaths } from "./glob.js";
 import { projectRoot, samePath } from "./keys.js";
-import { expandPath, type SlugRule, type StoreSpec } from "./spec.js";
+import { expandPath, type FolderStoreSpec, type SlugRule } from "./spec.js";
 
 interface Adapter {
   projectOf?: (folder: string) => string | null | Promise<string | null>;
@@ -13,7 +13,7 @@ interface Adapter {
 }
 
 const identity = async (p: string) => p;
-const rootDir = (spec: StoreSpec, env: Env) => expandPath(spec.root, {}, env);
+const rootDir = (spec: FolderStoreSpec, env: Env) => expandPath(spec.root, {}, env);
 
 const valueCache = new Map<string, string>();
 const rootCache = new Map<string, Promise<string>>();
@@ -43,7 +43,7 @@ export function applySlug(rule: SlugRule, path: string): string {
   return `${rule.prefix ?? ""}${out}${rule.suffix ?? ""}`;
 }
 
-export function listFolders(spec: StoreSpec, env: Env): string[] {
+export function listFolders(spec: FolderStoreSpec, env: Env): string[] {
   const isDir = (p: string) => {
     try {
       return statSync(p).isDirectory();
@@ -94,7 +94,7 @@ function fieldOf(file: string, field: string, first: boolean): string | null {
   return null;
 }
 
-async function loadAdapter(spec: StoreSpec, env: Env): Promise<Adapter> {
+async function loadAdapter(spec: FolderStoreSpec, env: Env): Promise<Adapter> {
   const repo = env.AGENTCFG_MEMORY_REPO;
   if (!repo && !isAbsolute(spec.adapter!)) throw new Error("AGENTCFG_MEMORY_REPO is not set");
   const file = isAbsolute(spec.adapter!) ? spec.adapter! : join(repo!, spec.adapter!);
@@ -108,7 +108,7 @@ async function runForStdout(run: Runner, argv: string[]): Promise<string | null>
 }
 
 export async function projectOf(
-  spec: StoreSpec,
+  spec: FolderStoreSpec,
   folder: string,
   env: Env,
   run: Runner = runCommand,
@@ -165,7 +165,7 @@ export async function projectOf(
   return null;
 }
 
-export async function folderFor(spec: StoreSpec, projectRoot: string, env: Env, run: Runner = runCommand): Promise<string> {
+export async function folderFor(spec: FolderStoreSpec, projectRoot: string, env: Env, run: Runner = runCommand): Promise<string> {
   if (spec.adapter) {
     const mod = await loadAdapter(spec, env);
     if (typeof mod.folderFor !== "function") throw new Error(`adapter ${spec.adapter} does not export folderFor`);

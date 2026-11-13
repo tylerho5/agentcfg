@@ -296,6 +296,20 @@ describe("capture", () => {
     expect((await run(more)).changes).toEqual([]);
   });
 
+  it.each([["LF", "\n"], ["CRLF", "\r\n"]])("plugin tables codex adds inside the region move above it (%s)", async (_label, eol) => {
+    const text = BASE + rule("give", ["ctx"], "everywhere");
+    await render(text);
+    const written = read(codexUser()).replace(/\r?\n/g, eol);
+    const tables = `[marketplaces.x]\nsource = "a/b"\n\n[plugins."y@x"]\nenabled = true\n`.replace(/\n/g, eol);
+    const end = `# agentcfg managed region end${eol}`;
+    write(codexUser(), written.replace(end, `${eol}${tables}${end}`));
+    const out = await run(text, { repairCodexRegion: true });
+    expect(out.changes.map((c) => c.operation)).toEqual(["codex_region_repaired"]);
+    expect(read(codexUser())).toBe(tables + written);
+    expect((await run(text, { repairCodexRegion: true })).changes).toEqual([]);
+    expect(await render(text)).toEqual([]);
+  });
+
   it("an add whose rule would not parse is skipped and its credentials are not stored", async () => {
     const text = `[mcp.atlas]\nurl = "https://atlas.example/mcp"\nenv = ["ATLAS_KEY"]\nsensitive = true\n` + BASE;
     write(piUser(), JSON.stringify({ mcpServers: { atlas: { url: "https://atlas.example/mcp", env: { ATLAS_KEY: "k-1" } } } }));
@@ -312,5 +326,13 @@ describe("capture", () => {
     const out = await capture(device(), bad, { state, setSecret: async () => {} });
     expect([out.text, out.changes, out.refused]).toEqual([bad, [], true]);
     expect(out.needsYou.map((n) => n.reason_code)).toEqual(["policy_invalid"]);
+  });
+
+  it("accepts a use_plugin rule for a skill only a device's plugin provides", async () => {
+    write(join(home, "lib/devices/workstation.toml"), `[external."plugin:org-skills"]\nagents = ["claude"]\nprovides = ["skill:org-skills:executing-plans"]\n`);
+    const text = `${BASE}\n[[rule]]\nuse_plugin = ["skill:executing-plans"]\nto = { repos = "*" }\n`;
+    const out = await capture(device(), text, { state: loadState(), setSecret: async () => {} });
+    expect(out.refused).toBe(false);
+    expect(out.needsYou).toEqual([]);
   });
 });
