@@ -6,7 +6,7 @@ export type NativeServer = Record<string, unknown>;
 export type Servers = Record<string, NativeServer>;
 export type Hashes = Record<string, string>;
 
-const canon = (v: unknown): unknown => {
+export const canon = (v: unknown): unknown => {
   if (Array.isArray(v)) return v.map(canon);
   if (typeof v !== "object" || v === null) return v;
   return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon((v as Record<string, unknown>)[k])]));
@@ -31,6 +31,13 @@ export function normalizeServer(s: NativeServer): NativeServer {
   for (const k of ["args", "env"]) if (isEmpty(o[k])) delete o[k];
   return canon(o) as NativeServer;
 }
+
+export const mapStrings = (v: unknown, f: (s: string) => string): unknown => {
+  if (typeof v === "string") return f(v);
+  if (Array.isArray(v)) return v.map((x) => mapStrings(x, f));
+  if (typeof v !== "object" || v === null) return v;
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, mapStrings(x, f)]));
+};
 
 export const serverHash = (s: NativeServer) => createHash("sha256").update(JSON.stringify(normalizeServer(s))).digest("hex");
 export const hashes = (servers: Servers): Hashes => Object.fromEntries(Object.entries(servers).map(([n, s]) => [n, serverHash(s)]));

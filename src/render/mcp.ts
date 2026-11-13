@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { claudeCurrent, runClaudeMcp } from "../agents/claude.js";
 import { CodexRegionError, codexMcpCodec, codexTrusted } from "../agents/codex.js";
 import type { Hashes, McpFileCodec, NativeServer, Servers } from "../agents/mcpserver.js";
-import { safeMessage, serverHash } from "../agents/mcpserver.js";
+import { mapStrings, safeMessage, serverHash } from "../agents/mcpserver.js";
 import { renderOAuth } from "../agents/oauth.js";
 import { jsonMcpCodec } from "../agents/pi.js";
 import { activeAgents, envDir, loadRegistry, projectTrusted, type Env } from "../agents/registry.js";
@@ -155,7 +155,7 @@ async function readOrNull(path: string): Promise<string | null> {
   }
 }
 
-function nativeDef(def: McpDef, fmt: McpFormat, secrets: Record<string, string>): NativeServer {
+function nativeDef(def: McpDef, fmt: McpFormat, agent: string, secrets: Record<string, string>): NativeServer {
   const home = (s: string) => s.split("{home}").join(homedir());
   const out: NativeServer = {};
   if (fmt.kind === "claude") out.type = def.url ? "http" : "stdio";
@@ -166,6 +166,8 @@ function nativeDef(def: McpDef, fmt: McpFormat, secrets: Record<string, string>)
   if (Object.keys(env).length) out.env = env;
   const secret = def.oauth?.client_secret;
   if (def.oauth && def.url) Object.assign(out, renderOAuth(fmt.oauth, def.oauth, secret === undefined ? undefined : secrets[secret]));
+  const extra = def.native?.[agent];
+  if (extra) Object.assign(out, mapStrings(extra, home));
   return out;
 }
 
@@ -258,7 +260,7 @@ export async function planMcp(
       for (const n of defined) {
         const d = policy.mcp[n]!;
         const secrets = await secretsFor(n, d);
-        t.action.desired[n] = nativeDef(d, fmt, secrets);
+        t.action.desired[n] = nativeDef(d, fmt, agent, secrets);
         const cs = d.oauth?.client_secret;
         if (t.action.kind === "claude" && d.url && cs !== undefined && secrets[cs] !== undefined) {
           t.action.clientSecrets = { ...t.action.clientSecrets, [n]: secrets[cs] };
