@@ -69,6 +69,7 @@ it("lists user scope first, then targets and seen checkouts by name", () => {
 it("user scope: marks plugin-delivered skills, observed plugins and rule-decided cells", async () => {
   const ws = workspace(rule("give", ["skill:alpha"], `{ repos = "*" }`) + rule("deny", ["plugin:sp"], `{ agents = ["codex"] }`), {
     mac: [entry("claude", "sp@m", { skills: ["brainstorming"] }), entry("codex", "sp@m"), entry("claude", "loose@m"), entry("codex", "loose@m", { enabled: false })],
+    linux: [entry("pi", "npm:loose", { name: "loose" })],
   });
   const rows = await grid(ws, USER_SCOPE, "mac");
   expect(rows.map((r) => [r.group, r.item])).toEqual([
@@ -76,12 +77,13 @@ it("user scope: marks plugin-delivered skills, observed plugins and rule-decided
   ]);
   expect(states(rows)).toEqual({
     "plugin:loose": { claude: "observed", codex: "unset", pi: "unset" },
-    "plugin:sp": { claude: "observed", codex: "off", pi: "unset" },
+    "plugin:sp": { claude: "observed", codex: "off", pi: "n/a" },
     "skill:alpha": { claude: "on", codex: "on", pi: "on" },
     "skill:brainstorming": { claude: "plugin", codex: "unset", pi: "unset" },
   });
   expect(rows[3]!.cells.claude!.readOnly).toEqual({ reason: "delivered by plugin:sp" });
   expect(rows[0]!.cells.codex!.readOnly).toBeNull();
+  expect(rows[1]!.cells.pi!.readOnly).toEqual({ reason: "not installed for Pi" });
 });
 
 it("repo scope: a tracked project file, Pi's off-only lever and another device make cells read-only", async () => {
@@ -99,7 +101,7 @@ it("repo scope: a tracked project file, Pi's off-only lever and another device m
   const at = (item: string) => rows.find((r) => r.item === item)!.cells;
   expect(at("plugin:team").claude).toEqual({ state: "on", tracked: true, readOnly: { reason: "set by a tracked project file" } });
   expect(at("plugin:pk").pi!.readOnly).toEqual({ reason: "Pi can only turn a package off per repo" });
-  expect(at("plugin:pk").claude!.readOnly).toBeNull();
+  expect(at("plugin:pk").claude).toEqual({ state: "n/a", tracked: false, readOnly: { reason: "not installed for Claude" } });
 
   const other = await grid(ws, { ...APP, path: repo }, "linux");
   expect(other.flatMap((r) => Object.values(r.cells).map((c) => c.readOnly?.reason))).toEqual(other.flatMap(() => Array(3).fill("view-only: another device")));
@@ -120,6 +122,8 @@ it.each([
     want: () => ({ command: "deny", item: "plugin:loose", agents: ["claude"], argv: ["deny", "plugin:loose", "--agent", "claude"] }) },
   { name: "sends --repo '*' for an all-agents toggle at user scope", text: "", project: USER_SCOPE, item: "skill:alpha", agents: ALL,
     want: () => ({ command: "give", item: "skill:alpha", repo: "*", argv: ["give", "skill:alpha", "--repo", "*"] }) },
+  { name: "leaves agents without the plugin out of a row toggle", text: "", project: APP, item: "plugin:loose", agents: ALL,
+    want: () => ({ command: "deny", item: "plugin:loose", agents: ["claude"], repo: "github.com/o/app", argv: ["deny", "plugin:loose", "--agent", "claude", "--repo", "github.com/o/app"] }) },
   { name: "omits --agent for an all-agents toggle", text: "", project: APP, item: "skill:alpha", agents: ["pi", "claude", "codex"],
     want: () => ({ command: "give", item: "skill:alpha", repo: "github.com/o/app", argv: ["give", "skill:alpha", "--repo", "github.com/o/app"] }) },
   { name: "denies when revoking the matching rule would leave the cell on", text: ONE + rule("give", ["skill:alpha"], `{ repos = "*" }`), project: APP, item: "skill:alpha", agents: ["claude"],

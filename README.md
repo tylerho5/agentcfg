@@ -173,6 +173,8 @@ Each device's sync writes what it observes (plugins and packages with the skills
 | `tab` | Move between the project list and the grid |
 | `q` | Quit |
 
+A cell shows `on`, `off`, `·` (no rule gives it), `(plg)` (a plugin delivers the skill) or `n/a` (no device has that plugin installed for the agent). A dim `on` is a plugin no rule manages, left as installed. `·R` marks a read-only cell and `·T` a cell that a tracked project file sets. `n/a` cells are read-only, and `a` leaves them out.
+
 `+ add path…` opens a project by typed path. Other devices are view-only. A cell that a broader rule decides, or that agentcfg cannot enforce, is read-only. A change is written to agent config at once for user scope and for checkouts under `search_roots`; any other checkout is written by the sync that an agent session started there runs, which can finish after that session has read its config. Agents read the change at their next session start, except that Claude picks up changes live.
 
 ## How sync runs
