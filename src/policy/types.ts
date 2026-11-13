@@ -48,7 +48,8 @@ export interface SkillSettings {
 export interface AgentDef {
   extends?: string;
   connectors?: string;
-  mcp?: { file?: string; format?: string };
+  // ignore: native server names that capture skips, such as servers the agent manages itself
+  mcp?: { file?: string; format?: string; ignore?: string[] };
   extra: Record<string, unknown>;
 }
 
