@@ -110,7 +110,7 @@ export const listText = (xs: string[]) =>
 
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-function seenRepos(): [string, string][] {
+export function seenRepos(): [string, string][] {
   try {
     return seenCheckouts(loadState());
   } catch {
