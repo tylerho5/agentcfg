@@ -24,6 +24,7 @@ import { commitAndPush } from "./repo.js";
 import { loadState, saveState, type State } from "./state.js";
 import { sync, type SyncDeps } from "./sync.js";
 import { parsePolicyAt } from "./sources/catalog.js";
+import { packageVersion } from "./version.js";
 
 export const BUNDLED_SKILL = "managing-agent-config";
 export const BUNDLED_STAMP = ".agentcfg.json";
@@ -144,14 +145,6 @@ function writeTree(dest: string, files: Map<string, string>): void {
     const abs = join(dest, rel);
     mkdirSync(dirname(abs), { recursive: true });
     writeFileSync(abs, body);
-  }
-}
-
-function packageVersion(): string {
-  try {
-    return (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version?: string }).version ?? "0.0.0";
-  } catch {
-    return "0.0.0";
   }
 }
 
