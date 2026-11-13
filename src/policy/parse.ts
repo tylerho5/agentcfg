@@ -299,8 +299,10 @@ export function parsePolicy(
         a.mcp = {};
         const file = field(mcp, "file", "string", `${loc}.mcp`, err);
         const format = field(mcp, "format", "string", `${loc}.mcp`, err);
+        const ignore = field(mcp, "ignore", "strings", `${loc}.mcp`, err);
         if (file !== undefined) a.mcp.file = file;
         if (format !== undefined) a.mcp.format = format;
+        if (ignore !== undefined) a.mcp.ignore = ignore;
       } else err(loc, "mcp must be a table");
     }
     if (!a.extends && !(BUILTIN_AGENT_IDS as readonly string[]).includes(name)) {

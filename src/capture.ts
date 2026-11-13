@@ -67,6 +67,7 @@ const strings = (v: unknown): string[] => {
 };
 
 const WIN_PATH = /^[A-Za-z]:[\\/]/;
+const RELATIVE = /^\.\.?[\\/]/;
 const slash = (p: string) => (p.includes("\\") ? p.replace(/\\/g, "/") : p);
 
 function toHome(v: string, home: string): string {
@@ -132,6 +133,8 @@ export function toDef(n: NativeServer, home: string, opts: DefOptions = {}): Map
     values.push([name, auth.secret]);
   }
   if ([def.command ?? "", ...(def.args ?? []), ...strings(def.native)].some(isAbsolutePath)) return { code: "capture_absolute_path", why: "an absolute path outside the home folder" };
+  if (RELATIVE.test(def.command ?? "")) return { code: "capture_relative_path", why: "a command relative to the folder the agent starts it in" };
+  if ("cwd" in native) return { code: "capture_relative_path", why: "a working folder (cwd) that only this agent sets" };
   return { def, secrets: values };
 }
 
@@ -174,10 +177,11 @@ const sameRepos = (t: Target, repos: string) => {
   return list.length === 1 && (repos === "*" ? list[0] === "*" : list[0] !== "*" && normalizeRemote(list[0]!).toLowerCase() === repos.toLowerCase());
 };
 
-function targetFor(policy: Policy, text: string, s: Surface, verb: "give" | "deny"): { text: string; to: string | Target } {
-  if (verb === "deny" && s.repo === null) return { text, to: { agents: [s.agent] } };
+// A scoped rule names only the surface's agent: every deny, and a give for an entry that agent has switched off.
+function targetFor(policy: Policy, text: string, s: Surface, scoped: boolean): { text: string; to: string | Target } {
+  if (scoped && s.repo === null) return { text, to: { agents: [s.agent] } };
   const repos = s.repo ?? "*";
-  const agents = verb === "deny" ? [s.agent] : undefined;
+  const agents = scoped ? [s.agent] : undefined;
   const named = Object.entries(policy.targets).find(([, t]) =>
     sameRepos(t, repos) && JSON.stringify(t.agents ?? null) === JSON.stringify(agents ?? null));
   if (named) return { text, to: named[0] };
@@ -233,9 +237,9 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
     out.needsYou.push({ reason_code: "policy_invalid", agent: s.agent, scope: s.scope, action: `Could not capture ${item} from ${s.file} (${r.errors[0]!.message}); edit ${POLICY_FILE} by hand.` });
     return null;
   };
-  const addRuleText = (base: string, item: string, s: Surface, verb: "give" | "deny"): string | null => {
+  const addRuleText = (base: string, item: string, s: Surface, verb: "give" | "deny", scoped = verb === "deny"): string | null => {
     try {
-      const t = targetFor(policy, base, s, verb);
+      const t = targetFor(policy, base, s, scoped);
       return addRule(t.text, { verb, items: [item], to: t.to }).text;
     } catch (e) {
       out.needsYou.push({ reason_code: "policy_invalid", agent: s.agent, scope: s.scope, action: `Could not add a ${verb} rule for ${item} (${(e as Error).message}); edit ${POLICY_FILE} by hand.` });
@@ -261,9 +265,11 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
     let ownChanged = false;
 
     const hidden = hiddenAt(opts.state, s.location);
+    const ignored = policy.agents[s.agent]?.mcp?.ignore ?? [];
     for (const name of Object.keys(servers).sort()) {
       const native = servers[name]!;
-      if (hidden.includes(name) && Object.keys(native).length === 1 && (native.disabled === true || native.enabled === false)) continue;
+      const off = native.disabled === true || native.enabled === false;
+      if (ignored.includes(name) || (hidden.includes(name) && Object.keys(native).length === 1 && off)) continue;
       const hash = serverHash(native);
       const item = `mcp:${name}`;
       if (own[name] === hash) continue;
@@ -302,10 +308,10 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
       // A native add must not widen a narrow grant: a matching give or a blocking only/deny keeps it off.
       const give = !e.visible && e.blockedGrants.length === 0 && e.decidedBy.length === 0;
       if (give) {
-        const t = addRuleText(next, item, s, "give");
+        const t = addRuleText(next, item, s, "give", off);
         if (t === null) continue;
         next = t;
-        changes.push({ operation: "capture", item, summary: `Captured ${label}’s addition of ${item} as a give rule in ${POLICY_FILE}` });
+        changes.push({ operation: "capture", item, summary: `Captured ${label}’s addition of ${item} as a give rule${off ? ` for ${label} only` : ""} in ${POLICY_FILE}` });
       }
       const edited = next === text ? policy : check(next, item, s);
       if (!edited) continue;

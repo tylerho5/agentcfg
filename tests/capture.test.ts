@@ -217,6 +217,19 @@ describe("capture", () => {
     expect(JSON.stringify(out.needsYou)).not.toContain("abc123");
   });
 
+  it.each([
+    ["a command relative to the agent's folder", `command = "./App.app/srv"\nargs = ["mcp"]`, "", ["capture_relative_path"], [false, false, false]],
+    ["a command in a parent folder", `command = "../srv"`, "", ["capture_relative_path"], [false, false, false]],
+    ["a native cwd", `command = "node"\nargs = ["srv.js"]\ncwd = "."`, "", ["capture_relative_path"], [false, false, false]],
+    ["enabled = false", `command = "npx"\nargs = ["-y", "app"]\nenabled = false`, "", [], [false, false, true]],
+    ["a plain npx command", `command = "npx"\nargs = ["-y", "app"]`, "", [], [true, true, true]],
+    ["a name the policy ignores", `command = "/Applications/Codex.app/srv"`, `[agents.codex.mcp]\nignore = ["app"]\n\n`, [], [false, false, false]],
+  ])("codex entry with %s", async (_label, entry, prefix, codes, seen) => {
+    write(codexUser(), `[mcp_servers.app]\n${entry}\n`);
+    const out = await run(prefix + BASE);
+    expect([out.needsYou.map((n) => n.reason_code), AGENTS.map((a) => visible(out.policy, "mcp:app", a, null))]).toEqual([codes, seen]);
+  });
+
   it("maps a home path inside a flag to {home}", () => {
     expect(toDef({ command: "srv", args: ["--root=/h/x/y", "/c"] }, "/h")).toMatchObject({ def: { args: ["--root={home}/x/y", "/c"] } });
   });
