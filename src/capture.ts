@@ -3,6 +3,9 @@ import { homedir } from "node:os";
 import type { Hashes, NativeServer, Servers } from "./agents/mcpserver.js";
 import { canon, mapStrings, safeMessage, serverHash } from "./agents/mcpserver.js";
 import { captureOAuth, oauthKeys, projectOAuth } from "./agents/oauth.js";
+import { PLUGINS_PART, repairCodexRegion } from "./agents/codex.js";
+import { editFile } from "./fsedit.js";
+import { readOwned } from "./render/overrides.js";
 import { activeAgents, loadRegistry, type Env } from "./agents/registry.js";
 import { discoverCheckouts, listLibrary, type Checkout, type Device } from "./device.js";
 import { externalUnion, readInventories } from "./inventory.js";
@@ -39,6 +42,7 @@ export interface CaptureOptions {
   libraryNames?: string[];
   getSecret?: (name: string) => Promise<string | null>;
   setSecret?: (name: string, value: string) => Promise<unknown>;
+  repairCodexRegion?: boolean;
 }
 
 export interface CaptureResult {
@@ -251,6 +255,22 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
 
   for (const s of surfaces(registry, agents, checkouts, env)) {
     if (owned.has(s.location)) continue;
+    if (opts.repairCodexRegion && s.format.kind === "codex") {
+      const owners = readOwned(opts.state, s.file, PLUGINS_PART);
+      let moved: string[] = [];
+      try {
+        await editFile(s.file, (cur) => {
+          const fix = cur === null ? null : repairCodexRegion(cur, owners);
+          moved = fix?.moved ?? [];
+          return fix?.text;
+        });
+      } catch {
+        moved = [];
+      }
+      if (moved.length) {
+        out.changes.push({ operation: "codex_region_repaired", item: s.file, summary: `Moved ${moved.join(", ")} out of the ${NAME} region in ${s.file}` });
+      }
+    }
     const read = await readSurface(s, out.needsYou);
     const own = { ...ownedAt(opts.state, s.location) };
     owned.set(s.location, own);
