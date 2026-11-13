@@ -7,7 +7,9 @@ import { discoverCheckouts, expandHome, type Checkout, type Device } from "./dev
 import { runCommand, type Runner } from "./exec.js";
 import { runGit } from "./git.js";
 import type { DeviceInventory, PluginEntry } from "./inventory.js";
-import type { External, Rule, Verb } from "./policy/types.js";
+import { NAME } from "./name.js";
+import { agentLabel } from "./output.js";
+import type { External, Rule, Target, Verb } from "./policy/types.js";
 
 export type ExternalEntries = Record<string, External>;
 
@@ -19,7 +21,10 @@ export interface ExternalOptions {
   run?: Runner;
   checkouts?: Checkout[];
   previous?: Record<string, Readonly<External>>;
-  sourcePlugins?: string[];
+  // per agent, plugin names agentcfg installs there itself
+  managedPlugins?: Readonly<Record<string, readonly string[]>>;
+  // plugin name -> aliases of the sources that plugin is a copy of
+  sourceAliases?: Readonly<Record<string, readonly string[]>>;
   now?: Date;
 }
 
@@ -29,19 +34,33 @@ interface ControlSpec {
   allows: readonly Verb[];
   sourceKind: string;
   ownerAction: string;
+  state: string;
+  next: string;
 }
 
 export const CONTROLS = {
-  plugin: { text: "none", allows: ["use_plugin"], sourceKind: "org plugin", ownerAction: "Ask the org administrator to change the plugin policy" },
+  plugin: {
+    text: "none", allows: ["use_plugin"], sourceKind: "org plugin", ownerAction: "Ask the org administrator to change the plugin policy",
+    state: "org-enabled", next: `Change the org policy, then run ${NAME} sync`,
+  },
+  userPlugin: {
+    text: "none", allows: ["use_plugin"], sourceKind: "plugin installed outside agentcfg", ownerAction: "Turn the plugin off where it is installed",
+    state: "installed", next: `Turn it off, then run ${NAME} sync and retry`,
+  },
   connector: {
     text: 'off for all (connectors = "off")', allows: [], sourceKind: "connector",
     ownerAction: 'Set connectors = "off" under [agents.claude], or remove the connector in claude.ai',
+    state: "connected", next: `Change the connector in claude.ai, then run ${NAME} sync`,
   },
   repoSkills: {
     text: "personal copy wins a name clash; otherwise none", allows: [], sourceKind: "team-committed skill",
     ownerAction: "Ask the repo owners to change the committed skill, or add a personal skill of the same name",
+    state: "team-committed", next: `Change the committed copy in that repo, then run ${NAME} sync`,
   },
-  repoMcp: { text: "none", allows: [], sourceKind: "team-committed MCP server", ownerAction: "Ask the repo owners to change the committed .mcp.json" },
+  repoMcp: {
+    text: "none", allows: [], sourceKind: "team-committed MCP server", ownerAction: "Ask the repo owners to change the committed .mcp.json",
+    state: "team-committed", next: `Change the committed .mcp.json in that repo, then run ${NAME} sync`,
+  },
 } as const satisfies Record<string, ControlSpec>;
 
 const BY_PREFIX: Record<string, ControlSpec> = {
@@ -50,7 +69,31 @@ const BY_PREFIX: Record<string, ControlSpec> = {
   "repo-skills:": CONTROLS.repoSkills,
   "repo-mcp:": CONTROLS.repoMcp,
 };
-const specFor = (key: string) => Object.entries(BY_PREFIX).find(([p]) => key.startsWith(p))?.[1];
+const USER_PLUGIN = "user, installed plugin";
+const specFor = (key: string, e: Readonly<External>): ControlSpec | undefined =>
+  key.startsWith("plugin:") && e.owner === USER_PLUGIN ? CONTROLS.userPlugin : Object.entries(BY_PREFIX).find(([p]) => key.startsWith(p))?.[1];
+
+// How a user turns a plugin off in each agent that has a plugin system.
+const PLUGIN_OFF: Record<string, string> = {
+  claude: "claude plugin disable",
+  codex: "codex plugin remove, or enabled = false under its [plugins] table in config.toml",
+};
+
+function ownerAction(key: string, e: Readonly<External>, spec: ControlSpec): string {
+  if (spec !== CONTROLS.userPlugin) return spec.ownerAction;
+  const how = e.agents.filter((a) => PLUGIN_OFF[a]).map((a) => `${agentLabel(a)}: ${PLUGIN_OFF[a]}`);
+  return `Turn off ${key.slice("plugin:".length)} where it is installed${how.length ? ` (${how.join("; ")})` : ""}`;
+}
+
+// A plugin providing source:<alias> copies that source: giving the source is fine, but deny and only miss the copy.
+const RESTRICTS: readonly Verb[] = ["deny", "only"];
+
+function serves(key: string, e: Readonly<External>, item: string, verb: Verb): boolean {
+  if (e.provides.includes(item)) return !item.startsWith("source:") || RESTRICTS.includes(verb);
+  if (!RESTRICTS.includes(verb) || !key.startsWith("plugin:") || !item.startsWith("skill:")) return false;
+  if (!e.provides.some((p) => p.startsWith("source:"))) return false;
+  return e.provides.includes(`skill:${key.slice("plugin:".length)}:${item.slice("skill:".length)}`);
+}
 
 export interface Refusal {
   reason_code: "external_read_only";
@@ -60,19 +103,26 @@ export interface Refusal {
   verb: Verb;
   source_kind: string;
   owner_action: string;
+  state: string;
+  next: string;
 }
 
-export function checkControl(rule: Rule, entries: Record<string, Readonly<External>>, owned: ReadonlySet<string> = new Set()): Refusal | null {
+// An entry no target agent sees cannot conflict, except with only, which acts outside its target.
+export function checkControl(
+  rule: Rule, entries: Record<string, Readonly<External>>, owned: ReadonlySet<string> = new Set(), target?: Target,
+): Refusal | null {
+  const agents = rule.verb !== "only" && target?.agents?.length ? target.agents : null;
   for (const item of rule.items) {
     if (owned.has(item)) continue;
     for (const key of Object.keys(entries).sort()) {
       const e = entries[key]!;
-      const spec = specFor(key);
-      if (!e.provides.includes(item) || !spec) continue;
+      const spec = specFor(key, e);
+      if (!spec || !serves(key, e, item, rule.verb)) continue;
+      if (agents && !e.agents.some((a) => agents.includes(a))) continue;
       if (spec.allows.includes(rule.verb) && (rule.verb !== "use_plugin" || key.startsWith("plugin:"))) continue;
       return {
         reason_code: "external_read_only", entry: key, owner: e.owner ?? "", item, verb: rule.verb,
-        source_kind: spec.sourceKind, owner_action: spec.ownerAction,
+        source_kind: spec.sourceKind, owner_action: ownerAction(key, e, spec), state: spec.state, next: spec.next,
       };
     }
   }
@@ -111,6 +161,8 @@ export function mcpServerNames(doc: unknown, bareMap = false): string[] {
   return bareMap && vals.length > 0 && vals.every((v) => v && typeof v === "object" && !Array.isArray(v)) ? Object.keys(d) : [];
 }
 
+const SCOPE_RANK: Record<string, number> = { everywhere: 3, user: 2, project: 1 };
+
 function pluginContents(dir: string | null, manifest: string | null): { skills: string[]; mcp: string[] } {
   if (!dir) return { skills: [], mcp: [] };
   const skills = dirs(join(dir, "skills")).filter((s) => hasFile(join(dir, "skills", s, "SKILL.md")));
@@ -119,33 +171,68 @@ function pluginContents(dir: string | null, manifest: string | null): { skills: 
   return { skills: uniq(skills), mcp: uniq([...mcpServerNames(readJson(join(dir, ".mcp.json")), true), ...fromManifest]) };
 }
 
-function plugins(opts: Required<Pick<ExternalOptions, "pluginsFile" | "managedSettingsFile">> & { skip?: ReadonlySet<string> }, out: ExternalEntries) {
+type Found = Map<string, Pick<External, "owner" | "scope" | "provides">>;
+
+const treeProvides = (name: string, dir: string, manifest: string) => {
+  const c = pluginContents(dir, manifest);
+  return [...c.skills.map((s) => `skill:${name}:${s}`), ...c.mcp.map((m) => `mcp:${m}`)];
+};
+
+function claudeExternal(pluginsFile: string, managedSettingsFile: string, skip: ReadonlySet<string>): Found {
   const managed = new Set(
-    Object.entries(obj(obj(readJson(opts.managedSettingsFile)).enabledPlugins)).filter(([, v]) => v === true).map(([k]) => pluginName(k)),
+    Object.entries(obj(obj(readJson(managedSettingsFile)).enabledPlugins)).filter(([, v]) => v === true).map(([k]) => pluginName(k)),
   );
-  const installed = obj(obj(readJson(opts.pluginsFile)).plugins);
+  const installed = obj(obj(readJson(pluginsFile)).plugins);
   const found = new Map<string, { provides: string[]; scopes: Set<string> }>();
   for (const [key, installs] of Object.entries(installed)) {
     const name = pluginName(key);
-    if (opts.skip?.has(name)) continue;
+    if (skip.has(name)) continue;
     const cur = found.get(name) ?? { provides: [], scopes: new Set<string>() };
     for (const inst of Array.isArray(installs) ? installs : []) {
       const i = obj(inst);
       if (typeof i.scope === "string") cur.scopes.add(i.scope);
-      if (typeof i.installPath !== "string") continue;
-      const c = pluginContents(i.installPath, CLAUDE_MANIFEST);
-      cur.provides.push(...c.skills.map((s) => `skill:${name}:${s}`), ...c.mcp.map((m) => `mcp:${m}`));
+      if (typeof i.installPath === "string") cur.provides.push(...treeProvides(name, i.installPath, CLAUDE_MANIFEST));
     }
     found.set(name, cur);
   }
-  for (const name of managed) if (!found.has(name) && !opts.skip?.has(name)) found.set(name, { provides: [], scopes: new Set() });
-  for (const [name, f] of found) {
+  for (const name of managed) if (!found.has(name) && !skip.has(name)) found.set(name, { provides: [], scopes: new Set() });
+  return new Map([...found].map(([name, f]) => {
     const isManaged = managed.has(name);
-    out[`plugin:${name}`] = {
-      owner: isManaged ? "organization, managed settings" : "user, installed plugin",
-      agents: ["claude"],
+    return [name, {
+      owner: isManaged ? "organization, managed settings" : USER_PLUGIN,
       scope: isManaged ? "everywhere" : f.scopes.has("user") ? "user" : "project",
-      provides: uniq(f.provides),
+      provides: f.provides,
+    }];
+  }));
+}
+
+// Codex keeps [plugins."<name>@<marketplace>"] in config.toml and each install under plugins/cache/<marketplace>/<name>/<version>.
+function codexExternal(home: string, skip: ReadonlySet<string>): Found {
+  let doc: Record<string, unknown>;
+  try {
+    doc = obj(parseToml(readFileSync(join(home, "config.toml"), "utf8")));
+  } catch {
+    return new Map();
+  }
+  const found: Found = new Map();
+  for (const [key, entry] of Object.entries(obj(doc.plugins))) {
+    const [name, market] = [pluginName(key), key.slice(key.indexOf("@") + 1)];
+    if (obj(entry).enabled === false || skip.has(name)) continue;
+    const base = join(home, "plugins", "cache", market, name);
+    const provides = key.includes("@") ? dirs(base).flatMap((v) => treeProvides(name, join(base, v), CODEX_MANIFEST)) : [];
+    found.set(name, { owner: USER_PLUGIN, scope: "user", provides: [...(found.get(name)?.provides ?? []), ...provides] });
+  }
+  return found;
+}
+
+function addPlugins(out: ExternalEntries, agent: string, found: Found, aliases: Readonly<Record<string, readonly string[]>>) {
+  for (const [name, f] of found) {
+    const key = `plugin:${name}`;
+    const prev = out[key];
+    const wider = prev && (SCOPE_RANK[prev.scope ?? ""] ?? 0) >= (SCOPE_RANK[f.scope ?? ""] ?? 0) ? prev : f;
+    out[key] = {
+      owner: wider.owner, agents: uniq([...(prev?.agents ?? []), agent]), scope: wider.scope,
+      provides: uniq([...(prev?.provides ?? []), ...f.provides, ...(aliases[name] ?? []).map((a) => `source:${a}`)]),
       control: CONTROLS.plugin.text,
     };
   }
@@ -311,11 +398,14 @@ async function repos(env: Env, checkouts: Checkout[], previous: Record<string, R
 export async function discoverExternal(device: Device, opts: ExternalOptions = {}): Promise<ExternalEntries> {
   const env = opts.env ?? process.env;
   const out: ExternalEntries = {};
-  plugins({
-    pluginsFile: opts.pluginsFile ?? join(envDir(env, "CLAUDE_CONFIG_DIR", join(homedir(), ".claude")), "plugins", "installed_plugins.json"),
-    managedSettingsFile: opts.managedSettingsFile ?? managedSettingsPath(opts.platform ?? process.platform),
-    skip: new Set(opts.sourcePlugins),
-  }, out);
+  const skip = (agent: string) => new Set(opts.managedPlugins?.[agent] ?? []);
+  const aliases = opts.sourceAliases ?? {};
+  addPlugins(out, "claude", claudeExternal(
+    opts.pluginsFile ?? join(envDir(env, "CLAUDE_CONFIG_DIR", join(homedir(), ".claude")), "plugins", "installed_plugins.json"),
+    opts.managedSettingsFile ?? managedSettingsPath(opts.platform ?? process.platform),
+    skip("claude"),
+  ), aliases);
+  addPlugins(out, "codex", codexExternal(expandHome(envDir(env, "CODEX_HOME", join(homedir(), ".codex"))), skip("codex")), aliases);
   await connectors(opts.run ?? runCommand, opts.previous ?? {}, out);
   await repos(env, opts.checkouts ?? (await discoverCheckouts(device)), opts.previous ?? {}, out);
   return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
