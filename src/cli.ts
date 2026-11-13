@@ -23,6 +23,7 @@ import { memorySync } from "./memory/sync.js";
 import { NAME } from "./name.js";
 import { exitCode, renderJson, renderText, type Result } from "./output.js";
 import { sync, type SyncDeps } from "./sync.js";
+import { packageVersion } from "./version.js";
 
 export interface RunOutput {
   code: number;
@@ -222,6 +223,7 @@ export async function run(argv: string[], deps: SyncDeps = {}): Promise<RunOutpu
   let page = false;
   const program = new Command(NAME)
     .description("Declarative skills and MCP configuration for coding agents")
+    .version(packageVersion())
     .exitOverride()
     .configureOutput({ writeOut: (s) => { stdout += s; }, writeErr: (s) => { stderr += s; } });
 
