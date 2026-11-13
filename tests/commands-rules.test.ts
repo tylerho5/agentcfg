@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { run } from "../src/cli.js";
@@ -225,17 +225,35 @@ describe("--repo by path or URL", () => {
     expect(commits(head)).toBe("0");
   });
 
-  it.each([[["sync", "--here"]], [["sync"]], [["hook", "sync"]]])("%j in a checkout outside the search roots renders it, records it and lists it by folder name", async (argv) => {
+  it.each([[["sync", "--here"]], [["sync"]], [["hook", "sync", "--checkout", "<dir>"]]])("%j in a checkout outside the search roots renders it, records it and lists it by folder name", async (argv) => {
     fx.restore();
     start(`${BASE_POLICY}\n[[rule]]\ndeny = ["plugin:bar"]\nto = { repos = "github.com/acme/app", agents = ["claude"] }\n`);
     installClaudePlugin(fx.home, "bar@m1", []);
     const dir = checkout("acme");
-    await run(argv, { ...fx.deps, cwd: dir });
+    await run(argv.map((a) => (a === "<dir>" ? dir : a)), { ...fx.deps, cwd: dir });
     expect(JSON.parse(readFileSync(join(dir, ".claude/settings.local.json"), "utf8"))).toEqual({ enabledPlugins: { "bar@m1": false } });
     const state = JSON.parse(readFileSync(join(fx.home, ".config/agentcfg/owned.json"), "utf8")) as { keys: Record<string, string> };
     expect(JSON.parse(state.keys["seen:github.com/acme/app"]!)).toEqual({ path: dir, lastSeen: "2026-11-01T12:00:00.000Z" });
     const ws = (await loadWorkspace(fx.deps)) as Workspace;
     expect(ws.repos).toContainEqual({ identity: "github.com/acme/app", names: ["app"] });
+  });
+
+  it.each([
+    ["a timer or watcher sync started in a checkout", ["hook", "sync"], false],
+    ["an agent-hook sync whose checkout is the home directory", ["hook", "sync", "--checkout", "<home>"], true],
+  ])("%s does not render or record it", async (_n, argv, atHome) => {
+    fx.restore();
+    start(`${BASE_POLICY}\n[[rule]]\ndeny = ["plugin:bar"]\nto = { repos = "github.com/acme/app", agents = ["claude"] }\n`);
+    installClaudePlugin(fx.home, "bar@m1", []);
+    const dir = atHome ? fx.home : checkout("acme");
+    if (atHome) {
+      git(dir, "init", "-q", "-b", "main");
+      git(dir, "remote", "add", "origin", "git@github.com:acme/app.git");
+    }
+    await run(argv.map((a) => (a === "<home>" ? dir : a)), { ...fx.deps, cwd: dir });
+    expect(existsSync(join(dir, ".claude/settings.local.json"))).toBe(false);
+    const state = JSON.parse(readFileSync(join(fx.home, ".config/agentcfg/owned.json"), "utf8")) as { keys: Record<string, string> };
+    expect(state.keys["seen:github.com/acme/app"]).toBeUndefined();
   });
 
   it("skips a malformed seen record and keeps the others", async () => {

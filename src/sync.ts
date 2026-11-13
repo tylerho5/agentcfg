@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, normalize, relative, sep } from "node:path";
 import { safeMessage } from "./agents/mcpserver.js";
 import { activeAgents, loadRegistry, type AgentDef, type Env } from "./agents/registry.js";
@@ -203,10 +204,14 @@ export function readDevice(): Loaded {
   }
 }
 
+const samePath = (a: string, b: string) => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
+// A home directory under git holds the user's own agent files, which a checkout render would overwrite.
+const isHome = (dir: string) => samePath(realOr(dir), realOr(homedir()));
+
 async function scopeCheckouts(ctx: Ctx, device: Device, notes: Unchanged[]): Promise<{ scoped: Device; here: Checkout | null }> {
   if (ctx.opts.scope === "all") {
     const here = ctx.opts.withCwd ? await checkoutAt(ctx.cwd).catch(() => null) : null;
-    if (!here?.identity || here.worktrees.length === 0) return { scoped: device, here: null };
+    if (!here?.identity || here.worktrees.length === 0 || here.worktrees.some(isHome)) return { scoped: device, here: null };
     return { scoped: { ...device, searchRoots: [...device.searchRoots, here.path] }, here };
   }
   const here = await checkoutAt(ctx.cwd).catch(() => null);
