@@ -1,0 +1,197 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { runClaudeMcp } from "../src/agents/claude.js";
+import { readCodexMcp } from "../src/agents/codex.js";
+import type { NativeServer } from "../src/agents/mcpserver.js";
+import { capture, toDef } from "../src/capture.js";
+import type { Device } from "../src/device.js";
+import type { RunOptions, Runner } from "../src/exec.js";
+import { defineItem } from "../src/policy/edit.js";
+import { parsePolicy } from "../src/policy/parse.js";
+import type { McpDef } from "../src/policy/types.js";
+import { applyMcp, planMcp } from "../src/render/mcp.js";
+import { loadState } from "../src/state.js";
+import { MCP_FORMATS } from "../src/surfaces.js";
+import { tempDir } from "./helpers/git.js";
+
+const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
+let saved: Record<string, string | undefined>;
+let home: string;
+let secrets: Record<string, string>;
+let calls: { args: string[]; opts: RunOptions }[];
+
+beforeEach(() => {
+  saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+  home = tempDir();
+  delete process.env.CLAUDE_CONFIG_DIR;
+  Object.assign(process.env, {
+    HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex"), PI_CODING_AGENT_DIR: join(home, ".pi/agent"),
+    GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, "gitconfig"),
+  });
+  secrets = {};
+  calls = [];
+});
+
+afterEach(() => {
+  for (const [k, v] of Object.entries(saved)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+const write = (path: string, text: string) => {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+};
+const read = (p: string) => readFileSync(p, "utf8");
+const claudeJson = () => join(home, ".claude.json");
+const device = (): Device => ({ device: "t", repo: join(home, "lib"), searchRoots: [join(home, "code")], linkKind: "symlink" });
+
+const fakeClaude: Runner = async (_cmd, args, opts = {}) => {
+  calls.push({ args, opts });
+  const doc = existsSync(claudeJson()) ? JSON.parse(read(claudeJson())) : {};
+  const table = (doc.mcpServers ??= {});
+  if (args[1] === "add-json") table[args[4]!] = JSON.parse(args[5]!);
+  else delete table[args[4]!];
+  write(claudeJson(), JSON.stringify(doc));
+  return { status: 0, stdout: "", stderr: "" };
+};
+
+const policyFor = (name: string, def: McpDef) =>
+  `${defineItem("", `mcp:${name}`, def)}\n[[rule]]\ngive = ["mcp:${name}"]\nto = { repos = "*" }\n`;
+
+async function render(text: string) {
+  const { policy, errors } = parsePolicy(text, []);
+  expect(errors).toEqual([]);
+  const state = loadState();
+  const plan = await planMcp(policy, device(), "all", state, { getSecret: async (n) => secrets[n] ?? null });
+  const result = await applyMcp(plan.actions, state, { run: fakeClaude });
+  return { plan, needsYou: [...plan.needsYou, ...result.needsYou] };
+}
+
+const natives = (name: string): Record<string, NativeServer> => ({
+  claude: JSON.parse(read(claudeJson())).mcpServers[name],
+  pi: JSON.parse(read(join(home, ".pi/agent/mcp-adapter.json"))).mcpServers[name],
+  codex: readCodexMcp(read(join(home, ".codex/config.toml")))[name]!,
+});
+const FORMAT = { claude: MCP_FORMATS.claude!, pi: MCP_FORMATS["pi-adapter"]!, codex: MCP_FORMATS["codex-toml"]! };
+
+const URL_ = "https://mcp.slack.com/mcp";
+const full: McpDef = { url: URL_, oauth: { client_id: "160.889", callback_port: 3118, scopes: ["search:read", "chat:write"], client_secret: "SLACK_CLIENT_SECRET" } };
+
+describe("OAuth render ↔ capture", () => {
+  it.each([
+    ["a full oauth table", full, {
+      claude: { url: URL_, oauth: { client_id: "160.889", callback_port: 3118, scopes: ["search:read", "chat:write"] } },
+      pi: full,
+      codex: full,
+    }],
+    ["an empty oauth table", { url: URL_, oauth: {} }, {
+      claude: { url: URL_ }, pi: { url: URL_, oauth: {} }, codex: { url: URL_ },
+    }],
+    ["a client id alone", { url: URL_, oauth: { client_id: "abc" } }, {
+      claude: { url: URL_, oauth: { client_id: "abc" } }, pi: { url: URL_, oauth: { client_id: "abc" } }, codex: { url: URL_, oauth: { client_id: "abc" } },
+    }],
+  ] as [string, McpDef, Record<"claude" | "pi" | "codex", McpDef>][])("%s renders into each agent and captures back to what that agent can hold", async (_label, def, expected) => {
+    secrets.SLACK_CLIENT_SECRET = "slack-secret-1";
+    expect((await render(policyFor("slack", def))).needsYou).toEqual([]);
+    const got = natives("slack");
+    for (const agent of ["claude", "pi", "codex"] as const) {
+      const mapped = toDef(got[agent]!, home, { format: FORMAT[agent], server: "slack" });
+      expect(mapped, agent).toEqual({ def: expected[agent], secrets: expected[agent].oauth?.client_secret ? [["SLACK_CLIENT_SECRET", "slack-secret-1"]] : [] });
+    }
+  });
+
+  it.each([
+    ["claude", { type: "http", url: "https://mcp.asana.com/v2/mcp", oauth: { clientId: "1219420928009982", callbackPort: 8080 } },
+      { url: "https://mcp.asana.com/v2/mcp", oauth: { client_id: "1219420928009982", callback_port: 8080 } }, []],
+    ["pi", { url: "https://mcp.notion.com/mcp", auth: "oauth" }, { url: "https://mcp.notion.com/mcp", oauth: {} }, []],
+    ["pi", { url: URL_, auth: "oauth", oauth: { clientId: "160.889", clientSecret: "s3cr3t", redirectUri: "http://localhost:3118/callback", scope: "a b" } },
+      { url: URL_, oauth: { client_id: "160.889", callback_port: 3118, scopes: ["a", "b"], client_secret: "SLACK_CLIENT_SECRET" } }, [["SLACK_CLIENT_SECRET", "s3cr3t"]]],
+    ["codex", { url: URL_, scopes: ["a"], oauth: { client_id: "c", client_secret: "s3cr3t", callback_port: 3118, callback_url: "http://localhost:3118/callback" } },
+      { url: URL_, oauth: { client_id: "c", callback_port: 3118, scopes: ["a"], client_secret: "SLACK_CLIENT_SECRET" } }, [["SLACK_CLIENT_SECRET", "s3cr3t"]]],
+  ] as const)("a native %s entry captures and renders back to the same entry", async (agent, native, def, stored) => {
+    const mapped = toDef(native as NativeServer, home, { format: FORMAT[agent], server: "slack" });
+    expect(mapped).toEqual({ def, secrets: stored });
+    for (const [k, v] of stored) secrets[k] = v;
+    await render(policyFor("slack", def as McpDef));
+    expect(natives("slack")[agent]).toEqual(native);
+  });
+
+  it.each([
+    ["claude", { url: URL_, oauth: { clientId: "x", authServerMetadataUrl: "https://a.example/.well-known" } }, /oauth\.authServerMetadataUrl/],
+    ["pi", { url: URL_, auth: "oauth", oauth: { redirectUri: "http://127.0.0.1:3118/callback" } }, /oauth\.redirectUri/],
+    ["pi", { url: URL_, auth: "oauth", oauth: { grantType: "client_credentials" } }, /oauth\.grantType/],
+    ["pi", { url: URL_, auth: "bearer" }, /auth/],
+    ["codex", { url: URL_, oauth: { callback_port: 3118, callback_url: "http://localhost:9999/callback" } }, /oauth\.callback_url/],
+    ["codex", { url: URL_, oauth: { callback_url: "http://localhost:3118/callback" } }, /oauth\.callback_url/],
+    ["claude", { command: "npx", oauth: { clientId: "x" } }, /command server/],
+  ] as const)("a %s entry with OAuth settings agentcfg cannot store is refused", (agent, native, why) => {
+    const mapped = toDef(native as NativeServer, home, { format: FORMAT[agent], server: "x" });
+    expect(mapped).toMatchObject({ code: "capture_unsupported", why: expect.stringMatching(why) });
+  });
+
+  it("capture moves a native client secret into the store under the policy's name", async () => {
+    const text = `[mcp.slack]\nurl = "${URL_}"\noauth = { client_secret = "MY_SLACK" }\n`;
+    write(join(home, ".pi/agent/mcp-adapter.json"), JSON.stringify({ mcpServers: { slack: { url: URL_, auth: "oauth", oauth: { clientSecret: "s3cr3t" } } } }));
+    const out = await capture(device(), text, {
+      state: loadState(), getSecret: async (n) => secrets[n] ?? null, setSecret: async (n, v) => { secrets[n] = v; },
+    });
+    expect(out.conflicts).toEqual([]);
+    expect(secrets).toEqual({ MY_SLACK: "s3cr3t" });
+    expect(out.text).not.toContain("s3cr3t");
+  });
+});
+
+describe("Claude client secret", () => {
+  it("add-json carries --client-secret and passes the value only through MCP_CLIENT_SECRET", async () => {
+    const run: Runner = async (_cmd, args, opts = {}) => (calls.push({ args, opts }), { status: 0, stdout: "", stderr: "" });
+    const desired = { slack: { type: "http", url: URL_ }, plain: { type: "http", url: "https://x.example/mcp" } };
+    await runClaudeMcp(run, { scope: "user", cwd: null, desired, set: ["slack", "plain"], remove: [], present: [], clientSecrets: { slack: "s3cr3t" } });
+    expect(calls.map((c) => c.args)).toEqual([
+      ["mcp", "add-json", "-s", "user", "slack", JSON.stringify(desired.slack), "--client-secret"],
+      ["mcp", "add-json", "-s", "user", "plain", JSON.stringify(desired.plain)],
+    ]);
+    expect(calls[0]!.opts.env?.MCP_CLIENT_SECRET).toBe("s3cr3t");
+    expect(calls[1]!.opts.env).toBeUndefined();
+  });
+
+  it("an entry Claude added with its secret stays in sync although the entry never shows the secret", async () => {
+    secrets.SLACK_CLIENT_SECRET = "slack-secret-1";
+    await render(policyFor("slack", full));
+    expect(calls.map((c) => c.args[1])).toEqual(["add-json"]);
+    calls = [];
+    const again = await render(policyFor("slack", full));
+    expect(calls).toEqual([]);
+    expect(again.plan.unchanged.some((u) => u.reason_code === "in_sync" && u.items.includes("mcp:slack"))).toBe(true);
+  });
+
+  it("waits for a missing client secret instead of adding the server without it", async () => {
+    const { plan, needsYou } = await render(policyFor("slack", full));
+    expect(calls).toEqual([]);
+    expect(needsYou.map((n) => n.reason_code)).toEqual(["credential_missing"]);
+    expect(plan.unchanged).toContainEqual(expect.objectContaining({ items: ["mcp:slack"], reason_code: "credential_missing" }));
+  });
+});
+
+describe("oauth in the policy", () => {
+  it("defineItem writes the oauth table inline and it parses back", () => {
+    const text = defineItem("", "mcp:slack", full);
+    expect(text).toContain(`oauth = { client_id = "160.889", callback_port = 3118, scopes = ["search:read", "chat:write"], client_secret = "SLACK_CLIENT_SECRET" }`);
+    const { policy, errors } = parsePolicy(text, []);
+    expect([errors, policy.mcp.slack]).toEqual([[], full]);
+    const hand = `[mcp.slack]\nurl = "${URL_}"\n\n[mcp.slack.oauth]\nclient_id = "old"\n`;
+    expect(parsePolicy(defineItem(hand, "mcp:slack", full), []).policy.mcp.slack).toEqual(full);
+  });
+
+  it.each([
+    ["a secret value", `url = "${URL_}"\noauth = { client_secret = "xoxb-123-abc" }`, /client_secret must be the name/],
+    ["an unknown field", `url = "${URL_}"\noauth = { client_id = "x", redirect_uri = "y" }`, /unknown field redirect_uri/],
+    ["a bad port", `url = "${URL_}"\noauth = { callback_port = "3118" }`, /callback_port must be a port number/],
+    ["a command server", `command = "npx"\noauth = {}`, /oauth applies only to url servers/],
+  ])("refuses %s", (_label, body, message) => {
+    const { errors } = parsePolicy(`[mcp.slack]\n${body}\n`, []);
+    expect(errors.map((e) => e.message)).toEqual([expect.stringMatching(message)]);
+  });
+});

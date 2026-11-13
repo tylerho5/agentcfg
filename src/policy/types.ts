@@ -16,11 +16,20 @@ export interface Rule {
   to: string | Target;
 }
 
+// client_secret names a credential in the device store, like an env name; it never holds the value.
+export interface OAuthDef {
+  client_id?: string;
+  callback_port?: number;
+  scopes?: string[];
+  client_secret?: string;
+}
+
 export interface McpDef {
   command?: string;
   args?: string[];
   url?: string;
   env?: string[];
+  oauth?: OAuthDef;
   skills?: string[];
   sensitive?: boolean;
 }

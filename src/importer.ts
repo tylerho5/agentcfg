@@ -16,7 +16,7 @@ import { planLinks, trackedPaths, yamlGet } from "./render/links.js";
 import { adoptOverrides, planOverrides } from "./render/overrides.js";
 import { getSecret as readSecret, setSecret as storeSecret } from "./secrets.js";
 import { loadState, saveState, type State } from "./state.js";
-import { ownedAt, setOwned, stampKey, surfaces, type Surface } from "./surfaces.js";
+import { ownedAt, setOwned, stampKey, surfaces, type McpFormat, type Surface } from "./surfaces.js";
 import { parsePolicyAt } from "./sources/catalog.js";
 
 export interface ImportOptions {
@@ -137,7 +137,7 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
     }
   }
 
-  const defs = new Map<string, { def: McpDef; file: string; count: number }>();
+  const defs = new Map<string, { def: McpDef; file: string; count: number; formats: McpFormat[] }>();
   const secrets = new Map<string, string>();
   const found: { s: Surface; name: string; hash: string; raw: string }[] = [];
   const read = new Set<string>();
@@ -155,7 +155,8 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
     for (const name of Object.keys(got.servers).sort()) {
       const native = got.servers[name]!;
       const item = `mcp:${name}`;
-      const mapped = toDef(native, home);
+      const kept = defs.get(name);
+      const mapped = toDef(native, home, { format: s.format, server: name, secretName: kept?.def.oauth?.client_secret });
       if (!("def" in mapped)) {
         const action = mapped.code === "capture_secret_inline"
           ? `${agentLabel(s.agent)}’s ${item} in ${s.file} has ${mapped.why}. Move the value into an environment variable, reference the variable name under [mcp.${name}] env in ${POLICY_FILE}, then import again.`
@@ -163,8 +164,7 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
         needsYou.push({ reason_code: mapped.code, agent: s.agent, scope: s.scope, action });
         continue;
       }
-      const kept = defs.get(name);
-      const diff = kept ? differs(kept.def, mapped.def) : [];
+      const diff = kept ? differs(kept.def, mapped.def, ...kept.formats, s.format) : [];
       if (kept && diff.length) {
         needsYou.push({ reason_code: "definition_conflict", agent: s.agent, scope: s.scope, action: `${item} in ${s.file} differs from the one in ${kept.file} (${diff[0]}); ${NAME} kept the first. Choose which definition to keep in ${POLICY_FILE}.` });
         continue;
@@ -179,8 +179,12 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
         continue;
       }
       for (const [k, v] of mapped.secrets) secrets.set(k, v);
-      if (kept) kept.count++;
-      else defs.set(name, { def: mapped.def, file: s.file, count: 1 });
+      if (kept) {
+        kept.count++;
+        kept.formats.push(s.format);
+        // Agreeing entries can each show part of the oauth table (Claude never shows the client secret): keep both parts.
+        if (kept.def.oauth || mapped.def.oauth) kept.def.oauth = { ...mapped.def.oauth, ...kept.def.oauth };
+      } else defs.set(name, { def: mapped.def, file: s.file, count: 1, formats: [s.format] });
       cover(cov, item, s.repo, [s.agent]);
       found.push({ s, name, hash: serverHash(native), raw: got.raw });
     }

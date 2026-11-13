@@ -7,7 +7,7 @@ ties a hand-written model to the code.
 
 | Model | Code guarantee | Boundaries |
 |---|---|---|
-| `CredentialFlow` | A native server definition that carries a credential in its url or args is refused, and the policy text comes back byte for byte with no change recorded. An accepted definition carries no credential value at all, and the `[mcp.*]` block it writes is the same block with every env value erased, so only env names reach the synced policy. A refusal's public sinks are the same for any two refusing definitions, so they carry nothing from either. Repo-URL redaction masks userinfo, the value of every parameter whose name the classifier marks, and a credential fragment. Not vacuous in either direction: clean definitions are accepted and every credential class is refused. | The nine credential classes over `command`/`args`/`url`/`env`; ASCII strings, so `String.length` matches JS; no `new URL` normalisation; public sinks limited to the policy text, the change summaries and the needs-you code and action. |
+| `CredentialFlow` | A native server definition that carries a credential in its url or args is refused, and the policy text comes back byte for byte with no change recorded. An accepted definition carries no credential value at all, and the `[mcp.*]` block it writes is the same block with every env value and the OAuth client secret value erased, so only credential names reach the synced policy. A refusal's public sinks are the same for any two refusing definitions, so they carry nothing from either. Repo-URL redaction masks userinfo, the value of every parameter whose name the classifier marks, and a credential fragment. Not vacuous in either direction: clean definitions are accepted and every credential class is refused. | The nine credential classes over `command`/`args`/`url`/`env`, plus a captured OAuth client secret; ASCII strings, so `String.length` matches JS; no `new URL` normalisation; public sinks limited to the policy text, the change summaries and the needs-you code and action. |
 
 A theorem here is a claim about a total function that Lean proves for every input. There is no fairness or
 liveness involved and no invariant that "stays true after a step".
@@ -15,8 +15,9 @@ liveness involved and no invariant that "stays true after a step".
 - `refusal_is_complete`, `refusal_keeps_policy_text`: every credentialed definition produces the
   `capture_secret_inline` refusal, and that refusal returns the input policy text unchanged with no change
   recorded.
-- `no_leak`, `accepted_has_no_credential_values`, `policy_block_ignores_env_values`: an accepted definition
-  carries no credential value, and the block written for it is identical after every env value is erased.
+- `no_leak`, `accepted_has_no_credential_values`, `policy_block_ignores_secret_values`: an accepted definition
+  carries no credential value, and the block written for it is identical after every env value and the client
+  secret value are erased.
 - `refusal_emits_nothing`, `refusal_leaks_nothing`: a refusal's sinks are identical for any two refusing
   definitions, and no sensitive value of either is one of them.
 - `redact_covers_classifier`, `maskable_covers_classifier`: no name the classifier marks is missing from the
