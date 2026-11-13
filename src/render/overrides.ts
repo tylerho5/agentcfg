@@ -8,6 +8,7 @@ import { editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { setMember } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import type { Change, NeedsYou, Unchanged } from "../output.js";
+import { deviceExternal } from "../inventory.js";
 import { pluginProvider } from "../policy/parse.js";
 import { effective } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
@@ -94,6 +95,7 @@ export async function planOverrides(
   const agents = activeAgents(policy).filter((a) => registry[a]);
   const library = listLibrary(device.repo);
   const plan: OverridePlan = { actions: [], needsYou: [], unchanged: [] };
+  const external = deviceExternal(device);
   const scopeId = `repo:${co.identity ?? co.path}`;
   const visible = (a: string) =>
     new Set([...effective(policy, a, co.identity).skills, ...effective(policy, a, null).skills].filter((s) => library.has(s)));
@@ -165,7 +167,7 @@ export async function planOverrides(
         // plugin entry provides it. Without one, the personal copy stays; hiding it would leave no copy at all.
         const w = want(join(wt, def.pluginOverride.file), def.pluginOverride.key, "map", "tracked_settings", a);
         for (const i of effective(policy, a, co.identity).usePlugin.filter((x) => x.startsWith("skill:"))) {
-          if (!pluginProvider(policy, i)) {
+          if (!pluginProvider(external, i)) {
             if (!pluginSaid.has(i)) {
               plan.needsYou.push({
                 reason_code: "dependency_missing", agent: a, scope: scopeId,

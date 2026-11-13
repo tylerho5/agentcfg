@@ -1,5 +1,5 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Runner } from "../../src/exec.js";
 import { NAME } from "../../src/name.js";
 import type { SyncDeps } from "../../src/sync.js";
@@ -41,6 +41,14 @@ to   = "pi-only"
 billing = { pr = "mirror" }
 `;
 
+// An installed Claude plugin, so the fixture device observes it on sync as well as in its seeded inventory.
+export function installClaudePlugin(home: string, id: string, skills: string[]) {
+  const dir = join(home, ".claude/plugins/cache", id);
+  for (const s of skills) writeSkill(join(dir, "skills"), s);
+  mkdirSync(join(home, ".claude/plugins"), { recursive: true });
+  writeFileSync(join(home, ".claude/plugins/installed_plugins.json"), JSON.stringify({ version: 2, plugins: { [id]: [{ scope: "user", installPath: dir }] } }));
+}
+
 export const okRunner: Runner = async () => ({ status: 0, stdout: "", stderr: "" });
 
 export function writeSkill(dir: string, name: string) {
@@ -61,7 +69,7 @@ export interface Fixture {
   restore: () => void;
 }
 
-export function setupCli(policy = BASE_POLICY): Fixture {
+export function setupCli(policy = BASE_POLICY, files: Record<string, string> = {}): Fixture {
   const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
   const dir = tempDir();
   const bare = join(dir, "remote.git");
@@ -70,6 +78,10 @@ export function setupCli(policy = BASE_POLICY): Fixture {
   git(dir, "init", "-q", "-b", "main", seed);
   git(seed, "remote", "add", "origin", bare);
   writeFileSync(join(seed, "agentcfg.toml"), policy);
+  for (const [rel, body] of Object.entries(files)) {
+    mkdirSync(dirname(join(seed, rel)), { recursive: true });
+    writeFileSync(join(seed, rel), body);
+  }
   for (const s of SKILLS) writeSkill(seed, s);
   git(seed, "add", "-A");
   git(seed, "commit", "-q", "-m", "seed");

@@ -98,10 +98,6 @@ describe("explain", () => {
     expect(e.blockedGrants).toEqual([]);
   });
 
-  it("returns the external entry that provides the item", () => {
-    expect(explain(policy, "skill:org-skills:executing-plans", "claude", FLY).external).toMatchObject({ id: "plugin:org-skills" });
-  });
-
   it("flags an mcp item with no definition", () => {
     expect(explain(policy, "mcp:exa", "pi", FLY)).toMatchObject({ visible: true, undefinedMcp: true });
   });

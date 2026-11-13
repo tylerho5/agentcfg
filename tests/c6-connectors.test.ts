@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -37,65 +37,23 @@ const FAIL: Runner = async (cmd, args) =>
     ? { status: 1, stdout: "", stderr: "not logged in" }
     : { status: 0, stdout: "", stderr: "" };
 
-const commits = (bare: string) => Number(git(bare, "rev-list", "--count", "main"));
-const hasGmail = (dev: { clone: string }) => readFileSync(join(dev.clone, "agentcfg.toml"), "utf8").includes("connector:Gmail");
+const hasGmail = (dev: { clone: string; name: string }) => {
+  const file = join(dev.clone, "devices", `${dev.name}.toml`);
+  return existsSync(file) && readFileSync(file, "utf8").includes("connector:Gmail");
+};
 
-describe("C6 [external] connectors converge across devices", () => {
-  slow("keeps a connector another device added instead of flip-flopping a commit each round", async () => {
+describe("C6 connectors in the device inventory", () => {
+  slow("keeps this device's connector through a failed query, then drops it once the device no longer lists it", async () => {
     const bare = remote(root);
     const a = device(root, "a", bare);
-    const b = device(root, "b", bare);
-    const rounds: number[] = [];
-    for (let i = 0; i < 3; i++) {
-      a.use();
-      await sync({ scope: "all", quiet: false }, a.deps({ run: connectors(GMAIL) }));
-      b.use();
-      await sync({ scope: "all", quiet: false }, b.deps({ run: connectors(NONE) }));
-      rounds.push(commits(bare));
-    }
-    expect(new Set(rounds.slice(1)).size).toBe(1);
+    a.use();
+    await sync({ scope: "all", quiet: false }, a.deps({ run: connectors(GMAIL) }));
     expect(hasGmail(a)).toBe(true);
-    expect(hasGmail(b)).toBe(true);
-  });
-
-  slow("keeps another device's connector through a failed local query, then does not drop it", async () => {
-    const bare = remote(root);
-    const a = device(root, "a", bare);
-    const b = device(root, "b", bare);
-    a.use();
-    await sync({ scope: "all", quiet: false }, a.deps({ run: connectors(GMAIL) }));
-    b.use();
-    await sync({ scope: "all", quiet: false }, b.deps({ run: FAIL }));
-    expect(hasGmail(b)).toBe(true);
-    const r = await sync({ scope: "all", quiet: false }, b.deps({ run: connectors(NONE) }));
-    expect(r.status).toBe("no_change");
-    expect(git(b.clone, "status", "--porcelain")).toBe("");
-    b.use();
-    expect(hasGmail(b)).toBe(true);
-  });
-
-  slow("observing another device's connector does not claim ownership of it", async () => {
-    const bare = remote(root);
-    const a = device(root, "a", bare);
-    const b = device(root, "b", bare);
-    const drive = "claude.ai Drive: https://drive.mcp.claude.com/mcp - ✓ Connected\n";
-    a.use();
-    await sync({ scope: "all", quiet: false }, a.deps({ run: connectors(GMAIL) }));
-    b.use();
-    await sync({ scope: "all", quiet: false }, b.deps({ run: connectors(GMAIL + drive) }));
-    const count = commits(bare);
-    await sync({ scope: "all", quiet: false }, b.deps({ run: connectors(drive) }));
-    expect(hasGmail(b)).toBe(true);
-    expect(commits(bare)).toBe(count);
-  });
-
-  slow("drops a connector the device that added it no longer lists", async () => {
-    const bare = remote(root);
-    const a = device(root, "a", bare);
-    a.use();
-    await sync({ scope: "all", quiet: false }, a.deps({ run: connectors(GMAIL) }));
+    const failed = await sync({ scope: "all", quiet: false }, a.deps({ run: FAIL }));
+    expect(failed.status).toBe("no_change");
     expect(hasGmail(a)).toBe(true);
     await sync({ scope: "all", quiet: false }, a.deps({ run: connectors(NONE) }));
     expect(hasGmail(a)).toBe(false);
+    expect(git(a.clone, "status", "--porcelain")).toBe("");
   });
 });

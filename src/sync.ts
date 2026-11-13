@@ -7,7 +7,8 @@ import { capture } from "./capture.js";
 import { checkoutAt, configDir, discoverCheckouts, expandHome, listLibrary, loadDevice, type Checkout, type Device } from "./device.js";
 import type { Runner } from "./exec.js";
 import { runCommand } from "./exec.js";
-import { discoverExternal } from "./external.js";
+import { discoverInventory } from "./external.js";
+import { DEVICES_DIR, inventoryFile, readInventories, writeInventory } from "./inventory.js";
 import { ensureGitHooks } from "./hooks/git.js";
 import { installedLaunch, type Launch } from "./hooks/launch.js";
 import { runGit } from "./git.js";
@@ -15,8 +16,8 @@ import { adopt, scanIntake, settled } from "./intake.js";
 import { BUNDLED_SKILL, ensureBundledSkill } from "./install.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, exitCode, renderJson, renderText, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
-import { writeExternal } from "./policy/edit.js";
-import type { External, Policy } from "./policy/types.js";
+import { stripExternal } from "./policy/edit.js";
+import type { Policy } from "./policy/types.js";
 import { classifyRemote, commitAndPush, dirtyPaths, ensureIgnore, fetchFailureAction, pull, pushFailureAction, withLock, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
@@ -118,54 +119,6 @@ function writeAtomic(file: string, text: string) {
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, text);
   renameSync(tmp, file);
-}
-
-function canonicalExternal(e: Record<string, Readonly<External>>): string {
-  return JSON.stringify(Object.keys(e).sort().map((k) => {
-    const v = e[k]!;
-    return [k, v.owner, [...v.agents].sort(), v.scope, [...v.provides].sort(), v.control];
-  }));
-}
-
-const SCOPE_RANK: Record<string, number> = { everywhere: 3, user: 2, project: 1 };
-const union = (a: readonly string[], b: readonly string[]) => [...new Set([...a, ...b])].sort();
-
-const CONNECTORS_REPORTED = "external:connectors";
-
-const connectorKeys = (e: Record<string, unknown>) => Object.keys(e).filter((k) => k.startsWith("connector:")).sort();
-
-function reportedConnectors(state: State): string[] {
-  try {
-    const v = JSON.parse(state.keys[CONNECTORS_REPORTED] ?? "[]") as unknown;
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-// R24/R42: entries merge by key across devices. A connector entry stays until the device that reported it
-// stops listing it; another device's connector is kept, so devices with different claude.ai logins converge.
-export function mergeExternal(
-  previous: Record<string, Readonly<External>>,
-  found: Record<string, External>,
-  reported: readonly string[] = [],
-  dropPlugins: readonly string[] = [],
-): Record<string, Readonly<External>> {
-  const out: Record<string, Readonly<External>> = {};
-  for (const [k, v] of Object.entries(previous)) {
-    if (k.startsWith("plugin:") && dropPlugins.includes(k.slice("plugin:".length))) continue;
-    if (!k.startsWith("connector:") || !reported.includes(k)) out[k] = v;
-  }
-  for (const [k, v] of Object.entries(found)) {
-    const p = out[k];
-    if (!p || k.startsWith("connector:")) {
-      out[k] = v;
-      continue;
-    }
-    const wider = (SCOPE_RANK[v.scope ?? ""] ?? 0) > (SCOPE_RANK[p.scope ?? ""] ?? 0) ? v : p;
-    out[k] = { ...wider, agents: union(p.agents, v.agents), provides: union(p.provides, v.provides) };
-  }
-  return out;
 }
 
 export function realOr(p: string): string {
@@ -394,6 +347,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   if (writable) {
     const original = text;
     const adopted: string[] = [];
+    const written: string[] = [];
     const accept = (next: string): boolean => {
       const p = parsePolicyAt(repo, next);
       if (p.errors.length) {
@@ -467,25 +421,15 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     await stage("external", async () => {
       const current = parsePolicyAt(repo, text);
       if (current.errors.length) return;
-      const previous = current.policy.external;
+      const previous = readInventories(repo)[device.device]?.external ?? {};
       const sourcePlugins = sourcePluginNames(current.policy, state);
-      const found = await discoverExternal(scoped, { env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile, sourcePlugins });
-      const reported = reportedConnectors(state);
-      const merged = mergeExternal(previous, found, reported, sourcePlugins);
-      // Carried-forward queries keep ownership; observing an existing key does not claim it.
-      const before = connectorKeys(previous);
-      const now = connectorKeys(found);
-      const nextReported = JSON.stringify(before) === JSON.stringify(now) ? reported
-        : union(reported.filter((key) => now.includes(key)), now.filter((key) => !before.includes(key)));
-      if (JSON.stringify(nextReported) !== JSON.stringify(reported)) {
-        state.keys[CONNECTORS_REPORTED] = JSON.stringify(nextReported);
-        storeNote(out, saveState(state));
-      }
-      if (canonicalExternal(merged) === canonicalExternal(previous)) return;
-      const next = writeExternal(text, merged);
-      if (!accept(next)) return;
+      const inv = await discoverInventory(scoped, { env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile, sourcePlugins, now });
+      if (writeInventory(repo, inv)) written.push(inventoryFile(device.device));
+      const next = stripExternal(text);
+      if (next === text || !accept(next)) return;
       writeAtomic(policyFile, next);
       text = next;
+      notes.push(note("external_moved", `${POLICY_FILE} had an [external] section from an older ${NAME} build. ${NAME} removed it; each device records what it observes in ${DEVICES_DIR}/<device>.toml`));
     });
 
     const ignore = (() => {
@@ -495,8 +439,8 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
         return [];
       }
     })();
-    if (text !== original || adopted.length || ignore.length) {
-      recordOwnEdits(repo, state, text !== original, adopted, ignore);
+    if (text !== original || adopted.length || ignore.length || written.length) {
+      recordOwnEdits(repo, state, text !== original, adopted, [...ignore, ...written]);
       storeNote(out, saveState(state));
     }
     if (parsePolicyAt(repo, text).errors.length) {
@@ -854,7 +798,8 @@ async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unc
   if (nested.length) out.needsYou.push(...nested.map(nestedNeedsYou));
   const libs = [...new Set([...listLibrary(repo).values()].map((d) => relative(repo, d).split(sep).join("/")))]
     .filter((rel) => !nested.includes(rel));
-  const paths = [POLICY_FILE, ".gitignore", ...libs];
+  const own = inventoryFile(device.device);
+  const paths = [POLICY_FILE, ".gitignore", ...(existsSync(join(repo, ...own.split("/"))) ? [own] : []), ...libs];
   const dirty = (await dirtyPaths(repo, ...paths)).length > 0;
   const ahead = await countRange(repo, ["HEAD", "--not", "--remotes"]);
   if (!dirty && ahead === 0) return;

@@ -5,6 +5,7 @@ import { planLinks } from "../render/links.js";
 import { planMcp } from "../render/mcp.js";
 import { planOverrides } from "../render/overrides.js";
 import { checkControl } from "../external.js";
+import { externalLabel } from "../inventory.js";
 import { appendJournal, utc } from "../journal.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type NeedsYou, type Result, type Unchanged } from "../output.js";
@@ -14,7 +15,7 @@ import { classifyRemote, commitAndPush, fetchFailureAction, pull, pushFailureAct
 import { loadState, saveState } from "../state.js";
 import { commitPendingEdits, commitSkillEditsNow, countRange, git, readDevice, recordOwnEdits, syncLocked, uncommitted } from "../sync.js";
 import {
-  commandLine, explainAt, expandItems, invalid, isWide, listText, loadWorkspace, mentionsItem, needs, note, plural, policyPath,
+  commandLine, explainAt, expandItems, externalOf, invalid, isWide, listText, loadWorkspace, mentionsItem, needs, note, plural, policyPath,
   refused, reloadOf, repoName, resolvedState, result, ruleLocation, ruleName, ruleText, scopesFor, targetLabel,
   type Invocation, type Scope, type Workspace,
 } from "./common.js";
@@ -278,15 +279,16 @@ function refusals(ws: Workspace, p: Proposal): Result | null {
   const secret = mcpNames.length ? findSecret(ws.text, mcpNames) : null;
   if (secret) return secretRefusal(secret, target.agents?.length ? target.agents : ["all"], singleRepoScope(target));
   const owned = new Set([...[...ws.library.keys()].map((n) => `skill:${n}`), ...Object.keys(ws.policy.mcp).map((n) => `mcp:${n}`)]);
-  const refusal = checkControl({ ...rule, items: expandItems(ws.policy, rule.items) }, ws.policy.external, owned);
+  const external = externalOf(ws);
+  const refusal = checkControl({ ...rule, items: expandItems(ws.policy, rule.items) }, external, owned);
   if (refusal) {
-    const entry = ws.policy.external[refusal.entry]!;
+    const entry = external[refusal.entry]!;
     const [, state, next] = EXTERNAL_STATE.find(([prefix]) => refusal.entry.startsWith(prefix)) ?? ["", "external", `Change it at its source, then run ${NAME} sync`];
     const named = (target.agents ?? entry.agents).filter((a) => entry.agents.includes(a));
     const agents = named.length ? named : entry.agents.length ? entry.agents : ["all"];
     return refused("external_read_only", {
       effect: agents.map((agent) => ({ item: refusal.item, agent, scope: singleRepoScope(target), layer: "external", before: state, after: state, state: "unchanged" as const })),
-      unchanged: `${POLICY_FILE} [external."${refusal.entry}"] records this ${refusal.source_kind}. ${NAME} cannot change it`,
+      unchanged: `${externalLabel(ws.inventory, refusal.entry)} records this ${refusal.source_kind}. ${NAME} cannot change it`,
       needs: refusal.owner_action, next,
     });
   }

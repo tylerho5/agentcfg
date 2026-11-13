@@ -87,7 +87,6 @@ export interface Policy {
   targets: Record<string, Target>;
   rules: Rule[];
   exports: Record<string, Record<string, string>>;
-  external: Record<string, Readonly<External>>;
 }
 
 export class PolicyError extends Error {
@@ -98,7 +97,7 @@ export class PolicyError extends Error {
 }
 
 export const emptyPolicy = (): Policy => ({
-  skills: {}, mcp: {}, bundles: {}, sources: {}, agents: {}, targets: {}, rules: [], exports: {}, external: {},
+  skills: {}, mcp: {}, bundles: {}, sources: {}, agents: {}, targets: {}, rules: [], exports: {},
 });
 
 export function parseItemId(id: string): { kind: ItemKind; name: string } | undefined {

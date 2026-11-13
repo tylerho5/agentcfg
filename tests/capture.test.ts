@@ -313,4 +313,12 @@ describe("capture", () => {
     expect([out.text, out.changes, out.refused]).toEqual([bad, [], true]);
     expect(out.needsYou.map((n) => n.reason_code)).toEqual(["policy_invalid"]);
   });
+
+  it("accepts a use_plugin rule for a skill only a device's plugin provides", async () => {
+    write(join(home, "lib/devices/workstation.toml"), `[external."plugin:org-skills"]\nagents = ["claude"]\nprovides = ["skill:org-skills:executing-plans"]\n`);
+    const text = `${BASE}\n[[rule]]\nuse_plugin = ["skill:executing-plans"]\nto = { repos = "*" }\n`;
+    const out = await capture(device(), text, { state: loadState(), setSecret: async () => {} });
+    expect(out.refused).toBe(false);
+    expect(out.needsYou).toEqual([]);
+  });
 });

@@ -3,10 +3,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { run } from "../src/cli.js";
 import { git } from "./helpers/git.js";
-import { BASE_POLICY, setupCli, writeRemote, type Fixture } from "./helpers/cli-fixture.js";
+import { BASE_POLICY, installClaudePlugin, setupCli, writeRemote, type Fixture } from "./helpers/cli-fixture.js";
 
 const PLUGIN = `
-# 4 · External (written by agentcfg; read-only)
 [external."plugin:org-skills"]
 owner    = "Acme org, managed settings"
 agents   = ["claude"]
@@ -23,8 +22,8 @@ const json = (text: string) => JSON.parse(text) as {
   unchanged: { reason_code: string; reason: string }[]; needs_you: { reason_code: string; action: string }[];
 };
 
-function start(policy = BASE_POLICY) {
-  fx = setupCli(policy);
+function start(policy = BASE_POLICY, files: Record<string, string> = {}) {
+  fx = setupCli(policy, files);
 }
 
 afterEach(() => fx?.restore());
@@ -107,7 +106,10 @@ describe("A1: commands whose edit changes no selection still write", () => {
 });
 
 describe("A2: use-plugin names the plugin copy", () => {
-  beforeEach(() => start(BASE_POLICY + PLUGIN));
+  beforeEach(() => {
+    start(BASE_POLICY, { "devices/macbook.toml": PLUGIN });
+    installClaudePlugin(fx.home, "org-skills@acme", ["executing-plans", "to-spec"]);
+  });
 
   it("normalizes a qualified id and writes the bare skill", async () => {
     const r = await cmd("use-plugin", "skill:org-skills:to-spec", "--agent", "claude", "--repo", "billing-worker", "--yes", "--json");
