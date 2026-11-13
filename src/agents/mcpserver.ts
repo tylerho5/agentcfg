@@ -47,6 +47,8 @@ export interface McpView {
   owned: Hashes;
   fixed?: string[];
   edited?: boolean;
+  // names inside the block agentcfg writes
+  region?: string[];
 }
 
 export interface McpWrite {
@@ -56,6 +58,8 @@ export interface McpWrite {
   own: Hashes;
   // per-checkout "off" stubs for servers defined at user scope
   hide?: { set: string[]; remove: string[] };
+  // entries inside the block that agentcfg no longer owns: kept in the file, outside the block
+  release?: string[];
 }
 
 // One native file format. view() reads what is there; write() returns the new text (undefined keeps, null deletes).
