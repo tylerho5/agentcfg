@@ -347,7 +347,7 @@ export interface RepoOpts {
 
 const URL_FORM = /^[a-z][a-z0-9+.-]*:\/\/|^[^@\s/\\]+@[^:\s/\\]+:/i;
 
-function pathInput(ws: Pick<Workspace, "cwd" | "platform">, input: string): string | null {
+export function pathInput(ws: Pick<Workspace, "cwd" | "platform">, input: string): string | null {
   const win = ws.platform === "win32";
   const home = /^~(?=$|[\\/])/;
   const looks = home.test(input) || /^\.{1,2}(?=$|[\\/])/.test(input) || (win ? /^([A-Za-z]:)?[\\/]/ : /^\//).test(input);

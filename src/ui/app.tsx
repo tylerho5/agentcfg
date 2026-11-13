@@ -1,12 +1,14 @@
+import { basename } from "node:path";
 import { Box, render, Text, useApp, useInput, useStdout } from "ink";
-import { useEffect, useMemo, useState } from "react";
-import { listText, loadWorkspace, reloadOf, type Invocation, type Workspace } from "../commands/common.js";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { listText, loadWorkspace, pathInput, reloadOf, resolveRepo, type Invocation, type Workspace } from "../commands/common.js";
 import { revoke, ruleCommand } from "../commands/items.js";
 import { explainCommand } from "../commands/query.js";
-import { NAME } from "../name.js";
+import { checkoutAt } from "../device.js";
+import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, exitCode, renderText, type Result } from "../output.js";
 import type { SyncDeps } from "../sync.js";
-import { grid, projects, toggle, USER_SCOPE, type Cell, type Invocation as Toggle, type Row } from "./model.js";
+import { grid, projects, toggle, USER_SCOPE, type Cell, type Invocation as Toggle, type Project, type Row } from "./model.js";
 
 export type CommandRunner = (cmd: Toggle, yes: boolean) => Promise<Result>;
 
@@ -30,6 +32,7 @@ const lines = (r: Result) => renderText(r).split("\n");
 const summary = (r: Result) => lines(r).filter((l) => l.startsWith("Changed:") || l.startsWith("Needs you:"));
 const detail = (r: Result) => lines(r).filter((l) => l && !/^(Changed|Next):/.test(l) && l !== "Needs you: Nothing.");
 const needsYes = (r: Result) => r.status === "planned" && exitCode(r) === 2;
+const sameRepo = (a: string | null, b: string | null) => a !== null && b !== null && a.toLowerCase() === b.toLowerCase();
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 function reachNote(ws: Workspace): string {
@@ -64,12 +67,23 @@ export function App({ ws: initial, deps, run = commandRunner(deps) }: AppProps) 
   const [focus, setFocus] = useState<"projects" | "grid">("grid");
   const [filter, setFilter] = useState("");
   const [typing, setTyping] = useState(false);
+  const [opened, setOpened] = useState<Project[]>([]);
+  const [addFocused, setAddFocused] = useState(false);
+  const [pathText, setPathText] = useState<string | null>(null);
+  const typed = useRef<string | null>(null);
+  const setPath = (t: string | null) => {
+    typed.current = t;
+    setPathText(t);
+  };
   const [panel, setPanel] = useState<Panel>(null);
   const [status, setStatus] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
 
-  const list = useMemo(() => projects(ws), [ws]);
-  const projectIndex = Math.max(0, list.findIndex((p) => p.identity === projectId));
+  const list = useMemo(() => {
+    const known = projects(ws).map((p) => (p.path ? p : { ...p, path: opened.find((o) => sameRepo(o.identity, p.identity))?.path ?? null }));
+    return [...known, ...opened.filter((o) => !known.some((p) => sameRepo(p.identity, o.identity)))];
+  }, [ws, opened]);
+  const projectIndex = Math.max(0, list.findIndex((p) => p.identity === projectId || sameRepo(p.identity, projectId)));
   const project = list[projectIndex] ?? USER_SCOPE;
   const devices = [...new Set([ws.device.device, ...Object.keys(ws.inventory)])];
 
@@ -122,6 +136,22 @@ export function App({ ws: initial, deps, run = commandRunner(deps) }: AppProps) 
     });
   };
 
+  const openPath = (input: string) => void work(async () => {
+    const ref = await resolveRepo(ws, input);
+    if (!("identity" in ref)) {
+      setStatus(ref.unchanged.map((u) => u.reason.replace(`${POLICY_FILE} and harness files. `, "")));
+      return;
+    }
+    const path = pathInput(ws, input);
+    const co = path ? await checkoutAt(path).catch(() => null) : null;
+    setOpened((xs) => [...xs.filter((x) => !sameRepo(x.identity, ref.identity)), { name: co ? basename(co.path) : ref.identity.split("/").pop()!, identity: ref.identity, path: co?.path ?? null }]);
+    setProjectId(ref.identity);
+    setAddFocused(false);
+    setFocus("grid");
+    setCursor(0);
+    setStatus([]);
+  });
+
   const explainCell = () => {
     if (!row) return;
     const repo = project.identity ?? undefined;
@@ -149,6 +179,16 @@ export function App({ ws: initial, deps, run = commandRunner(deps) }: AppProps) 
       if (key.escape || key.return || input === "e" || input === "q") setPanel(null);
       return;
     }
+    const text = typed.current;
+    if (text !== null) {
+      if (key.return) {
+        setPath(null);
+        if (text.trim()) openPath(text.trim());
+      } else if (key.escape) setPath(null);
+      else if (key.backspace || key.delete) setPath(text.slice(0, -1));
+      else if (input && !key.ctrl && !key.meta) setPath(text + input);
+      return;
+    }
     if (typing) {
       if (key.return) setTyping(false);
       else if (key.escape) {
@@ -162,13 +202,19 @@ export function App({ ws: initial, deps, run = commandRunner(deps) }: AppProps) 
     const step = key.upArrow ? -1 : key.downArrow ? 1 : 0;
     if (input === "q") exit();
     else if (key.tab) setFocus((f) => (f === "grid" ? "projects" : "grid"));
-    else if (step && focus === "projects") setProjectId(list[Math.max(0, Math.min(list.length - 1, projectIndex + step))]!.identity);
+    else if (key.return && focus === "projects" && addFocused) setPath("");
+    else if (step && focus === "projects") {
+      const next = (addFocused ? list.length : projectIndex) + step;
+      setAddFocused(next >= list.length);
+      if (next < list.length) setProjectId(list[Math.max(0, next)]!.identity);
+    }
     else if (step) setCursor(Math.max(0, Math.min(shown.length - 1, at + step)));
     else if (key.leftArrow || key.rightArrow) setCol((c) => Math.max(0, Math.min(ws.agents.length - 1, c + (key.leftArrow ? -1 : 1))));
     else if (input === " ") toggleCells([agent]);
     else if (input === "a") toggleCells(ws.agents);
     else if (input === "u") {
       setProjectId(null);
+      setAddFocused(false);
       setCursor(0);
     } else if (input === "e") explainCell();
     else if (input === "/") setTyping(true);
@@ -192,8 +238,9 @@ export function App({ ws: initial, deps, run = commandRunner(deps) }: AppProps) 
           <Text bold>Projects</Text>
           {pane.items.map((p, i) => {
             const selected = pane.start + i === projectIndex;
-            return <Text key={p.identity ?? ""} inverse={selected && focus === "projects"} wrap="truncate">{selected ? ">" : " "} {p.name}</Text>;
+            return <Text key={p.identity ?? ""} inverse={selected && focus === "projects" && !addFocused} wrap="truncate">{selected ? ">" : " "} {p.name}</Text>;
           })}
+          <Text inverse={addFocused && focus === "projects"} dimColor={!addFocused}>  + add path…</Text>
         </Box>
         <Box flexDirection="column" paddingLeft={1}>
           <Text bold wrap="truncate">{project.name}{project.identity ? `  (${project.identity})` : ""}</Text>
@@ -220,6 +267,7 @@ export function App({ ws: initial, deps, run = commandRunner(deps) }: AppProps) 
         </Box>
       )}
       {status.map((l, i) => <Text key={i}>{l}</Text>)}
+      {pathText !== null && <Text>path: {pathText}▏  [enter] open  [esc] cancel</Text>}
       {typing ? <Text>/ filter: {filter}▏</Text> : filter ? <Text dimColor>filter: {filter}  [esc] clear</Text> : null}
       <Text dimColor>[space] toggle cell  [a] toggle row for all agents  [u] user scope  [e] explain  [/] filter  [d] device  [tab] projects  [q] quit</Text>
       <Text dimColor>{reachNote(ws)}</Text>
