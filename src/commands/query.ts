@@ -185,4 +185,4 @@ export const statusCommand = (inv: Invocation) => status(inv.deps);
 
 // A11: --dry-run previews the sync with the same planners and writes nothing.
 export const syncCommand = (inv: Invocation, here: boolean) =>
-  inv.flags.dryRun ? planSync(inv.deps, { scope: here ? "here" : "all" }) : sync({ scope: here ? "here" : "all", quiet: false }, inv.deps);
+  inv.flags.dryRun ? planSync(inv.deps, { scope: here ? "here" : "all", withCwd: !here }) : sync({ scope: here ? "here" : "all", quiet: false, withCwd: !here }, inv.deps);
