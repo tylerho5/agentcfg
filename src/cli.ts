@@ -12,7 +12,7 @@ import { explainCommand, exportPatchCommand, formatEvents, logCommand, matrixCom
 import { adoptPath, newSkill, retire } from "./commands/skills.js";
 import { sourceAdd, sourceDiff, sourceRemove, sourceSwitch, sourceUpdate } from "./commands/sources.js";
 import { gitHook, gitHookBounded } from "./hooks/git.js";
-import { installedLaunch, spawnDetached } from "./hooks/launch.js";
+import { CHECKOUT_FLAG, installedLaunch, spawnDetached } from "./hooks/launch.js";
 import { watchMain } from "./hooks/watch.js";
 import { installDevice } from "./install.js";
 import { checkStore } from "./memory/check.js";
@@ -55,7 +55,7 @@ interface CommandSpec {
 const TARGET: CommandSpec["options"] = [
   ["--to <target>", "A target named in the policy"],
   ["--agent <id>", "An agent; repeat for more", "list"],
-  ["--repo <name>", "A repo by folder name, target name or identity; repeat for more", "list"],
+  ["--repo <repo>", "A repo by folder name, target name, URL or checkout path; repeat for more", "list"],
 ];
 
 const targets = (o: Opts) => ({ to: o.to as string | undefined, agent: o.agent as string[], repo: o.repo as string[] });
@@ -192,11 +192,12 @@ async function hook([kind, ...rest]: string[], deps: SyncDeps): Promise<void> {
     } else if (kind === "git-render") {
       await gitHook(rest, cwd, deps.env);
     } else if (kind === "sync") {
-      const jobs: Promise<unknown>[] = [sync({ scope: "all", quiet: true }, deps)];
+      const at = rest[0] === CHECKOUT_FLAG ? rest[1] : undefined;
+      const jobs: Promise<unknown>[] = [sync({ scope: "all", quiet: true, withCwd: !!at }, at ? { ...deps, cwd: at } : deps)];
       if (isReady(memoryReady())) jobs.push(memorySync(deps));
       await Promise.allSettled(jobs);
     }
-    else if (kind) spawnDetached(installedLaunch(), ["hook", "sync"]);
+    else if (kind) spawnDetached(installedLaunch(), ["hook", "sync", CHECKOUT_FLAG, cwd]);
   } catch {
     // a hook never reports failure; status shows what the last sync did
   }

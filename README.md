@@ -117,7 +117,7 @@ Capture skips an ignored server for that agent, and render neither writes nor re
 | `install-device <repo-url>` | Same as `install` |
 | `watch` | Watch agent config and skill folders and sync on change |
 
-Commands that change policy take `--agent <id>`, `--repo <name>` and `--to <target>` to set the scope. Every command except `watch` accepts `--json`, `--dry-run` and `--yes`. A change that touches more than one repo, removes an item from every agent, or involves a `sensitive` server prints a plan and needs `--yes`.
+Commands that change policy take `--agent <id>`, `--repo <repo>` and `--to <target>` to set the scope. `--repo` takes a target or folder name, a remote URL, or a path to a checkout. A rule scoped to a repo no target names adds a target for it (named after the checkout's folder) in the same commit. Every command except `watch` accepts `--json`, `--dry-run` and `--yes`. A change that touches more than one repo, removes an item from every agent, or involves a `sensitive` server prints a plan and needs `--yes`.
 
 ## Sources
 
