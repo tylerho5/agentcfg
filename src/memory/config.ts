@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { CLAUDE_SPEC } from "./claude.js";
-import { parseStore, type StoreSpec } from "./spec.js";
+import { parseStore, type FolderStoreSpec, type StoreSpec } from "./spec.js";
 
 export interface MemoryConfig {
   central: { kind: "device"; device: string } | { kind: "remote"; url: string };
@@ -51,7 +51,7 @@ export function parseMemoryConfig(text: string): MemoryConfig {
   const stores: StoreSpec[] = [];
   const storeErrors: MemoryConfig["storeErrors"] = [];
   const tables = isTable(t.stores) ? t.stores : {};
-  const attempt = (id: string, table: unknown, base?: StoreSpec) => {
+  const attempt = (id: string, table: unknown, base?: FolderStoreSpec) => {
     try {
       stores.push(parseStore(id, table, base));
     } catch (e) {

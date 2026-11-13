@@ -14,7 +14,8 @@ export interface SlugRule {
 
 export type FolderFor = { template: string; slug: SlugRule } | { strategy: "command"; run: string[] };
 
-export interface StoreSpec {
+export interface FolderStoreSpec {
+  kind: "folders";
   id: string;
   root: string;
   folders: string;
@@ -25,6 +26,18 @@ export interface StoreSpec {
   adapter?: string;
   enabled: boolean;
 }
+
+export type FileStoreId = "user-instructions" | "project-instructions";
+
+// A fixed allowlist of files per placement, taken from the agent registry rather than from TOML.
+export interface FileStoreSpec {
+  kind: "files";
+  id: FileStoreId;
+  scope: "user" | "project";
+  enabled: boolean;
+}
+
+export type StoreSpec = FolderStoreSpec | FileStoreSpec;
 
 type Table = Record<string, unknown>;
 
@@ -90,7 +103,7 @@ function parseFolderFor(v: unknown): FolderFor {
 
 const MISSING = Symbol("missing");
 
-export function parseStore(id: string, table: unknown, base?: StoreSpec): StoreSpec {
+export function parseStore(id: string, table: unknown, base?: FolderStoreSpec): FolderStoreSpec {
   if (!isTable(table)) throw new Error("store must be a table");
   const field = <T>(key: string, parse: (v: unknown) => T, fallback: T | typeof MISSING): T => {
     if (table[key] !== undefined) return parse(table[key]);
@@ -100,7 +113,8 @@ export function parseStore(id: string, table: unknown, base?: StoreSpec): StoreS
   const text = (key: string) => (v: unknown) => str({ [key]: v }, key);
   if (table.enabled !== undefined && typeof table.enabled !== "boolean") throw new Error("enabled must be a boolean");
   const adapter = field<string | undefined>("adapter", text("adapter"), base?.adapter);
-  const spec: StoreSpec = {
+  const spec: FolderStoreSpec = {
+    kind: "folders",
     id,
     root: field("root", text("root"), base?.root ?? MISSING),
     folders: field("folders", text("folders"), base?.folders ?? MISSING),

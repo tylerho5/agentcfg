@@ -121,9 +121,10 @@ export async function mergeFetched(
   ref: string,
   resolve: (c: ConflictInput) => Promise<Resolution>,
   fallback: (c: ConflictInput) => string,
-  indexes: Record<string, string> = {},
+  indexes: Record<string, string | null> = {},
 ): Promise<{ commit: string; resolved: string[]; fellBack: string[] }> {
-  const isIndex = (p: string) => basename(p) === (indexes[p.split("/")[0]!] ?? DEFAULT_INDEX);
+  const indexOf = (store: string) => (store in indexes ? indexes[store] : DEFAULT_INDEX);
+  const isIndex = (p: string) => basename(p) === indexOf(p.split("/")[0]!);
   const head = async () => (await git(clone, ["rev-parse", "HEAD"])).stdout;
   const theirsSha = (await git(clone, ["rev-parse", `${ref}^{commit}`])).stdout;
   const empty = async () => ({ commit: await head(), resolved: [], fellBack: [] });

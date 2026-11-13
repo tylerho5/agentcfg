@@ -49,6 +49,7 @@ describe("memory.toml", () => {
     expect(c.storeErrors).toEqual([]);
     expect(c.stores.map((s) => s.id)).toEqual(["claude", "pi"]);
     expect(c.stores[1]).toEqual({
+      kind: "folders",
       id: "pi",
       root: "{env:PI_CODING_AGENT_DIR|~/.pi/agent}/memory",
       folders: "*",

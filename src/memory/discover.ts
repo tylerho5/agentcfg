@@ -6,7 +6,7 @@ import type { NeedsYou } from "../output.js";
 import type { MemoryConfig } from "./config.js";
 import { forgetFolder } from "./copy.js";
 import { isExcluded, projectKey } from "./keys.js";
-import { expandPath, type StoreSpec } from "./spec.js";
+import { expandPath, type FolderStoreSpec, type StoreSpec } from "./spec.js";
 import type { FolderEntry, MemoryState } from "./state.js";
 import { cachedRoot, listFolders, newPass, projectOf, type DiscoverPass } from "./strategies.js";
 
@@ -27,7 +27,7 @@ const keyFor = (root: string, cfg: MemoryConfig, env: Env, home: string, pass: D
 
 // A project's key changes when its remote does; copy in then treats the folder as new under the new key.
 async function recheck(
-  prior: FolderEntry & { project: string }, state: MemoryState, cfg: MemoryConfig, env: Env, home: string, now: Date, pass: DiscoverPass,
+  spec: StoreSpec, prior: FolderEntry & { project: string }, state: MemoryState, cfg: MemoryConfig, env: Env, home: string, now: Date, pass: DiscoverPass,
 ): Promise<FolderEntry> {
   let key: string | null;
   try {
@@ -38,12 +38,12 @@ async function recheck(
   const lastChecked = now.toISOString();
   if (key === null) return { ...prior, key: null, status: "excluded", lastChecked };
   if (key === prior.key) return { ...prior, lastChecked };
-  forgetFolder(state, prior.folder);
+  forgetFolder(state, spec, prior);
   return { ...prior, key, lastChecked, rekeyed: true, ...(prior.key !== null ? { formerKey: prior.formerKey ?? prior.key } : {}) };
 }
 
 async function resolve(
-  spec: StoreSpec, folder: string, prior: FolderEntry | undefined, cfg: MemoryConfig, env: Env, home: string,
+  spec: FolderStoreSpec, folder: string, prior: FolderEntry | undefined, cfg: MemoryConfig, env: Env, home: string,
   rootOf: (p: string) => Promise<string>, now: Date, pass: DiscoverPass,
 ): Promise<FolderEntry> {
   const entry: FolderEntry = {
@@ -66,7 +66,7 @@ export async function discover(cfg: MemoryConfig, state: MemoryState, env: Env, 
   const pass = newPass();
 
   for (const spec of cfg.stores) {
-    if (!spec.enabled) continue;
+    if (!spec.enabled || spec.kind !== "folders") continue;
     try {
       const root = expandPath(spec.root, {}, env);
       if (!existsSync(root)) {
@@ -86,7 +86,7 @@ export async function discover(cfg: MemoryConfig, state: MemoryState, env: Env, 
         } else if (prior?.status === "mapped" && prior.project !== undefined) {
           if (!existsSync(prior.project)) next[id] = { ...prior, key: null, status: "gone" };
           else if (recent(prior)) next[id] = prior;
-          else next[id] = await recheck({ ...prior, project: prior.project }, state, cfg, env, home, now, pass);
+          else next[id] = await recheck(spec, { ...prior, project: prior.project }, state, cfg, env, home, now, pass);
         } else if (listed && prior !== undefined && recent(prior)) {
           next[id] = prior;
         } else {

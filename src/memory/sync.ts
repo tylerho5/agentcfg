@@ -184,7 +184,7 @@ async function exchange(
   remote: string,
   resolve: (c: ConflictInput) => ReturnType<typeof resolveConflict>,
   fallback: (c: ConflictInput) => string,
-  indexes: Record<string, string>,
+  indexes: Record<string, string | null>,
   beforePush?: () => Promise<void>,
   env?: Env,
 ): Promise<Exchange> {
@@ -251,10 +251,11 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     for (const [id, sha] of Object.entries(state.copiedHead)) {
       if ((await head(clone, sha)) !== null) continue;
       delete state.copiedHead[id];
-      forgetManifest(state, id);
+      forgetManifest(state, cfg.stores.find((s) => s.id === id) ?? { id, kind: "folders" });
     }
     const collide = async (c: Collision): Promise<string | null> => {
-      if (c.file === specs.find((s) => s.id === c.store)?.index) {
+      const spec = specs.find((s) => s.id === c.store);
+      if (spec?.kind === "folders" && c.file === spec.index) {
         const dirs = [
           at(clone, `${c.store}/${c.key}`),
           ...Object.values(state.folders).filter((f) => f.store === c.store && f.key === c.key && f.status === "mapped").map((f) => f.folder),
@@ -307,7 +308,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     await pointRemote(clone, "origin", centralUrl(cfg, self, env));
     const resolveWith = (input: ConflictInput) => resolveConflict(input, cfg.resolver, run);
     const fallbackWith = (input: ConflictInput) => applyFallback(clone, input, self, now());
-    const indexes = Object.fromEntries(cfg.stores.map((s) => [s.id, s.index]));
+    const indexes = Object.fromEntries(cfg.stores.map((s) => [s.id, s.kind === "folders" ? s.index : null]));
     const hubEnv = hubNetworkEnv(cfg, self, process.env, cfg.mirrorFallback ? await sshCommand(clone) : null);
     const ex = await exchange(clone, "origin", resolveWith, fallbackWith, indexes, deps.beforePush, hubEnv);
     const tryMirror = cfg.mirrorFallback && cfg.mirror && cfg.central.kind === "device" && cfg.central.device !== self

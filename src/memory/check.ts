@@ -7,6 +7,7 @@ import type { Effect, NeedsYou, Result } from "../output.js";
 import type { SyncDeps } from "../sync.js";
 import { parseMemoryConfig, type MemoryConfig } from "./config.js";
 import { projectKey, projectRoot } from "./keys.js";
+import type { FolderStoreSpec } from "./spec.js";
 import { isReady, memoryReady } from "./ready.js";
 import { folderFor, listFolders, projectOf } from "./strategies.js";
 
@@ -36,7 +37,7 @@ export async function checkStore(id: string, deps: SyncDeps = {}, configPath?: s
     ({ cfg, repo } = ready);
   }
   const bad = cfg.storeErrors.find((e) => e.id === id);
-  const spec = cfg.stores.find((s) => s.id === id);
+  const spec = cfg.stores.find((s): s is FolderStoreSpec => s.id === id && s.kind === "folders");
   if (bad || !spec) {
     const why = bad ? `its spec is invalid (${bad.error})` : `memory.toml has no store ${id}`;
     return refused("memory_store_unknown", { unchanged: `Memory folders. Store ${id} was not checked`, needs: `Fix ${id}: ${why}`, next: `Edit ${repo}/memory.toml, then run ${NAME} memory check-store ${id}` });
