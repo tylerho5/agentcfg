@@ -47,7 +47,7 @@ function harness(platform: NodeJS.Platform = "darwin") {
 const cfg = (root: string, central: MemoryConfig["central"] = { kind: "device", device: "hub" }): MemoryConfig => ({
   central,
   devices: {},
-  stores: [{ id: "claude", root, folders: "*/memory", enabled: true } as never],
+  stores: [{ kind: "folders", id: "claude", root, folders: "*/memory", enabled: true } as never],
   storeErrors: [],
   excludePaths: [],
   excludeFolders: [],
@@ -106,7 +106,7 @@ describe("memory daemon triggers", () => {
 
   it("keeps polling when listing the watched folders throws", async () => {
     const h = harness("linux");
-    const bad = { id: "claude", root, enabled: true, get folders(): string { throw new Error("boom"); } };
+    const bad = { kind: "folders", id: "claude", root, enabled: true, get folders(): string { throw new Error("boom"); } };
     let n = 0;
     const d = start(h, async () => { n++; }, { ...cfg(root), stores: [bad as never] });
     await h.advance(5000);

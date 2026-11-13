@@ -23,6 +23,10 @@ export const claude = (env: Env): AgentDef => ({
     installed: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/plugins/installed_plugins.json`,
     settings: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/settings.json`,
   },
+  instructions: {
+    user: { dir: envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude"), files: ["CLAUDE.md"] },
+    project: ["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"],
+  },
 });
 
 // Read-only: Claude rewrites ~/.claude.json while it runs, so writes go through `claude mcp`.

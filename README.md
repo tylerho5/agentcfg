@@ -207,6 +207,32 @@ To connect another agent's memory, add a `[stores.<id>]` spec to `memory.toml`. 
 
 When two devices change the same fact, the resolver command (Claude Code by default) merges the two versions. Index files (`MEMORY.md`) merge line by line, with no model call. If it fails, times out or returns something that is not valid memory markdown, the newer version stays in place and the other is saved under `.conflicts/<store>/<key>/` in the clone. `memory status` lists those copies.
 
+### Instruction files
+
+Memory sync also carries agent instruction files, through two built-in stores that are on by default.
+
+| Store | Files | Key |
+|---|---|---|
+| `user-instructions` | Claude: `CLAUDE.md` in `CLAUDE_CONFIG_DIR` (default `~/.claude`). Codex: `AGENTS.md`, `AGENTS.override.md` in `CODEX_HOME` (default `~/.codex`). Pi: `AGENTS.md`, `CLAUDE.md`, `AGENTS.override.md` in `PI_CODING_AGENT_DIR` (default `~/.pi/agent`) | The agent's name, so a file lands in the right folder when the config dir differs between devices |
+| `project-instructions` | `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md` and `.claude/CLAUDE.md` at the root of each git checkout under `search_roots` | The project's key, as for memory |
+
+A file syncs only while git does not track it on that device. A tracked file already travels with its repo, so agentcfg neither copies it in nor writes over it. If git cannot answer for a checkout, its files are left alone and `memory sync` reports `memory_tracked_check_failed`. A file that is a symlink (such as `CLAUDE.md -> AGENTS.md`) is skipped.
+
+When git starts tracking a file that synced before, the last synced copy stays in the memory repo, because another device may still keep its copy untracked. Delete it from the memory repo by hand once no device needs it.
+
+Before agentcfg creates a project file that did not exist, it adds the file's path to a `# agentcfg-memory` block in the repo's `info/exclude`. The file then stays out of `git status`, and a later pull that brings a tracked version can replace it. To commit such a file, use `git add -f`. agentcfg never removes lines from that block.
+
+Conflicting edits to an instruction file skip the resolver: the newer version stays and the other is saved under `.conflicts/`. `memory check-store project-instructions` lists, for each checkout, the files that sync and the ones git tracks.
+
+Either store can be turned off in `memory.toml`. Their tables take only `enabled`:
+
+```toml
+[stores.project-instructions]
+enabled = false
+```
+
+`[exclude].paths` keeps checkouts out, as it does for memory. Linked worktrees, project folders that are not git checkouts, and instruction files in subdirectories do not sync.
+
 ## Output
 
 Every command prints five parts in this order:
