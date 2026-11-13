@@ -9,7 +9,7 @@ import { expandItems, explain, sourceMode, type RuleRef } from "../policy/resolv
 import { parseItemId, type Policy, type Rule, type Target } from "../policy/types.js";
 import { cellAt, pluginsAt, pluginSkills, type PluginState } from "../render/plugin-state.js";
 
-export type CellState = "on" | "off" | "unset" | "plugin" | "observed";
+export type CellState = "on" | "off" | "unset" | "plugin" | "observed" | "n/a";
 export interface Cell { state: CellState; readOnly: null | { reason: string }; tracked: boolean }
 export interface Row { item: string; group: "plugin" | "mcp" | "skill"; cells: Record<string, Cell> }
 // identity null is user scope
@@ -87,6 +87,11 @@ function installs(ctx: Context, item: string, agent: string): PluginEntry[] {
   return hits === "ambiguous" ? [] : hits;
 }
 
+const installedAnywhere = (ws: Workspace, name: string, agent: string) => Object.values(ws.inventory).some((inv) => {
+  const hits = installsOf(inv.plugins.filter((p) => p.agent === agent), name);
+  return hits === "ambiguous" || hits.length > 0;
+});
+
 // The agent's own plugin lever governs this cell: plugin items, and native-mode sources.
 const viaPluginLever = (p: Policy, item: string, agent: string) => {
   const parsed = parseItemId(item);
@@ -124,6 +129,10 @@ const cellTarget = (repo: string | null, agents?: string[]): Target => ({ ...(re
 function cell(ctx: Context, item: string, agent: string): Cell {
   const ro = (reason: string | null) => (ctx.viewOnly ? { reason: "view-only: another device" } : reason === null ? null : { reason });
   const p = ctx.ws.policy;
+  const parsed = parseItemId(item)!;
+  if (parsed.kind === "plugin" && !installedAnywhere(ctx.ws, parsed.name, agent)) {
+    return { state: "n/a", readOnly: ro(`not installed for ${agentLabel(agent)}`), tracked: false };
+  }
   if (isPluginGroup(item)) {
     const found = installs(ctx, item, agent);
     const live = found.map((e) => ctx.on[agent]?.get(e.id)).filter((v) => v !== undefined);
@@ -133,7 +142,6 @@ function cell(ctx: Context, item: string, agent: string): Cell {
     const lever = viaPluginLever(p, item, agent) ? leverReason(ctx, item, agent, found) : null;
     return { state, readOnly: ro(lever ?? blocked(ctx, item, agent)), tracked: false };
   }
-  const parsed = parseItemId(item)!;
   const by = parsed.kind === "skill" ? pluginSkills(ctx.inventory, agent, ctx.on[agent]).get(parsed.name) : undefined;
   if (by?.length) return { state: "plugin", readOnly: ro(`delivered by ${by.map((b) => b.label).join(", ")}`), tracked: false };
   const e = explain(p, item, agent, ctx.repo);
@@ -189,6 +197,8 @@ const repoArg = (ws: Workspace, project: Project) =>
 
 export async function toggle(ws: Workspace, project: Project, item: string, agents: string[]): Promise<Invocation | Refusal> {
   const ctx = await context(ws, project, ws.device.device);
+  const have = agents.filter((a) => cell(ctx, item, a).state !== "n/a");
+  if (have.length) agents = have;
   const cells = agents.map((a) => cell(ctx, item, a));
   const locked = cells.find((c) => c.readOnly)?.readOnly;
   if (locked) return { refused: true, reason: locked.reason };

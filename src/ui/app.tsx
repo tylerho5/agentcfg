@@ -20,12 +20,12 @@ export function commandRunner(deps: SyncDeps): CommandRunner {
   };
 }
 
-const GLYPH: Record<Cell["state"], string> = { on: "on", observed: "on", off: "off", unset: "·", plugin: "(plg)" };
+const GLYPH: Record<Cell["state"], string> = { on: "on", observed: "on", off: "off", unset: "·", plugin: "(plg)", "n/a": "n/a" };
 
 function glyph(c: Cell): string {
   const g = GLYPH[c.state];
   if (c.tracked) return `${g}·T`;
-  return c.readOnly && c.state !== "plugin" ? `${g === "·" ? "" : g}·R` : g;
+  return c.readOnly && c.state !== "plugin" && c.state !== "n/a" ? `${g === "·" ? "" : g}·R` : g;
 }
 
 const lines = (r: Result) => renderText(r).split("\n");
@@ -128,7 +128,8 @@ export function App({ ws: initial, deps, run = commandRunner(deps) }: AppProps) 
 
   const toggleCells = (agents: string[]) => {
     if (!row) return;
-    const locked = agents.map((a) => row.cells[a]?.readOnly).find((r) => r);
+    const have = agents.filter((a) => row.cells[a]?.state !== "n/a");
+    const locked = (have.length ? have : agents).map((a) => row.cells[a]?.readOnly).find((r) => r);
     if (locked) return setStatus([`${row.item}: ${locked.reason}`]);
     void work(async () => {
       const t = await toggle(ws, project, row.item, agents);
