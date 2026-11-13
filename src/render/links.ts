@@ -3,7 +3,6 @@ import { lstat, mkdir, readFile, readlink, rename, rm, symlink, unlink, writeFil
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { activeAgents, loadRegistry, projectTrusted, type AgentDef, type Env, type ManualOnlyMarker } from "../agents/registry.js";
 import { checkoutAt, discoverCheckouts, expandHome, listLibrary, type Checkout, type Device } from "../device.js";
-import { deviceInventory } from "../inventory.js";
 import { mergeExclude } from "../gitexclude.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
@@ -13,7 +12,7 @@ import { sourceCatalog } from "../sources/catalog.js";
 import { saveState, type State } from "../state.js";
 import { gitPath, trackedPaths } from "../worktrees.js";
 import type { RenderOutcome } from "./outcome.js";
-import { pluginsAt, pluginSkills, type PluginState, type SkillPlugin } from "./plugin-state.js";
+import { pluginSkills, pluginStates, type PluginState, type PluginStates, type SkillPlugin } from "./plugin-state.js";
 
 export type LinkScope = "all" | string;
 
@@ -138,6 +137,7 @@ const markerAction = (dir: string, m: ManualOnlyMarker) =>
 
 export async function planLinks(
   policy: Policy, device: Device, scope: LinkScope, state: State, env: Env = process.env,
+  plugins: PluginStates = pluginStates(policy, device, state, env),
 ): Promise<LinkPlan> {
   const registry = loadRegistry(policy, env);
   const agents = activeAgents(policy).filter((a) => registry[a]);
@@ -149,7 +149,7 @@ export async function planLinks(
     if (!reported.has(key)) plan.needsYou.push(n), reported.add(key);
   };
   const catalog = sourceCatalog(policy);
-  const inventory = deviceInventory(device);
+  const { inventory } = plugins;
   // A deny of source:x also names x's skills, which would hide a same-named copy from another provider.
   // Names are therefore judged with source expansion left out of deny rules; providers settle the rest.
   const nameRules: Policy = Object.keys(policy.sources).length === 0 ? policy : {
@@ -212,11 +212,10 @@ export async function planLinks(
     return out;
   };
   const checkouts: Checkout[] = scope === "all" ? await discoverCheckouts(device) : [await checkoutAt(scope)];
-  const pluginArgs = { registry, agents, inventory, env, plan: { policy, state } };
-  onAt.set(null, await pluginsAt({ ...pluginArgs, checkout: null }));
+  onAt.set(null, await plugins.at(null));
   for (const co of checkouts) {
     if (co.identity === null) continue;
-    const at = await pluginsAt({ ...pluginArgs, checkout: co });
+    const at = structuredClone(await plugins.at(co));
     const prev = onAt.get(co.identity);
     if (!prev) onAt.set(co.identity, at);
     else for (const [a, ids] of Object.entries(at)) for (const [id, v] of ids) prev[a] = (prev[a] ?? new Map()).set(id, v);

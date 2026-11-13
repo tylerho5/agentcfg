@@ -1,9 +1,9 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { codexTrusted } from "../agents/codex.js";
-import { projectTrusted, type AgentDef, type Env, type PluginToggleLever } from "../agents/registry.js";
-import { expandHome, type Checkout } from "../device.js";
-import { installsOf, nativeSourceOf, type DeviceInventory, type PluginEntry } from "../inventory.js";
+import { activeAgents, loadRegistry, projectTrusted, type AgentDef, type Env, type PluginToggleLever } from "../agents/registry.js";
+import { expandHome, type Checkout, type Device } from "../device.js";
+import { deviceInventory, installsOf, nativeSourceOf, type DeviceInventory, type PluginEntry } from "../inventory.js";
 import { explain, effective, sourceMode } from "../policy/resolve.js";
 import { parseItemId, type Policy } from "../policy/types.js";
 import type { State } from "../state.js";
@@ -123,6 +123,31 @@ export async function pluginsAt(args: PluginStateArgs): Promise<PluginState> {
     }
   }
   return out;
+}
+
+// This device's inventory and each checkout's planned plugin state, read once and shared by the planners of one sync.
+export interface PluginStates {
+  inventory: DeviceInventory;
+  at(checkout: Checkout | null): Promise<PluginState>;
+}
+
+export function pluginStates(policy: Policy, device: Pick<Device, "repo" | "device">, state: State, env: Env = process.env): PluginStates {
+  const registry = loadRegistry(policy, env);
+  const agents = activeAgents(policy).filter((a) => registry[a]);
+  const inventory = deviceInventory(device);
+  const memo = new Map<string, Promise<PluginState>>();
+  return {
+    inventory,
+    at: (checkout) => {
+      const key = JSON.stringify(checkout && [checkout.path, checkout.identity, checkout.worktrees]);
+      let out = memo.get(key);
+      if (!out) {
+        out = pluginsAt({ registry, agents, inventory, checkout, env, plan: { policy, state } });
+        memo.set(key, out);
+      }
+      return out;
+    },
+  };
 }
 
 export interface SkillPlugin {
