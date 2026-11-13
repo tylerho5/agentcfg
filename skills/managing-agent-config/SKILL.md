@@ -17,8 +17,10 @@ Do not edit `~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`, `~/.codex/
 | "Give Pi the Discord server in side-project" | `agentcfg give mcp:discord --agent pi --repo side-project` |
 | "Discord is for Pi only" | `agentcfg only mcp:discord --agent pi` |
 | "Undo the rule that hides pr from Claude" | `agentcfg revoke skill:pr --agent claude` (or `--id <rule-id>`) |
-| "Use the org plugin's gh-stack in Claude" | `agentcfg use-plugin skill:gh-stack --agent claude` |
+| "Turn the superpowers plugin off for Codex in melodi-worker" | `agentcfg deny plugin:superpowers --agent codex --repo melodi-worker` |
+| "Use agentcfg's gh-stack, not the plugin's" | `agentcfg deny plugin:<plugin> --agent claude` (`use-plugin` is deprecated and does nothing) |
 | "Codex manages node_repl itself, leave it alone" | `agentcfg ignore mcp:node_repl --agent codex` (undo with `unignore`) |
+| "Let me toggle things per project" | `agentcfg ui` (terminal UI; tell the user to run it, since it needs a terminal) |
 | "Make a skill for release checklists" | `agentcfg new release-checklist` |
 | "Keep this skill folder I wrote" | `agentcfg adopt <path-to-folder>` |
 | "Get rid of the old-deploy skill" | `agentcfg retire old-deploy` |
@@ -29,7 +31,7 @@ Do not edit `~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`, `~/.codex/
 | "Take the new pstack" | `agentcfg source update pstack` |
 | "Use the Codex plugin for Superpowers" | `agentcfg source mode superpowers --mode codex=native`, show the plan, then rerun with `--yes` |
 
-Items are `skill:<name>`, `mcp:<name>` or `source:<alias>`. Scope a rule with `--agent <id>` and `--repo <name>` (repeat for more), or `--to <target>` for a target named in the policy.
+Items are `skill:<name>`, `mcp:<name>`, `plugin:<name>` or `source:<alias>`. A plugin no rule names stays as the agent has it. Use `plugin:<name>@<marketplace>` only when two marketplaces share a name. Pi per-repo rules can only turn a package off, and Codex and Pi need the project trusted for per-repo entries to apply. Scope a rule with `--agent <id>` and `--repo <name, path or URL>` (repeat for more), or `--to <target>` for a target named in the policy.
 
 ## Creating skills
 

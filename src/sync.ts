@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, normalize, relative, sep } from "node:path";
 import { safeMessage } from "./agents/mcpserver.js";
 import { activeAgents, loadRegistry, type AgentDef, type Env } from "./agents/registry.js";
@@ -41,6 +42,7 @@ export interface SyncDeps {
   setSecret?: (name: string, value: string) => Promise<unknown>;
   clock?: () => Date;
   cwd?: string;
+  platform?: NodeJS.Platform;
   env?: Env;
   managedSettingsFile?: string;
   launch?: Launch;
@@ -49,6 +51,8 @@ export interface SyncDeps {
 export interface SyncOptions {
   scope: "here" | "all";
   quiet: boolean;
+  // With scope all, also render and record the checkout at the working directory.
+  withCwd?: boolean;
 }
 
 export interface SyncCounts {
@@ -200,8 +204,34 @@ export function readDevice(): Loaded {
   }
 }
 
-async function scopeCheckouts(ctx: Ctx, device: Device, notes: Unchanged[]): Promise<{ scoped: Device; here: Checkout | null }> {
-  if (ctx.opts.scope === "all") return { scoped: device, here: null };
+const samePath = (a: string, b: string) => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
+// A home directory under git holds the user's own agent files, which a checkout render would overwrite.
+const isHome = (dir: string) => samePath(realOr(dir), realOr(homedir()));
+
+// Checkouts a session-hook sync ran in on this device, as identity → path.
+export function seenCheckouts(state: State): [string, string][] {
+  return Object.entries(state.keys).flatMap(([k, v]) => {
+    if (!k.startsWith("seen:")) return [];
+    try {
+      const path = (JSON.parse(v) as { path?: unknown } | null)?.path;
+      return typeof path === "string" ? [[k.slice("seen:".length), path] as [string, string]] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+// Scope all renders the search_roots checkouts plus the starting checkout and every recorded one still on disk with its origin.
+export async function scopeCheckouts(ctx: Pick<Ctx, "opts" | "cwd">, device: Device, state: State, notes: Unchanged[]): Promise<{ scoped: Device; here: Checkout | null }> {
+  if (ctx.opts.scope === "all") {
+    const usable = (c: Checkout | null, identity = c?.identity) =>
+      c?.identity && c.identity === identity && c.worktrees.length > 0 && !c.worktrees.some(isHome) ? c : null;
+    const here = usable(ctx.opts.withCwd ? await checkoutAt(ctx.cwd).catch(() => null) : null);
+    const seen = await Promise.all(seenCheckouts(state).map(async ([identity, path]) =>
+      usable(existsSync(path) ? await checkoutAt(path).catch(() => null) : null, identity)));
+    const extra = [...new Set([here, ...seen].flatMap((c) => (c ? [c.path] : [])))].filter((p) => !device.searchRoots.includes(p));
+    return { scoped: extra.length ? { ...device, searchRoots: [...device.searchRoots, ...extra] } : device, here };
+  }
   const here = await checkoutAt(ctx.cwd).catch(() => null);
   if (!here || here.worktrees.length === 0) {
     notes.push(note("cwd_not_repo", `${ctx.cwd} is not a git checkout; synced user scope only`));
@@ -268,7 +298,6 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
 
   const repo = device.repo;
   const policyFile = join(repo, POLICY_FILE);
-  const { scoped, here } = await scopeCheckouts(ctx, device, notes);
 
   let state: State;
   try {
@@ -276,6 +305,11 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   } catch (e) {
     out.needsYou.push({ reason_code: "state_unreadable", action: `Could not read the ownership state (${safeMessage(e)}); fix it, then sync again.` });
     return finish(ctx, device, out, notes, undefined);
+  }
+  const { scoped, here } = await scopeCheckouts(ctx, device, state, notes);
+  if (here?.identity) {
+    state.keys[`seen:${here.identity}`] = JSON.stringify({ path: here.path, lastSeen: ctx.now().toISOString() });
+    storeNote(out, saveState(state));
   }
 
   const headBefore = await git(repo, ["rev-parse", "HEAD"]);
@@ -458,7 +492,8 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   }
 
   try {
-    renderNeeds.push(...await ensureGitHooks(checkouts.map((c) => c.path), ctx.launch));
+    const rooted = scoped === device ? checkouts : await discoverCheckouts(device);
+    renderNeeds.push(...await ensureGitHooks(checkouts.filter((c) => rooted.some((r) => r.path === c.path)).map((c) => c.path), ctx.launch));
   } catch (e) {
     renderNeeds.push({ reason_code: "git_hook_failed", action: `Could not check the ${NAME} post-checkout hooks (${safeMessage(e)}); run ${NAME} install-device again.` });
   }

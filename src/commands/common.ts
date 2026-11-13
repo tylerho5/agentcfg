@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { homedir } from "node:os";
+import { basename, join, posix, win32 } from "node:path";
 import { safeMessage } from "../agents/mcpserver.js";
 import { activeAgents, loadRegistry, type AgentDef } from "../agents/registry.js";
-import { discoverCheckouts, listLibrary, type Checkout, type Device } from "../device.js";
+import { checkoutAt, discoverCheckouts, listLibrary, type Checkout, type Device } from "../device.js";
 import { normalizeRemote, repoMatches } from "../identity.js";
 import { externalUnion, nativeSourceOf, readInventories, type DeviceInventory, type PluginEntry } from "../inventory.js";
 import { NAME, POLICY_FILE } from "../name.js";
@@ -10,7 +11,8 @@ import { agentLabel, type Effect, type NeedsYou, type Result, type Status, type 
 import { ruleId } from "../policy/edit.js";
 import { expandItems, explain, type Explanation, type RuleRef } from "../policy/resolve.js";
 import { parseItemId, type External, type Policy, type Rule, type Target } from "../policy/types.js";
-import { readDevice, type SyncDeps } from "../sync.js";
+import { loadState } from "../state.js";
+import { readDevice, seenCheckouts, type SyncDeps } from "../sync.js";
 import { findSecret, secretRefusal } from "./secret.js";
 import { parsePolicyAt } from "../sources/catalog.js";
 
@@ -37,6 +39,8 @@ export interface Workspace {
   agents: string[];
   repos: KnownRepo[];
   inventory: Record<string, DeviceInventory>;
+  cwd: string;
+  platform: NodeJS.Platform;
 }
 
 export interface KnownRepo {
@@ -106,7 +110,15 @@ export const listText = (xs: string[]) =>
 
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-function knownRepos(policy: Policy, checkouts: Checkout[]): KnownRepo[] {
+export function seenRepos(): [string, string][] {
+  try {
+    return seenCheckouts(loadState());
+  } catch {
+    return [];
+  }
+}
+
+function knownRepos(policy: Policy, checkouts: Checkout[], seen: [string, string][]): KnownRepo[] {
   const byId = new Map<string, Set<string>>();
   const add = (id: string, name?: string) => {
     const key = normalizeRemote(id);
@@ -121,6 +133,7 @@ function knownRepos(policy: Policy, checkouts: Checkout[]): KnownRepo[] {
   }
   for (const r of policy.rules) if (typeof r.to !== "string" && r.to.repos !== undefined) [r.to.repos].flat().filter(literal).forEach((x) => add(x));
   for (const c of checkouts) if (c.identity) add(c.identity, basename(c.path));
+  for (const [id, path] of seen) add(id, basename(path));
   return [...byId].map(([identity, names]) => ({ identity, names: [...names].sort() })).sort((a, b) => a.identity.localeCompare(b.identity));
 }
 
@@ -151,8 +164,9 @@ export async function loadWorkspace(deps: SyncDeps): Promise<Workspace | Result>
   return {
     device, repo: device.repo, text, policy: parsed.policy, library, checkouts, registry,
     agents: activeAgents(parsed.policy).filter((a) => registry[a]),
-    repos: knownRepos(parsed.policy, checkouts),
+    repos: knownRepos(parsed.policy, checkouts, seenRepos()),
     inventory: readInventories(device.repo),
+    cwd: deps.cwd ?? process.cwd(), platform: deps.platform ?? process.platform,
   };
 }
 
@@ -320,14 +334,75 @@ export function checkAgents(ws: Workspace, agents: string[]): Result | null {
   return null;
 }
 
-export function resolveRepo(ws: Workspace, input: string, lenient = false): string | Result {
-  if (input === "*" || input.includes("*")) return input;
-  const byName = ws.repos.find((r) => r.names.includes(input));
-  if (byName) return byName.identity;
-  const id = normalizeRemote(input).toLowerCase();
-  const byId = ws.repos.find((r) => r.identity.toLowerCase() === id);
-  if (byId) return byId.identity;
-  if (lenient && input.includes("/")) return normalizeRemote(input);
+export interface RepoRef {
+  identity: string;
+  register?: { name: string; repos: string };
+}
+
+export interface RepoOpts {
+  lenient?: boolean;
+  register?: boolean;
+  taken?: string[];
+}
+
+const URL_FORM = /^[a-z][a-z0-9+.-]*:\/\/|^[^@\s/\\]+@[^:\s/\\]+:/i;
+
+export function pathInput(ws: Pick<Workspace, "cwd" | "platform">, input: string): string | null {
+  const win = ws.platform === "win32";
+  const home = /^~(?=$|[\\/])/;
+  const looks = home.test(input) || /^\.{1,2}(?=$|[\\/])/.test(input) || (win ? /^([A-Za-z]:)?[\\/]/ : /^\//).test(input);
+  if (!looks) return null;
+  return (win ? win32 : posix).resolve(ws.cwd, input.replace(home, homedir()));
+}
+
+const repoRefused = (code: string, input: string, why: string, needsText: string, next: string) =>
+  refused(code, {
+    effectNote: `The request has an unresolved repo. No target was resolved.`,
+    unchanged: `${POLICY_FILE} and harness files. ${input}: ${why}`, needs: needsText, next,
+  });
+
+const ambiguousRepo = (input: string, ids: string[]) =>
+  repoRefused("ambiguous_repo", input, `more than one repo is named ${input}: ${listText(ids)}`, "Name the repo by its URL or a path to its checkout", `Use one of ${ids.map((i) => `https://${i}`).join(", ")} and retry`);
+
+const hasTarget = (ws: Pick<Workspace, "policy">, identity: string) =>
+  Object.values(ws.policy.targets).some((t) => t.repos !== undefined && [t.repos].flat().some((r) => !r.includes("*") && normalizeRemote(r).toLowerCase() === identity.toLowerCase()));
+
+// An identity with no target gets one named after its folder, or <owner>-<folder> when another repo has that name.
+function withTarget(ws: Pick<Workspace, "policy">, input: string, identity: string, folder: string, opts: RepoOpts): RepoRef | Result {
+  if (!opts.register || hasTarget(ws, identity)) return { identity };
+  const parts = identity.split("/");
+  const candidates = parts.length > 2 ? [folder, `${parts[parts.length - 2]}-${folder}`] : [folder];
+  const name = candidates.find((n) => !ws.policy.targets[n] && !opts.taken?.includes(n));
+  if (name) return { identity, register: { name, repos: identity } };
+  return repoRefused("ambiguous_repo", input, `targets ${listText(candidates)} already name other repos, so ${identity} has no free target name`,
+    `Add a target for ${identity} with ${NAME} target add <name> --repos ${identity}`, "Add the target, then retry with --to or its name");
+}
+
+const lastSegment = (identity: string) => identity.split("/").pop() ?? identity;
+
+// A --repo value: a wildcard, a path to a checkout, a known name or identity, or a remote URL.
+export async function resolveRepo(ws: Pick<Workspace, "policy" | "repos" | "cwd" | "platform">, input: string, opts: RepoOpts = {}): Promise<RepoRef | Result> {
+  if (input.includes("*")) return { identity: input };
+  const path = pathInput(ws, input);
+  if (path) {
+    const co = await checkoutAt(path).catch(() => null);
+    if (!co?.worktrees.length) return repoRefused("unknown_repo", input, `${path} is not inside a git checkout`, "Give a path inside a git checkout", "Fix the path and retry");
+    if (!co.identity) return repoRefused("unknown_repo", input, `the checkout at ${co.path} has no origin remote, which ${NAME} uses to identify a repo`, "Add an origin remote to the checkout", "Run git remote add origin <url>, then retry");
+    const known = ws.repos.find((r) => r.identity.toLowerCase() === co.identity!.toLowerCase())?.identity ?? co.identity;
+    return withTarget(ws, input, known, (ws.platform === "win32" ? win32 : posix).basename(co.path), opts);
+  }
+  const named = [ws.policy.targets[input]?.repos ?? []].flat();
+  if (named.length === 1 && !named[0]!.includes("*")) return { identity: normalizeRemote(named[0]!) };
+  const byName = ws.repos.filter((r) => r.names.includes(input));
+  if (byName.length > 1) return ambiguousRepo(input, byName.map((r) => r.identity));
+  if (byName.length) return withTarget(ws, input, byName[0]!.identity, input, opts);
+  const id = normalizeRemote(input);
+  const byId = ws.repos.find((r) => r.identity.toLowerCase() === id.toLowerCase());
+  if (byId) return withTarget(ws, input, byId.identity, lastSegment(byId.identity), opts);
+  if (URL_FORM.test(input) || (opts.lenient && input.includes("/"))) {
+    if (id.split("/").filter(Boolean).length < 2) return repoRefused("unknown_repo", input, "the URL names no repo path", "Give the repo's full URL", "Fix the URL and retry");
+    return withTarget(ws, input, id, lastSegment(id), opts);
+  }
   const pool = input.includes("/") ? ws.repos.map((r) => r.identity) : ws.repos.flatMap((r) => [...r.names, r.identity]);
   return unknown("repo", input, closest(input, pool));
 }

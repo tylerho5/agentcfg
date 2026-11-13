@@ -45,8 +45,8 @@ function reason(ws: Workspace, item: string, agent: string, scope: Scope, e: Exp
 
 async function scopeOf(ws: Workspace, repo?: string): Promise<Scope | Result> {
   if (!repo) return { id: "user", repo: null };
-  const id = resolveRepo(ws, repo);
-  return typeof id === "string" ? { id: `repo:${id}`, repo: id } : id;
+  const ref = await resolveRepo(ws, repo);
+  return "identity" in ref ? { id: `repo:${ref.identity}`, repo: ref.identity } : ref;
 }
 
 export async function explainCommand(inv: Invocation, item: string, f: { agent?: string[]; repo?: string }): Promise<Result> {
@@ -137,10 +137,9 @@ export async function exportPatchCommand(inv: Invocation, input: string, f: { re
       needs: "Name an exported skill, or export it first", next: `Run ${NAME} status to see the exports`,
     });
   }
-  let identity: string | Result | null = f.repo ? resolveRepo(ws, f.repo) : null;
-  if (identity && typeof identity !== "string") return identity;
-  identity ??= exports.length === 1 ? resolveRepo(ws, exports[0]![0]) : null;
-  if (identity && typeof identity !== "string") return identity;
+  const ref = f.repo ? await resolveRepo(ws, f.repo) : exports.length === 1 ? await resolveRepo(ws, exports[0]![0]) : null;
+  if (ref && !("identity" in ref)) return ref;
+  const identity = ref?.identity;
   if (!identity) {
     return usage(`Name the repo holding the exported copy with --repo; ${POLICY_FILE} [exports] lists ${listText(exports.map(([name]) => name))}.`);
   }
@@ -186,4 +185,4 @@ export const statusCommand = (inv: Invocation) => status(inv.deps);
 
 // A11: --dry-run previews the sync with the same planners and writes nothing.
 export const syncCommand = (inv: Invocation, here: boolean) =>
-  inv.flags.dryRun ? planSync(inv.deps, { scope: here ? "here" : "all" }) : sync({ scope: here ? "here" : "all", quiet: false }, inv.deps);
+  inv.flags.dryRun ? planSync(inv.deps, { scope: here ? "here" : "all", withCwd: !here }) : sync({ scope: here ? "here" : "all", quiet: false, withCwd: !here }, inv.deps);
