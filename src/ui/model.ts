@@ -183,6 +183,10 @@ function revokable(p: Policy, item: string, target: Target, agents: string[], re
   return moved ? { rule, byId } : null;
 }
 
+// A repo the commands do not know yet goes by its checkout path, so the command registers a target for it.
+const repoArg = (ws: Workspace, project: Project) =>
+  project.identity && project.path && !ws.repos.some((r) => key(r.identity) === key(project.identity!)) ? project.path : project.identity;
+
 export async function toggle(ws: Workspace, project: Project, item: string, agents: string[]): Promise<Invocation | Refusal> {
   const ctx = await context(ws, project, ws.device.device);
   const cells = agents.map((a) => cell(ctx, item, a));
@@ -191,7 +195,8 @@ export async function toggle(ws: Workspace, project: Project, item: string, agen
   const turnOn = !cells.every((c) => ON.has(c.state));
   const all = ws.agents.length === new Set(agents).size && ws.agents.every((a) => agents.includes(a));
   const target = cellTarget(project.identity, all ? undefined : agents);
-  const scope = { ...(all ? {} : { agents: [...agents] }), ...(project.identity ? { repo: project.identity } : {}) };
+  const repo = repoArg(ws, project);
+  const scope = { ...(all ? {} : { agents: [...agents] }), ...(repo ? { repo } : {}) };
   const flags = [...(scope.agents ?? []).flatMap((a) => ["--agent", a]), ...(scope.repo ? ["--repo", scope.repo] : [])];
   const undo = revokable(ws.policy, item, target, agents, project.identity, turnOn);
   const stuck = turnOn && !undo ? blockers(ctx, item, agents) : [];

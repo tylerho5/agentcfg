@@ -29,7 +29,8 @@ function glyph(c: Cell): string {
 }
 
 const lines = (r: Result) => renderText(r).split("\n");
-const summary = (r: Result) => lines(r).filter((l) => l.startsWith("Changed:") || l.startsWith("Needs you:"));
+const summary = (r: Result) =>
+  lines(r).filter((l) => (/^(Changed|Needs you):/.test(l) || (!r.changed.length && l.startsWith("Unchanged:"))) && l !== "Needs you: Nothing.");
 const detail = (r: Result) => lines(r).filter((l) => l && !/^(Changed|Next):/.test(l) && l !== "Needs you: Nothing.");
 const needsYes = (r: Result) => r.status === "planned" && exitCode(r) === 2;
 const sameRepo = (a: string | null, b: string | null) => a !== null && b !== null && a.toLowerCase() === b.toLowerCase();
