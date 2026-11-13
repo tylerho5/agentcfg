@@ -118,21 +118,6 @@ export function writeInventory(repo: string, inv: DeviceInventory): boolean {
   return true;
 }
 
-export function pluginsUnion(invs: Record<string, DeviceInventory>): PluginEntry[] {
-  const out = new Map<string, PluginEntry>();
-  for (const inv of Object.values(invs)) {
-    for (const p of inv.plugins) {
-      const key = `${p.agent}\0${p.id}`;
-      const cur = out.get(key);
-      out.set(key, !cur ? { ...p } : {
-        ...cur, scope: cur.scope === "user" || p.scope === "user" ? "user" : "project", enabled: cur.enabled || p.enabled,
-        projects: sorted([...cur.projects, ...p.projects]), skills: sorted([...cur.skills, ...p.skills]), mcp: sorted([...cur.mcp, ...p.mcp]),
-      });
-    }
-  }
-  return [...out.values()].sort((a, b) => (a.agent + "\0" + a.id < b.agent + "\0" + b.id ? -1 : 1));
-}
-
 const SCOPE_RANK: Record<string, number> = { everywhere: 3, user: 2, project: 1 };
 
 // Entries merge by key across devices: the wider scope wins, agents and provides are unioned.
