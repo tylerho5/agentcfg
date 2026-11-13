@@ -5,6 +5,7 @@ import { activeAgents, loadRegistry, type AgentDef } from "./agents/registry.js"
 import { capture } from "./capture.js";
 import { checkoutAt, discoverCheckouts, expandHome, listLibrary, type Checkout, type Device } from "./device.js";
 import { checkControl } from "./external.js";
+import { externalLabel, externalUnion, readInventories } from "./inventory.js";
 import { scanIntake } from "./intake.js";
 import { readJournal } from "./journal.js";
 import { NAME, POLICY_FILE } from "./name.js";
@@ -305,15 +306,17 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
 
   // A9: a rule that asks for more than an [external] entry allows.
   const owned = new Set([...[...listLibrary(repo).keys()].map((n) => `skill:${n}`), ...Object.keys(policy.mcp).map((n) => `mcp:${n}`)]);
+  const inventory = readInventories(repo);
+  const external = externalUnion(inventory);
   policy.rules.forEach((r, index) => {
-    const refusal = checkControl({ ...r, items: expandItems(policy, r.items) }, policy.external, owned);
+    const refusal = checkControl({ ...r, items: expandItems(policy, r.items) }, external, owned);
     if (!refusal) return;
     const line = ruleLineOf(text, index);
     const where = line ? `${POLICY_FILE}:${line}` : `rule ${index + 1}`;
     out.effect.push({ item: refusal.item, agent: "all", scope: "everywhere", layer: "external", before: "org-enabled", after: "org-enabled", state: "unchanged" });
     out.needsYou.push({
       reason_code: "external_read_only", agent: "all", scope: "everywhere",
-      action: `${where} asks to ${refusal.verb} ${refusal.item}, but ${POLICY_FILE} [external."${refusal.entry}"] records it as a ${refusal.source_kind}. ${refusal.owner_action}.`,
+      action: `${where} asks to ${refusal.verb} ${refusal.item}, but ${externalLabel(inventory, refusal.entry)} records it as a ${refusal.source_kind}. ${refusal.owner_action}.`,
     });
   });
 

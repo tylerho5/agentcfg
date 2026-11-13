@@ -1,9 +1,7 @@
 import { createHash } from "node:crypto";
 import { parse as parseToml, stringify } from "smol-toml";
-import { NAME } from "../name.js";
-import { VERBS, parseItemId, type External, type McpDef, type Rule, type SkillSettings, type SourceFields, type Target } from "./types.js";
+import { VERBS, parseItemId, type McpDef, type Rule, type SkillSettings, type SourceFields, type Target } from "./types.js";
 
-const EXTERNAL_HEADER = `# 4 · External (written by ${NAME}; read-only)`;
 const EXTERNAL_COMMENT = /^#\s*4\s*·\s*External/;
 
 const FAMILY_RANK: Record<string, number> = {
@@ -396,40 +394,14 @@ export function setExport(text: string, repo: string, skills: Record<string, str
   return doc.text;
 }
 
-const EXTERNAL_FIELDS = ["owner", "agents", "scope", "provides", "control"] as const;
-
-export function writeExternal(text: string, entries: Record<string, Readonly<External>>): string {
+// Removes the [external] section an older build kept in the policy; device observations live in devices/<device>.toml.
+export function stripExternal(text: string): string {
   const doc = new Doc(text);
-  const blocks = doc.blocks();
-  const comment = doc.lines.findIndex((l) => EXTERNAL_COMMENT.test(l));
-  const firstExternal = blocks.find((b) => b.family === "external");
-  const start = comment >= 0 ? comment : firstExternal ? commentRunStart(doc.lines, firstExternal.header) : -1;
-  const header = comment >= 0 ? doc.lines[comment]!.replace(/\r$/, "") : EXTERNAL_HEADER;
-
-  const body: string[] = [header];
-  for (const key of Object.keys(entries).sort()) {
-    const e = entries[key]!;
-    body.push("", `[external.${bareKey(key)}]`);
-    for (const f of EXTERNAL_FIELDS) {
-      const v = e[f];
-      if (v !== undefined) body.push(`${f.padEnd(8)} = ${render(v)}`);
-    }
-  }
-
-  if (start < 0) {
-    const end = doc.lines[doc.lines.length - 1] === "" ? doc.lines.length - 1 : doc.lines.length;
-    const lead = end > 0 && doc.lines[end - 1]!.trim() !== "";
-    doc.lines.splice(end, doc.lines.length - end, ...doc.mk(...(lead ? [""] : []), ...body), "");
-    return doc.text;
-  }
-
-  const after = blocks.filter((b) => b.header >= start);
-  let runEnd = start + (comment >= 0 ? 1 : 0);
-  let inRun = 0;
-  while (after[inRun]?.family === "external") runEnd = after[inRun++]!.contentEnd + 1;
-  for (const b of after.slice(inRun).filter((x) => x.family === "external").reverse()) doc.removeLines(b.header, b.contentEnd);
-  doc.lines.splice(start, runEnd - start, ...doc.mk(...body));
-  const idx = start + body.length;
-  if (idx < doc.lines.length && doc.lines[idx]!.trim() !== "") doc.splice(idx, 0, "");
+  const blocks = doc.blocks().filter((b) => b.family === "external");
+  const comment = () => doc.lines.findIndex((l) => EXTERNAL_COMMENT.test(l));
+  if (!blocks.length && comment() < 0) return text;
+  for (const b of blocks.reverse()) doc.removeLines(b.header, b.contentEnd);
+  if (comment() >= 0) doc.removeLines(comment(), comment());
+  while (doc.lines.length > 1 && doc.lines.at(-1)!.trim() === "" && doc.lines.at(-2)!.trim() === "") doc.lines.pop();
   return doc.text;
 }
