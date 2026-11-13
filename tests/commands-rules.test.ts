@@ -1,7 +1,8 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { run } from "../src/cli.js";
+import { loadWorkspace, type Workspace } from "../src/commands/common.js";
 import { git } from "./helpers/git.js";
 import { BASE_POLICY, installClaudePlugin, setupCli, writeRemote, type Fixture } from "./helpers/cli-fixture.js";
 
@@ -18,7 +19,7 @@ let fx: Fixture;
 
 const cmd = (...argv: string[]) => run(argv, fx.deps);
 const json = (text: string) => JSON.parse(text) as {
-  status: string; effect: { item: string; agent: string; layer: string; before: string; after: string }[];
+  status: string; commit: string; changed: { operation: string; summary: string }[]; effect: { item: string; agent: string; layer: string; before: string; after: string }[];
   unchanged: { reason_code: string; reason: string }[]; needs_you: { reason_code: string; action: string }[];
 };
 
@@ -175,5 +176,78 @@ describe("plugin items", () => {
     if (status === "applied") return expect(out.needs_you.filter((n) => n.reason_code === "cannot_enforce")).toEqual([]);
     expect(out.needs_you[0]!.reason_code).toBe("cannot_enforce");
     expect(git(fx.bare, "rev-parse", "main")).toBe(head);
+  });
+});
+
+describe("--repo by path or URL", () => {
+  beforeEach(() => start(BASE_POLICY));
+
+  const checkout = (owner: string, origin = true) => {
+    const dir = join(fx.home, "work", owner, "app");
+    mkdirSync(dir, { recursive: true });
+    git(dir, "init", "-q", "-b", "main");
+    if (origin) git(dir, "remote", "add", "origin", `git@github.com:${owner}/app.git`);
+    return dir;
+  };
+  const deny = (repo: string) => cmd("deny", "skill:pr", "--agent", "codex", "--repo", repo, "--yes", "--json");
+  const commits = (since: string) => git(fx.bare, "rev-list", "--count", `${since}..main`);
+
+  it("registers a target named after the checkout in the same commit as the rule", async () => {
+    const dir = checkout("acme");
+    mkdirSync(join(dir, "src"));
+    const out = json((await deny(join(dir, "src"))).stdout);
+    expect(out.status).toBe("applied");
+    const diff = git(fx.bare, "show", out.commit, "--", "agentcfg.toml");
+    expect(diff).toMatch(/^\+app\s+= \{ repos = "github.com\/acme\/app" \}$/m);
+    expect(diff).toContain('+deny = ["skill:pr"]\n+to = { repos = "github.com/acme/app", agents = ["codex"] }');
+    expect(out.changed.map((c) => c.operation)).toEqual(["target_add", "deny"]);
+    expect(out.changed[0]!.summary).toContain("Added target app");
+  });
+
+  it("writes no target when the rule changes nothing", async () => {
+    const head = git(fx.bare, "rev-parse", "main");
+    const r = await cmd("deny", "skill:to-spec", "--agent", "codex", "--repo", checkout("acme"), "--yes", "--json");
+    expect(json(r.stdout).status).toBe("no_change");
+    expect(fx.policy()).not.toContain("github.com/acme/app");
+    expect(commits(head)).toBe("0");
+  });
+
+  it.each([
+    ["is not a git checkout", (d: string) => mkdirSync(d, { recursive: true }), "not inside a git checkout"],
+    ["has no origin", () => checkout("acme", false), "has no origin remote"],
+  ])("refuses a path that %s", async (_n, make, text) => {
+    const dir = join(fx.home, "work", "acme", "app");
+    make(dir);
+    const head = git(fx.bare, "rev-parse", "main");
+    const out = json((await deny(dir)).stdout);
+    expect(out.needs_you[0]!.reason_code).toBe("unknown_repo");
+    expect(out.unchanged[0]!.reason).toContain(text);
+    expect(commits(head)).toBe("0");
+  });
+
+  it("records the checkout a sync --here ran in, and lists it by folder name", async () => {
+    const dir = checkout("acme");
+    await run(["sync", "--here"], { ...fx.deps, cwd: dir });
+    const state = JSON.parse(readFileSync(join(fx.home, ".config/agentcfg/owned.json"), "utf8")) as { keys: Record<string, string> };
+    expect(JSON.parse(state.keys["seen:github.com/acme/app"]!)).toEqual({ path: dir, lastSeen: "2026-11-01T12:00:00.000Z" });
+    const ws = (await loadWorkspace(fx.deps)) as Workspace;
+    expect(ws.repos).toContainEqual({ identity: "github.com/acme/app", names: ["app"] });
+  });
+
+  it("refuses a folder name two repos share, and a URL or path picks one", async () => {
+    const acme = checkout("acme");
+    const other = checkout("other");
+    const seen = (dir: string) => JSON.stringify({ path: dir, lastSeen: "2026-11-01T12:00:00.000Z" });
+    writeFileSync(join(fx.home, ".config/agentcfg/owned.json"), JSON.stringify({ keys: { "seen:github.com/acme/app": seen(acme), "seen:github.com/other/app": seen(other) } }));
+    const head = git(fx.bare, "rev-parse", "main");
+    const out = json((await deny("app")).stdout);
+    expect(out.needs_you[0]!.reason_code).toBe("ambiguous_repo");
+    expect(out.unchanged[0]!.reason).toContain("github.com/acme/app and github.com/other/app");
+    expect(commits(head)).toBe("0");
+
+    expect(json((await deny("https://github.com/other/app.git")).stdout).status).toBe("applied");
+    expect(fx.remotePolicy()).toMatch(/^app\s+= \{ repos = "github.com\/other\/app" \}$/m);
+    expect(json((await deny(acme)).stdout).status).toBe("applied");
+    expect(fx.remotePolicy()).toMatch(/^acme-app\s+= \{ repos = "github.com\/acme\/app" \}$/m);
   });
 });

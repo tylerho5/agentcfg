@@ -41,6 +41,7 @@ export interface SyncDeps {
   setSecret?: (name: string, value: string) => Promise<unknown>;
   clock?: () => Date;
   cwd?: string;
+  platform?: NodeJS.Platform;
   env?: Env;
   managedSettingsFile?: string;
   launch?: Launch;
@@ -276,6 +277,10 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   } catch (e) {
     out.needsYou.push({ reason_code: "state_unreadable", action: `Could not read the ownership state (${safeMessage(e)}); fix it, then sync again.` });
     return finish(ctx, device, out, notes, undefined);
+  }
+  if (here?.identity) {
+    state.keys[`seen:${here.identity}`] = JSON.stringify({ path: here.path, lastSeen: ctx.now().toISOString() });
+    storeNote(out, saveState(state));
   }
 
   const headBefore = await git(repo, ["rev-parse", "HEAD"]);

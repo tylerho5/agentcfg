@@ -1,5 +1,5 @@
 import { NAME, POLICY_FILE } from "../name.js";
-import type { Result } from "../output.js";
+import type { Change, Result } from "../output.js";
 import { addRule, removeRule, ruleId, upsertTarget } from "../policy/edit.js";
 import type { RuleRef } from "../policy/resolve.js";
 import type { Rule, Target, Verb } from "../policy/types.js";
@@ -19,9 +19,11 @@ interface Resolved {
   to: string | Target;
   target: Target;
   label: string;
+  register?: { name: string; repos: string }[];
 }
 
-export function resolveTarget(ws: Workspace, f: TargetFlags, fallback?: string): Resolved | Result {
+// A command that writes a rule passes register, so a repo with no target gets one in the same edit.
+export async function resolveTarget(ws: Workspace, f: TargetFlags, fallback?: string, register = false): Promise<Resolved | Result> {
   const inline = (f.agent?.length ?? 0) + (f.repo?.length ?? 0) > 0;
   if (f.to && inline) return usage("Use --to, or --agent and --repo, not both.");
   if (f.to) {
@@ -36,18 +38,30 @@ export function resolveTarget(ws: Workspace, f: TargetFlags, fallback?: string):
   const bad = checkAgents(ws, f.agent ?? []);
   if (bad) return bad;
   const repos: string[] = [];
+  const added: { name: string; repos: string }[] = [];
   for (const r of f.repo ?? []) {
-    const id = resolveRepo(ws, r);
-    if (typeof id !== "string") return id;
-    repos.push(id);
+    const ref = await resolveRepo(ws, r, { register, taken: added.map((a) => a.name) });
+    if (!("identity" in ref)) return ref;
+    repos.push(ref.identity);
+    if (ref.register && !added.some((a) => a.repos === ref.register!.repos)) added.push(ref.register);
   }
   const target: Target = {};
   if (repos.length) target.repos = repos.length === 1 ? repos[0]! : [...new Set(repos)];
   if (f.agent?.length) target.agents = [...new Set(f.agent)];
-  const named = Object.entries(ws.policy.targets).find(([, t]) => canonicalDef(t) === canonicalDef(target));
-  if (named) return { to: named[0], target: named[1], label: named[0] };
-  return { to: target, target, label: targetLabel(ws, target) };
+  const registered = added.length ? { register: added } : {};
+  for (const a of added) ws.repos.push({ identity: a.repos, names: [a.name] });
+  const named = [...Object.entries(ws.policy.targets), ...added.map((a): [string, Target] => [a.name, { repos: a.repos }])]
+    .find(([, t]) => canonicalDef(t) === canonicalDef(target));
+  if (named) return { to: named[0], target: named[1], label: named[0], ...registered };
+  return { to: target, target, label: targetLabel(ws, target), ...registered };
 }
+
+// Writes the targets resolveTarget registered, and reports each under Changed ahead of the rule.
+export const registerEdit = (t: Resolved, text: string) =>
+  (t.register ?? []).reduce((acc, a) => upsertTarget(acc, a.name, { repos: a.repos }), text);
+
+export const registerChanged = (t: Resolved): Change[] =>
+  (t.register ?? []).map((a) => ({ operation: "target_add", item: "", summary: `Added target ${a.name} for ${a.repos}` }));
 
 export const isResolved = (r: Resolved | Result): r is Resolved => "target" in r;
 
@@ -71,17 +85,17 @@ export async function usePlugin(item: string): Promise<Result> {
 }
 
 export function ruleCommand(inv: Invocation, verb: RuleVerb, item: string, f: TargetFlags): Promise<Result> {
-  return propose(inv, (ws) => {
+  return propose(inv, async (ws) => {
     const bad = checkItem(ws, item);
     if (bad) return bad;
-    const t = resolveTarget(ws, f);
+    const t = await resolveTarget(ws, f, undefined, true);
     if (!isResolved(t)) return t;
     const rule: Rule = { verb, items: [item], to: t.to };
     let id = "";
     return {
       op: verb, summary: SUMMARY[verb](item, t.label), items: [item], targets: [t.target], targetAgents: t.target.agents, rule,
       edit: (text) => {
-        const r = addRule(text, rule);
+        const r = addRule(registerEdit(t, text), rule);
         id = r.id;
         return r.text;
       },
@@ -90,6 +104,7 @@ export function ruleCommand(inv: Invocation, verb: RuleVerb, item: string, f: Ta
         return `${ref ? `Rule ${ruleName(ws, ref)}` : `Rule ${id}`} already says this. Nothing was written`;
       },
       noOpIfInvisible: verb === "deny",
+      ...(t.register ? { decorate: (r: Result) => ({ ...r, changed: [...registerChanged(t), ...r.changed] }) } : {}),
     };
   });
 }
@@ -102,7 +117,7 @@ function withoutItem(text: string, r: Rule, item: string): string {
 }
 
 export function revoke(inv: Invocation, item: string | undefined, id: string | undefined, f: TargetFlags): Promise<Result> {
-  return propose(inv, (ws) => {
+  return propose(inv, async (ws) => {
     if (id) {
       const r = ws.policy.rules.find((x) => (x.id ?? ruleId(x)) === id);
       if (!r) return unknown("rule", id, closest(id, ws.policy.rules.map((x) => x.id ?? ruleId(x))), `the rules in ${POLICY_FILE}`);
@@ -115,7 +130,7 @@ export function revoke(inv: Invocation, item: string | undefined, id: string | u
     if (!item) return usage("Name an item, or a rule with --id.");
     const bad = checkItem(ws, item);
     if (bad) return bad;
-    const t = resolveTarget(ws, f);
+    const t = await resolveTarget(ws, f);
     if (!isResolved(t)) return t;
     const want = canonicalDef(t.target);
     const hits = ws.policy.rules.filter((r) => r.items.includes(item) && canonicalDef(targetDef(ws.policy, r.to) ?? {}) === want);
@@ -130,7 +145,7 @@ export function revoke(inv: Invocation, item: string | undefined, id: string | u
 const splitList = (xs: string[] = []) => xs.flatMap((x) => x.split(",")).map((x) => x.trim()).filter(Boolean);
 
 export function targetCommand(inv: Invocation, mode: "add" | "edit", name: string, reposIn: string[] = [], agentsIn: string[] = []): Promise<Result> {
-  return propose(inv, (ws) => {
+  return propose(inv, async (ws) => {
     const existing = ws.policy.targets[name];
     if (mode === "add" && existing) {
       return refused("target_exists", {
@@ -146,9 +161,9 @@ export function targetCommand(inv: Invocation, mode: "add" | "edit", name: strin
     if (bad) return bad;
     const ids: string[] = [];
     for (const r of repos) {
-      const id = resolveRepo(ws, r, true);
-      if (typeof id !== "string") return id;
-      ids.push(id);
+      const ref = await resolveRepo(ws, r, { lenient: true });
+      if (!("identity" in ref)) return ref;
+      ids.push(ref.identity);
     }
     const target: Target = mode === "edit" ? { ...existing } : {};
     if (reposIn.length) {
