@@ -1,6 +1,6 @@
 {
   "name": "agentcfg",
-  "version": "0.1.0",
+  "version": "0.14.0",
   "description": "Declarative skills and MCP configuration for coding agents",
   "keywords": [
     "claude",
