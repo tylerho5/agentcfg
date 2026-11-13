@@ -15,6 +15,7 @@ import { EXPORT_ROOTS, stampOf } from "./render/exports.js";
 import { planLinks, yamlGet } from "./render/links.js";
 import { trackedPaths } from "./worktrees.js";
 import { adoptOverrides, planOverrides } from "./render/overrides.js";
+import { pluginStates } from "./render/plugin-state.js";
 import { getSecret as readSecret, setSecret as storeSecret } from "./secrets.js";
 import { loadState, saveState, type State } from "./state.js";
 import { ownedAt, setOwned, stampKey, surfaces, type McpFormat, type Surface } from "./surfaces.js";
@@ -275,7 +276,8 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
   if (parsed.errors.length) throw new Error(`the imported ${POLICY_FILE} does not parse (${parsed.errors[0]!.message})`);
   const policy = parsed.policy;
 
-  const links = await planLinks(policy, device, "all", state, env);
+  const plugins = pluginStates(policy, device, state, env);
+  const links = await planLinks(policy, device, "all", state, env, plugins);
   needsYou.push(...links.needsYou);
   const placed = new Set<string>();
   let ownedLinks = 0;
@@ -295,7 +297,7 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
   }
 
   for (const co of checkouts) {
-    const ov = await planOverrides(policy, device, co, state, env);
+    const ov = await planOverrides(policy, device, co, state, env, plugins);
     needsYou.push(...ov.needsYou);
     const adopted = await adoptOverrides(ov.actions, state);
     plan.push(...adopted.changed);

@@ -16,6 +16,7 @@ import { inside, planLinks, type Action } from "./render/links.js";
 import { planExports, type ExportState } from "./render/exports.js";
 import { planMcp } from "./render/mcp.js";
 import { planOverrides, type OverrideAction } from "./render/overrides.js";
+import { pluginStates } from "./render/plugin-state.js";
 import { dirtyPaths } from "./repo.js";
 import { loadState, type State } from "./state.js";
 import { mcpLocation, ownedAt, ownedLocations } from "./surfaces.js";
@@ -180,7 +181,8 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
   out.effect.push(...cap.effects.map((e): Effect => ({ ...e, after: e.before, state: "unchanged" })));
   out.needsYou.push(...cap.needsYou, ...cap.conflicts.map((c) => ({ reason_code: c.reason_code, agent: c.agent, scope: c.scope, action: c.action })));
 
-  const links = await planLinks(policy, device, "all", state, ctx.env);
+  const plugins = pluginStates(policy, device, state, ctx.env);
+  const links = await planLinks(policy, device, "all", state, ctx.env, plugins);
   out.needsYou.push(...links.needsYou);
   const skills = new Set<string>();
   const agents = activeAgents(policy).filter((a) => registry[a]);
@@ -207,7 +209,7 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
     if (wait) drift.push(`${item} needs ${a.kind === "link" ? "a link" : "unlinking"} at ${a.path}`);
   }
   for (const co of checkouts) {
-    const ov = await planOverrides(policy, device, co, state, ctx.env);
+    const ov = await planOverrides(policy, device, co, state, ctx.env, plugins);
     out.needsYou.push(...ov.needsYou);
     for (const a of ov.actions) {
       if (a.kind === "exclude" || a.kind === "plugin") continue;
@@ -387,7 +389,8 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all" }):
   for (const e of cap.effects) row(e.item, e.agent, e.scope, "policy", e.before, e.after);
 
   const plannerScope = opts.scope === "all" ? "all" : here?.path ?? ctx.cwd;
-  const links = await planLinks(policy, scoped, plannerScope, state, ctx.env);
+  const plugins = pluginStates(policy, scoped, state, ctx.env);
+  const links = await planLinks(policy, scoped, plannerScope, state, ctx.env, plugins);
   out.needsYou.push(...links.needsYou);
   const inHere = (p: string) => !here || here.worktrees.some((w) => p === w || p.startsWith(`${w}${sep}`));
   const userRoots = new Set(agents.flatMap((a) => registry[a]!.skillRoots.user.map((r) => realOr(expandHome(r.path)))));
@@ -404,7 +407,7 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all" }):
     }
   }
   for (const co of checkouts) {
-    const ov = await planOverrides(policy, scoped, co, state, ctx.env);
+    const ov = await planOverrides(policy, scoped, co, state, ctx.env, plugins);
     out.needsYou.push(...ov.needsYou);
     for (const a of ov.actions) {
       if (a.kind === "exclude" || a.kind === "plugin" || !pendingOverride(a, state)) continue;
