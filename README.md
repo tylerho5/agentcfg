@@ -76,6 +76,13 @@ excludeTools = ["notion-query-data-sources"]
 
 A captured native key that the fields above do not cover lands in this table. A native table cannot set `command`, `args`, `url`, `env`, `oauth`, `type`, `auth` or `scopes`, and a key that carries a credential (an `Authorization` header, a token, a client secret) is refused there as it is everywhere else in the policy.
 
+Capture does not take a server whose command is an absolute path outside the home folder, starts with `./` or `../`, or needs a native `cwd`; those only run on one device or inside one agent, so you define them by hand. A server the agent has switched off (`enabled = false` in Codex, `"disabled": true` in Pi) is given to that agent only. To stop capture from reporting a server the agent manages itself, list it under that agent:
+
+```toml
+[agents.codex.mcp]
+ignore = ["node_repl", "computer-use"]
+```
+
 ## Commands
 
 | Command | What it does |
