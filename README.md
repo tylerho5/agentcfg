@@ -10,6 +10,8 @@ npm i -g agentcfg && agentcfg install <repo-url>
 
 `<repo-url>` is the git repo that holds your skills and `agentcfg.toml`. `install` clones it, writes the device file, installs the agent and git hooks, schedules the sync timer and starts the watcher. `agentcfg import` writes a first policy file from the skills and MCP servers already on the machine. Node 20 or later is required.
 
+To install from a checkout, run `npm run package` and install the tarball it writes. The version in `package.json` is the release version; a build from any commit without the matching `v<version>` tag gets `<version>-dev.<commit count>.g<short sha>`, so each commit is a new version to npm and to the bundled `managing-agent-config` skill. `agentcfg --version` prints it.
+
 ## The policy file
 
 `agentcfg.toml` sits in the repo root. Skills are folders in the same repo. A trimmed example:

@@ -1,6 +1,6 @@
 {
   "name": "agentcfg",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Declarative skills and MCP configuration for coding agents",
   "keywords": [
     "claude",
@@ -28,6 +28,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json && node -e \"require('fs').chmodSync('dist/cli.js',0o755)\"",
     "prepack": "npm run build",
+    "package": "node scripts/pack.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
