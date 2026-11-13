@@ -188,7 +188,11 @@ describe("memory status", () => {
       pending: [{ store: "claude", folder: "old" }],
     });
     expect(body.lastSync).toHaveProperty("push");
-    expect(body.stores).toEqual([{ id: "claude", enabled: true, folders: 0, skipped: null }]);
+    expect(body.stores).toEqual([
+      { id: "claude", enabled: true, folders: 0, skipped: null },
+      { id: "user-instructions", enabled: true, folders: 1, skipped: null },
+      { id: "project-instructions", enabled: true, folders: 0, skipped: null },
+    ]);
     expect(body.needs_you.map((n) => n.reason_code).sort()).toEqual(["memory_conflict_copies", "memory_folder_unresolved"]);
   });
 

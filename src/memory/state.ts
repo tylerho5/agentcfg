@@ -14,6 +14,8 @@ export interface FolderEntry {
   project?: string;
   rekeyed?: boolean;
   formerKey?: string;
+  // file stores only: the clone names this placement syncs, rewritten by every discovery
+  names?: string[];
 }
 
 export interface MemoryState {

@@ -3,8 +3,9 @@ import { dirname, join, sep } from "node:path";
 import { safeMessage } from "./agents/mcpserver.js";
 import { activeAgents, loadRegistry, type AgentDef } from "./agents/registry.js";
 import { capture } from "./capture.js";
-import { checkoutAt, discoverCheckouts, expandHome, listLibrary, type Checkout, type Device } from "./device.js";
+import { discoverCheckouts, expandHome, listLibrary, type Checkout } from "./device.js";
 import { checkControl } from "./external.js";
+import { externalLabel, externalUnion, readInventories } from "./inventory.js";
 import { scanIntake } from "./intake.js";
 import { readJournal } from "./journal.js";
 import { NAME, POLICY_FILE } from "./name.js";
@@ -15,10 +16,11 @@ import { inside, planLinks, type Action } from "./render/links.js";
 import { planExports, type ExportState } from "./render/exports.js";
 import { planMcp } from "./render/mcp.js";
 import { planOverrides, type OverrideAction } from "./render/overrides.js";
+import { pluginStates } from "./render/plugin-state.js";
 import { dirtyPaths } from "./repo.js";
 import { loadState, type State } from "./state.js";
 import { mcpLocation, ownedAt, ownedLocations } from "./surfaces.js";
-import { context, countRange, git, note, pendingOwnEdits, plural, readDevice, realOr, uncommitted, type Ctx, type SyncDeps } from "./sync.js";
+import { context, countRange, git, note, pendingOwnEdits, plural, readDevice, realOr, scopeCheckouts, uncommitted, type Ctx, type SyncDeps } from "./sync.js";
 import { changedSkillFolders, commitsBehind } from "./sources/cache.js";
 import { parsePolicyAt } from "./sources/catalog.js";
 import { observeNative, planNative, type NativeAction } from "./sources/native.js";
@@ -45,7 +47,7 @@ function pendingLink(a: Action, state: State): boolean {
 }
 
 function pendingOverride(a: OverrideAction, state: State): boolean {
-  if (a.kind === "exclude") return false;
+  if (a.kind === "exclude" || a.kind === "plugin") return false;
   const keys = a.kind === "json" ? [`override:${a.file}:${a.key}`] : [`override:${a.file}:skills-config`, `override:${a.file}:skills-config-hand`];
   const owned = keys.flatMap((key) => {
     try {
@@ -179,7 +181,8 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
   out.effect.push(...cap.effects.map((e): Effect => ({ ...e, after: e.before, state: "unchanged" })));
   out.needsYou.push(...cap.needsYou, ...cap.conflicts.map((c) => ({ reason_code: c.reason_code, agent: c.agent, scope: c.scope, action: c.action })));
 
-  const links = await planLinks(policy, device, "all", state, ctx.env);
+  const plugins = pluginStates(policy, device, state, ctx.env);
+  const links = await planLinks(policy, device, "all", state, ctx.env, plugins);
   out.needsYou.push(...links.needsYou);
   const skills = new Set<string>();
   const agents = activeAgents(policy).filter((a) => registry[a]);
@@ -206,13 +209,13 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
     if (wait) drift.push(`${item} needs ${a.kind === "link" ? "a link" : "unlinking"} at ${a.path}`);
   }
   for (const co of checkouts) {
-    const ov = await planOverrides(policy, device, co, state, ctx.env);
+    const ov = await planOverrides(policy, device, co, state, ctx.env, plugins);
     out.needsYou.push(...ov.needsYou);
     for (const a of ov.actions) {
-      if (a.kind === "exclude") continue;
+      if (a.kind === "exclude" || a.kind === "plugin") continue;
       const wait = pendingOverride(a, state);
       const agent = a.kind === "codex" ? "codex"
-        : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.pluginOverride?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
+        : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.skillHide?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
       const [seen, now] = checked(wait, SHOWN, HIDDEN);
       for (const entry of a.entries) {
         out.effect.push({ item: `skill:${entry}`, agent, scope: `repo:${co.identity ?? co.path}`, layer: "config", before: seen, after: now, state: "unchanged" });
@@ -305,16 +308,18 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
 
   // A9: a rule that asks for more than an [external] entry allows.
   const owned = new Set([...[...listLibrary(repo).keys()].map((n) => `skill:${n}`), ...Object.keys(policy.mcp).map((n) => `mcp:${n}`)]);
+  const inventory = readInventories(repo);
+  const external = externalUnion(inventory);
   policy.rules.forEach((r, index) => {
     const target = typeof r.to === "string" ? policy.targets[r.to] : r.to;
-    const refusal = checkControl({ ...r, items: expandItems(policy, r.items) }, policy.external, owned, target);
+    const refusal = checkControl({ ...r, items: expandItems(policy, r.items) }, external, owned, target);
     if (!refusal) return;
     const line = ruleLineOf(text, index);
     const where = line ? `${POLICY_FILE}:${line}` : `rule ${index + 1}`;
     out.effect.push({ item: refusal.item, agent: "all", scope: "everywhere", layer: "external", before: refusal.state, after: refusal.state, state: "unchanged" });
     out.needsYou.push({
       reason_code: "external_read_only", agent: "all", scope: "everywhere",
-      action: `${where} asks to ${refusal.verb} ${refusal.item}, but ${POLICY_FILE} [external."${refusal.entry}"] records it as a ${refusal.source_kind}. ${refusal.owner_action}.`,
+      action: `${where} asks to ${refusal.verb} ${refusal.item}, but ${externalLabel(inventory, refusal.entry)} records it as a ${refusal.source_kind}. ${refusal.owner_action}.`,
     });
   });
 
@@ -330,8 +335,8 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
 }
 
 // A11: what a sync would do, computed by the same planners, with no writes.
-export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all" }): Promise<Result> {
-  const ctx = context({ scope: opts.scope, quiet: false }, deps);
+export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all"; withCwd?: boolean }): Promise<Result> {
+  const ctx = context({ ...opts, quiet: false }, deps);
   const out: Result = { status: "planned", changed: [], effect: [], unchanged: [], needsYou: [], next: [], changedText: "Nothing. This is a dry run." };
   const loaded = readDevice();
   if (!("device" in loaded)) {
@@ -360,11 +365,9 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all" }):
   const policy = parsed.policy;
   const registry = loadRegistry(policy, ctx.env);
   const agents = activeAgents(policy).filter((a) => registry[a]);
-  const scoped: Device = opts.scope === "here"
-    ? { ...device, searchRoots: [((await checkoutAt(ctx.cwd).catch(() => null))?.path) ?? ctx.cwd] }
-    : device;
+  const { scoped, here: start } = await scopeCheckouts(ctx, device, state, out.unchanged);
   const checkouts = await discoverCheckouts(scoped);
-  const here = opts.scope === "here" ? await checkoutAt(ctx.cwd).catch(() => null) : null;
+  const here = opts.scope === "here" ? start : null;
   const planned: Effect["state"] = "planned";
   const row = (item: string, agent: string, scope: string, layer: string, before: string, after: string) =>
     out.effect.push({ item, agent, scope, layer, before, after, state: planned });
@@ -385,7 +388,8 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all" }):
   for (const e of cap.effects) row(e.item, e.agent, e.scope, "policy", e.before, e.after);
 
   const plannerScope = opts.scope === "all" ? "all" : here?.path ?? ctx.cwd;
-  const links = await planLinks(policy, scoped, plannerScope, state, ctx.env);
+  const plugins = pluginStates(policy, scoped, state, ctx.env);
+  const links = await planLinks(policy, scoped, plannerScope, state, ctx.env, plugins);
   out.needsYou.push(...links.needsYou);
   const inHere = (p: string) => !here || here.worktrees.some((w) => p === w || p.startsWith(`${w}${sep}`));
   const userRoots = new Set(agents.flatMap((a) => registry[a]!.skillRoots.user.map((r) => realOr(expandHome(r.path)))));
@@ -402,12 +406,12 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all" }):
     }
   }
   for (const co of checkouts) {
-    const ov = await planOverrides(policy, scoped, co, state, ctx.env);
+    const ov = await planOverrides(policy, scoped, co, state, ctx.env, plugins);
     out.needsYou.push(...ov.needsYou);
     for (const a of ov.actions) {
-      if (a.kind === "exclude" || !pendingOverride(a, state)) continue;
+      if (a.kind === "exclude" || a.kind === "plugin" || !pendingOverride(a, state)) continue;
       const agent = a.kind === "codex" ? "codex"
-        : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.pluginOverride?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
+        : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.skillHide?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
       for (const entry of a.entries) row(`skill:${entry}`, agent, `repo:${co.identity ?? co.path}`, "config", "shown", "hidden");
     }
   }

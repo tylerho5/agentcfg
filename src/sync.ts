@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, normalize, relative, sep } from "node:path";
 import { safeMessage } from "./agents/mcpserver.js";
 import { activeAgents, loadRegistry, type AgentDef, type Env } from "./agents/registry.js";
@@ -7,7 +8,8 @@ import { capture } from "./capture.js";
 import { checkoutAt, configDir, discoverCheckouts, expandHome, listLibrary, loadDevice, type Checkout, type Device } from "./device.js";
 import type { Runner } from "./exec.js";
 import { runCommand } from "./exec.js";
-import { discoverExternal, SCOPE_RANK } from "./external.js";
+import { discoverInventory } from "./external.js";
+import { DEVICES_DIR, inventoryFile, readInventories, writeInventory } from "./inventory.js";
 import { ensureGitHooks } from "./hooks/git.js";
 import { installedLaunch, type Launch } from "./hooks/launch.js";
 import { runGit } from "./git.js";
@@ -15,12 +17,14 @@ import { adopt, scanIntake, settled } from "./intake.js";
 import { BUNDLED_SKILL, ensureBundledSkill } from "./install.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, exitCode, renderJson, renderText, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
-import { writeExternal } from "./policy/edit.js";
-import type { External, Policy } from "./policy/types.js";
+import { stripExternal } from "./policy/edit.js";
+import type { Policy } from "./policy/types.js";
 import { classifyRemote, commitAndPush, dirtyPaths, ensureIgnore, fetchFailureAction, pull, pushFailureAction, withLock, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
 import { applyOverrides, planOverrides, type OverrideAction } from "./render/overrides.js";
+import { pluginStates } from "./render/plugin-state.js";
+import { planPlugins } from "./render/plugins.js";
 import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js";
 import { getSecret, setSecret } from "./secrets.js";
 import { loadState, saveState, type State } from "./state.js";
@@ -38,6 +42,7 @@ export interface SyncDeps {
   setSecret?: (name: string, value: string) => Promise<unknown>;
   clock?: () => Date;
   cwd?: string;
+  platform?: NodeJS.Platform;
   env?: Env;
   managedSettingsFile?: string;
   launch?: Launch;
@@ -46,6 +51,8 @@ export interface SyncDeps {
 export interface SyncOptions {
   scope: "here" | "all";
   quiet: boolean;
+  // With scope all, also render and record the checkout at the working directory.
+  withCwd?: boolean;
 }
 
 export interface SyncCounts {
@@ -118,85 +125,6 @@ function writeAtomic(file: string, text: string) {
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, text);
   renameSync(tmp, file);
-}
-
-function canonicalExternal(e: Record<string, Readonly<External>>): string {
-  return JSON.stringify(Object.keys(e).sort().map((k) => {
-    const v = e[k]!;
-    return [k, v.owner, [...v.agents].sort(), v.scope, [...v.provides].sort(), v.control];
-  }));
-}
-
-const union = (a: readonly string[], b: readonly string[]) => [...new Set([...a, ...b])].sort();
-
-const CONNECTORS_REPORTED = "external:connectors";
-const PLUGINS_REPORTED = "external:plugins";
-
-const connectorKeys = (e: Record<string, unknown>) => Object.keys(e).filter((k) => k.startsWith("connector:")).sort();
-
-function reportedConnectors(state: State): string[] {
-  try {
-    const v = JSON.parse(state.keys[CONNECTORS_REPORTED] ?? "[]") as unknown;
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-type AgentsByKey = Readonly<Record<string, readonly string[]>>;
-
-function reportedPlugins(state: State): Record<string, string[]> {
-  try {
-    const v = JSON.parse(state.keys[PLUGINS_REPORTED] ?? "{}") as unknown;
-    if (!v || typeof v !== "object" || Array.isArray(v)) return {};
-    return Object.fromEntries(Object.entries(v).filter((e): e is [string, string[]] =>
-      Array.isArray(e[1]) && e[1].every((a) => typeof a === "string")));
-  } catch {
-    return {};
-  }
-}
-
-// The agents of each plugin entry this device added; a device drops only what it added once the plugin is gone.
-export function nextReportedPlugins(previous: Record<string, Readonly<External>>, found: Record<string, External>, reported: AgentsByKey) {
-  const out: Record<string, string[]> = {};
-  for (const [k, v] of Object.entries(found)) {
-    if (!k.startsWith("plugin:")) continue;
-    const mine = v.agents.filter((a) => reported[k]?.includes(a) || !previous[k]?.agents.includes(a));
-    if (mine.length) out[k] = mine;
-  }
-  return out;
-}
-
-// R24/R42: entries merge by key across devices. A connector entry stays until the device that reported it
-// stops listing it; another device's connector is kept, so devices with different claude.ai logins converge.
-export function mergeExternal(
-  previous: Record<string, Readonly<External>>,
-  found: Record<string, External>,
-  reported: readonly string[] = [],
-  plugins: { managed?: AgentsByKey; reported?: AgentsByKey } = {},
-): Record<string, Readonly<External>> {
-  const out: Record<string, Readonly<External>> = {};
-  for (const [k, v] of Object.entries(previous)) {
-    if (k.startsWith("plugin:")) {
-      const name = k.slice("plugin:".length);
-      const gone = (a: string) => plugins.reported?.[k]?.includes(a) && !found[k]?.agents.includes(a);
-      const agents = v.agents.filter((a) => !plugins.managed?.[a]?.includes(name) && !gone(a));
-      if (agents.length === v.agents.length) out[k] = v;
-      else if (agents.length) out[k] = { ...v, agents };
-      continue;
-    }
-    if (!k.startsWith("connector:") || !reported.includes(k)) out[k] = v;
-  }
-  for (const [k, v] of Object.entries(found)) {
-    const p = out[k];
-    if (!p || k.startsWith("connector:")) {
-      out[k] = v;
-      continue;
-    }
-    const wider = (SCOPE_RANK[v.scope ?? ""] ?? 0) > (SCOPE_RANK[p.scope ?? ""] ?? 0) ? v : p;
-    out[k] = { ...wider, agents: union(p.agents, v.agents), provides: union(p.provides, v.provides) };
-  }
-  return out;
 }
 
 export function realOr(p: string): string {
@@ -276,8 +204,34 @@ export function readDevice(): Loaded {
   }
 }
 
-async function scopeCheckouts(ctx: Ctx, device: Device, notes: Unchanged[]): Promise<{ scoped: Device; here: Checkout | null }> {
-  if (ctx.opts.scope === "all") return { scoped: device, here: null };
+const samePath = (a: string, b: string) => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
+// A home directory under git holds the user's own agent files, which a checkout render would overwrite.
+const isHome = (dir: string) => samePath(realOr(dir), realOr(homedir()));
+
+// Checkouts a session-hook sync ran in on this device, as identity → path.
+export function seenCheckouts(state: State): [string, string][] {
+  return Object.entries(state.keys).flatMap(([k, v]) => {
+    if (!k.startsWith("seen:")) return [];
+    try {
+      const path = (JSON.parse(v) as { path?: unknown } | null)?.path;
+      return typeof path === "string" ? [[k.slice("seen:".length), path] as [string, string]] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+// Scope all renders the search_roots checkouts plus the starting checkout and every recorded one still on disk with its origin.
+export async function scopeCheckouts(ctx: Pick<Ctx, "opts" | "cwd">, device: Device, state: State, notes: Unchanged[]): Promise<{ scoped: Device; here: Checkout | null }> {
+  if (ctx.opts.scope === "all") {
+    const usable = (c: Checkout | null, identity = c?.identity) =>
+      c?.identity && c.identity === identity && c.worktrees.length > 0 && !c.worktrees.some(isHome) ? c : null;
+    const here = usable(ctx.opts.withCwd ? await checkoutAt(ctx.cwd).catch(() => null) : null);
+    const seen = await Promise.all(seenCheckouts(state).map(async ([identity, path]) =>
+      usable(existsSync(path) ? await checkoutAt(path).catch(() => null) : null, identity)));
+    const extra = [...new Set([here, ...seen].flatMap((c) => (c ? [c.path] : [])))].filter((p) => !device.searchRoots.includes(p));
+    return { scoped: extra.length ? { ...device, searchRoots: [...device.searchRoots, ...extra] } : device, here };
+  }
   const here = await checkoutAt(ctx.cwd).catch(() => null);
   if (!here || here.worktrees.length === 0) {
     notes.push(note("cwd_not_repo", `${ctx.cwd} is not a git checkout; synced user scope only`));
@@ -344,7 +298,6 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
 
   const repo = device.repo;
   const policyFile = join(repo, POLICY_FILE);
-  const { scoped, here } = await scopeCheckouts(ctx, device, notes);
 
   let state: State;
   try {
@@ -352,6 +305,11 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   } catch (e) {
     out.needsYou.push({ reason_code: "state_unreadable", action: `Could not read the ownership state (${safeMessage(e)}); fix it, then sync again.` });
     return finish(ctx, device, out, notes, undefined);
+  }
+  const { scoped, here } = await scopeCheckouts(ctx, device, state, notes);
+  if (here?.identity) {
+    state.keys[`seen:${here.identity}`] = JSON.stringify({ path: here.path, lastSeen: ctx.now().toISOString() });
+    storeNote(out, saveState(state));
   }
 
   const headBefore = await git(repo, ["rev-parse", "HEAD"]);
@@ -425,6 +383,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   if (writable) {
     const original = text;
     const adopted: string[] = [];
+    const written: string[] = [];
     const accept = (next: string): boolean => {
       const p = parsePolicyAt(repo, next);
       if (p.errors.length) {
@@ -468,7 +427,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
 
     await stage("capture", async () => {
       const draft = structuredClone(state);
-      const cap = await capture(scoped, text, { state: draft, env: ctx.env, checkouts, getSecret: ctx.getSecret, setSecret: ctx.setSecret });
+      const cap = await capture(scoped, text, { state: draft, env: ctx.env, checkouts, getSecret: ctx.getSecret, setSecret: ctx.setSecret, repairCodexRegion: true });
       out.needsYou.push(...cap.needsYou);
       for (const c of cap.conflicts) {
         const { reason_code, action, ...conflict } = c;
@@ -481,7 +440,8 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       }
       if (cap.refused) return;
       const afterCapture = parsePolicyAt(repo, cap.text);
-      const native = captureNative(cap.text, afterCapture.errors.length ? policy : afterCapture.policy, draft, ctx.env);
+      const inventory = readInventories(repo)[device.device];
+      const native = captureNative(cap.text, afterCapture.errors.length ? policy : afterCapture.policy, draft, ctx.env, inventory);
       if (native.text !== text) {
         if (!accept(native.text)) return;
         writeAtomic(policyFile, native.text);
@@ -490,6 +450,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       Object.assign(state, { links: draft.links, keys: draft.keys, hashes: draft.hashes });
       storeNote(out, saveState(state));
       out.changed.push(...cap.changes, ...native.changes);
+      out.needsYou.push(...native.needsYou);
       out.effect.push(...cap.effects, ...native.effects);
       out.counts.captured_changes = cap.changes.length + native.changes.length;
       captured = true;
@@ -498,33 +459,17 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     await stage("external", async () => {
       const current = parsePolicyAt(repo, text);
       if (current.errors.length) return;
-      const previous = current.policy.external;
+      const previous = readInventories(repo)[device.device]?.external ?? {};
       const { managed, aliases } = sourcePlugins(current.policy, state, ctx.env);
-      const found = await discoverExternal(scoped, {
-        env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile, managedPlugins: managed, sourceAliases: aliases,
+      const inv = await discoverInventory(scoped, {
+        env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile, managedPlugins: managed, sourceAliases: aliases, now,
       });
-      const reported = reportedConnectors(state);
-      const mine = reportedPlugins(state);
-      const merged = mergeExternal(previous, found, reported, { managed, reported: mine });
-      const nextMine = nextReportedPlugins(previous, found, mine);
-      if (JSON.stringify(nextMine) !== JSON.stringify(mine)) {
-        state.keys[PLUGINS_REPORTED] = JSON.stringify(nextMine);
-        storeNote(out, saveState(state));
-      }
-      // Carried-forward queries keep ownership; observing an existing key does not claim it.
-      const before = connectorKeys(previous);
-      const now = connectorKeys(found);
-      const nextReported = JSON.stringify(before) === JSON.stringify(now) ? reported
-        : union(reported.filter((key) => now.includes(key)), now.filter((key) => !before.includes(key)));
-      if (JSON.stringify(nextReported) !== JSON.stringify(reported)) {
-        state.keys[CONNECTORS_REPORTED] = JSON.stringify(nextReported);
-        storeNote(out, saveState(state));
-      }
-      if (canonicalExternal(merged) === canonicalExternal(previous)) return;
-      const next = writeExternal(text, merged);
-      if (!accept(next)) return;
+      if (writeInventory(repo, inv)) written.push(inventoryFile(device.device));
+      const next = stripExternal(text);
+      if (next === text || !accept(next)) return;
       writeAtomic(policyFile, next);
       text = next;
+      notes.push(note("external_moved", `${POLICY_FILE} had an [external] section from an older ${NAME} build. ${NAME} removed it; each device records what it observes in ${DEVICES_DIR}/<device>.toml`));
     });
 
     const ignore = (() => {
@@ -534,8 +479,8 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
         return [];
       }
     })();
-    if (text !== original || adopted.length || ignore.length) {
-      recordOwnEdits(repo, state, text !== original, adopted, ignore);
+    if (text !== original || adopted.length || ignore.length || written.length) {
+      recordOwnEdits(repo, state, text !== original, adopted, [...ignore, ...written]);
       storeNote(out, saveState(state));
     }
     if (parsePolicyAt(repo, text).errors.length) {
@@ -549,7 +494,8 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   }
 
   try {
-    renderNeeds.push(...await ensureGitHooks(checkouts.map((c) => c.path), ctx.launch));
+    const rooted = scoped === device ? checkouts : await discoverCheckouts(device);
+    renderNeeds.push(...await ensureGitHooks(checkouts.filter((c) => rooted.some((r) => r.path === c.path)).map((c) => c.path), ctx.launch));
   } catch (e) {
     renderNeeds.push({ reason_code: "git_hook_failed", action: `Could not check the ${NAME} post-checkout hooks (${safeMessage(e)}); run ${NAME} install-device again.` });
   }
@@ -567,8 +513,9 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     }
   };
 
+  const plugins = pluginStates(policy, scoped, state, ctx.env);
   await unit("all", async () => {
-    const plan = await planLinks(policy, scoped, plannerScope, state, ctx.env);
+    const plan = await planLinks(policy, scoped, plannerScope, state, ctx.env, plugins);
     const actions = plan.actions.filter(keep.link);
     const before = { ...state.links };
     const res = await applyLinks(actions, state, { prefer: device.linkKind });
@@ -639,12 +586,12 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
 
   for (const co of checkouts) {
     await unit("all", async () => {
-      const plan = await planOverrides(policy, scoped, co, state, ctx.env);
+      const plan = await planOverrides(policy, scoped, co, state, ctx.env, plugins);
       renderNeeds.push(...plan.needsYou);
       notes.push(...plan.unchanged);
       const excludes = plan.actions.filter((a): a is ExcludeAction => a.kind === "exclude");
       for (const a of plan.actions.filter((x): x is Exclude<OverrideAction, ExcludeAction> => x.kind !== "exclude")) {
-        const agent = a.kind === "codex" ? "codex" : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.pluginOverride?.file].some((f) => f && a.file.endsWith(`${sep}${normalize(f)}`))) ?? "all";
+        const agent = a.kind === "codex" ? "codex" : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.skillHide?.file].some((f) => f && a.file.endsWith(`${sep}${normalize(f)}`))) ?? "all";
         await unit(agent, async () => {
           const res = await applyOverrides([a, ...excludes], state);
           renderNeeds.push(...res.needsYou);
@@ -707,6 +654,36 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       }, a.kind === "connectors" ? "claude:connectors" : a.kind === "claude" ? `claude:${a.cwd ?? "user"}` : a.file);
     }
   });
+
+  await unit("all", async () => {
+    for (const checkout of [null, ...checkouts]) {
+      const plan = await planPlugins({ policy, inventory: plugins.inventory, registry, agents, state, checkout, env: ctx.env });
+      renderNeeds.push(...plan.needsYou);
+      notes.push(...plan.unchanged);
+      if (!plan.actions.length) continue;
+      const res = await applyOverrides(plan.actions, state);
+      renderNeeds.push(...res.needsYou);
+      notes.push(...res.unchanged);
+      out.changed.push(...res.changed);
+      for (const o of res.outcomes) {
+        if (o.state === "failed") {
+          out.render.push({ destination: o.file ?? "", agent: o.agent, scope: o.scope, layer: "config", before: o.before, after: o.after, state: "failed", reason_code: o.reason_code });
+          continue;
+        }
+        touched.add(o.file!);
+        out.effect.push({ item: o.item, agent: o.agent, scope: o.scope, layer: "config", before: o.before, after: o.after, state: "applied" });
+        out.render.push({ destination: o.file!, agent: o.agent, scope: o.scope, item: o.item, layer: "config", before: o.before, after: o.after, state: "applied" });
+      }
+    }
+  });
+
+  const usePlugin = [...new Set(policy.rules.filter((r) => r.verb === "use_plugin").flatMap((r) => r.items))].sort();
+  if (usePlugin.length) {
+    notes.push({
+      items: usePlugin, reason_code: "deprecated",
+      reason: `use_plugin rules in ${POLICY_FILE} do nothing now: a plugin's copy of a skill wins over ${NAME}'s link without a rule. Remove them when convenient`,
+    });
+  }
 
   const conflicted = (n: NeedsYou) =>
     DEDUPED.has(n.reason_code) && captureConflicts.some((c) => c.scope === n.scope && mentions(n.action, c.item));
@@ -893,7 +870,8 @@ async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unc
   if (nested.length) out.needsYou.push(...nested.map(nestedNeedsYou));
   const libs = [...new Set([...listLibrary(repo).values()].map((d) => relative(repo, d).split(sep).join("/")))]
     .filter((rel) => !nested.includes(rel));
-  const paths = [POLICY_FILE, ".gitignore", ...libs];
+  const own = inventoryFile(device.device);
+  const paths = [POLICY_FILE, ".gitignore", ...(existsSync(join(repo, ...own.split("/"))) ? [own] : []), ...libs];
   const dirty = (await dirtyPaths(repo, ...paths)).length > 0;
   const ahead = await countRange(repo, ["HEAD", "--not", "--remotes"]);
   if (!dirty && ahead === 0) return;

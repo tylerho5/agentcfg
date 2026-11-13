@@ -27,6 +27,18 @@ export type NativeLever =
   | { kind: "codex-plugin"; config: string }
   | { kind: "pi-package"; settings: string };
 
+// Instruction files memory sync carries: user files in the agent's own dir, project rels relative to a checkout root.
+export interface InstructionFiles {
+  user?: { dir: string; files: string[] };
+  project: string[];
+}
+
+// Turns an installed plugin or package on or off at user scope and in a checkout's untracked settings.
+export type PluginToggleLever =
+  | { kind: "json-map"; user: string; checkout: string; key: string; shared?: string }
+  | { kind: "codex-plugins"; user: string; checkout: string }
+  | { kind: "pi-packages"; user: string; checkout: string };
+
 export interface AgentDef {
   id: string;
   skillRoots: { user: SkillRoot[]; project: SkillRoot[] };
@@ -35,8 +47,8 @@ export interface AgentDef {
   skillHide?: SkillHideLever;
   mcpHide?: McpHideLever;
   nativeInstall?: NativeLever;
+  pluginToggle?: PluginToggleLever;
   manualOnly?: ManualOnlyMarker;
-  pluginOverride?: { file: string; key: string };
   reload?: "live" | "session";
   loadsSkillsBeforeSessionHook: boolean;
   requiresProjectTrust: boolean;
@@ -44,6 +56,7 @@ export interface AgentDef {
   trust?: { kind: "pi-trust" };
   hook?: { kind: string; guarded?: boolean; file?: string };
   connectors?: string;
+  instructions?: InstructionFiles;
 }
 
 export type Env = Record<string, string | undefined>;

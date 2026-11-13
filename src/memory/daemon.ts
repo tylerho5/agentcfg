@@ -3,7 +3,7 @@ import { relative } from "node:path";
 import type { Env } from "../agents/registry.js";
 import type { MemoryConfig } from "./config.js";
 import { matchGlob } from "./glob.js";
-import { expandPath, type StoreSpec } from "./spec.js";
+import { expandPath, type FolderStoreSpec } from "./spec.js";
 import { listFolders } from "./strategies.js";
 
 export interface MemoryDaemonOptions {
@@ -31,7 +31,7 @@ const isDir = (p: string) => {
   }
 };
 
-function counts(spec: StoreSpec, root: string, rel: string | null): boolean {
+function counts(spec: FolderStoreSpec, root: string, rel: string | null): boolean {
   if (rel === null) return true;
   const path = rel.replace(/\\/g, "/");
   if (TEMP.test(path.slice(path.lastIndexOf("/") + 1))) return false;
@@ -93,7 +93,7 @@ export function startMemoryDaemon(opts: MemoryDaemonOptions): { close: () => voi
     debounce = setTimer(() => void trigger(), cfg.timing.pushDebounceMs);
   };
 
-  const attach = (path: string, recursive: boolean, base: string, spec: StoreSpec, root: string) => {
+  const attach = (path: string, recursive: boolean, base: string, spec: FolderStoreSpec, root: string) => {
     if (watchers.has(path)) return;
     try {
       const w = watch(path, { recursive, persistent: true }, (_e, name) => {
@@ -112,7 +112,7 @@ export function startMemoryDaemon(opts: MemoryDaemonOptions): { close: () => voi
   const refresh = () => {
     const want = new Set<string>();
     for (const spec of cfg.stores) {
-      if (!spec.enabled) continue;
+      if (!spec.enabled || spec.kind !== "folders") continue;
       try {
         const root = expandPath(spec.root, {}, env);
         if (!existsSync(root)) continue;

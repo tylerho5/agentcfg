@@ -5,13 +5,13 @@ import type { Runner } from "../../src/exec.js";
 import { CLAUDE_SPEC } from "../../src/memory/claude.js";
 import { parseMemoryConfig } from "../../src/memory/config.js";
 import { matchGlob } from "../../src/memory/glob.js";
-import type { StoreSpec } from "../../src/memory/spec.js";
+import type { FolderStoreSpec } from "../../src/memory/spec.js";
 import { applySlug, folderFor, listFolders, projectOf, resetProjectCache } from "../../src/memory/strategies.js";
 import { tempDir } from "../helpers/git.js";
 
 const FX = resolve(__dirname, "../fixtures/memory");
 const env = { HOME: "/home/none", CLAUDE_CONFIG_DIR: join(FX, "claude"), PI_CODING_AGENT_DIR: join(FX, "pi/agent") };
-const PI_SPEC = parseMemoryConfig(readFileSync(join(FX, "memory.toml"), "utf8")).stores.find((s) => s.id === "pi")!;
+const PI_SPEC = parseMemoryConfig(readFileSync(join(FX, "memory.toml"), "utf8")).stores.find((s) => s.id === "pi") as FolderStoreSpec;
 const WT = "/Users/me/code/wt/.claude/worktrees/a";
 const rootOf = async (p: string) => (p === WT ? "/Users/me/code/wt" : p);
 
@@ -40,7 +40,7 @@ it.each([
   { rule: PI_SPEC.folderFor, path: "/Users/me/.pi", want: "--Users-me-.pi--" },
   { rule: PI_SPEC.folderFor, path: String.raw`C:\Users\Tyler Ho\x`, want: "--C--Users-Tyler Ho-x--" },
 ])("applySlug $path", ({ rule, path, want }) => {
-  expect(applySlug((rule as Extract<StoreSpec["folderFor"], { slug: unknown }>).slug, path)).toBe(want);
+  expect(applySlug((rule as Extract<FolderStoreSpec["folderFor"], { slug: unknown }>).slug, path)).toBe(want);
 });
 
 describe("project strategies", () => {
@@ -49,7 +49,7 @@ describe("project strategies", () => {
     dir = tempDir();
     mkdirSync(join(dir, "root", "f"), { recursive: true });
   });
-  const spec = (project: StoreSpec["project"], extra: Partial<StoreSpec> = {}): StoreSpec => ({
+  const spec = (project: FolderStoreSpec["project"], extra: Partial<FolderStoreSpec> = {}): FolderStoreSpec => ({
     ...PI_SPEC, root: join(dir, "root"), folders: "*", project, ...extra,
   });
 
@@ -57,7 +57,7 @@ describe("project strategies", () => {
     writeFileSync(join(dir, "root", "f", "a.jsonl"), '{"type":"x"}\n{"cwd":"/p"}\n');
     const s = spec({ strategy: "jsonl-field", files: "{folder}/*.jsonl", field: "cwd", line: "first" });
     expect(await projectOf(s, join(dir, "root", "f"), env)).toBeNull();
-    expect(await projectOf({ ...s, project: { ...s.project, line: "any" } as StoreSpec["project"] }, join(dir, "root", "f"), env)).toBe("/p");
+    expect(await projectOf({ ...s, project: { ...s.project, line: "any" } as FolderStoreSpec["project"] }, join(dir, "root", "f"), env)).toBe("/p");
   });
 
   it("jsonl-field tolerates bad JSON and missing files", async () => {

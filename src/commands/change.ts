@@ -4,7 +4,10 @@ import { discoverCheckouts } from "../device.js";
 import { planLinks } from "../render/links.js";
 import { planMcp } from "../render/mcp.js";
 import { planOverrides } from "../render/overrides.js";
+import { pluginStates } from "../render/plugin-state.js";
+import { planPlugins } from "../render/plugins.js";
 import { checkControl } from "../external.js";
+import { externalLabel } from "../inventory.js";
 import { appendJournal, utc } from "../journal.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type NeedsYou, type Result, type Unchanged } from "../output.js";
@@ -14,7 +17,7 @@ import { classifyRemote, commitAndPush, fetchFailureAction, pull, pushFailureAct
 import { loadState, saveState } from "../state.js";
 import { commitPendingEdits, commitSkillEditsNow, countRange, git, readDevice, recordOwnEdits, syncLocked, uncommitted } from "../sync.js";
 import {
-  commandLine, explainAt, expandItems, invalid, isWide, listText, loadWorkspace, mentionsItem, needs, note, plural, policyPath,
+  commandLine, explainAt, expandItems, externalOf, invalid, isWide, listText, loadWorkspace, mentionsItem, needs, note, plural, policyPath,
   refused, reloadOf, repoName, resolvedState, result, ruleLocation, ruleName, ruleText, scopesFor, targetLabel,
   type Invocation, type Scope, type Workspace,
 } from "./common.js";
@@ -28,7 +31,6 @@ export interface Proposal {
   targets: Target[];
   targetAgents?: string[];
   rule?: Rule;
-  plugin?: string;
   edit: (text: string) => string;
   extraEffect?: (state: Effect["state"]) => Effect[];
   alreadyText?: () => string;
@@ -129,8 +131,9 @@ export const propose = (inv: Invocation, build: (ws: Workspace) => Proposal | Re
 
 const configState = (item: string, state: string) => {
   if (state === "given") return "enabled";
+  if (state === "observed") return state;
   if (state === "unselected" || state === "retired") return "absent";
-  return parseItemId(item)?.kind === "mcp" ? "disabled" : "absent";
+  return ["mcp", "plugin"].includes(parseItemId(item)?.kind ?? "") ? "disabled" : "absent";
 };
 
 function compact(effects: Effect[]): Effect[] {
@@ -155,7 +158,7 @@ function changedPairs(ws: Workspace, after: Policy, items: string[], scopes: Sco
       for (const s of scopes) {
         const from = explainAt(ws.policy, item, agent, s);
         const to = explainAt(after, item, agent, s);
-        if (from.visible !== to.visible) out.push({ item, agent, scope: s, before: resolvedState(from), after: resolvedState(to) });
+        if (from.visible !== to.visible || !!from.observed !== !!to.observed) out.push({ item, agent, scope: s, before: resolvedState(from), after: resolvedState(to) });
       }
     }
   }
@@ -170,14 +173,6 @@ const configRows = (pairs: Pair[], state: Effect["state"]): Effect[] =>
     item: p.item, agent: p.agent, scope: p.scope.id, layer: "config",
     before: configState(p.item, p.before), after: configState(p.item, p.after), state,
   }));
-
-// A2: only agents whose registry entry can use plugins get the plugin copy.
-function pluginPairs(ws: Workspace, items: string[], scopes: Scope[], targetAgents: string[] | undefined, plugin: string): Pair[] {
-  const agents = (targetAgents?.length ? targetAgents : ws.agents).filter((a) => ws.registry[a]?.pluginOverride);
-  return items.flatMap((item) => agents.flatMap((agent) => scopes.map((scope) => ({
-    item, agent, scope, before: "personal", after: `plugin:${plugin}`,
-  }))));
-}
 
 export function noChange(ws: Workspace, p: Pick<Proposal, "items" | "targets" | "targetAgents" | "summary">, reason?: string): Result {
   const items = expandItems(ws.policy, p.items);
@@ -210,7 +205,7 @@ export function noChange(ws: Workspace, p: Pick<Proposal, "items" | "targets" | 
   return result("no_change", { effect, unchanged: [note("already_matches", text)] });
 }
 
-// A1: a give/only/use_plugin that resolves nothing writes nothing.
+// A1: a give or only that resolves nothing writes nothing.
 function noEffect(ws: Workspace, p: Proposal, items: string[], scopes: Scope[]): Result {
   const agents = p.targetAgents?.length ? p.targetAgents : ws.agents;
   const pairs = items.flatMap((item) => agents.flatMap((agent) => scopes.map((scope) => ({ item, agent, scope, e: explainAt(ws.policy, item, agent, scope) }))));
@@ -271,15 +266,16 @@ function refusals(ws: Workspace, p: Proposal): Result | null {
   const secret = mcpNames.length ? findSecret(ws.text, mcpNames) : null;
   if (secret) return secretRefusal(secret, target.agents?.length ? target.agents : ["all"], singleRepoScope(target));
   const owned = new Set([...[...ws.library.keys()].map((n) => `skill:${n}`), ...Object.keys(ws.policy.mcp).map((n) => `mcp:${n}`)]);
-  const refusal = checkControl({ ...rule, items: expandItems(ws.policy, rule.items) }, ws.policy.external, owned, target);
+  const external = externalOf(ws);
+  const refusal = checkControl({ ...rule, items: expandItems(ws.policy, rule.items) }, external, owned, target);
   if (refusal) {
-    const entry = ws.policy.external[refusal.entry]!;
+    const entry = external[refusal.entry]!;
     const { state, next } = refusal;
     const named = (target.agents ?? entry.agents).filter((a) => entry.agents.includes(a));
     const agents = named.length ? named : entry.agents.length ? entry.agents : ["all"];
     return refused("external_read_only", {
       effect: agents.map((agent) => ({ item: refusal.item, agent, scope: singleRepoScope(target), layer: "external", before: state, after: state, state: "unchanged" as const })),
-      unchanged: `${POLICY_FILE} [external."${refusal.entry}"] records this ${refusal.source_kind}. ${NAME} cannot change it`,
+      unchanged: `${externalLabel(ws.inventory, refusal.entry)} records this ${refusal.source_kind}. ${NAME} cannot change it`,
       needs: refusal.owner_action, next,
     });
   }
@@ -351,9 +347,7 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
   const onlyInvolved = [ws.policy, after].some((pol) =>
     pol.rules.some((r) => r.verb === "only" && expandItems(pol, r.items).some((i) => items.includes(i))));
   const scopes = scopesFor(ws, onlyInvolved ? [...p.targets, { repos: "*" }] : p.targets);
-  const pairs = p.plugin
-    ? pluginPairs(ws, items, scopes, p.targetAgents, p.plugin)
-    : changedPairs(ws, after, items, scopes);
+  const pairs = changedPairs(ws, after, items, scopes);
   // A1 covers the rule verbs that would otherwise write a rule with no effect. Deny keeps its note;
   // revoke, target, new and retire still write an edit that changes no selection.
   if (!pairs.length) {
@@ -361,14 +355,17 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
     if (p.rule && p.rule.verb !== "deny") return noEffect(ws, p, items, scopes);
   }
   const rows = (state: Effect["state"]): Effect[] =>
-    compact(p.plugin
-      ? pairs.map((p) => ({ item: p.item, agent: p.agent, scope: p.scope.id, layer: "config", before: p.before, after: p.after, state }))
-      : [...policyRows(pairs, state), ...configRows(pairs, state), ...(p.extraEffect?.(state) ?? [])]);
+    compact([...policyRows(pairs, state), ...configRows(pairs, state), ...(p.extraEffect?.(state) ?? [])]);
   const draft = structuredClone(loadState());
-  const links = await planLinks(after, ws.device, "all", draft, inv.deps.env);
+  const pluginState = pluginStates(after, ws.device, draft, inv.deps.env);
+  const links = await planLinks(after, ws.device, "all", draft, inv.deps.env, pluginState);
   const mcp = await planMcp(after, ws.device, "all", draft, { env: inv.deps.env, getSecret: inv.deps.getSecret });
-  const overrides = await Promise.all((await discoverCheckouts(ws.device)).map((co) => planOverrides(after, ws.device, co, draft, inv.deps.env)));
-  const cannot = [...links.needsYou, ...mcp.needsYou, ...overrides.flatMap((o) => o.needsYou)].filter((n) =>
+  const checkouts = await discoverCheckouts(ws.device);
+  const overrides = await Promise.all(checkouts.map((co) => planOverrides(after, ws.device, co, draft, inv.deps.env, pluginState)));
+  const inventory = ws.inventory[ws.device.device] ?? { device: ws.device.device, observedAt: "", plugins: [], external: {} };
+  const plugins = await Promise.all([null, ...checkouts].map((checkout) =>
+    planPlugins({ policy: after, inventory, registry: ws.registry, agents: ws.agents, state: draft, checkout, env: inv.deps.env })));
+  const cannot = [...links.needsYou, ...mcp.needsYou, ...[...overrides, ...plugins].flatMap((o) => o.needsYou)].filter((n) =>
     n.reason_code === "cannot_enforce" && pairs.some((pair) =>
       (!n.agent || n.agent === pair.agent) && (!n.scope || n.scope === pair.scope.id) &&
       (mentionsItem(n.action, pair.item) || mentionsItem(n.action, pair.item.replace(/^[a-z]+:/, "")))));
@@ -413,7 +410,7 @@ export function refineConfig(res: Result, pairs: Pair[] = []): Result {
     // An unchanged or conflicting observation is not a write: keep the renderer's before and after.
     if (hit) {
       const state: Effect["state"] = hit.state === "applied" ? "applied" : "unchanged";
-      kept.push(pair?.after.startsWith("plugin:") ? row : { ...row, before: hit.before, after: hit.after, state });
+      kept.push({ ...row, before: hit.before, after: hit.after, state });
       continue;
     }
     if (!pair) {

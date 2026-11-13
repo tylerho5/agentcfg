@@ -2,14 +2,14 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, 
 import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { conflictPath, copyIn, copyOut } from "../../src/memory/copy.js";
-import type { StoreSpec } from "../../src/memory/spec.js";
+import type { FolderStoreSpec } from "../../src/memory/spec.js";
 import { loadMemoryState, type MemoryState } from "../../src/memory/state.js";
 import { tempDir } from "../helpers/git.js";
 
 let dir: string;
 let clone: string;
 let env: Record<string, string>;
-let spec: StoreSpec;
+let spec: FolderStoreSpec;
 let state: MemoryState;
 const NOW = new Date("2026-11-07T15:30:00Z");
 const nowhere = async () => null;
@@ -34,6 +34,7 @@ beforeEach(() => {
   mkdirSync(clone);
   env = { HOME: join(dir, "home"), USERPROFILE: join(dir, "home") };
   spec = {
+    kind: "folders",
     id: "pi",
     root: join(dir, "pi"),
     folders: "*",
