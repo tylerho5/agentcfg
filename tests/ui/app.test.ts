@@ -99,6 +99,10 @@ it("opens a checkout outside the search roots by typed path, and a toggle there 
     app.stdin.write("skill:pr");
     app.stdin.write("\r");
     await until(app.lastFrame, "[esc] clear");
+    await press(app, "e");
+    await until(app.lastFrame, "skill:pr · Claude · other");
+    expect(app.lastFrame()).not.toContain("Unknown repo");
+    await press(app, "\u001B");
     app.stdin.write(" ");
     // the toggle commits and syncs for real
     await until(app.lastFrame, "Changed: Added target other", 8000);

@@ -8,7 +8,7 @@ import { checkoutAt } from "../device.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, exitCode, renderText, type Result } from "../output.js";
 import type { SyncDeps } from "../sync.js";
-import { grid, projects, toggle, USER_SCOPE, type Cell, type Invocation as Toggle, type Project, type Row } from "./model.js";
+import { grid, projects, repoArg, toggle, USER_SCOPE, type Cell, type Invocation as Toggle, type Project, type Row } from "./model.js";
 
 export type CommandRunner = (cmd: Toggle, yes: boolean) => Promise<Result>;
 
@@ -156,7 +156,7 @@ export function App({ ws: initial, deps, run = commandRunner(deps) }: AppProps) 
 
   const explainCell = () => {
     if (!row) return;
-    const repo = project.identity ?? undefined;
+    const repo = repoArg(ws, project) ?? undefined;
     const argv = ["explain", row.item, "--agent", agent, ...(repo ? ["--repo", repo] : [])];
     void work(async () => {
       const r = await explainCommand({ argv, flags: { json: false, dryRun: false, yes: false }, deps }, row.item, { agent: [agent], repo });
