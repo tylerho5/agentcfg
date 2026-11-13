@@ -415,11 +415,12 @@ const CASES: [string, string, string[], (() => void | Promise<void>)?][] = [
 
 // A server an earlier capture took from Codex and the policy still gives everywhere, denied for Claude and Pi.
 const NATIVE_CU = `[mcp_servers.computer-use]\ncommand = "npx"\nargs = ["-y", "computer-use"]\n`;
-const CAPTURED_CU = POLICY
+const cuRule = (verb: string, to: string) => `[[rule]]\n${verb} = ["mcp:computer-use"]\nto   = ${to}\n\n`;
+const withCU = (rules: string[]) => POLICY
   .replace("[targets]", `[mcp.computer-use]\ncommand = "npx"\nargs = ["-y", "computer-use"]\n\n[targets]`)
-  .replace("[exports]", ["give", "claude", "pi"].map((x) => x === "give"
-    ? `[[rule]]\ngive = ["mcp:computer-use"]\nto   = "everywhere"\n\n`
-    : `[[rule]]\ndeny = ["mcp:computer-use"]\nto   = { agents = ["${x}"] }\n\n`).join("") + "[exports]");
+  .replace("[exports]", rules.join("") + "[exports]");
+const CAPTURED_CU = withCU([cuRule("give", `"everywhere"`), cuRule("deny", `{ agents = ["claude"] }`), cuRule("deny", `{ agents = ["pi"] }`)]);
+const CODEX_IGNORES_CU = `\n[agents.codex.mcp]\nignore = ["computer-use"]\n`;
 const codexConfig = () => join(fx.home, ".codex/config.toml");
 
 describe("ignore", () => {
@@ -454,6 +455,33 @@ describe("ignore", () => {
     expect(text).not.toMatch(/mcp[.:]computer-use/);
     expect(readFileSync(codexConfig(), "utf8")).toBe(NATIVE_CU);
     expect(owned()).not.toContain("#computer-use");
+  }, 30_000);
+
+  it.each([
+    ["no leftovers", POLICY, 0, [
+      "Effect: None.",
+      "Unchanged: mcp:computer-use is already on Codex’s ignore list. Nothing was written.",
+    ]],
+    ["a definition and rules no other agent sees", CAPTURED_CU, 2, [
+      "Effect: mcp:computer-use | all x everywhere | policy, planned | defined -> removed.",
+      "Effect: mcp:computer-use | all x everywhere | policy, planned | give -> removed.",
+      "Effect: mcp:computer-use | Claude x everywhere | policy, planned | deny -> removed.",
+      "Effect: mcp:computer-use | Pi x everywhere | policy, planned | deny -> removed.",
+    ]],
+    ["a definition Pi still uses and a rule only Codex sees",
+      withCU([cuRule("give", `"everywhere"`), cuRule("deny", `{ agents = ["claude"] }`), cuRule("give", `{ agents = ["codex"] }`)]), 1, [
+        "[mcp.computer-use] and its rules in agentcfg.toml. Pi still uses mcp:computer-use",
+        "reaches only agents that ignore mcp:computer-use; run agentcfg revoke --id",
+      ]],
+  ] as const)("checks leftovers for a name already on the ignore list: %s", async (_name, policy, code, lines) => {
+    writeFileSync(join(fx.clone, "agentcfg.toml"), policy + CODEX_IGNORES_CU);
+    git(fx.clone, "commit", "-qam", "ignored by hand");
+    git(fx.clone, "push", "-q");
+    const before = policyText();
+    const r = await cmd("ignore", "mcp:computer-use", "--agent", "codex");
+    expect(r.code).toBe(code);
+    for (const line of lines) expect(r.stdout).toContain(line);
+    expect(policyText()).toBe(before);
   }, 30_000);
 
   it("ignores a server the policy does not know without a plan, and unignore takes the table back out", async () => {
