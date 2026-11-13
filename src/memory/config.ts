@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { CLAUDE_SPEC } from "./claude.js";
-import { parseStore, type FolderStoreSpec, type StoreSpec } from "./spec.js";
+import { FILE_STORES } from "./files.js";
+import { parseFileStore, parseStore, type StoreSpec } from "./spec.js";
 
 export interface MemoryConfig {
   central: { kind: "device"; device: string } | { kind: "remote"; url: string };
@@ -51,16 +52,21 @@ export function parseMemoryConfig(text: string): MemoryConfig {
   const stores: StoreSpec[] = [];
   const storeErrors: MemoryConfig["storeErrors"] = [];
   const tables = isTable(t.stores) ? t.stores : {};
-  const attempt = (id: string, table: unknown, base?: FolderStoreSpec) => {
+  const attempt = (id: string, parse: () => StoreSpec) => {
     try {
-      stores.push(parseStore(id, table, base));
+      stores.push(parse());
     } catch (e) {
       storeErrors.push({ id, error: (e as Error).message });
     }
   };
+  const builtin = new Set<string>(["claude", ...FILE_STORES.map((s) => s.id)]);
   if (tables.claude === undefined) stores.push(CLAUDE_SPEC);
-  else attempt("claude", tables.claude, CLAUDE_SPEC);
-  for (const [id, table] of Object.entries(tables)) if (id !== "claude") attempt(id, table);
+  else attempt("claude", () => parseStore("claude", tables.claude, CLAUDE_SPEC));
+  for (const [id, table] of Object.entries(tables)) if (!builtin.has(id)) attempt(id, () => parseStore(id, table));
+  for (const spec of FILE_STORES) {
+    if (tables[spec.id] === undefined) stores.push(spec);
+    else attempt(spec.id, () => parseFileStore(spec, tables[spec.id]));
+  }
 
   const listed = isTable(t.exclude) && isStrings(t.exclude.paths) ? t.exclude.paths : [];
   const dropped = new Set(listed.filter((p) => p.startsWith("!")).map((p) => p.slice(1)));

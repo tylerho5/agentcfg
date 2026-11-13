@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadDevice } from "../../src/device.js";
 import { CLAUDE_SPEC } from "../../src/memory/claude.js";
 import { parseMemoryConfig } from "../../src/memory/config.js";
+import { PROJECT_INSTRUCTIONS, USER_INSTRUCTIONS } from "../../src/memory/files.js";
 import { expandPath } from "../../src/memory/spec.js";
 import { tempDir } from "../helpers/git.js";
 
@@ -47,7 +48,7 @@ describe("memory.toml", () => {
     expect(c.devices.workstation).toEqual({ ssh: "workstation", bareRepo: "~/agent-memory.git" });
     expect(c.devices.pro).toEqual({});
     expect(c.storeErrors).toEqual([]);
-    expect(c.stores.map((s) => s.id)).toEqual(["claude", "pi"]);
+    expect(c.stores.map((s) => s.id)).toEqual(["claude", "pi", "user-instructions", "project-instructions"]);
     expect(c.stores[1]).toEqual({
       kind: "folders",
       id: "pi",
@@ -90,7 +91,7 @@ describe("memory.toml", () => {
 
   it("claude is built in and a table only overrides fields", () => {
     const base = 'central = "device:a"\n';
-    expect(parseMemoryConfig(base).stores).toEqual([CLAUDE_SPEC]);
+    expect(parseMemoryConfig(base).stores).toEqual([CLAUDE_SPEC, USER_INSTRUCTIONS, PROJECT_INSTRUCTIONS]);
     expect(parseMemoryConfig(base + "[stores.claude]\nenabled = false").stores[0]).toEqual({ ...CLAUDE_SPEC, enabled: false });
     expect(parseMemoryConfig(base + '[stores.claude]\nroot = "/x"').stores[0]).toEqual({ ...CLAUDE_SPEC, root: "/x" });
   });
@@ -107,7 +108,15 @@ describe("memory.toml", () => {
     const text = SPEC_EXAMPLE.replace(/^project .*\n/m, "");
     const c = parseMemoryConfig(text);
     expect(c.storeErrors).toEqual([{ id: "pi", error: expect.stringContaining("project") }]);
-    expect(c.stores.map((s) => s.id)).toEqual(["claude"]);
+    expect(c.stores.map((s) => s.id)).toEqual(["claude", "user-instructions", "project-instructions"]);
+  });
+
+  it.each([
+    ["enabled = false", { stores: [{ ...PROJECT_INSTRUCTIONS, enabled: false }], storeErrors: [] }],
+    ['root = "/x"', { stores: [], storeErrors: [{ id: "project-instructions", error: expect.stringContaining("only enabled") }] }],
+  ])("an instruction store table takes only enabled: %s", (line, want) => {
+    const c = parseMemoryConfig(`central = "device:a"\n[stores.project-instructions]\n${line}\n`);
+    expect({ stores: c.stores.filter((s) => s.id === "project-instructions"), storeErrors: c.storeErrors }).toEqual(want);
   });
 
   it.each([

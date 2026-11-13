@@ -27,6 +27,12 @@ export type NativeLever =
   | { kind: "codex-plugin"; config: string }
   | { kind: "pi-package"; settings: string };
 
+// Instruction files memory sync carries: user files in the agent's own dir, project rels relative to a checkout root.
+export interface InstructionFiles {
+  user?: { dir: string; files: string[] };
+  project: string[];
+}
+
 export interface AgentDef {
   id: string;
   skillRoots: { user: SkillRoot[]; project: SkillRoot[] };
@@ -44,6 +50,7 @@ export interface AgentDef {
   trust?: { kind: "pi-trust" };
   hook?: { kind: string; guarded?: boolean; file?: string };
   connectors?: string;
+  instructions?: InstructionFiles;
 }
 
 export type Env = Record<string, string | undefined>;

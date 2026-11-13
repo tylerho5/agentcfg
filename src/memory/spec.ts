@@ -127,3 +127,12 @@ export function parseStore(id: string, table: unknown, base?: FolderStoreSpec): 
   if (adapter !== undefined) spec.adapter = adapter;
   return spec;
 }
+
+// A built-in file store's files and rules come from the registry, so its table can only switch it on or off.
+export function parseFileStore(base: FileStoreSpec, table: unknown): FileStoreSpec {
+  if (!isTable(table)) throw new Error("store must be a table");
+  const extra = Object.keys(table).filter((k) => k !== "enabled");
+  if (extra.length) throw new Error(`${base.id} is built in and takes only enabled, not ${extra.join(", ")}`);
+  if (table.enabled !== undefined && typeof table.enabled !== "boolean") throw new Error("enabled must be a boolean");
+  return { ...base, enabled: (table.enabled as boolean | undefined) ?? base.enabled };
+}

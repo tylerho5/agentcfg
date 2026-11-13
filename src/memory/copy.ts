@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, normalize, sep } from "node:path";
 import type { Env } from "../agents/registry.js";
-import { nativeOf, toNativeRel } from "./files.js";
+import { nativeOf, toNativeRel, type FileHooks } from "./files.js";
 import { matchGlob } from "./glob.js";
 import { samePath } from "./keys.js";
 import { isText, mergeIndex } from "./merge.js";
@@ -310,6 +310,7 @@ export async function copyOut(
   clone: string, changed: string[], specs: StoreSpec[], state: MemoryState, env: Env,
   locate: (store: string, key: string) => Promise<string | null>,
   retryHeld: (key: string) => boolean = () => true,
+  files?: FileHooks,
 ): Promise<{
   written: string[]; skipped: string[]; held: string[]; failed: { file: string; error: string }[]; mismatched: KeyMismatch[]; linked: string[];
 }> {
@@ -407,6 +408,8 @@ export async function copyOut(
       const fresh = new Set(folders.filter((f) => whole || f.rekeyed || !hasManifest(state, spec, f)).map((f) => f.folder));
       const all = new Set(rels);
       if (fresh.size > 0) for (const p of await ownFiles(key)) all.add(p);
+      const writable = new Map<string, Set<string>>();
+      if (spec.kind === "files") for (const f of folders) writable.set(f.folder, (await files?.writable(f, [...all])) ?? new Set());
       const unwritten = new Set<string>();
       for (const rel of [...all].sort()) {
         if (skip(spec, rel)) continue;
@@ -416,8 +419,10 @@ export async function copyOut(
           continue;
         }
         const cloneHash = sha(cloneFile);
-        for (const { folder } of folders) {
+        for (const entry of folders) {
+          const { folder } = entry;
           if (!rels.has(rel) && !fresh.has(folder)) continue;
+          if (spec.kind === "files" && !writable.get(folder)?.has(rel)) continue;
           const file = nativeAt(spec, folder, rel);
           if (linked(folder, nativeRel(spec, rel))) {
             links.add(file);
@@ -433,9 +438,12 @@ export async function copyOut(
           } else {
             try {
               if (cloneHash === null) rmSync(file);
-              else if (!writeAtomic(file, readFileSync(cloneFile), hash)) {
-                skipped.push(file);
-                continue;
+              else {
+                if (hash === null) await files?.beforeCreate(entry, rel);
+                if (!writeAtomic(file, readFileSync(cloneFile), hash)) {
+                  skipped.push(file);
+                  continue;
+                }
               }
             } catch (e) {
               failed.push({ file, error: e instanceof Error ? e.message : String(e) });

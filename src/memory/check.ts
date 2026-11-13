@@ -4,10 +4,12 @@ import type { Env } from "../agents/registry.js";
 import { needs, note, refused, result } from "../commands/common.js";
 import { NAME } from "../name.js";
 import type { Effect, NeedsYou, Result } from "../output.js";
-import type { SyncDeps } from "../sync.js";
+import { discoverCheckouts } from "../device.js";
+import { readDevice, type SyncDeps } from "../sync.js";
 import { parseMemoryConfig, type MemoryConfig } from "./config.js";
+import { checkFileStore, type CheckedPlacement } from "./files.js";
 import { projectKey, projectRoot } from "./keys.js";
-import type { FolderStoreSpec } from "./spec.js";
+import type { FileStoreSpec } from "./spec.js";
 import { isReady, memoryReady } from "./ready.js";
 import { folderFor, listFolders, projectOf } from "./strategies.js";
 
@@ -21,7 +23,31 @@ export interface CheckedFolder {
 const norm = (p: string) => normalize(p).replace(/\\/g, "/").replace(/\/+$/, "");
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export async function checkStore(id: string, deps: SyncDeps = {}, configPath?: string): Promise<Result & { folders?: CheckedFolder[] }> {
+type Checked = Result & { folders?: CheckedFolder[] | CheckedPlacement[] };
+
+async function checkFiles(spec: FileStoreSpec, cfg: MemoryConfig, env: Env): Promise<Checked> {
+  const loaded = spec.scope === "project" ? readDevice() : null;
+  const checkouts = loaded && "device" in loaded ? await discoverCheckouts(loaded.device).catch(() => []) : [];
+  const folders = await checkFileStore(spec, cfg, env, checkouts);
+  const list = (names: string[]) => names.join(", ") || "nothing";
+  const effect: Effect[] = folders.map((p) => ({
+    item: p.folder, agent: spec.id, scope: "memory folder", layer: "memory", before: "-", state: "unchanged",
+    after: p.key === null ? "excluded" : p.unchecked ? `${p.key}, tracked check failed` : `${p.key}, syncs ${list(p.syncs)}${p.tracked.length ? `; tracked ${list(p.tracked)}` : ""}`,
+  }));
+  const needsYou = folders.filter((p) => p.unchecked).map((p) =>
+    needs("memory_tracked_check_failed", `Could not check which instruction files git tracks in ${p.folder}; fix the checkout`, { agent: spec.id, scope: p.folder }));
+  return {
+    ...result("no_change", {
+      effect, needsYou,
+      effectNote: "No instruction files found.",
+      unchanged: [note("memory_check_readonly", "Nothing was written; this was a dry run")],
+      next: [],
+    }),
+    folders,
+  };
+}
+
+export async function checkStore(id: string, deps: SyncDeps = {}, configPath?: string): Promise<Checked> {
   let cfg: MemoryConfig;
   let repo: string;
   if (configPath) {
@@ -37,13 +63,14 @@ export async function checkStore(id: string, deps: SyncDeps = {}, configPath?: s
     ({ cfg, repo } = ready);
   }
   const bad = cfg.storeErrors.find((e) => e.id === id);
-  const spec = cfg.stores.find((s): s is FolderStoreSpec => s.id === id && s.kind === "folders");
+  const spec = cfg.stores.find((s) => s.id === id);
   if (bad || !spec) {
     const why = bad ? `its spec is invalid (${bad.error})` : `memory.toml has no store ${id}`;
     return refused("memory_store_unknown", { unchanged: `Memory folders. Store ${id} was not checked`, needs: `Fix ${id}: ${why}`, next: `Edit ${repo}/memory.toml, then run ${NAME} memory check-store ${id}` });
   }
 
   const env: Env = { ...(deps.env ?? process.env), AGENTCFG_MEMORY_REPO: repo };
+  if (spec.kind === "files") return checkFiles(spec, cfg, env);
   const home = env.HOME ?? env.USERPROFILE ?? "";
   const roots = new Map<string, Promise<string>>();
   const rootOf = (p: string) => {
