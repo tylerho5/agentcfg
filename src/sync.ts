@@ -50,6 +50,8 @@ export interface SyncDeps {
 export interface SyncOptions {
   scope: "here" | "all";
   quiet: boolean;
+  // With scope all, also render and record the checkout at the working directory.
+  withCwd?: boolean;
 }
 
 export interface SyncCounts {
@@ -202,7 +204,11 @@ export function readDevice(): Loaded {
 }
 
 async function scopeCheckouts(ctx: Ctx, device: Device, notes: Unchanged[]): Promise<{ scoped: Device; here: Checkout | null }> {
-  if (ctx.opts.scope === "all") return { scoped: device, here: null };
+  if (ctx.opts.scope === "all") {
+    const here = ctx.opts.withCwd ? await checkoutAt(ctx.cwd).catch(() => null) : null;
+    if (!here?.identity || here.worktrees.length === 0) return { scoped: device, here: null };
+    return { scoped: { ...device, searchRoots: [...device.searchRoots, here.path] }, here };
+  }
   const here = await checkoutAt(ctx.cwd).catch(() => null);
   if (!here || here.worktrees.length === 0) {
     notes.push(note("cwd_not_repo", `${ctx.cwd} is not a git checkout; synced user scope only`));

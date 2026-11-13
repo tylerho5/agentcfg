@@ -225,9 +225,13 @@ describe("--repo by path or URL", () => {
     expect(commits(head)).toBe("0");
   });
 
-  it("records the checkout a sync --here ran in, and lists it by folder name", async () => {
+  it.each([[["sync", "--here"]], [["sync"]], [["hook", "sync"]]])("%j in a checkout outside the search roots renders it, records it and lists it by folder name", async (argv) => {
+    fx.restore();
+    start(`${BASE_POLICY}\n[[rule]]\ndeny = ["plugin:bar"]\nto = { repos = "github.com/acme/app", agents = ["claude"] }\n`);
+    installClaudePlugin(fx.home, "bar@m1", []);
     const dir = checkout("acme");
-    await run(["sync", "--here"], { ...fx.deps, cwd: dir });
+    await run(argv, { ...fx.deps, cwd: dir });
+    expect(JSON.parse(readFileSync(join(dir, ".claude/settings.local.json"), "utf8"))).toEqual({ enabledPlugins: { "bar@m1": false } });
     const state = JSON.parse(readFileSync(join(fx.home, ".config/agentcfg/owned.json"), "utf8")) as { keys: Record<string, string> };
     expect(JSON.parse(state.keys["seen:github.com/acme/app"]!)).toEqual({ path: dir, lastSeen: "2026-11-01T12:00:00.000Z" });
     const ws = (await loadWorkspace(fx.deps)) as Workspace;

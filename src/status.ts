@@ -334,7 +334,7 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
 }
 
 // A11: what a sync would do, computed by the same planners, with no writes.
-export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all" }): Promise<Result> {
+export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all"; withCwd?: boolean }): Promise<Result> {
   const ctx = context({ scope: opts.scope, quiet: false }, deps);
   const out: Result = { status: "planned", changed: [], effect: [], unchanged: [], needsYou: [], next: [], changedText: "Nothing. This is a dry run." };
   const loaded = readDevice();
@@ -364,11 +364,11 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all" }):
   const policy = parsed.policy;
   const registry = loadRegistry(policy, ctx.env);
   const agents = activeAgents(policy).filter((a) => registry[a]);
-  const scoped: Device = opts.scope === "here"
-    ? { ...device, searchRoots: [((await checkoutAt(ctx.cwd).catch(() => null))?.path) ?? ctx.cwd] }
-    : device;
+  const cwd = opts.scope === "here" || opts.withCwd ? await checkoutAt(ctx.cwd).catch(() => null) : null;
+  const scoped: Device = opts.scope === "here" ? { ...device, searchRoots: [cwd?.path ?? ctx.cwd] }
+    : cwd?.identity && cwd.worktrees.length ? { ...device, searchRoots: [...device.searchRoots, cwd.path] } : device;
   const checkouts = await discoverCheckouts(scoped);
-  const here = opts.scope === "here" ? await checkoutAt(ctx.cwd).catch(() => null) : null;
+  const here = opts.scope === "here" ? cwd : null;
   const planned: Effect["state"] = "planned";
   const row = (item: string, agent: string, scope: string, layer: string, before: string, after: string) =>
     out.effect.push({ item, agent, scope, layer, before, after, state: planned });

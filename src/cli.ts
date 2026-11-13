@@ -192,7 +192,7 @@ async function hook([kind, ...rest]: string[], deps: SyncDeps): Promise<void> {
     } else if (kind === "git-render") {
       await gitHook(rest, cwd, deps.env);
     } else if (kind === "sync") {
-      const jobs: Promise<unknown>[] = [sync({ scope: "all", quiet: true }, deps)];
+      const jobs: Promise<unknown>[] = [sync({ scope: "all", quiet: true, withCwd: true }, deps)];
       if (isReady(memoryReady())) jobs.push(memorySync(deps));
       await Promise.allSettled(jobs);
     }
