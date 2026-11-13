@@ -306,11 +306,12 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
   // A9: a rule that asks for more than an [external] entry allows.
   const owned = new Set([...[...listLibrary(repo).keys()].map((n) => `skill:${n}`), ...Object.keys(policy.mcp).map((n) => `mcp:${n}`)]);
   policy.rules.forEach((r, index) => {
-    const refusal = checkControl({ ...r, items: expandItems(policy, r.items) }, policy.external, owned);
+    const target = typeof r.to === "string" ? policy.targets[r.to] : r.to;
+    const refusal = checkControl({ ...r, items: expandItems(policy, r.items) }, policy.external, owned, target);
     if (!refusal) return;
     const line = ruleLineOf(text, index);
     const where = line ? `${POLICY_FILE}:${line}` : `rule ${index + 1}`;
-    out.effect.push({ item: refusal.item, agent: "all", scope: "everywhere", layer: "external", before: "org-enabled", after: "org-enabled", state: "unchanged" });
+    out.effect.push({ item: refusal.item, agent: "all", scope: "everywhere", layer: "external", before: refusal.state, after: refusal.state, state: "unchanged" });
     out.needsYou.push({
       reason_code: "external_read_only", agent: "all", scope: "everywhere",
       action: `${where} asks to ${refusal.verb} ${refusal.item}, but ${POLICY_FILE} [external."${refusal.entry}"] records it as a ${refusal.source_kind}. ${refusal.owner_action}.`,

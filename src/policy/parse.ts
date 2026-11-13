@@ -11,11 +11,11 @@ type Table = Record<string, unknown>;
 const isTable = (v: unknown): v is Table => typeof v === "object" && v !== null && !Array.isArray(v);
 
 // A2: the external plugin entry that provides a plugin skill, by plain or qualified id.
-export function pluginProvider(policy: Policy, item: string): string | null {
+export function pluginProvider(policy: Policy, item: string, agent?: string): string | null {
   const parsed = parseItemId(item);
   if (parsed?.kind !== "skill") return null;
   for (const [id, entry] of Object.entries(policy.external)) {
-    if (!id.startsWith("plugin:")) continue;
+    if (!id.startsWith("plugin:") || (agent && !entry.agents.includes(agent))) continue;
     const plugin = id.slice("plugin:".length);
     if (entry.provides.includes(item) || entry.provides.includes(`skill:${plugin}:${parsed.name}`)) return id;
   }

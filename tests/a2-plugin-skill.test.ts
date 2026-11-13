@@ -19,6 +19,12 @@ control = "none"
     expect(pluginProvider(policy, "skill:executing-plans")).toBe("plugin:org-skills");
   });
 
+  it("counts a plugin only for the agents it serves", () => {
+    const { policy } = parsePolicy(`${PLUGIN}\n${rule("skill:executing-plans")}`, []);
+    expect(pluginProvider(policy, "skill:executing-plans", "claude")).toBe("plugin:org-skills");
+    expect(pluginProvider(policy, "skill:executing-plans", "codex")).toBeNull();
+  });
+
   it("still accepts the qualified plugin id", () => {
     const { errors } = parsePolicy(`${PLUGIN}\n${rule("skill:org-skills:executing-plans")}`, []);
     expect(errors).toEqual([]);
