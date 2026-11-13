@@ -530,6 +530,8 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object
 const bool = (v: unknown): Val => (typeof v === "boolean" ? v : null);
 const onOff = (v: Val) => (v === true ? "enabled" : v === false ? "disabled" : "observed");
 const piOff = (source: string) => ({ source, autoload: false, extensions: ["!**"], skills: ["!**"], prompts: ["!**"], themes: ["!**"] });
+const isPiOff = (e: unknown, source: string) =>
+  isObj(e) && e.source === source && e.autoload === false && PI_FILTERS.every((k) => Array.isArray(e[k]) && (e[k] as unknown[]).length === 1 && (e[k] as unknown[])[0] === "!**");
 const piSource = (e: unknown) => (typeof e === "string" ? e : isObj(e) && typeof e.source === "string" ? e.source : null);
 const piEnabled = (e: unknown) => !(isObj(e) && PI_FILTERS.every((k) => Array.isArray(e[k]) && (e[k] as unknown[]).length === 0));
 const piObject = (e: unknown): Record<string, unknown> => (isObj(e) ? { ...e } : { source: e });
@@ -562,7 +564,7 @@ export function pluginValue(lever: PluginAction["lever"], text: string, id: stri
     const doc = objectDoc(text).doc;
     if (lever === "json-map") return bool(isObj(doc.enabledPlugins) ? doc.enabledPlugins[id] : undefined);
     const entry = (Array.isArray(doc.packages) ? doc.packages : []).find((e) => piSource(e) === id);
-    return entry === undefined ? null : JSON.stringify(entry) !== JSON.stringify(piOff(id));
+    return entry === undefined ? null : !isPiOff(entry, id);
   } catch {
     return undefined;
   }
@@ -650,8 +652,9 @@ async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideR
     list = list.filter((e) => !(owned.includes(piSource(e) ?? "") && !wanted.has(piSource(e)!) && !keep.includes(piSource(e)!)));
     for (const w of a.want) {
       const i = list.findIndex((e) => piSource(e) === w.id);
-      claim(i >= 0, w, i >= 0 && JSON.stringify(list[i]) === JSON.stringify(piOff(w.id)));
-      if (!mine.includes(w)) continue;
+      const off = i >= 0 && isPiOff(list[i], w.id);
+      claim(i >= 0, w, off);
+      if (!mine.includes(w) || off) continue;
       if (i >= 0) list[i] = piOff(w.id);
       else list.push(piOff(w.id));
     }
