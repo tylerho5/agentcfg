@@ -12,9 +12,22 @@ import { git } from "../helpers/git.js";
 let fx: Fixture | undefined;
 afterEach(() => fx?.restore());
 
-async function until(frame: () => string | undefined, text: string) {
-  for (let i = 0; i < 100 && !frame()?.includes(text); i++) await new Promise((r) => setTimeout(r, 20));
-  expect(frame()).toContain(text);
+type App = ReturnType<typeof render>;
+const WAIT = { interval: 5, timeout: 2000 };
+
+// A frame is written at commit; the input handler that sees its state is attached in a passive effect queued behind it.
+const effects = () => new Promise((r) => setImmediate(r));
+
+async function until(frame: () => string | undefined, text: string, timeout = WAIT.timeout) {
+  await vi.waitFor(() => expect(frame()).toContain(text), { ...WAIT, timeout });
+  await effects();
+}
+
+async function press(app: App, key: string) {
+  const n = app.frames.length;
+  app.stdin.write(key);
+  await vi.waitFor(() => expect(app.frames.length).toBeGreaterThan(n), WAIT);
+  await effects();
 }
 
 it("renders the projects and grid, and space runs the model's toggle invocation", async () => {
@@ -51,13 +64,9 @@ it("opens a checkout outside the search roots by typed path, and a toggle there 
   const app = render(createElement(App, { ws, deps: fx.deps }));
   try {
     await until(app.lastFrame, "skill:pr");
-    app.stdin.write("\t");
-    for (let i = 0; i < 3; i++) {
-      await new Promise((r) => setTimeout(r, 50));
-      app.stdin.write("\u001B[B");
-    }
-    await new Promise((r) => setTimeout(r, 50));
-    app.stdin.write("\r");
+    await press(app, "\t");
+    for (let i = 0; i < 3; i++) await press(app, "\u001B[B");
+    await press(app, "\r");
     await until(app.lastFrame, "path: ");
     app.stdin.write(other);
     app.stdin.write("\r");
@@ -71,10 +80,11 @@ it("opens a checkout outside the search roots by typed path, and a toggle there 
     app.stdin.write("\r");
     await until(app.lastFrame, "[esc] clear");
     app.stdin.write(" ");
-    await until(app.lastFrame, "Changed: Added target other");
+    // the toggle commits and syncs for real
+    await until(app.lastFrame, "Changed: Added target other", 8000);
     expect(fx.policy()).toMatch(/other\s*=\s*\{ repos = "github.com\/o\/other" \}/);
     expect(fx.policy()).toContain(`deny = ["skill:pr"]\nto = { repos = "github.com/o/other", agents = ["claude"] }`);
   } finally {
     app.unmount();
   }
-});
+}, 15_000);
