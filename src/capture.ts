@@ -13,7 +13,7 @@ import { addRule, defineItem, upsertTarget } from "./policy/edit.js";
 import { isAbsolutePath, inlineCredential, nativeCredential, parsePolicy, urlCredential } from "./policy/parse.js";
 import { explain, visible } from "./policy/resolve.js";
 import { MCP_COMMON_KEYS, type McpDef, type Policy, type Target } from "./policy/types.js";
-import { trackedPaths } from "./render/links.js";
+import { trackedPaths } from "./worktrees.js";
 import { getSecret as readSecret, setSecret as storeSecret } from "./secrets.js";
 import type { State } from "./state.js";
 import { hiddenAt, ownedAt, pendingAddAt, setOwned, setPendingAdd, stampKey, surfaces, type McpFormat, type Surface } from "./surfaces.js";

@@ -306,6 +306,51 @@ to = "beta-codex"
   });
 });
 
+describe("a skill an enabled plugin delivers", () => {
+  const plugin = (agent: string, id: string, skills: string[], extra = "") =>
+    `[[plugins]]\nagent = "${agent}"\nid = "${id}"\nname = "${id.split("@")[0]}"\nmarketplace = "${id.split("@")[1]}"\n` +
+    `enabled = true\nskills = ${JSON.stringify(skills)}\nmcp = []\n${extra || 'scope = "user"\nprojects = []\n'}`;
+  const inventory = (...plugins: string[]) => write(join(lib, "devices/t.toml"), plugins.join("\n"));
+
+  it("is not linked for that agent, and the plugin is named with a rule that would bring the link back", async () => {
+    library(["brainstorming"]);
+    inventory(plugin("codex", "sp@mk", ["brainstorming"]));
+    const { unchanged } = await sync(everywhere(["brainstorming"]));
+    expect(symlinksUnder(home)).toEqual({
+      ".claude/skills/brainstorming": join(lib, "brainstorming"),
+      ".pi/agent/skills/brainstorming": join(lib, "brainstorming"),
+    });
+    const notes = unchanged.filter((u) => u.reason_code === "duplicate_skipped");
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.reason).toContain("plugin:sp");
+    expect(notes[0]!.reason).toContain("deny plugin:sp --agent codex");
+  });
+
+  it("is linked again in the checkouts of a repo that denies the plugin", async () => {
+    library(["brainstorming"]);
+    inventory(plugin("codex", "sp@mk", ["brainstorming"]));
+    const x = checkout("code/x", "git@github.com:o/x.git");
+    const y = checkout("code/y", "git@github.com:o/y.git");
+    write(join(home, ".codex/config.toml"), `[projects.${JSON.stringify(x)}]\ntrust_level = "trusted"\n`);
+    await sync(everywhere(["brainstorming"]) + `[[rule]]\ndeny = ["plugin:sp"]\nto = { agents = ["codex"], repos = "github.com/o/x" }\n`);
+    expect(readlinkSync(join(x, ".agents/skills/brainstorming"))).toBe(join(lib, "brainstorming"));
+    expect(existsSync(join(y, ".agents/skills/brainstorming"))).toBe(false);
+    expect(existsSync(join(home, ".agents/skills/brainstorming"))).toBe(false);
+  });
+
+  it("from a project-scope install and a user-scope native source is reported for that repo", async () => {
+    const x = checkout("code/x", "git@github.com:o/x.git");
+    inventory(
+      plugin("claude", "superpowers@claude-plugins-official", ["brainstorming"], `scope = "project"\nprojects = [${JSON.stringify(x)}]\n`).replace("enabled = true", "enabled = false"),
+      plugin("claude", "superpowers@agentcfg-superpowers", ["brainstorming"]),
+    );
+    const { needsYou } = await sync("");
+    const dups = needsYou.filter((n) => n.reason_code === "duplicate_plugins");
+    expect(dups.map((n) => [n.agent, n.scope])).toEqual([["claude", "repo:github.com/o/x"]]);
+    expect(dups[0]!.action).toContain("deny plugin:superpowers --agent claude --repo github.com/o/x");
+  });
+});
+
 describe("createDirLink", () => {
   it.each([
     ["win32", ["dir"], "junction", ["dir", "junction"]],

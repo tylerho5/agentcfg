@@ -2,7 +2,6 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { discoverCheckouts, type Device } from "../../src/device.js";
-import { renderText } from "../../src/output.js";
 import { parsePolicy } from "../../src/policy/parse.js";
 import { applyLinks, planLinks } from "../../src/render/links.js";
 import { applyOverrides, planOverrides } from "../../src/render/overrides.js";
@@ -51,91 +50,56 @@ function checkout(rel: string, origin: string): string {
   return dir;
 }
 
-const json = (p: string) => JSON.parse(readFileSync(p, "utf8")) as Record<string, unknown>;
+const json = (p: string) => JSON.parse(readFileSync(p, "utf8")) as { skillOverrides?: Record<string, string> };
 const device = (): Device => ({ device: "t", repo: lib, searchRoots: [join(home, "code")], linkKind: "symlink" });
-const settings = () => join(a, ".claude/settings.local.json");
-
-// A repo-scope view of what Claude would load for a skill name, after its own override lever.
-function claudeSees(name: string): boolean {
-  const local = settings();
-  const off = existsSync(local) ? ((json(local).skillOverrides ?? {}) as Record<string, string>)[name] : undefined;
-  const linked = existsSync(join(home, ".claude/skills", name)) || existsSync(join(a, ".claude/skills", name));
-  return linked && off !== "off";
-}
 
 interface Rendered {
-  changed: { operation: string; item: string; summary: string }[];
   needsYou: { reason_code: string; action: string }[];
+  unchanged: { reason_code: string; reason: string }[];
 }
 
 async function render(text: string): Promise<Rendered> {
   const { policy, errors } = parsePolicy(text, readdirSync(lib));
   expect(errors).toEqual([]);
   const state = loadState();
-  const changed: Rendered["changed"] = [];
-  const needsYou: Rendered["needsYou"] = [];
   const links = await planLinks(policy, device(), "all", state);
   const linkRes = await applyLinks(links.actions, state);
-  changed.push(...linkRes.changed);
-  needsYou.push(...links.needsYou, ...linkRes.needsYou);
+  const out: Rendered = { needsYou: [...links.needsYou, ...linkRes.needsYou], unchanged: [...links.unchanged] };
   for (const co of await discoverCheckouts(device())) {
     const ov = await planOverrides(policy, device(), co, state);
     const ovRes = await applyOverrides(ov.actions, state);
-    changed.push(...ovRes.changed);
-    needsYou.push(...ov.needsYou, ...ovRes.needsYou);
+    out.needsYou.push(...ov.needsYou, ...ovRes.needsYou);
   }
-  return { changed, needsYou };
+  return out;
 }
 
-const TARGETS = `[targets]\neverywhere = { repos = "*" }\n`;
-const GIVE = `${TARGETS}[[rule]]\ngive = ["skill:executing-plans"]\nto = "everywhere"\n`;
-const PLUGIN = `[external."plugin:org-skills"]\nowner = "Org"\nagents = ["claude"]\nprovides = ["skill:org-skills:executing-plans"]\ncontrol = "none"\n`;
-const inventory = (text: string) => write(join(lib, "devices/t.toml"), text);
+const GIVE = `[targets]\neverywhere = { repos = "*" }\n[[rule]]\ngive = ["skill:executing-plans"]\nto = "everywhere"\n`;
+const inventory = (scope: string) => write(join(lib, "devices/t.toml"),
+  `[[plugins]]\nagent = "claude"\nid = "org@m"\nname = "org"\nmarketplace = "m"\n${scope}skills = ["executing-plans"]\nmcp = []\n`);
+const overrides = (dir: string) => {
+  const file = join(dir, ".claude/settings.local.json");
+  return existsSync(file) ? (json(file).skillOverrides ?? {}) : {};
+};
 
-describe("use_plugin renders a plugin preference only where a plugin provides the item", () => {
-  it("keeps the personal copy when no plugin entry provides the item, and says so", async () => {
-    const { policy, errors } = parsePolicy(`${GIVE}[[rule]]\nuse_plugin = ["skill:executing-plans"]\nto = "everywhere"\n`, readdirSync(lib));
-    expect(errors).toEqual([]);
-    expect(policy.rules.some((r) => r.verb === "use_plugin")).toBe(true);
-
-    const { needsYou } = await render(`${GIVE}[[rule]]\nuse_plugin = ["skill:executing-plans"]\nto = "everywhere"\n`);
-    expect(needsYou.map((n) => n.reason_code)).toContain("dependency_missing");
-    expect(needsYou.find((n) => n.reason_code === "dependency_missing")?.action).toContain("skill:executing-plans");
-    // Nothing replaces the copy, so the personal copy must stay visible.
-    expect(claudeSees("executing-plans")).toBe(true);
-  });
-
-  it("prints the missing-plugin sentence once across checkouts", async () => {
-    checkout("code/b", "git@github.com:o/b.git");
-    const { needsYou } = await render(`${GIVE}[[rule]]\nuse_plugin = ["skill:executing-plans"]\nto = "everywhere"\n`);
-    expect(needsYou.filter((n) => n.reason_code === "dependency_missing")).toHaveLength(2);
-    const text = renderText({ status: "applied", changed: [], effect: [], unchanged: [], needsYou, next: [] });
-    expect(text.split("no [external] plugin entry provides it").length - 1).toBe(1);
-  });
-
-  it("prefers the plugin copy once an entry provides it", async () => {
-    inventory(PLUGIN);
-    const text = `${GIVE}[[rule]]\nuse_plugin = ["skill:executing-plans"]\nto = "everywhere"\n`;
-    const { needsYou } = await render(text);
+describe("Claude and a plugin that delivers a library skill", () => {
+  it("keeps the personal copy at user scope and turns it off in the repo the plugin is installed for", async () => {
+    const b = checkout("code/b", "git@github.com:o/b.git");
+    inventory(`scope = "project"\nprojects = [${JSON.stringify(a)}]\nenabled = false\n`);
+    const { needsYou, unchanged } = await render(GIVE);
     expect(needsYou).toEqual([]);
-    expect((json(settings()).skillOverrides ?? {}) as Record<string, string>).toEqual({ "executing-plans": "off" });
-    expect(claudeSees("executing-plans")).toBe(false);
+    expect(existsSync(join(home, ".claude/skills/executing-plans"))).toBe(true);
+    expect(overrides(a)).toEqual({ "executing-plans": "off" });
+    expect(overrides(b)).toEqual({});
+    expect(unchanged.filter((u) => u.reason_code === "duplicate_skipped").map((u) => u.reason)).toEqual([
+      expect.stringContaining("deny plugin:org --agent claude --repo github.com/o/a"),
+    ]);
   });
 
-  it("restores the personal copy when the plugin entry stops providing it", async () => {
-    inventory(PLUGIN);
-    await render(`${GIVE}[[rule]]\nuse_plugin = ["skill:executing-plans"]\nto = "everywhere"\n`);
-    expect(claudeSees("executing-plans")).toBe(false);
-    inventory("");
-    const { needsYou } = await render(`${GIVE}[[rule]]\nuse_plugin = ["skill:executing-plans"]\nto = "everywhere"\n`);
-    expect(needsYou.map((n) => n.reason_code)).toContain("dependency_missing");
-    expect(claudeSees("executing-plans")).toBe(true);
-  });
-
-  it("disables the personal copy, not the plugin copy, for a qualified plugin item", async () => {
-    inventory(PLUGIN);
-    const text = `${GIVE}[[rule]]\nuse_plugin = ["skill:org-skills:executing-plans"]\nto = "everywhere"\n`;
-    await render(text);
-    expect((json(settings()).skillOverrides ?? {}) as Record<string, string>).toEqual({ "executing-plans": "off" });
+  it("links the personal copy only in a repo that turns off a plugin on at user scope", async () => {
+    inventory(`scope = "user"\nprojects = []\nenabled = true\n`);
+    await render(`${GIVE}[[rule]]\ndeny = ["plugin:org"]\nto = { agents = ["claude"], repos = "github.com/o/a" }\n`);
+    expect(existsSync(join(home, ".claude/skills/executing-plans"))).toBe(false);
+    expect(existsSync(join(a, ".claude/skills/executing-plans"))).toBe(true);
+    expect(overrides(a)).toEqual({});
   });
 });

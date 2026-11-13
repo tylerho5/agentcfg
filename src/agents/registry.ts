@@ -35,7 +35,7 @@ export interface InstructionFiles {
 
 // Turns an installed plugin or package on or off at user scope and in a checkout's untracked settings.
 export type PluginToggleLever =
-  | { kind: "json-map"; user: string; checkout: string; key: string }
+  | { kind: "json-map"; user: string; checkout: string; key: string; shared?: string }
   | { kind: "codex-plugins"; user: string; checkout: string }
   | { kind: "pi-packages"; user: string; checkout: string };
 
@@ -49,7 +49,6 @@ export interface AgentDef {
   nativeInstall?: NativeLever;
   pluginToggle?: PluginToggleLever;
   manualOnly?: ManualOnlyMarker;
-  pluginOverride?: { file: string; key: string };
   reload?: "live" | "session";
   loadsSkillsBeforeSessionHook: boolean;
   requiresProjectTrust: boolean;

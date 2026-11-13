@@ -7,7 +7,7 @@ import { failed } from "./commands/change.js";
 import type { Invocation } from "./commands/common.js";
 import { importCommand } from "./commands/import.js";
 import { ignoreCommand } from "./commands/ignore.js";
-import { revoke, ruleCommand, targetCommand } from "./commands/items.js";
+import { revoke, ruleCommand, targetCommand, usePlugin } from "./commands/items.js";
 import { explainCommand, exportPatchCommand, formatEvents, logCommand, matrixCommand, statusCommand, syncCommand } from "./commands/query.js";
 import { adoptPath, newSkill, retire } from "./commands/skills.js";
 import { sourceAdd, sourceDiff, sourceRemove, sourceSwitch, sourceUpdate } from "./commands/sources.js";
@@ -60,7 +60,7 @@ const TARGET: CommandSpec["options"] = [
 
 const targets = (o: Opts) => ({ to: o.to as string | undefined, agent: o.agent as string[], repo: o.repo as string[] });
 
-const verb = (v: "give" | "only" | "deny" | "use_plugin"): Handler => (inv, [item], o) => ruleCommand(inv, v, item!, targets(o));
+const verb = (v: "give" | "only" | "deny"): Handler => (inv, [item], o) => ruleCommand(inv, v, item!, targets(o));
 
 const COMMANDS: CommandSpec[] = [
   { name: "give", args: "<item>", options: TARGET, description: "Give an item to agents in a scope", handler: verb("give") },
@@ -70,7 +70,7 @@ const COMMANDS: CommandSpec[] = [
     name: "revoke", args: "[item]", options: [...TARGET!, ["--id <rule-id>", "Remove one rule by its id"]],
     description: "Remove an item from the rules at a target", handler: (inv, [item], o) => revoke(inv, item, o.id as string | undefined, targets(o)),
   },
-  { name: "use-plugin", args: "<item>", options: TARGET, description: "Prefer the plugin copy of an item", handler: verb("use_plugin") },
+  { name: "use-plugin", args: "<item>", options: TARGET, description: "Deprecated: a plugin's copy of a skill wins without a rule", handler: (_inv, [item]) => usePlugin(item!) },
   ...(["ignore", "unignore"] as const).map((mode): CommandSpec => ({
     name: mode, args: "<item>", options: [["--agent <id>", "An agent; repeat for more", "list"]],
     description: mode === "ignore" ? "Leave an MCP server to the agent: capture skips it and render stops owning it" : "Take an MCP server off an agent's ignore list",

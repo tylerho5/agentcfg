@@ -213,7 +213,7 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
       if (a.kind === "exclude" || a.kind === "plugin") continue;
       const wait = pendingOverride(a, state);
       const agent = a.kind === "codex" ? "codex"
-        : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.pluginOverride?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
+        : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.skillHide?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
       const [seen, now] = checked(wait, SHOWN, HIDDEN);
       for (const entry of a.entries) {
         out.effect.push({ item: `skill:${entry}`, agent, scope: `repo:${co.identity ?? co.path}`, layer: "config", before: seen, after: now, state: "unchanged" });
@@ -409,7 +409,7 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all" }):
     for (const a of ov.actions) {
       if (a.kind === "exclude" || a.kind === "plugin" || !pendingOverride(a, state)) continue;
       const agent = a.kind === "codex" ? "codex"
-        : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.pluginOverride?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
+        : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.skillHide?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
       for (const entry of a.entries) row(`skill:${entry}`, agent, `repo:${co.identity ?? co.path}`, "config", "shown", "hidden");
     }
   }

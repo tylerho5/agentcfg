@@ -5,7 +5,7 @@ import { run } from "../src/cli.js";
 import { sync } from "../src/sync.js";
 import { readJournal } from "../src/journal.js";
 import { git } from "./helpers/git.js";
-import { installClaudePlugin, setupCli, type Fixture } from "./helpers/cli-fixture.js";
+import { setupCli, type Fixture } from "./helpers/cli-fixture.js";
 
 it.each(["pi", "codex"])("capture leaves %s's generated disable stub alone", async (agent) => {
   fx = setupCli(`[mcp.ctx]\ncommand = "ctx"\n[targets]\neverywhere = { repos = "*" }\n[[rule]]\ngive = ["mcp:ctx"]\nto = "everywhere"\n[[rule]]\ndeny = ["mcp:ctx"]\nto = { agents = ["${agent}"], repos = "github.com/acme/billing-worker" }\n`);
@@ -65,14 +65,10 @@ it("refuses an unenforceable repo deny before writing its policy", async () => {
   expect(fx.policy()).toBe(before);
 }, 30_000);
 
-it("a failed plugin override keeps its config effect unchanged", async () => {
-  fx = setupCli('[targets]\neverywhere = { repos = "*" }\nbilling = { repos = "github.com/acme/billing-worker" }\n[[rule]]\ngive = ["skill:pr"]\nto = "everywhere"\n', { "devices/macbook.toml": '[external."plugin:org"]\nowner = "org"\nagents = ["claude"]\nscope = "everywhere"\nprovides = ["skill:org:pr"]\ncontrol = "disable"\n' });
-  installClaudePlugin(fx.home, "org@acme", ["pr"]);
-  mkdirSync(join(fx.billing, ".claude"), { recursive: true });
-  writeFileSync(join(fx.billing, ".claude/settings.local.json"), "{");
-  const result = await run(["use-plugin", "skill:pr", "--agent", "claude", "--repo", "billing", "--yes", "--json"], fx.deps);
-  const output = JSON.parse(result.stdout);
-  expect(output.needs_you.some((n: { reason_code: string }) => n.reason_code === "override_failed")).toBe(true);
-  expect(output.effect.filter((e: { layer: string; after: string; state: string }) => e.layer === "config" && e.after.startsWith("plugin:") && e.state === "applied")).toEqual([]);
-  expect(output.effect.filter((e: { state: string }) => e.state === "unchanged").every((e: { before: string; after: string }) => e.before === e.after)).toBe(true);
+it("an existing use_plugin rule changes nothing and is noted once", async () => {
+  fx = setupCli('[targets]\neverywhere = { repos = "*" }\n[[rule]]\ngive = ["skill:pr"]\nto = "everywhere"\n[[rule]]\nuse_plugin = ["skill:pr"]\nto = "everywhere"\n');
+  const out = await sync({ scope: "all", quiet: false }, fx.deps);
+  expect(out.unchanged.filter((u) => u.reason_code === "deprecated")).toEqual([expect.objectContaining({ items: ["skill:pr"] })]);
+  expect(existsSync(join(fx.billing, ".claude/settings.local.json"))).toBe(false);
+  expect(existsSync(join(fx.home, ".claude/skills/pr"))).toBe(true);
 }, 30_000);
