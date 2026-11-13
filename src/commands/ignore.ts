@@ -6,7 +6,7 @@ import { parseItemId, type Rule } from "../policy/types.js";
 import { loadState } from "../state.js";
 import { locate } from "../status.js";
 import { ownedAt, ownedLocations } from "../surfaces.js";
-import { propose } from "./change.js";
+import { noChange, propose } from "./change.js";
 import { checkAgents, explainAt, listText, needs, note, ruleName, scopesFor, targetDef, usage, type Invocation, type Workspace } from "./common.js";
 
 export type IgnoreMode = "ignore" | "unignore";
@@ -18,7 +18,7 @@ const targetScopes = (ws: Workspace, r: Rule): string[] => {
 };
 
 // ignore: capture skips the server for these agents, and render drops its ownership and leaves their entries in place.
-// When no other agent sees the server anywhere, the definition and its rules go too.
+// When no other agent sees the server anywhere, the definition and its rules go too, even if the name was already on the list.
 export function ignoreCommand(inv: Invocation, mode: IgnoreMode, item: string, agentsIn: string[] = []): Promise<Result> {
   return propose(inv, (ws) => {
     const parsed = parseItemId(item);
@@ -41,11 +41,11 @@ export function ignoreCommand(inv: Invocation, mode: IgnoreMode, item: string, a
     }));
     const changed = (summary: string) => (r: Result): Result => ({ ...r, changed: [{ operation: mode, item, summary }, ...r.changed.slice(1)] });
 
-    if (!ignore || !todo.length) {
+    if (!ignore) {
       return {
-        ...base, summary: `${ignore ? "Ignored" : "Stopped ignoring"} ${item} for ${label}`,
+        ...base, summary: `Stopped ignoring ${item} for ${label}`,
         edit: setLists, alreadyText: already, extraEffect: policyRows,
-        decorate: (r) => changed(`${ignore ? "Ignored" : "Stopped ignoring"} ${item} for ${label}`)({
+        decorate: (r) => changed(`Stopped ignoring ${item} for ${label}`)({
           ...r, unchanged: [note("not_targeted", "Other agents’ ignore lists")],
         }),
       };
@@ -79,7 +79,21 @@ export function ignoreCommand(inv: Invocation, mode: IgnoreMode, item: string, a
       const who = targetDef(ws.policy, r.to)?.agents ?? [];
       return r.verb !== "only" && who.length > 0 && who.every((a) => ignoring.includes(a));
     });
-    const summary = `Ignored ${item} for ${label}${drop ? ` and removed its ${defined ? "definition and " : ""}rules` : ""}`;
+    const report = (out: Result): Result => {
+      if (users.length && (defined || named.length)) {
+        out.unchanged.push(note("still_used", `[mcp.${name}] and its rules in ${POLICY_FILE}. ${listText(users.map(agentLabel))} still ${users.length === 1 ? "uses" : "use"} ${item}`));
+      }
+      for (const r of dead) {
+        const id = r.id ?? ruleId(r);
+        out.needsYou.push(needs("rule_ignored", `Rule ${ruleName(ws, { id, verb: r.verb, items: r.items, to: r.to })} reaches only agents that ignore ${item}; run ${NAME} revoke --id ${id} to drop it`));
+      }
+      if (dead.length && !out.next.length) out.next = [`Run ${NAME} revoke --id ${dead[0]!.id ?? ruleId(dead[0]!)}.`];
+      return out;
+    };
+    if (!todo.length && !drop) return report(noChange(ws, { ...base, summary: "" }, already()));
+
+    const removed = drop ? `${defined ? "definition and " : ""}rules` : "";
+    const summary = todo.length ? `Ignored ${item} for ${label}${drop ? ` and removed its ${removed}` : ""}` : `Removed ${item}’s unused ${removed}`;
     return {
       ...base, summary, confirm: released.length > 0 || drop,
       edit: (text) => (drop ? dropItem(removeMcp(setLists(text), name), item) : setLists(text)),
@@ -87,15 +101,7 @@ export function ignoreCommand(inv: Invocation, mode: IgnoreMode, item: string, a
       decorate: (r) => {
         const out = changed(summary)(r);
         out.unchanged = [note("native_kept", `${label}’s own ${item} entries. ${NAME} leaves them in place`)];
-        if (users.length && (defined || named.length)) {
-          out.unchanged.push(note("still_used", `[mcp.${name}] and its rules in ${POLICY_FILE}. ${listText(users.map(agentLabel))} still ${users.length === 1 ? "uses" : "use"} ${item}`));
-        }
-        for (const r of dead) {
-          const id = r.id ?? ruleId(r);
-          out.needsYou.push(needs("rule_ignored", `Rule ${ruleName(ws, { id, verb: r.verb, items: r.items, to: r.to })} reaches only agents that ignore ${item}; run ${NAME} revoke --id ${id} to drop it`));
-        }
-        if (dead.length && !out.next.length) out.next = [`Run ${NAME} revoke --id ${dead[0]!.id ?? ruleId(dead[0]!)}.`];
-        return out;
+        return report(out);
       },
     };
   });
