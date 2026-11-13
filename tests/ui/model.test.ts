@@ -120,8 +120,14 @@ it.each([
     want: () => ({ command: "give", item: "skill:alpha", repo: "github.com/o/app", argv: ["give", "skill:alpha", "--repo", "github.com/o/app"] }) },
   { name: "denies when revoking the matching rule would leave the cell on", text: ONE + rule("give", ["skill:alpha"], `{ repos = "*" }`), project: APP, item: "skill:alpha", agents: ["claude"],
     want: () => ({ command: "deny", item: "skill:alpha", agents: ["claude"], repo: "github.com/o/app", argv: ["deny", "skill:alpha", "--agent", "claude", "--repo", "github.com/o/app"] }) },
+  { name: "refuses a cell a broader deny blocks", text: rule("deny", ["skill:alpha"], `{ agents = ["claude"] }`), project: APP, item: "skill:alpha", agents: ["claude"],
+    want: () => ({ refused: true, reason: "blocked by agentcfg.toml:1 (deny skill:alpha to Claude everywhere); change it there" }) },
+  { name: "refuses a cell an only excludes", text: rule("give", ["skill:alpha"], `{ repos = "*" }`) + rule("only", ["skill:alpha"], `{ agents = ["codex"] }`), project: APP, item: "skill:alpha", agents: ["claude"],
+    want: () => ({ refused: true, reason: "blocked by agentcfg.toml:4 (only skill:alpha to Codex everywhere); change it there" }) },
+  { name: "refuses any read-only cell", text: "", project: USER_SCOPE, item: "skill:brainstorming", agents: ["claude"],
+    want: () => ({ refused: true, reason: "delivered by plugin:loose" }) },
 ])("toggle $name", async ({ text, project, item, agents, want }) => {
-  const ws = workspace(text, { mac: [entry("claude", "loose@m")] });
+  const ws = workspace(text, { mac: [entry("claude", "loose@m", { skills: ["brainstorming"] })] });
   const first = ws.policy.rules[0];
   expect(await toggle(ws, project, item, agents)).toEqual(want(first ? first.id ?? ruleId(first) : ""));
 });
