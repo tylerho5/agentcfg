@@ -98,7 +98,7 @@ describe("OAuth render ↔ capture", () => {
     expect((await render(policyFor("slack", def))).needsYou).toEqual([]);
     const got = natives("slack");
     for (const agent of ["claude", "pi", "codex"] as const) {
-      const mapped = toDef(got[agent]!, home, { format: FORMAT[agent], server: "slack" });
+      const mapped = toDef(got[agent]!, home, { format: FORMAT[agent], agent, server: "slack" });
       expect(mapped, agent).toEqual({ def: expected[agent], secrets: expected[agent].oauth?.client_secret ? [["SLACK_CLIENT_SECRET", "slack-secret-1"]] : [] });
     }
   });
@@ -106,13 +106,18 @@ describe("OAuth render ↔ capture", () => {
   it.each([
     ["claude", { type: "http", url: "https://mcp.asana.com/v2/mcp", oauth: { clientId: "1219420928009982", callbackPort: 8080 } },
       { url: "https://mcp.asana.com/v2/mcp", oauth: { client_id: "1219420928009982", callback_port: 8080 } }, []],
-    ["pi", { url: "https://mcp.notion.com/mcp", auth: "oauth" }, { url: "https://mcp.notion.com/mcp", oauth: {} }, []],
+    ["pi", { command: "npx", args: ["-y", "chrome-devtools-mcp@1.9.0"], directTools: "search", excludeTools: ["lighthouse_audit", "performance_analyze_insight"] },
+      { command: "npx", args: ["-y", "chrome-devtools-mcp@1.9.0"], native: { pi: { directTools: "search", excludeTools: ["lighthouse_audit", "performance_analyze_insight"] } } }, []],
+    ["pi", { url: "https://mcp.notion.com/mcp", auth: "oauth", directTools: "search", includeTools: ["notion-search", "notion-fetch"], excludeTools: ["notion-query-data-sources"] },
+      { url: "https://mcp.notion.com/mcp", oauth: {}, native: { pi: { directTools: "search", includeTools: ["notion-search", "notion-fetch"], excludeTools: ["notion-query-data-sources"] } } }, []],
+    ["pi", { url: URL_, auth: "oauth", oauth: { clientId: "1601185624273.8899143856786", redirectUri: "http://localhost:3118/callback" }, directTools: "search", excludeTools: ["slack_create_canvas", "slack_update_canvas"] },
+      { url: URL_, oauth: { client_id: "1601185624273.8899143856786", callback_port: 3118 }, native: { pi: { directTools: "search", excludeTools: ["slack_create_canvas", "slack_update_canvas"] } } }, []],
     ["pi", { url: URL_, auth: "oauth", oauth: { clientId: "160.889", clientSecret: "s3cr3t", redirectUri: "http://localhost:3118/callback", scope: "a b" } },
       { url: URL_, oauth: { client_id: "160.889", callback_port: 3118, scopes: ["a", "b"], client_secret: "SLACK_CLIENT_SECRET" } }, [["SLACK_CLIENT_SECRET", "s3cr3t"]]],
     ["codex", { url: URL_, scopes: ["a"], oauth: { client_id: "c", client_secret: "s3cr3t", callback_port: 3118, callback_url: "http://localhost:3118/callback" } },
       { url: URL_, oauth: { client_id: "c", callback_port: 3118, scopes: ["a"], client_secret: "SLACK_CLIENT_SECRET" } }, [["SLACK_CLIENT_SECRET", "s3cr3t"]]],
   ] as const)("a native %s entry captures and renders back to the same entry", async (agent, native, def, stored) => {
-    const mapped = toDef(native as NativeServer, home, { format: FORMAT[agent], server: "slack" });
+    const mapped = toDef(native as NativeServer, home, { format: FORMAT[agent], agent, server: "slack" });
     expect(mapped).toEqual({ def, secrets: stored });
     for (const [k, v] of stored) secrets[k] = v;
     await render(policyFor("slack", def as McpDef));
@@ -128,7 +133,7 @@ describe("OAuth render ↔ capture", () => {
     ["codex", { url: URL_, oauth: { callback_url: "http://localhost:3118/callback" } }, /oauth\.callback_url/],
     ["claude", { command: "npx", oauth: { clientId: "x" } }, /command server/],
   ] as const)("a %s entry with OAuth settings agentcfg cannot store is refused", (agent, native, why) => {
-    const mapped = toDef(native as NativeServer, home, { format: FORMAT[agent], server: "x" });
+    const mapped = toDef(native as NativeServer, home, { format: FORMAT[agent], agent, server: "x" });
     expect(mapped).toMatchObject({ code: "capture_unsupported", why: expect.stringMatching(why) });
   });
 
@@ -141,6 +146,67 @@ describe("OAuth render ↔ capture", () => {
     expect(out.conflicts).toEqual([]);
     expect(secrets).toEqual({ MY_SLACK: "s3cr3t" });
     expect(out.text).not.toContain("s3cr3t");
+  });
+});
+
+describe("native extras", () => {
+  const notion: McpDef = { url: "https://mcp.notion.com/mcp", oauth: {}, native: { pi: { directTools: "search", excludeTools: ["notion-query-data-sources"] } } };
+
+  it("defineItem writes each agent's table as a sub-table and rewrites it in place", () => {
+    const text = defineItem("", "mcp:notion", notion);
+    expect(text).toContain(`[mcp.notion.native.pi]
+directTools = "search"
+excludeTools = ["notion-query-data-sources"]`);
+    expect(parsePolicy(text, []).policy.mcp.notion).toEqual(notion);
+    const next: McpDef = { ...notion, native: { codex: { startup_timeout_sec: 20 } } };
+    const again = defineItem(`${text}
+[mcp.other]
+url = "https://o.example/mcp"
+`, "mcp:notion", next);
+    expect(again).not.toContain("native.pi");
+    expect(parsePolicy(again, []).policy.mcp).toEqual({ notion: next, other: { url: "https://o.example/mcp" } });
+  });
+
+  it.each([
+    ["a common field", `[mcp.n.native.pi]
+url = "https://x.example/mcp"
+auth = "oauth"`, "mcp.n.native.pi", /auth, url are common fields/],
+    ["a credential header", `[mcp.n.native.pi]
+headers = { Authorization = "Bearer abc123" }`, "mcp.n.native.pi", /credential value/],
+    ["an unknown agent", `[mcp.n.native.cursor]
+directTools = "search"`, "mcp.n.native", /unknown agent "cursor"/],
+    ["a value that is not a table", `[mcp.n]
+native = { pi = "x" }`, "mcp.n.native", /table of agent tables/],
+  ])("the policy refuses a native table with %s", (_label, table, location, message) => {
+    const { errors } = parsePolicy(`[mcp.n]
+url = "https://n.example/mcp"
+${table.startsWith("[mcp.n]") ? table.slice(8) : table}
+`, []);
+    expect(errors.map((e) => [e.location, e.message])).toEqual([[location, expect.stringMatching(message)]]);
+  });
+
+  it.each([
+    ["pi", { url: URL_, headers: { Authorization: "Bearer abc123" } }, "capture_secret_inline"],
+    ["pi", { url: URL_, bearerToken: "abc123" }, "capture_secret_inline"],
+    ["pi", { url: URL_, directTools: null }, "capture_unsupported"],
+    ["claude", { type: "http", url: URL_, auth: "oauth" }, "capture_unsupported"],
+  ] as const)("a %s entry whose extra keys cannot be stored is refused", (agent, native, code) => {
+    const mapped = toDef(native as NativeServer, home, { format: FORMAT[agent], agent, server: "x" });
+    expect(mapped).toMatchObject({ code });
+    expect(JSON.stringify(mapped)).not.toContain("abc123");
+  });
+
+  it("an owned entry whose native extra changed is reported as drift in native", async () => {
+    const text = policyFor("notion", notion);
+    await render(text);
+    const file = join(home, ".pi/agent/mcp-adapter.json");
+    const doc = JSON.parse(read(file));
+    doc.mcpServers.notion.excludeTools = [];
+    write(file, JSON.stringify(doc));
+    const out = await capture(device(), text, { state: loadState(), getSecret: async () => null, setSecret: async () => undefined });
+    expect(out.conflicts).toEqual([expect.objectContaining({
+      reason_code: "managed_field_changed", item: "mcp:notion", agent: "pi", field: "native", harness_value: '{"directTools":"search","excludeTools":[]}',
+    })]);
   });
 });
 

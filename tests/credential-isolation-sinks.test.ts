@@ -10,7 +10,7 @@ import { importMachine } from "../src/importer.js";
 import { redactUrl } from "../src/redact.js";
 import { journalFile } from "../src/journal.js";
 import { renderJson, renderText } from "../src/output.js";
-import { CREDENTIAL_WORDS, inlineCredential, parsePolicy, urlCredential } from "../src/policy/parse.js";
+import { CREDENTIAL_WORDS, inlineCredential, nativeCredential, parsePolicy, urlCredential } from "../src/policy/parse.js";
 import { loadState } from "../src/state.js";
 import { sync, type SyncDeps } from "../src/sync.js";
 import { run } from "../src/cli.js";
@@ -339,6 +339,12 @@ const MODEL_CLASSIFIER_VECTORS: [string, boolean, { command?: string; args?: str
   ["client secret stays out of the policy", false, { url: "https://mcp.slack.com/mcp" }],
 ];
 
+const MODEL_NATIVE_VECTORS: [string, boolean, Record<string, string>][] = [
+  ["native Authorization header", true, { Authorization: "Bearer TOKEN123" }],
+  ["native token key", true, { bearerToken: "abc123" }],
+  ["native tool filter", false, { directTools: "search", excludeTools: "notion-query-data-sources" }],
+];
+
 const MODEL_REDACT_CORPUS: [string, string[]][] = [
   ["https://probe-user:PROBE_FAKE_TOKEN@127.0.0.1:1/skills.git", ["PROBE_FAKE_TOKEN", "probe-user"]],
   ["https://127.0.0.1:1/skills.git?token=PROBE_FAKE_TOKEN", ["PROBE_FAKE_TOKEN"]],
@@ -353,6 +359,10 @@ const MODEL_REDACT_CORPUS: [string, string[]][] = [
 describe("the CredentialFlow model agrees with the implementation", () => {
   it.each(MODEL_CLASSIFIER_VECTORS)("classifies %s as %s", (_label, refused, def) => {
     expect(inlineCredential(def)).toBe(refused);
+  });
+
+  it.each(MODEL_NATIVE_VECTORS)("classifies %s as %s", (_label, refused, extras) => {
+    expect(nativeCredential(extras)).toBe(refused);
   });
 
   it.each(MODEL_REDACT_CORPUS)("redacts %s", (url, secrets) => {

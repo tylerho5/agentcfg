@@ -137,7 +137,7 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
     }
   }
 
-  const defs = new Map<string, { def: McpDef; file: string; count: number; formats: McpFormat[] }>();
+  const defs = new Map<string, { def: McpDef; file: string; count: number; formats: McpFormat[]; agents: string[] }>();
   const secrets = new Map<string, string>();
   const found: { s: Surface; name: string; hash: string; raw: string }[] = [];
   const read = new Set<string>();
@@ -156,7 +156,7 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
       const native = got.servers[name]!;
       const item = `mcp:${name}`;
       const kept = defs.get(name);
-      const mapped = toDef(native, home, { format: s.format, server: name, secretName: kept?.def.oauth?.client_secret });
+      const mapped = toDef(native, home, { format: s.format, agent: s.agent, server: name, secretName: kept?.def.oauth?.client_secret });
       if (!("def" in mapped)) {
         const action = mapped.code === "capture_secret_inline"
           ? `${agentLabel(s.agent)}’s ${item} in ${s.file} has ${mapped.why}. Move the value into an environment variable, reference the variable name under [mcp.${name}] env in ${POLICY_FILE}, then import again.`
@@ -164,7 +164,8 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
         needsYou.push({ reason_code: mapped.code, agent: s.agent, scope: s.scope, action });
         continue;
       }
-      const diff = kept ? differs(kept.def, mapped.def, ...kept.formats, s.format) : [];
+      const view = { formats: [...(kept?.formats ?? []), s.format], agents: kept?.agents.includes(s.agent) ? [s.agent] : [] };
+      const diff = kept ? differs(kept.def, mapped.def, view) : [];
       if (kept && diff.length) {
         needsYou.push({ reason_code: "definition_conflict", agent: s.agent, scope: s.scope, action: `${item} in ${s.file} differs from the one in ${kept.file} (${diff[0]}); ${NAME} kept the first. Choose which definition to keep in ${POLICY_FILE}.` });
         continue;
@@ -182,9 +183,12 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
       if (kept) {
         kept.count++;
         kept.formats.push(s.format);
-        // Agreeing entries can each show part of the oauth table (Claude never shows the client secret): keep both parts.
+        kept.agents.push(s.agent);
+        // Agreeing entries can each show part of the oauth table (Claude never shows the client secret) and each
+        // carry their own agent's native keys: keep every part.
         if (kept.def.oauth || mapped.def.oauth) kept.def.oauth = { ...mapped.def.oauth, ...kept.def.oauth };
-      } else defs.set(name, { def: mapped.def, file: s.file, count: 1, formats: [s.format] });
+        if (mapped.def.native) kept.def.native = { ...mapped.def.native, ...kept.def.native };
+      } else defs.set(name, { def: mapped.def, file: s.file, count: 1, formats: [s.format], agents: [s.agent] });
       cover(cov, item, s.repo, [s.agent]);
       found.push({ s, name, hash: serverHash(native), raw: got.raw });
     }

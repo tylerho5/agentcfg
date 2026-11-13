@@ -7,10 +7,11 @@ This model follows:
   `credentialName`.
 * `src/policy/parse.ts:52-56` — `credentialParams`; `:59-62` — `assignmentCredential`.
 * `src/policy/parse.ts:66-74` — `urlCredential`; `:78-89` — `headerCredential`, `flagCredential`;
-  `:91-107` — `inlineCredential`.
-* `src/capture.ts:93-123` — `toDef` and its `capture_secret_inline` refusal (`:105`), and the native
-  OAuth client secret it turns into a credential name (`:116-120`); `:137-149` — `safeValue`;
-  `:259-264` — the refusal `needsYou` construction.
+  `:91-107` — `inlineCredential`; `:117-121` — `nativeCredential`, the same checks over an agent's
+  native keys.
+* `src/capture.ts:103-136` — `toDef`, its `capture_secret_inline` refusals (`:116-117`), and the
+  native OAuth client secret it turns into a credential name (`:129-133`); `:157-170` — `safeValue`;
+  `:281-286` — the refusal `needsYou` construction.
 * `src/importer.ts:160-166` — the same refusal in the import plan.
 * `src/redact.ts:1-20` — `REDACTED_NAME`, `NAME_PARAM`, `redactUrl` and its three passes. `install`
   prints a repo URL through it, and so does `remoteReasonLine` (`src/repo.ts:321-326`) for a git diagnostic,
@@ -386,13 +387,16 @@ theorem tokenCreds_nil (t : Tok) (h : tokenCredential t = false) : tokenCreds t 
 /-! ## The definition and its classification -/
 
 /-- `clientSecret` is the native OAuth client secret (Pi `oauth.clientSecret`, Codex
-`oauth.client_secret`) paired with the credential name capture stores it under. -/
+`oauth.client_secret`) paired with the credential name capture stores it under.
+`extras` are the native keys with no common model, each flattened to its key and one
+string value; capture writes them to the `native.<agent>` table. -/
 structure Def where
   command : String
   args : List String
   url : Option String
   env : List (String × String)
   clientSecret : Option (String × String)
+  extras : List (String × String)
 deriving Repr, DecidableEq
 
 def urlCredentialOf : Option String → Bool
@@ -401,12 +405,21 @@ def urlCredentialOf : Option String → Bool
 
 /-! ## The credential values a definition carries -/
 
-/-- `inlineCredential ({ url, args })`, the refusal condition. -/
+/-- `nativeCredential` for one flattened native key: a credential-named key with text
+under it, or a value the url, header or assignment checks mark. -/
+def extraCredential (p : String × String) : Bool :=
+  (credentialName p.1 && !p.2.isEmpty) || urlCredentialStr p.2 || headerCredential p.2 || assignmentCredential p.2
+
+def extraCreds (p : String × String) : List String := marked (extraCredential p) [p.2]
+
+/-- `inlineCredential ({ url, args })` or `nativeCredential` of the native keys, the
+refusal condition. -/
 def requiresRefusal (d : Def) : Bool :=
-  urlCredentialOf d.url || (parseArgs d.args).any tokenCredential
+  urlCredentialOf d.url || (parseArgs d.args).any tokenCredential || d.extras.any extraCredential
 
 def credentialValues (d : Def) : List String :=
   marked (urlCredentialOf d.url) (urlCredsOf d.url) ++ (parseArgs d.args).flatMap tokenCreds
+    ++ d.extras.flatMap extraCreds
 
 /-- Every sensitive value `d` carries: its credentials, its environment values and its
 client secret. -/
@@ -420,6 +433,14 @@ theorem flatMap_creds_nil : ∀ (ts : List Tok), ts.any tokenCredential = false 
     simp only [List.any_cons, Bool.or_eq_false_iff] at h
     obtain ⟨h1, h2⟩ := h
     simp [List.flatMap_cons, tokenCreds_nil t h1, flatMap_creds_nil ts h2]
+
+theorem flatMap_extraCreds_nil : ∀ (xs : List (String × String)), xs.any extraCredential = false →
+    xs.flatMap extraCreds = []
+  | [], _ => by simp
+  | x :: xs, h => by
+    simp only [List.any_cons, Bool.or_eq_false_iff] at h
+    obtain ⟨h1, h2⟩ := h
+    simp [List.flatMap_cons, extraCreds, marked, h1, flatMap_extraCreds_nil xs h2]
 
 theorem urlCredsOf_nil (u : Option String) (h : urlCredentialOf u = false) :
     urlCredsOf u = [] := by
@@ -442,7 +463,8 @@ def defBlock (item : String) (d : Def) : String :=
   ++ "\nargs = [" ++ String.intercalate ", " d.args ++ "]"
   ++ "\nurl = " ++ d.url.getD ""
   ++ "\nenv = [" ++ String.intercalate ", " (d.env.map fun p => p.1) ++ "]"
-  ++ "\noauth = { client_secret = " ++ ((d.clientSecret.map fun p => p.1).getD "") ++ " }\n"
+  ++ "\noauth = { client_secret = " ++ ((d.clientSecret.map fun p => p.1).getD "") ++ " }"
+  ++ "\n[mcp." ++ item ++ ".native.agent]" ++ String.intercalate "" (d.extras.map fun p => "\n" ++ p.1 ++ " = " ++ p.2) ++ "\n"
 
 /-- `d` with every environment *value* and the client secret *value* erased, keeping their names. -/
 def eraseSecretValues (d : Def) : Def :=
@@ -463,7 +485,7 @@ def refusalAction (item : String) : String :=
 def captureSummary (item : String) : String :=
   "Defined mcp:" ++ item ++ " in the policy from the agent's config"
 
-/-- `capture` (`src/capture.ts:259-264`) and `importMachine`
+/-- `capture` (`src/capture.ts:281-286`) and `importMachine`
 (`src/importer.ts:160-166`): a credential-bearing definition is refused and
 nothing is written; otherwise the definition is written with its env and client
 secret *names*, and their values go to the store. -/
@@ -491,7 +513,7 @@ def Outcome.sinks : Outcome → List String
   | .refused code action _ => [code, action]
   | .captured p c _ => p :: c
 
-/-- `safeValue` for a URL (`src/capture.ts:142-148`): the classifier decides, and a
+/-- `safeValue` for a URL (`src/capture.ts:163-169`): the classifier decides, and a
 URL that `new URL` cannot read is redacted rather than printed. -/
 def safeUrl (u : String) : String :=
   match parseUrl u with
@@ -623,10 +645,11 @@ theorem refusal_leaks_nothing (policyText item : String) (d₁ d₂ : Def)
 theorem accepted_has_no_credential_values (d : Def) (h : requiresRefusal d = false) :
     credentialValues d = [] := by
   simp only [requiresRefusal, Bool.or_eq_false_iff] at h
-  obtain ⟨hurl, hargs⟩ := h
+  obtain ⟨⟨hurl, hargs⟩, hext⟩ := h
   have hc : urlCredsOf d.url = [] := urlCredsOf_nil d.url hurl
   have ht : (parseArgs d.args).flatMap tokenCreds = [] := flatMap_creds_nil (parseArgs d.args) hargs
-  simp [credentialValues, hc, ht, marked]
+  have he : d.extras.flatMap extraCreds = [] := flatMap_extraCreds_nil d.extras hext
+  simp [credentialValues, hc, ht, he, marked]
 
 /-- The policy block never depends on an environment value or the client secret value,
 so neither can reach the synced policy text. -/
@@ -642,8 +665,12 @@ theorem option_map_fst_erase (o : Option (String × String)) :
 
 theorem policy_block_ignores_secret_values (item : String) (d : Def) :
     defBlock item d = defBlock item (eraseSecretValues d) := by
-  simp only [defBlock, eraseSecretValues]
-  rw [map_fst_erase, option_map_fst_erase]
+  have he : (eraseSecretValues d).env.map (fun p => p.1) = d.env.map fun p => p.1 := map_fst_erase d.env
+  have hc : (eraseSecretValues d).clientSecret.map (fun p => p.1) = d.clientSecret.map fun p => p.1 :=
+    option_map_fst_erase d.clientSecret
+  unfold defBlock
+  rw [he, hc]
+  rfl
 
 /-- `no_leak`, accepted branch: an accepted definition carries no credential value,
 and the policy text it produces is the policy text with every environment value and
@@ -795,7 +822,7 @@ structure Vector where
 deriving Repr
 
 def mk (command : String) (args : List String) : Def :=
-  { command := command, args := args, url := none, env := [], clientSecret := none }
+  { command := command, args := args, url := none, env := [], clientSecret := none, extras := [] }
 
 def vectors : List Vector :=
   [ { label := "query token url", refused := true, secrets := ["TOKEN123"],
@@ -841,7 +868,7 @@ def vectors : List Vector :=
       defn := mk "npx" ["-y", "srv", "--cookie=abc"] },
     { label := "url field userinfo", refused := true, secrets := ["hunter2"],
       defn := { command := "npx", args := ["-y", "srv"], url := some "https://u:hunter2@h/mcp",
-                env := [], clientSecret := none } },
+                env := [], clientSecret := none, extras := [] } },
     { label := "clean scoped package", refused := false, secrets := [],
       defn := mk "npx" ["-y", "@scope/server"] },
     { label := "clean remote url", refused := false, secrets := [],
@@ -870,10 +897,19 @@ def vectors : List Vector :=
       defn := mk "npx" ["-y", "srv", "-e", "KEYSTORE_PATH=/x", "TOKENIZERS_PARALLELISM=false", "AUTH_MODE=on", "AUTHOR=me"] },
     { label := "env value stays out of the policy", refused := false, secrets := ["sk-live-9f3a2b1c"],
       defn := { command := "npx", args := ["-y", "srv"], url := none,
-                env := [("OPENAI_API_KEY", "sk-live-9f3a2b1c")], clientSecret := none } },
+                env := [("OPENAI_API_KEY", "sk-live-9f3a2b1c")], clientSecret := none, extras := [] } },
     { label := "client secret stays out of the policy", refused := false, secrets := ["cs-live-9f3a2b1c"],
       defn := { command := "", args := [], url := some "https://mcp.slack.com/mcp", env := [],
-                clientSecret := some ("SLACK_CLIENT_SECRET", "cs-live-9f3a2b1c") } } ]
+                clientSecret := some ("SLACK_CLIENT_SECRET", "cs-live-9f3a2b1c"), extras := [] } },
+    { label := "native Authorization header", refused := true, secrets := ["TOKEN123"],
+      defn := { command := "", args := [], url := some "https://mcp.example.com/mcp", env := [],
+                clientSecret := none, extras := [("Authorization", "Bearer TOKEN123")] } },
+    { label := "native token key", refused := true, secrets := ["abc123"],
+      defn := { command := "", args := [], url := some "https://mcp.example.com/mcp", env := [],
+                clientSecret := none, extras := [("bearerToken", "abc123")] } },
+    { label := "native tool filter", refused := false, secrets := [],
+      defn := { command := "", args := [], url := some "https://mcp.example.com/mcp", env := [],
+                clientSecret := none, extras := [("directTools", "search"), ("excludeTools", "notion-query-data-sources")] } } ]
 
 def vectorSinks (v : Vector) : List String :=
   (capture "# policy\n" "remote" v.defn).sinks
@@ -898,11 +934,11 @@ refusal theorems are not about empty value lists. -/
 
 /- Reach guard: the model's notion of "sensitive" includes an environment value,
 which is the value `no_leak` keeps out of the policy text. -/
-#guard (sensitiveValues { command := "npx", args := [], url := none, env := [("OPENAI_API_KEY", "sk-live-9f3a2b1c")], clientSecret := none }).contains "sk-live-9f3a2b1c"
+#guard (sensitiveValues { command := "npx", args := [], url := none, env := [("OPENAI_API_KEY", "sk-live-9f3a2b1c")], clientSecret := none, extras := [] }).contains "sk-live-9f3a2b1c"
 
 /- Reach guard: a client secret value is sensitive too, and `capture` sends it to the store. -/
-#guard (sensitiveValues { command := "", args := [], url := some "https://h/mcp", env := [], clientSecret := some ("C", "cs-1") }).contains "cs-1"
-#guard (capture "" "x" { command := "", args := [], url := some "https://h/mcp", env := [], clientSecret := some ("C", "cs-1") }).stored = [("C", "cs-1")]
+#guard (sensitiveValues { command := "", args := [], url := some "https://h/mcp", env := [], clientSecret := some ("C", "cs-1"), extras := [] }).contains "cs-1"
+#guard (capture "" "x" { command := "", args := [], url := some "https://h/mcp", env := [], clientSecret := some ("C", "cs-1"), extras := [] }).stored = [("C", "cs-1")]
 
 /- Refusing is not the same as refusing everything: each modelled class is
 exercised by a refused vector. -/
@@ -911,7 +947,8 @@ exercised by a refused vector. -/
         "--header=Authorization", "--header Cookie", "--header X-Api-Key",
         "--env API_KEY=X", "-e GITHUB_TOKEN=X", "positional API_KEY=X",
         "--api-key=abc", "--cookie=abc", "url field userinfo",
-        "--headers=Authorization", "20-char opaque path segment"].all fun want =>
+        "--headers=Authorization", "20-char opaque path segment", "native Authorization header",
+        "native token key"].all fun want =>
   vectors.any fun v => v.label == want && v.refused
 
 /- Redaction corpus: repo URLs and the credential substrings each carries. -/
