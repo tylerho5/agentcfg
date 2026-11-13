@@ -55,7 +55,7 @@ interface CommandSpec {
 const TARGET: CommandSpec["options"] = [
   ["--to <target>", "A target named in the policy"],
   ["--agent <id>", "An agent; repeat for more", "list"],
-  ["--repo <name>", "A repo by folder name, target name or identity; repeat for more", "list"],
+  ["--repo <repo>", "A repo by folder name, target name, URL or checkout path; repeat for more", "list"],
 ];
 
 const targets = (o: Opts) => ({ to: o.to as string | undefined, agent: o.agent as string[], repo: o.repo as string[] });
