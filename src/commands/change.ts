@@ -239,13 +239,6 @@ function noEffect(ws: Workspace, p: Proposal, items: string[], scopes: Scope[]):
   return noChange(ws, p);
 }
 
-const EXTERNAL_STATE: [string, string, string][] = [
-  ["plugin:", "org-enabled", `Change the org policy, then run ${NAME} sync`],
-  ["connector:", "connected", `Change the connector in claude.ai, then run ${NAME} sync`],
-  ["repo-skills:", "team-committed", `Change the committed copy in that repo, then run ${NAME} sync`],
-  ["repo-mcp:", "team-committed", `Change the committed .mcp.json in that repo, then run ${NAME} sync`],
-];
-
 function singleRepoScope(t: Target): string {
   const repos = t.repos === undefined ? ["*"] : [t.repos].flat();
   return repos.length === 1 && !repos[0]!.includes("*") ? `repo:${repos[0]}` : "everywhere";
@@ -274,10 +267,10 @@ function refusals(ws: Workspace, p: Proposal): Result | null {
   if (secret) return secretRefusal(secret, target.agents?.length ? target.agents : ["all"], singleRepoScope(target));
   const owned = new Set([...[...ws.library.keys()].map((n) => `skill:${n}`), ...Object.keys(ws.policy.mcp).map((n) => `mcp:${n}`)]);
   const external = externalOf(ws);
-  const refusal = checkControl({ ...rule, items: expandItems(ws.policy, rule.items) }, external, owned);
+  const refusal = checkControl({ ...rule, items: expandItems(ws.policy, rule.items) }, external, owned, target);
   if (refusal) {
     const entry = external[refusal.entry]!;
-    const [, state, next] = EXTERNAL_STATE.find(([prefix]) => refusal.entry.startsWith(prefix)) ?? ["", "external", `Change it at its source, then run ${NAME} sync`];
+    const { state, next } = refusal;
     const named = (target.agents ?? entry.agents).filter((a) => entry.agents.includes(a));
     const agents = named.length ? named : entry.agents.length ? entry.agents : ["all"];
     return refused("external_read_only", {

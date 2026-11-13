@@ -311,11 +311,12 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
   const inventory = readInventories(repo);
   const external = externalUnion(inventory);
   policy.rules.forEach((r, index) => {
-    const refusal = checkControl({ ...r, items: expandItems(policy, r.items) }, external, owned);
+    const target = typeof r.to === "string" ? policy.targets[r.to] : r.to;
+    const refusal = checkControl({ ...r, items: expandItems(policy, r.items) }, external, owned, target);
     if (!refusal) return;
     const line = ruleLineOf(text, index);
     const where = line ? `${POLICY_FILE}:${line}` : `rule ${index + 1}`;
-    out.effect.push({ item: refusal.item, agent: "all", scope: "everywhere", layer: "external", before: "org-enabled", after: "org-enabled", state: "unchanged" });
+    out.effect.push({ item: refusal.item, agent: "all", scope: "everywhere", layer: "external", before: refusal.state, after: refusal.state, state: "unchanged" });
     out.needsYou.push({
       reason_code: "external_read_only", agent: "all", scope: "everywhere",
       action: `${where} asks to ${refusal.verb} ${refusal.item}, but ${externalLabel(inventory, refusal.entry)} records it as a ${refusal.source_kind}. ${refusal.owner_action}.`,

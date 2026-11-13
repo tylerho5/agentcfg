@@ -29,7 +29,7 @@ import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js
 import { getSecret, setSecret } from "./secrets.js";
 import { loadState, saveState, type State } from "./state.js";
 import { pinTree, pruneTrees } from "./sources/cache.js";
-import { captureNative, sourcePluginNames } from "./sources/capture.js";
+import { captureNative, sourcePlugins } from "./sources/capture.js";
 import { parsePolicyAt, refreshSources } from "./sources/catalog.js";
 import { applyNative, planNative } from "./sources/native.js";
 
@@ -460,8 +460,10 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       const current = parsePolicyAt(repo, text);
       if (current.errors.length) return;
       const previous = readInventories(repo)[device.device]?.external ?? {};
-      const sourcePlugins = sourcePluginNames(current.policy, state);
-      const inv = await discoverInventory(scoped, { env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile, sourcePlugins, now });
+      const { managed, aliases } = sourcePlugins(current.policy, state, ctx.env);
+      const inv = await discoverInventory(scoped, {
+        env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile, managedPlugins: managed, sourceAliases: aliases, now,
+      });
       if (writeInventory(repo, inv)) written.push(inventoryFile(device.device));
       const next = stripExternal(text);
       if (next === text || !accept(next)) return;

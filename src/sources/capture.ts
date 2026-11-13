@@ -9,7 +9,8 @@ import { effective, explain, sourceMode, type RuleRef } from "../policy/resolve.
 import type { Policy, Rule } from "../policy/types.js";
 import { PLUGIN_KEY, pluginValue, readOwned, readPrior, readWrote, type PluginWant } from "../render/overrides.js";
 import type { State } from "../state.js";
-import { observeNative } from "./native.js";
+import { pinTree } from "./cache.js";
+import { observeNative, pluginName } from "./native.js";
 
 const OWNED = /^native:([^:]+):([^:]+)$/;
 
@@ -149,13 +150,38 @@ export function changedInCheckout(state: State, lever: PluginToggleLever["kind"]
   }).map((w) => w.id);
 }
 
-export function sourcePluginNames(policy: Policy, state: State): string[] {
-  const names = new Set<string>();
-  for (const def of Object.values(policy.sources)) if (def.native.claude) names.add(pluginOf(def.native.claude));
-  for (const k of Object.keys(state.keys)) {
-    const m = OWNED.exec(k);
-    const own = m?.[2] === "claude" ? ownedKey(state, k) : null;
-    if (own) names.add(pluginOf(own.key));
+export interface SourcePlugins {
+  // per agent, plugin names agentcfg installs there itself
+  managed: Record<string, string[]>;
+  // plugin name -> aliases of the sources that plugin is a copy of
+  aliases: Record<string, string[]>;
+}
+
+// Identity is the plugin name, so name@claude-plugins-official and name@agentcfg-<alias> are one plugin.
+export function sourcePlugins(policy: Policy, state: State, env: Env = process.env): SourcePlugins {
+  const levers = Object.fromEntries(Object.values(builtinAgents(env)).flatMap((d) =>
+    d.nativeInstall && d.nativeInstall.kind !== "pi-package" ? [[d.id, d.nativeInstall]] : []));
+  const managed: Record<string, Set<string>> = {};
+  const aliases: Record<string, Set<string>> = {};
+  const add = (m: Record<string, Set<string>>, k: string, v: string) => (m[k] ??= new Set()).add(v);
+  for (const [alias, def] of Object.entries(policy.sources)) {
+    for (const [agent, key] of Object.entries(def.native)) {
+      if (!levers[agent]) continue;
+      add(aliases, pluginOf(key), alias);
+      if (sourceMode(policy, alias, agent) === "native") add(managed, agent, pluginOf(key));
+    }
+    for (const lever of Object.values(levers)) {
+      const name = pluginName(lever, pinTree(alias, def.pin), alias);
+      if (name) add(aliases, name, alias);
+    }
   }
-  return [...names].sort();
+  for (const k of Object.keys(state.keys)) {
+    const [, alias, agent] = OWNED.exec(k) ?? [];
+    const own = alias && agent && levers[agent] ? ownedKey(state, k) : null;
+    if (!own) continue;
+    add(managed, agent!, pluginOf(own.key));
+    if (policy.sources[alias!]) add(aliases, pluginOf(own.key), alias!);
+  }
+  const sorted = (m: Record<string, Set<string>>) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, [...v].sort()]));
+  return { managed: sorted(managed), aliases: sorted(aliases) };
 }

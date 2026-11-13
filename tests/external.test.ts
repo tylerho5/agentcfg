@@ -39,6 +39,15 @@ beforeEach(() => {
     },
   }));
   put(join(root, "managed.json"), JSON.stringify({ enabledPlugins: { "org-skills@acme": true } }));
+  const codex = join(root, "codex-home");
+  put(join(codex, "plugins/cache/claude-plugins-official/superpowers/7.0.0/skills/brainstorming/SKILL.md"), "x");
+  put(join(codex, "plugins/cache/acme/org-skills/1.0.0/skills/query-db/SKILL.md"), "x");
+  put(join(codex, "plugins/cache/x/off/1.0.0/skills/quiet/SKILL.md"), "x");
+  put(join(codex, "config.toml"), [
+    '[plugins."superpowers@claude-plugins-official"]', "enabled = true",
+    '[plugins."org-skills@acme"]', "enabled = true",
+    '[plugins."off@x"]', "enabled = false",
+  ].join("\n"));
   const repo = initRepo({ origin: "git@github.com:acme/app.git" });
   put(join(repo, ".claude/skills/pr/SKILL.md"), "x");
   put(join(repo, ".claude/skills/lint/SKILL.md"), "x");
@@ -48,6 +57,8 @@ beforeEach(() => {
   git(repo, "commit", "-q", "-m", "team files");
   device = { device: "t", repo: join(root, "policy"), searchRoots: [join(repo, "..")], linkKind: "symlink" };
   opts = {
+    env: { CODEX_HOME: codex },
+    sourceAliases: { superpowers: ["superpowers"] },
     pluginsFile: join(root, "installed.json"),
     managedSettingsFile: join(root, "managed.json"),
     run: async () => ({ status: 0, stdout: claudeList, stderr: "" }),
@@ -62,13 +73,22 @@ const discover = async () => {
 describe("discoverExternal", () => {
   it("marks a managed plugin control none and lists what it provides", async () => {
     const e = (await discover())["plugin:org-skills"]!;
-    expect(e).toMatchObject({ agents: ["claude"], scope: "everywhere", control: "none" });
+    expect(e).toMatchObject({ agents: ["claude", "codex"], scope: "everywhere", control: "none" });
     expect(e.owner).toMatch(/managed settings/);
     expect(e.provides).toEqual(["mcp:pg", "skill:org-skills:executing-plans", "skill:org-skills:query-db"]);
   });
 
   it("records an unmanaged plugin with the user as owner", async () => {
     expect((await discover())["plugin:ember"]).toMatchObject({ scope: "user", control: "none", owner: "user, installed plugin" });
+  });
+
+  it("records enabled Codex plugins with what their cached install provides", async () => {
+    const all = await discover();
+    expect(all["plugin:superpowers"]).toEqual({
+      owner: "user, installed plugin", agents: ["codex"], scope: "user", control: "none",
+      provides: ["skill:superpowers:brainstorming", "source:superpowers"],
+    });
+    expect(all["plugin:off"]).toBeUndefined();
   });
 
   it("lists claude.ai connectors and ignores other lines", async () => {
@@ -200,8 +220,26 @@ describe("checkControl", () => {
     ["deny", "mcp:db", true],
     ["deny", "mcp:claude.ai Gmail", true],
     ["deny", "skill:own", false],
+    ["give", "source:superpowers", false],
+    ["deny", "skill:brainstorming", true],
   ] as const)("%s %s refused=%s", async (verb, item, refused) => {
     expect(checkControl(rule(verb, item), await entries()) !== null).toBe(refused);
+  });
+
+  it("refuses turning off a source while a Codex plugin serves its skills", async () => {
+    const off: Rule = { verb: "deny", items: ["source:superpowers", "skill:brainstorming"], to: "everywhere" };
+    expect(checkControl(off, await entries())).toMatchObject({
+      entry: "plugin:superpowers", item: "source:superpowers", owner_action: expect.stringMatching(/codex plugin remove/),
+    });
+  });
+
+  it.each([
+    ["deny", ["claude"], false],
+    ["deny", ["codex"], true],
+    ["only", ["claude"], true],
+  ] as const)("%s source:superpowers to agents %j refused=%s", async (verb, agents, refused) => {
+    const r: Rule = { verb, items: ["source:superpowers"], to: "t" };
+    expect(checkControl(r, await entries(), new Set(), { agents: [...agents] }) !== null).toBe(refused);
   });
 
   it("lets a personal copy of a team skill name be given", async () => {
