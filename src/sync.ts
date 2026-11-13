@@ -474,7 +474,8 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   }
 
   try {
-    renderNeeds.push(...await ensureGitHooks(checkouts.map((c) => c.path), ctx.launch));
+    const rooted = scoped === device ? checkouts : await discoverCheckouts(device);
+    renderNeeds.push(...await ensureGitHooks(checkouts.filter((c) => rooted.some((r) => r.path === c.path)).map((c) => c.path), ctx.launch));
   } catch (e) {
     renderNeeds.push({ reason_code: "git_hook_failed", action: `Could not check the ${NAME} post-checkout hooks (${safeMessage(e)}); run ${NAME} install-device again.` });
   }

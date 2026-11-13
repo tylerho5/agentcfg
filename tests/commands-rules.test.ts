@@ -256,6 +256,13 @@ describe("--repo by path or URL", () => {
     expect(state.keys["seen:github.com/acme/app"]).toBeUndefined();
   });
 
+  it("a session sync installs no git hook in a checkout outside the search roots", async () => {
+    const dir = checkout("acme");
+    await run(["hook", "sync", "--checkout", dir], { ...fx.deps, cwd: dir });
+    expect(existsSync(join(dir, ".git/hooks/post-checkout"))).toBe(false);
+    expect(existsSync(join(fx.billing, ".git/hooks/post-checkout"))).toBe(true);
+  });
+
   it("skips a malformed seen record and keeps the others", async () => {
     const dir = checkout("acme");
     const keys = { "seen:github.com/bad/app": "{", "seen:github.com/acme/app": JSON.stringify({ path: dir, lastSeen: "2026-11-01T12:00:00.000Z" }) };
