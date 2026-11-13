@@ -69,18 +69,40 @@ function assignments(flag: string, values: string[]): Record<string, string> | R
   return out;
 }
 
-function addRequest(alias: string, f: SourceAddFlags): { modes: Record<string, SourceMode>; native: Record<string, string> } | Result {
-  if (!ALIAS.test(alias)) return usage(`A source alias uses lowercase letters, digits and hyphens; got ${alias}.`);
+type ModeRequest = { modes: Record<string, SourceMode>; native: Record<string, string> };
+
+function modeRequest(f: { mode: string[]; native: string[] }): ModeRequest | Result {
   const modeFlags = assignments("--mode", f.mode);
   if (isResult(modeFlags)) return modeFlags;
   const native = assignments("--native", f.native);
   if (isResult(native)) return native;
-  const modes: Record<string, SourceMode> = Object.fromEntries(NATIVE_AGENTS.map((a) => [a, "flat"]));
+  const modes: Record<string, SourceMode> = {};
   for (const [agent, mode] of Object.entries(modeFlags)) {
     if (mode !== "flat" && mode !== "native") return usage(`--mode takes agent=flat or agent=native; got ${agent}=${mode}.`);
     modes[agent] = mode;
   }
   return { modes, native };
+}
+
+function addRequest(alias: string, f: SourceAddFlags): ModeRequest | Result {
+  if (!ALIAS.test(alias)) return usage(`A source alias uses lowercase letters, digits and hyphens; got ${alias}.`);
+  const req = modeRequest(f);
+  if ("status" in req) return req;
+  return { ...req, modes: { ...Object.fromEntries(NATIVE_AGENTS.map((a) => [a, "flat" as const])), ...req.modes } };
+}
+
+function nativeRefusal(ws: Workspace, alias: string, tree: string, modes: Record<string, SourceMode>): Result | null {
+  for (const [agent, mode] of Object.entries(modes)) {
+    if (mode !== "native") continue;
+    const lever = ws.registry[agent]?.nativeInstall;
+    if (lever && pluginName(lever, tree, alias) !== null) continue;
+    return refused("native_unsupported", {
+      effectNote: "None. The agent cannot install this source natively.",
+      unchanged: `${agentLabel(agent)} cannot install ${itemOf(alias)} natively: ${lever ? "the tree has no plugin manifest" : "it has no native install"}`,
+      needs: `Use flat mode for ${agent}`, next: `Retry with --mode ${agent}=flat`,
+    });
+  }
+  return null;
 }
 
 export function sourceAdd(inv: Invocation, alias: string, repo: string, f: SourceAddFlags): Promise<Result> {
@@ -122,17 +144,8 @@ export function sourceAdd(inv: Invocation, alias: string, repo: string, f: Sourc
         needs: "Fix the --pick names or --path", next: "Retry with names that exist in the repo",
       });
     }
-    for (const [agent, mode] of Object.entries(req.modes)) {
-      if (mode !== "native") continue;
-      const lever = ws.registry[agent]?.nativeInstall;
-      if (!lever || pluginName(lever, tree, alias) === null) {
-        return refused("native_unsupported", {
-          effectNote: "None. The agent cannot install this source natively.",
-          unchanged: `${agentLabel(agent)} cannot install ${itemOf(alias)} natively: ${lever ? "the tree has no plugin manifest" : "it has no native install"}`,
-          needs: `Use flat mode for ${agent}`, next: `Retry with --mode ${agent}=flat`,
-        });
-      }
-    }
+    const unsupported = nativeRefusal(ws, alias, tree, req.modes);
+    if (unsupported) return unsupported;
     const def: SourceFields = {
       repo, ref, pin, skillsPath, modes: req.modes, native: req.native, adopt: f.adopt,
       ...(f.pick.length ? { pick: f.pick } : {}),
@@ -192,6 +205,45 @@ export function sourceSwitch(inv: Invocation, alias: string, on: boolean): Promi
     return {
       ...base, op: "source_on",
       edit: (text) => denies.reduce((acc, r) => removeRule(acc, r.id ?? ruleId(r)), text),
+    };
+  });
+}
+
+export function sourceSetMode(inv: Invocation, alias: string, f: { mode: string[]; native: string[]; adopt: boolean }): Promise<Result> {
+  return propose(inv, async (ws) => {
+    const def = ws.policy.sources[alias];
+    if (!def) return unknownSource(ws, alias);
+    const req = modeRequest(f);
+    if ("status" in req) return req;
+    if (!Object.keys(req.modes).length && !Object.keys(req.native).length && !f.adopt) {
+      return usage("Name a change: --mode agent=flat|native, --native agent=id or --adopt.");
+    }
+    const item = itemOf(alias);
+    if (Object.values(req.modes).includes("native")) {
+      const tree = await ensurePinTree(alias, def.pin);
+      if (!tree) {
+        return refused("source_pin_missing", {
+          effectNote: "None. The pinned tree is not on this device.", unchanged: `${item} at ${def.pin.slice(0, 7)} could not be checked out`,
+          needs: `Run ${NAME} sync so the source is fetched`, next: "Sync, then retry",
+        });
+      }
+      const unsupported = nativeRefusal(ws, alias, tree, req.modes);
+      if (unsupported) return unsupported;
+    }
+    const fields = fieldsOf(def);
+    const next: SourceFields = {
+      ...fields, modes: { ...fields.modes, ...req.modes }, native: { ...fields.native, ...req.native }, adopt: fields.adopt || f.adopt,
+    };
+    const moved = Object.keys(req.modes).filter((a) => (def.modes[a] ?? "flat") !== req.modes[a]);
+    const summary = moved.length
+      ? `Set ${item} to ${listText(moved.map((a) => `${req.modes[a]} for ${agentLabel(a)}`))}`
+      : `Updated ${item}'s native settings`;
+    const base = { items: [item], targets: [EVERYWHERE], summary };
+    const row = (state: Effect["state"]): Effect[] =>
+      moved.map((agent) => ({ item, agent, scope: "user", layer: "source", before: def.modes[agent] ?? "flat", after: req.modes[agent]!, state }));
+    return {
+      ...base, op: "source_mode", edit: (text) => writeSource(text, alias, next), extraEffect: row,
+      alreadyText: () => `${item} already has these settings. Nothing was written`,
     };
   });
 }

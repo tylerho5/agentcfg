@@ -10,7 +10,7 @@ import { ignoreCommand } from "./commands/ignore.js";
 import { revoke, ruleCommand, targetCommand } from "./commands/items.js";
 import { explainCommand, exportPatchCommand, formatEvents, logCommand, matrixCommand, statusCommand, syncCommand } from "./commands/query.js";
 import { adoptPath, newSkill, retire } from "./commands/skills.js";
-import { sourceAdd, sourceDiff, sourceRemove, sourceSwitch, sourceUpdate } from "./commands/sources.js";
+import { sourceAdd, sourceDiff, sourceRemove, sourceSetMode, sourceSwitch, sourceUpdate } from "./commands/sources.js";
 import { gitHook, gitHookBounded } from "./hooks/git.js";
 import { installedLaunch, spawnDetached } from "./hooks/launch.js";
 import { watchMain } from "./hooks/watch.js";
@@ -141,6 +141,15 @@ const COMMANDS: CommandSpec[] = [
       { name: "remove", args: "<alias>", description: "Drop a source and its rules", handler: (inv, [alias]) => sourceRemove(inv, alias!) },
       { name: "on", args: "<alias>", description: "Turn a source on for every agent", handler: (inv, [alias]) => sourceSwitch(inv, alias!, true) },
       { name: "off", args: "<alias>", description: "Turn a source off for every agent", handler: (inv, [alias]) => sourceSwitch(inv, alias!, false) },
+      {
+        name: "mode", args: "<alias>", description: "Change how agents take a source",
+        options: [
+          ["--mode <agent=mode>", "flat or native for one agent; repeat for more", "list"],
+          ["--native <agent=id>", "The agent's own id for the source, to recognize an existing install; repeat for more", "list"],
+          ["--adopt", "Take over an existing native install of the source"],
+        ],
+        handler: (inv, [alias], o) => sourceSetMode(inv, alias!, { mode: o.mode as string[], native: o.native as string[], adopt: !!o.adopt }),
+      },
       {
         name: "update", args: "<alias>", options: [["--to <sha>", "Move to this commit instead of the branch head"]],
         description: "Move a source's pin", handler: (inv, [alias], o) => sourceUpdate(inv, alias!, { to: o.to as string | undefined }),
