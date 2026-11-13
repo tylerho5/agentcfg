@@ -39,8 +39,9 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 function reachNote(ws: Workspace): string {
   const live = ws.agents.filter((a) => reloadOf(ws.registry[a]) === "live").map(agentLabel);
   const later = ws.agents.filter((a) => reloadOf(ws.registry[a]) !== "live").map(agentLabel);
-  if (!later.length) return "Changes reach every agent live.";
-  return `Changes reach ${listText(later)} at their next session start${live.length ? `; ${listText(live)} picks them up live` : ""}.`;
+  const written = "Written now for user scope and projects a session has opened here.";
+  if (!later.length) return `${written} Every agent picks changes up live.`;
+  return `${written} ${listText(later)} read changes at their next session start${live.length ? `; ${listText(live)} picks them up live` : ""}.`;
 }
 
 function windowed<T>(xs: T[], at: number, height: number): { start: number; items: T[] } {
