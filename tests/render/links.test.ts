@@ -338,16 +338,24 @@ describe("a skill an enabled plugin delivers", () => {
     expect(existsSync(join(home, ".agents/skills/brainstorming"))).toBe(false);
   });
 
-  it("from a project-scope install and a user-scope native source is reported for that repo", async () => {
+  it("from a project-scope install and a user-scope native source is reported for each repo it is installed for", async () => {
+    library(["brainstorming"]);
     const x = checkout("code/x", "git@github.com:o/x.git");
+    const z = checkout("code/z", "git@github.com:o/z.git");
     inventory(
-      plugin("claude", "superpowers@claude-plugins-official", ["brainstorming"], `scope = "project"\nprojects = [${JSON.stringify(x)}]\n`).replace("enabled = true", "enabled = false"),
+      plugin("claude", "superpowers@claude-plugins-official", ["brainstorming"], `scope = "project"\nprojects = [${JSON.stringify(x)}, ${JSON.stringify(z)}]\n`).replace("enabled = true", "enabled = false"),
       plugin("claude", "superpowers@agentcfg-superpowers", ["brainstorming"]),
+      plugin("codex", "sp@mk", ["brainstorming"], `scope = "project"\nprojects = [${JSON.stringify(x)}, ${JSON.stringify(z)}]\n`),
     );
-    const { needsYou } = await sync("");
+    const { needsYou, unchanged } = await sync(everywhere(["brainstorming"]));
     const dups = needsYou.filter((n) => n.reason_code === "duplicate_plugins");
-    expect(dups.map((n) => [n.agent, n.scope])).toEqual([["claude", "repo:github.com/o/x"]]);
-    expect(dups[0]!.action).toContain("deny plugin:superpowers --agent claude --repo github.com/o/x");
+    expect(dups.map((n) => [n.agent, n.scope])).toEqual([["claude", "repo:github.com/o/x"], ["claude", "repo:github.com/o/z"]]);
+    expect(dups.map((n) => n.action)).toEqual([
+      expect.stringContaining("deny plugin:superpowers --agent claude --repo github.com/o/x"),
+      expect.stringContaining("deny plugin:superpowers --agent claude --repo github.com/o/z"),
+    ]);
+    const skipped = unchanged.filter((u) => u.reason_code === "duplicate_skipped" && u.reason.includes("plugin:sp")).map((u) => u.reason);
+    expect(skipped).toEqual([expect.stringContaining("--repo github.com/o/x"), expect.stringContaining("--repo github.com/o/z")]);
   });
 });
 

@@ -222,6 +222,7 @@ export async function planLinks(
     else for (const [a, ids] of Object.entries(at)) for (const [id, v] of ids) prev[a] = (prev[a] ?? new Map()).set(id, v);
   }
   const userSkills = Object.fromEntries(agents.map((a) => [a, skillsFor(a, null)]));
+  // a checkout repeats nothing user scope already reported
   const plugSaid = new Set<string>();
   for (const repo of [...onAt.keys()]) {
     const scopeId = repo === null ? "user" : `repo:${repo}`;
@@ -232,15 +233,19 @@ export async function planLinks(
         const labels = andList(by.map((b) => b.label));
         const keys = by.map((b) => b.key).sort().join("\0");
         const suggest = (by.find((b) => b.label.startsWith("plugin:")) ?? by[0]!).label;
-        if (by.length > 1 && !plugSaid.has(`plugins\0${a}\0${skill}\0${keys}`)) {
-          plugSaid.add(`plugins\0${a}\0${skill}\0${keys}`);
+        const said = (kind: string) => {
+          const key = `${kind}\0${a}\0${skill}\0${keys}`;
+          if (plugSaid.has(key)) return true;
+          if (repo === null) plugSaid.add(key);
+          return false;
+        };
+        if (by.length > 1 && !said("plugins")) {
           plan.needsYou.push({
             reason_code: "duplicate_plugins", agent: a, scope: scopeId,
             action: `skill:${skill} comes from both ${labels} for ${agentLabel(a)}${where}, and ${NAME} cannot turn off one skill of a plugin. Turn one off, for example ${NAME} deny ${suggest} --agent ${a}${flag}.`,
           });
         }
-        if (!visibleFor(a, repo).includes(skill) || !providersOf(skill, a, repo).length || plugSaid.has(`skipped\0${a}\0${skill}\0${keys}`)) continue;
-        plugSaid.add(`skipped\0${a}\0${skill}\0${keys}`);
+        if (!visibleFor(a, repo).includes(skill) || !providersOf(skill, a, repo).length || said("skipped")) continue;
         plan.unchanged.push({
           items: [`skill:${skill}`], reason_code: "duplicate_skipped",
           reason: `${labels} already ${by.length > 1 ? "give" : "gives"} ${agentLabel(a)} skill:${skill}${where}, so ${NAME} did not link its own copy. To use ${NAME}'s copy instead, run ${NAME} deny ${suggest} --agent ${a}${flag}`,
