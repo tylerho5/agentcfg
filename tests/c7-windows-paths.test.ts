@@ -1,6 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { toDef } from "../src/capture.js";
+import { resolveRepo, type Workspace } from "../src/commands/common.js";
 import { isAbsolutePath, parsePolicy } from "../src/policy/parse.js";
+
+vi.mock("../src/device.js", async (orig) => ({
+  ...(await orig<typeof import("../src/device.js")>()),
+  checkoutAt: async (dir: string) => ({ path: dir, identity: "github.com/acme/app", worktrees: [dir] }),
+}));
 
 const WIN_HOME = "C:\\Users\\Tyler Ho";
 const win = (args: string[]) => {
@@ -41,5 +47,15 @@ describe("C7 Windows capture paths", () => {
     const text = `[mcp.srv]\ncommand = "node"\nargs = ${JSON.stringify(r.def.args)}\n`;
     const { errors } = parsePolicy(text, []);
     expect(errors).toEqual([]);
+  });
+});
+
+describe("C7 Windows --repo paths", () => {
+  it.each([
+    ["win32", "C:\\Users\\Tyler Ho\\code\\app"],
+    ["darwin", "/Users/t/code/app"],
+  ] as const)("resolves a %s checkout path to its origin and folder name", async (platform, path) => {
+    const ws = { policy: { targets: {} }, repos: [], platform, cwd: "/" } as unknown as Workspace;
+    expect(await resolveRepo(ws, path, { register: true })).toEqual({ identity: "github.com/acme/app", register: { name: "app", repos: "github.com/acme/app" } });
   });
 });

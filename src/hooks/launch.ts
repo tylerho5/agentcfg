@@ -60,6 +60,9 @@ const GUARD = `-e "import(require('url').pathToFileURL(process.argv[1]).href).ca
 export const guardedCommand = (l: Launch, args: string[], platform: NodeJS.Platform = process.platform) =>
   [quotePath(l.node, platform), GUARD, quotePath(l.cli, platform), ...args].join(" ");
 
+// An agent session's sync names the checkout it started in; the timer's and watcher's do not.
+export const CHECKOUT_FLAG = "--checkout";
+
 export type Spawner = typeof spawn;
 
 export function spawnDetached(l: Launch, args: string[], spawner: Spawner = spawn): boolean {
