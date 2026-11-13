@@ -76,12 +76,16 @@ excludeTools = ["notion-query-data-sources"]
 
 A captured native key that the fields above do not cover lands in this table. A native table cannot set `command`, `args`, `url`, `env`, `oauth`, `type`, `auth` or `scopes`, and a key that carries a credential (an `Authorization` header, a token, a client secret) is refused there as it is everywhere else in the policy.
 
-Capture does not take a server whose command is an absolute path outside the home folder, starts with `./` or `../`, or needs a native `cwd`; those only run on one device or inside one agent, so you define them by hand. A server the agent has switched off (`enabled = false` in Codex, `"disabled": true` in Pi) is given to that agent only. To stop capture from reporting a server the agent manages itself, list it under that agent:
+Capture does not take a server whose command is an absolute path outside the home folder, starts with `./` or `../`, or needs a native `cwd`; those only run on one device or inside one agent, so you define them by hand. A server the agent has switched off (`enabled = false` in Codex, `"disabled": true` in Pi) is given to that agent only.
+
+A server the agent manages itself goes on that agent's ignore list. `agentcfg ignore mcp:node_repl --agent codex` adds it, and `agentcfg unignore mcp:node_repl --agent codex` takes it off:
 
 ```toml
 [agents.codex.mcp]
 ignore = ["node_repl", "computer-use"]
 ```
+
+Capture skips an ignored server for that agent, and render neither writes nor removes it there. If an earlier capture took the server into the policy, each device gives up ownership of the agent's entry at its next sync and leaves the entry in place; a copy inside the agentcfg region of a Codex config is moved out of the region. When no other agent sees the server in any repo, `ignore` also removes its `[mcp.<name>]` definition and every rule that names it. A plan lists these effects, and the command needs `--yes` when it releases an entry or removes policy.
 
 ## Commands
 
@@ -92,6 +96,8 @@ ignore = ["node_repl", "computer-use"]
 | `deny <item>` | Deny an item for the named target |
 | `revoke [item]` | Remove an item from the rules at a target, or one rule by `--id` |
 | `use-plugin <item>` | Prefer the plugin copy of an item |
+| `ignore <item> --agent <id>` | Leave an MCP server to the agent: capture skips it and agentcfg stops owning its entry |
+| `unignore <item> --agent <id>` | Take an MCP server off an agent's ignore list |
 | `new <skill>` | Create a skill in the library |
 | `adopt <path>` | Adopt a skill folder into the library |
 | `retire <skill>` | Retire a skill and remove its managed links |

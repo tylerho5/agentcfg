@@ -413,6 +413,59 @@ const CASES: [string, string, string[], (() => void | Promise<void>)?][] = [
   ["status", "status", ["status"]],
 ];
 
+// A server an earlier capture took from Codex and the policy still gives everywhere, denied for Claude and Pi.
+const NATIVE_CU = `[mcp_servers.computer-use]\ncommand = "npx"\nargs = ["-y", "computer-use"]\n`;
+const CAPTURED_CU = POLICY
+  .replace("[targets]", `[mcp.computer-use]\ncommand = "npx"\nargs = ["-y", "computer-use"]\n\n[targets]`)
+  .replace("[exports]", ["give", "claude", "pi"].map((x) => x === "give"
+    ? `[[rule]]\ngive = ["mcp:computer-use"]\nto   = "everywhere"\n\n`
+    : `[[rule]]\ndeny = ["mcp:computer-use"]\nto   = { agents = ["${x}"] }\n\n`).join("") + "[exports]");
+const codexConfig = () => join(fx.home, ".codex/config.toml");
+
+describe("ignore", () => {
+  it("plans to release a captured server and drop its unused definition and rules, then keeps Codex's entry", async () => {
+    writeFileSync(join(fx.clone, "agentcfg.toml"), CAPTURED_CU);
+    git(fx.clone, "commit", "-qam", "captured");
+    git(fx.clone, "push", "-q");
+    mkdirSync(join(fx.home, ".codex"), { recursive: true });
+    writeFileSync(codexConfig(), NATIVE_CU);
+    await cmd("sync");
+    const owned = () => readFileSync(join(fx.home, ".config", NAME, "owned.json"), "utf8");
+    expect(owned()).toContain("#computer-use");
+    const before = policyText();
+
+    const plan = await cmd("ignore", "mcp:computer-use", "--agent", "codex");
+    expect(plan.code).toBe(2);
+    matchShape(plan.stdout, TEMPLATES.plan!);
+    expect(plan.stdout.split("\n").filter((l) => l.startsWith("Effect:"))).toEqual([
+      "Effect: mcp:computer-use | Codex x everywhere | policy, planned | captured -> ignored.",
+      "Effect: mcp:computer-use | Codex x user | config, planned | owned -> released.",
+      "Effect: mcp:computer-use | all x everywhere | policy, planned | defined -> removed.",
+      "Effect: mcp:computer-use | all x everywhere | policy, planned | give -> removed.",
+      "Effect: mcp:computer-use | Claude x everywhere | policy, planned | deny -> removed.",
+      "Effect: mcp:computer-use | Pi x everywhere | policy, planned | deny -> removed.",
+    ]);
+    expect(policyText()).toBe(before);
+
+    const done = await cmd("ignore", "mcp:computer-use", "--agent", "codex", "--yes");
+    expect(done.code).toBeLessThan(2);
+    const text = remotePolicy();
+    expect(text).toContain('[agents.codex.mcp]\nignore = ["computer-use"]\n');
+    expect(text).not.toMatch(/mcp[.:]computer-use/);
+    expect(readFileSync(codexConfig(), "utf8")).toBe(NATIVE_CU);
+    expect(owned()).not.toContain("#computer-use");
+  }, 30_000);
+
+  it("ignores a server the policy does not know without a plan, and unignore takes the table back out", async () => {
+    const r = await cmd("ignore", "mcp:node_repl", "--agent", "codex");
+    expect(r.code).toBeLessThan(2);
+    expect(remotePolicy()).toContain('[agents.codex.mcp]\nignore = ["node_repl"]\n');
+    const back = await cmd("unignore", "mcp:node_repl", "--agent", "codex");
+    expect(back.code).toBeLessThan(2);
+    expect(remotePolicy()).not.toMatch(/\[agents\.|node_repl/);
+  }, 30_000);
+});
+
 describe("printed results match their docs/cli-messages.md template", () => {
   it.each(CASES)("%s", async (_name, template, argv, prep) => {
     await prep?.();

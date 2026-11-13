@@ -18,6 +18,7 @@ Do not edit `~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`, `~/.codex/
 | "Datadog is for Pi only" | `agentcfg only mcp:datadog --agent pi` |
 | "Undo the rule that hides pr from Claude" | `agentcfg revoke skill:pr --agent claude` (or `--id <rule-id>`) |
 | "Use the org plugin's executing-plans in Claude" | `agentcfg use-plugin skill:executing-plans --agent claude` |
+| "Codex manages node_repl itself, leave it alone" | `agentcfg ignore mcp:node_repl --agent codex` (undo with `unignore`) |
 | "Make a skill for release checklists" | `agentcfg new release-checklist` |
 | "Keep this skill folder I wrote" | `agentcfg adopt <path-to-folder>` |
 | "Get rid of the old-deploy skill" | `agentcfg retire old-deploy` |
