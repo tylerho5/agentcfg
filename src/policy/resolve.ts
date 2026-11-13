@@ -23,7 +23,6 @@ export interface Explanation {
 export interface Effective {
   skills: string[];
   mcp: string[];
-  usePlugin: string[];
   undefinedMcp: string[];
   sources: string[];
   plugins: { on: string[]; off: string[] };
@@ -110,7 +109,7 @@ function candidates(p: Policy): string[] {
 }
 
 export function effective(p: Policy, agent: string, repo: string | null): Effective {
-  const out: Effective = { skills: [], mcp: [], usePlugin: [], undefinedMcp: [], sources: [], plugins: { on: [], off: [] } };
+  const out: Effective = { skills: [], mcp: [], undefinedMcp: [], sources: [], plugins: { on: [], off: [] } };
   const nativeSkill = (name: string) => sourcesOf(p, name).some((a) => sourceMode(p, a, agent) === "native");
   for (const item of candidates(p)) {
     const parsed = parseItemId(item)!;
@@ -127,8 +126,6 @@ export function effective(p: Policy, agent: string, repo: string | null): Effect
       if (e.undefinedMcp) out.undefinedMcp.push(parsed.name);
     }
   }
-  const plugin = p.rules.filter((r) => r.verb === "use_plugin" && ruleMatches(p, r, agent, repo));
-  out.usePlugin = [...new Set(plugin.flatMap((r) => expandItems(p, r.items)))].sort();
   return out;
 }
 

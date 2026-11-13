@@ -11,13 +11,14 @@ export const claude = (env: Env): AgentDef => ({
   },
   mcp: { user: `${envDir(env, "CLAUDE_CONFIG_DIR", "~")}/.claude.json`, project: ".mcp.json", format: "claude" },
   manualOnly: { kind: "frontmatter", key: "disable-model-invocation", value: "true" },
-  pluginOverride: { file: ".claude/settings.local.json", key: "skillOverrides" },
   // skillOverrides keys the skill name and applies to the checkout's settings.local.json.
   skillHide: { kind: "claude-skill-overrides", file: ".claude/settings.local.json", key: "skillOverrides" },
   pluginToggle: {
     kind: "json-map",
     user: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/settings.json`,
     checkout: ".claude/settings.local.json",
+    // the repo's own settings, read for what the team turns on but never written
+    shared: ".claude/settings.json",
     key: "enabledPlugins",
   },
   reload: "live",

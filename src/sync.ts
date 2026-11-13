@@ -22,6 +22,7 @@ import { classifyRemote, commitAndPush, dirtyPaths, ensureIgnore, fetchFailureAc
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
 import { applyOverrides, planOverrides, type OverrideAction } from "./render/overrides.js";
+import { pluginStates } from "./render/plugin-state.js";
 import { planPlugins } from "./render/plugins.js";
 import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js";
 import { getSecret, setSecret } from "./secrets.js";
@@ -392,7 +393,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
 
     await stage("capture", async () => {
       const draft = structuredClone(state);
-      const cap = await capture(scoped, text, { state: draft, env: ctx.env, checkouts, getSecret: ctx.getSecret, setSecret: ctx.setSecret });
+      const cap = await capture(scoped, text, { state: draft, env: ctx.env, checkouts, getSecret: ctx.getSecret, setSecret: ctx.setSecret, repairCodexRegion: true });
       out.needsYou.push(...cap.needsYou);
       for (const c of cap.conflicts) {
         const { reason_code, action, ...conflict } = c;
@@ -475,8 +476,9 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     }
   };
 
+  const plugins = pluginStates(policy, scoped, state, ctx.env);
   await unit("all", async () => {
-    const plan = await planLinks(policy, scoped, plannerScope, state, ctx.env);
+    const plan = await planLinks(policy, scoped, plannerScope, state, ctx.env, plugins);
     const actions = plan.actions.filter(keep.link);
     const before = { ...state.links };
     const res = await applyLinks(actions, state, { prefer: device.linkKind });
@@ -547,12 +549,12 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
 
   for (const co of checkouts) {
     await unit("all", async () => {
-      const plan = await planOverrides(policy, scoped, co, state, ctx.env);
+      const plan = await planOverrides(policy, scoped, co, state, ctx.env, plugins);
       renderNeeds.push(...plan.needsYou);
       notes.push(...plan.unchanged);
       const excludes = plan.actions.filter((a): a is ExcludeAction => a.kind === "exclude");
       for (const a of plan.actions.filter((x): x is Exclude<OverrideAction, ExcludeAction> => x.kind !== "exclude")) {
-        const agent = a.kind === "codex" ? "codex" : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.pluginOverride?.file].some((f) => f && a.file.endsWith(`${sep}${normalize(f)}`))) ?? "all";
+        const agent = a.kind === "codex" ? "codex" : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.skillHide?.file].some((f) => f && a.file.endsWith(`${sep}${normalize(f)}`))) ?? "all";
         await unit(agent, async () => {
           const res = await applyOverrides([a, ...excludes], state);
           renderNeeds.push(...res.needsYou);
@@ -617,9 +619,8 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   });
 
   await unit("all", async () => {
-    const inventory = readInventories(repo)[device.device] ?? { device: device.device, observedAt: "", plugins: [], external: {} };
     for (const checkout of [null, ...checkouts]) {
-      const plan = await planPlugins({ policy, inventory, registry, agents, state, checkout, env: ctx.env });
+      const plan = await planPlugins({ policy, inventory: plugins.inventory, registry, agents, state, checkout, env: ctx.env });
       renderNeeds.push(...plan.needsYou);
       notes.push(...plan.unchanged);
       if (!plan.actions.length) continue;
@@ -638,6 +639,14 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       }
     }
   });
+
+  const usePlugin = [...new Set(policy.rules.filter((r) => r.verb === "use_plugin").flatMap((r) => r.items))].sort();
+  if (usePlugin.length) {
+    notes.push({
+      items: usePlugin, reason_code: "deprecated",
+      reason: `use_plugin rules in ${POLICY_FILE} do nothing now: a plugin's copy of a skill wins over ${NAME}'s link without a rule. Remove them when convenient`,
+    });
+  }
 
   const conflicted = (n: NeedsYou) =>
     DEDUPED.has(n.reason_code) && captureConflicts.some((c) => c.scope === n.scope && mentions(n.action, c.item));

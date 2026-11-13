@@ -66,13 +66,6 @@ describe("deny", () => {
   });
 });
 
-describe("use_plugin (raw rule match, before per-agent plugin support)", () => {
-  it("lists skill:executing-plans for every agent in side-project only", () => {
-    for (const a of agents) expect(effective(policy, a, FLY).usePlugin).toEqual(["skill:executing-plans"]);
-    for (const r of [BILLING, FLOW, null]) expect(effective(policy, "claude", r).usePlugin).toEqual([]);
-  });
-});
-
 describe("rule order never matters", () => {
   const repos = [BILLING, FLOW, FLY, null];
   it.each([1, 2, 3, 4, 5])("seed %i", (seed) => {
@@ -104,11 +97,10 @@ describe("explain", () => {
 });
 
 describe("effective", () => {
-  it("lists sorted visible skills and mcp, and use_plugin items", () => {
+  it("lists sorted visible skills and mcp", () => {
     expect(effective(policy, "pi", FLY)).toEqual({
       skills: ["brand-guidelines", "code-review-checks", "grill-with-docs", "pr", "to-spec"],
       mcp: ["context7", "datadog", "exa"],
-      usePlugin: ["skill:executing-plans"],
       undefinedMcp: ["context7", "exa"],
       sources: [],
       plugins: { on: [], off: [] },

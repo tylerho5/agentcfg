@@ -210,14 +210,6 @@ export const ruleName = (ws: Workspace, r: RuleRef) => `${ruleLocation(ws, r)} (
 // Every device's [external] observations, for validation and explain.
 export const externalOf = (ws: Pick<Workspace, "inventory">): Record<string, Readonly<External>> => externalUnion(ws.inventory);
 
-// The plugin whose [external] entry provides skill:<plugin>:<name>.
-export function pluginFor(ws: Workspace, skill: string): string | null {
-  const bare = skill.split(":").at(-1)!;
-  const hit = Object.entries(externalOf(ws)).find(([key, e]) =>
-    key.startsWith("plugin:") && e.provides.some((p) => p.startsWith("skill:") && p.split(":").at(-1) === bare));
-  return hit ? hit[0].slice("plugin:".length) : null;
-}
-
 // Whether a needs-you action talks about this item, for pairing failures with their effect row.
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export const mentionsItem = (text: string, item: string) => new RegExp(`(^|[\\s(,])${escapeRe(item)}(?=$|[\\s.,;:)])`).test(text);
