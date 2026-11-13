@@ -112,15 +112,21 @@ export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" :
 
 // Checkouts a session-hook sync ran in on this device, as identity → path.
 function seenRepos(): [string, string][] {
+  let keys: Record<string, string>;
   try {
-    return Object.entries(loadState().keys).flatMap(([k, v]) => {
-      if (!k.startsWith("seen:")) return [];
-      const path = (JSON.parse(v) as { path?: unknown }).path;
-      return typeof path === "string" ? [[k.slice("seen:".length), path] as [string, string]] : [];
-    });
+    keys = loadState().keys;
   } catch {
     return [];
   }
+  return Object.entries(keys).flatMap(([k, v]) => {
+    if (!k.startsWith("seen:")) return [];
+    try {
+      const path = (JSON.parse(v) as { path?: unknown } | null)?.path;
+      return typeof path === "string" ? [[k.slice("seen:".length), path] as [string, string]] : [];
+    } catch {
+      return [];
+    }
+  });
 }
 
 function knownRepos(policy: Policy, checkouts: Checkout[], seen: [string, string][]): KnownRepo[] {

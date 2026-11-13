@@ -238,6 +238,14 @@ describe("--repo by path or URL", () => {
     expect(ws.repos).toContainEqual({ identity: "github.com/acme/app", names: ["app"] });
   });
 
+  it("skips a malformed seen record and keeps the others", async () => {
+    const dir = checkout("acme");
+    const keys = { "seen:github.com/bad/app": "{", "seen:github.com/acme/app": JSON.stringify({ path: dir, lastSeen: "2026-11-01T12:00:00.000Z" }) };
+    writeFileSync(join(fx.home, ".config/agentcfg/owned.json"), JSON.stringify({ keys }));
+    const ws = (await loadWorkspace(fx.deps)) as Workspace;
+    expect(ws.repos).toContainEqual({ identity: "github.com/acme/app", names: ["app"] });
+  });
+
   const twoApps = (targets = "") => {
     if (targets) {
       fx.restore();
