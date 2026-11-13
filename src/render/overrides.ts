@@ -769,7 +769,7 @@ async function applyPluginUser(a: PluginAction, state: State, out: OverrideResul
       if (now.value !== w.on) {
         doc.turn(w.id, w.on, prior);
         events.push([w.id, prior ? prior.wrote : null, w.on]);
-      } else if (!prior || prior.wrote === w.on) continue;
+      } else if (prior?.wrote === w.on) continue;
       priors.set(w.id, { ...(prior ?? { value: now.value, ...(now.entry !== undefined ? { entry: now.entry } : {}) }), wrote: w.on });
     }
     for (const r of a.restore) {
@@ -777,7 +777,7 @@ async function applyPluginUser(a: PluginAction, state: State, out: OverrideResul
       if (!prior) continue;
       priors.set(r.id, null);
       const now = doc.get(r.id);
-      if (!now.present) continue;
+      if (!now.present || prior.value === prior.wrote) continue;
       if (now.value === prior.wrote) {
         doc.restore(r.id, prior);
         events.push([r.id, prior.wrote, null]);
