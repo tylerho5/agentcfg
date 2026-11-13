@@ -392,7 +392,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
 
     await stage("capture", async () => {
       const draft = structuredClone(state);
-      const cap = await capture(scoped, text, { state: draft, env: ctx.env, checkouts, getSecret: ctx.getSecret, setSecret: ctx.setSecret });
+      const cap = await capture(scoped, text, { state: draft, env: ctx.env, checkouts, getSecret: ctx.getSecret, setSecret: ctx.setSecret, repairCodexRegion: true });
       out.needsYou.push(...cap.needsYou);
       for (const c of cap.conflicts) {
         const { reason_code, action, ...conflict } = c;
