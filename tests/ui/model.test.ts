@@ -105,6 +105,8 @@ it("repo scope: a tracked project file, Pi's off-only lever and another device m
   expect(other.flatMap((r) => Object.values(r.cells).map((c) => c.readOnly?.reason))).toEqual(other.flatMap(() => Array(3).fill("view-only: another device")));
 });
 
+const ROW = `{ repos = "github.com/o/app" }`;
+const ALL = ["claude", "codex", "pi"];
 const ONE = rule("give", ["skill:alpha"], `{ repos = "github.com/o/app", agents = ["claude"] }`);
 
 it.each([
@@ -126,6 +128,14 @@ it.each([
     want: () => ({ refused: true, reason: "blocked by agentcfg.toml:4 (only skill:alpha to Codex everywhere); change it there" }) },
   { name: "refuses any read-only cell", text: "", project: USER_SCOPE, item: "skill:brainstorming", agents: ["claude"],
     want: () => ({ refused: true, reason: "delivered by plugin:loose" }) },
+  { name: "denies a row for all agents in the project", text: rule("give", ["skill:alpha"], `{ repos = "*" }`), project: APP, item: "skill:alpha", agents: ALL,
+    want: () => ({ command: "deny", item: "skill:alpha", repo: "github.com/o/app", argv: ["deny", "skill:alpha", "--repo", "github.com/o/app"] }) },
+  { name: "revokes the row deny with a second row toggle", text: rule("deny", ["skill:alpha"], ROW), project: APP, item: "skill:alpha", agents: ALL,
+    want: (id: string) => ({ command: "revoke", item: "skill:alpha", repo: "github.com/o/app", id, argv: ["revoke", "--id", id] }) },
+  { name: "points a cell under a row deny at the row toggle", text: rule("deny", ["skill:alpha"], ROW), project: APP, item: "skill:alpha", agents: ["claude"],
+    want: () => ({ refused: true, reason: "set for more agents by agentcfg.toml:1 (deny skill:alpha to github.com/o/app); use the row toggle ([a])" }) },
+  { name: "refuses a row toggle that revoking one rule cannot turn on", text: rule("deny", ["skill:alpha"], ROW) + rule("deny", ["skill:alpha"], `{ repos = "github.com/o/app", agents = ["claude"] }`), project: APP, item: "skill:alpha", agents: ALL,
+    want: () => ({ refused: true, reason: "blocked by agentcfg.toml:1 (deny skill:alpha to github.com/o/app) and agentcfg.toml:4 (deny skill:alpha to Claude in github.com/o/app); change it there" }) },
 ])("toggle $name", async ({ text, project, item, agents, want }) => {
   const ws = workspace(text, { mac: [entry("claude", "loose@m", { skills: ["brainstorming"] })] });
   const first = ws.policy.rules[0];
