@@ -49,7 +49,11 @@ export async function resolveTarget(ws: Workspace, f: TargetFlags, fallback?: st
   if (repos.length) target.repos = repos.length === 1 ? repos[0]! : [...new Set(repos)];
   if (f.agent?.length) target.agents = [...new Set(f.agent)];
   const registered = added.length ? { register: added } : {};
-  for (const a of added) ws.repos.push({ identity: a.repos, names: [a.name] });
+  for (const a of added) {
+    const known = ws.repos.find((r) => r.identity === a.repos);
+    if (known) known.names.unshift(a.name);
+    else ws.repos.push({ identity: a.repos, names: [a.name] });
+  }
   const named = [...Object.entries(ws.policy.targets), ...added.map((a): [string, Target] => [a.name, { repos: a.repos }])]
     .find(([, t]) => canonicalDef(t) === canonicalDef(target));
   if (named) return { to: named[0], target: named[1], label: named[0], ...registered };

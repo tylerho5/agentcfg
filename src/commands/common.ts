@@ -404,7 +404,10 @@ export async function resolveRepo(ws: Pick<Workspace, "policy" | "repos" | "cwd"
   const id = normalizeRemote(input);
   const byId = ws.repos.find((r) => r.identity.toLowerCase() === id.toLowerCase());
   if (byId) return withTarget(ws, input, byId.identity, lastSegment(byId.identity), opts);
-  if (URL_FORM.test(input) || (opts.lenient && input.includes("/"))) return withTarget(ws, input, id, lastSegment(id), opts);
+  if (URL_FORM.test(input) || (opts.lenient && input.includes("/"))) {
+    if (id.split("/").filter(Boolean).length < 2) return repoRefused("unknown_repo", input, "the URL names no repo path", "Give the repo's full URL", "Fix the URL and retry");
+    return withTarget(ws, input, id, lastSegment(id), opts);
+  }
   const pool = input.includes("/") ? ws.repos.map((r) => r.identity) : ws.repos.flatMap((r) => [...r.names, r.identity]);
   return unknown("repo", input, closest(input, pool));
 }
