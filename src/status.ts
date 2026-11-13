@@ -46,7 +46,7 @@ function pendingLink(a: Action, state: State): boolean {
 }
 
 function pendingOverride(a: OverrideAction, state: State): boolean {
-  if (a.kind === "exclude") return false;
+  if (a.kind === "exclude" || a.kind === "plugin") return false;
   const keys = a.kind === "json" ? [`override:${a.file}:${a.key}`] : [`override:${a.file}:skills-config`, `override:${a.file}:skills-config-hand`];
   const owned = keys.flatMap((key) => {
     try {
@@ -210,7 +210,7 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
     const ov = await planOverrides(policy, device, co, state, ctx.env);
     out.needsYou.push(...ov.needsYou);
     for (const a of ov.actions) {
-      if (a.kind === "exclude") continue;
+      if (a.kind === "exclude" || a.kind === "plugin") continue;
       const wait = pendingOverride(a, state);
       const agent = a.kind === "codex" ? "codex"
         : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.pluginOverride?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
@@ -407,7 +407,7 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all" }):
     const ov = await planOverrides(policy, scoped, co, state, ctx.env);
     out.needsYou.push(...ov.needsYou);
     for (const a of ov.actions) {
-      if (a.kind === "exclude" || !pendingOverride(a, state)) continue;
+      if (a.kind === "exclude" || a.kind === "plugin" || !pendingOverride(a, state)) continue;
       const agent = a.kind === "codex" ? "codex"
         : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.pluginOverride?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
       for (const entry of a.entries) row(`skill:${entry}`, agent, `repo:${co.identity ?? co.path}`, "config", "shown", "hidden");

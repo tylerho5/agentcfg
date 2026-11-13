@@ -36,6 +36,7 @@ export const pi = (env: Env): AgentDef => {
       user: { dir, files: ["AGENTS.md", "CLAUDE.md", "AGENTS.override.md"] },
       project: ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md"],
     },
+    pluginToggle: { kind: "pi-packages", user: `${dir}/settings.json`, checkout: ".pi/settings.json" },
   };
 };
 

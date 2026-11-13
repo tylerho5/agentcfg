@@ -139,3 +139,60 @@ describe("A2: use-plugin names the plugin copy", () => {
     expect(r.stdout).toContain("plugin:org-skills");
   });
 });
+
+describe("plugin items", () => {
+  const entry = (agent: string, id: string, name: string, marketplace?: string) =>
+    `[[plugins]]\nagent = "${agent}"\nid = "${id}"\nname = "${name}"\n${marketplace ? `marketplace = "${marketplace}"\n` : ""}scope = "user"\nprojects = []\nenabled = true\nskills = []\nmcp = []\n`;
+  const claude = (id: string) => entry("claude", id, id.split("@")[0]!, id.split("@")[1]);
+  const inventory = {
+    "devices/mbp.toml": claude("foo@m1") + claude("foo@m2") + claude("superpowers@agentcfg-superpowers") + entry("pi", "../pkg", "@scope/pkg"),
+    "devices/other.toml": claude("bar@m1"),
+  };
+
+  it.each([
+    ["plugin:foo", "ambiguous_plugin", "plugin:foo@m1 and plugin:foo@m2"],
+    ["plugin:foo@m1", null, ""],
+    ["plugin:bar@m1", "unknown_item", "Use plugin:bar"],
+    ["plugin:bar", null, ""],
+    ["plugin:@scope/pkg", null, ""],
+    ["plugin:superpowers", "unknown_item", "source:superpowers"],
+  ])("deny %s", async (item, refusal, text) => {
+    start(BASE_POLICY, inventory);
+    const r = await cmd("deny", item, "--agent", "claude", "--repo", "billing-worker", "--yes", "--json");
+    const out = json(r.stdout);
+    if (refusal) {
+      expect(out.status).toBe("refused");
+      expect(out.needs_you[0]!.reason_code).toBe(refusal);
+      expect(`${out.unchanged[0]!.reason} ${out.needs_you[0]!.action}`).toContain(text);
+      return;
+    }
+    expect(r.code).toBe(0);
+    expect(fx.remotePolicy()).toContain(`deny = ["${item}"]`);
+    expect(out.effect).toContainEqual(expect.objectContaining({ item, agent: "claude", layer: "policy", before: "observed", after: "denied" }));
+  });
+
+  it("a repo deny is written to the repo's checkout and reported as applied", async () => {
+    start(BASE_POLICY, { "devices/mbp.toml": claude("bar@m1") });
+    installClaudePlugin(fx.home, "bar@m1", []);
+    const r = await cmd("deny", "plugin:bar", "--agent", "claude", "--repo", "billing-worker", "--yes", "--json");
+    expect(r.code).toBe(0);
+    expect(json(r.stdout).effect).toContainEqual(expect.objectContaining({
+      item: "plugin:bar", agent: "claude", layer: "config", scope: "repo:github.com/acme/billing-worker", before: "observed", after: "disabled", state: "applied",
+    }));
+    expect(JSON.parse(readFileSync(join(fx.billing, ".claude/settings.local.json"), "utf8"))).toEqual({ enabledPlugins: { "bar@m1": false } });
+  });
+
+  it.each([
+    [["--agent", "cursor"], "refused"],
+    [[], "applied"],
+  ])("with an agent that has no plugin switch, deny %j is %s", async (agent, status) => {
+    start(`${BASE_POLICY}\n[agents.cursor]\nextends = "generic"\n`, { "devices/mbp.toml": claude("bar@m1") });
+    const head = git(fx.bare, "rev-parse", "main");
+    const r = await cmd("deny", "plugin:bar", ...agent, "--repo", "billing-worker", "--yes", "--json");
+    const out = json(r.stdout);
+    expect(out.status).toBe(status);
+    if (status === "applied") return expect(out.needs_you.filter((n) => n.reason_code === "cannot_enforce")).toEqual([]);
+    expect(out.needs_you[0]!.reason_code).toBe("cannot_enforce");
+    expect(git(fx.bare, "rev-parse", "main")).toBe(head);
+  });
+});

@@ -2,6 +2,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 
 import { join } from "node:path";
 import { parse as parseToml, stringify } from "smol-toml";
 import type { Device } from "./device.js";
+import { NAME } from "./name.js";
 import type { External } from "./policy/types.js";
 
 export interface PluginEntry {
@@ -116,6 +117,23 @@ export function writeInventory(repo: string, inv: DeviceInventory): boolean {
   writeFileSync(tmp, stringify({ device: inv.device, observed_at: inv.observedAt, ...next }));
   renameSync(tmp, file);
   return true;
+}
+
+const NATIVE_TREE = new RegExp(`[\\\\/]${NAME}[\\\\/]sources[\\\\/]([^\\\\/]+)[\\\\/]pins[\\\\/]`);
+
+// The source alias of an install agentcfg made for a native-mode source; null for the agent's own plugins.
+export function nativeSourceOf(p: Pick<PluginEntry, "id" | "marketplace">): string | null {
+  if (p.marketplace?.startsWith(`${NAME}-`)) return p.marketplace.slice(NAME.length + 1);
+  return NATIVE_TREE.exec(p.id)?.[1] ?? null;
+}
+
+// `<name>@<marketplace>` is the qualified form only when this device has that pair, as in checkItem.
+export function installsOf(entries: PluginEntry[], name: string): PluginEntry[] | "ambiguous" {
+  const own = entries.filter((p) => !nativeSourceOf(p));
+  const at = name.lastIndexOf("@");
+  const qualified = at > 0 && own.some((p) => p.name === name.slice(0, at) && p.marketplace === name.slice(at + 1));
+  const hits = qualified ? own.filter((p) => `${p.name}@${p.marketplace}` === name) : own.filter((p) => p.name === name);
+  return !qualified && new Set(hits.map((p) => p.marketplace)).size > 1 ? "ambiguous" : hits;
 }
 
 const SCOPE_RANK: Record<string, number> = { everywhere: 3, user: 2, project: 1 };

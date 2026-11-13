@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parsePolicy } from "../../src/policy/parse.js";
-import { explain, visible } from "../../src/policy/resolve.js";
+import { effective, explain, visible } from "../../src/policy/resolve.js";
 
 // The differential vectors printed by lean/Model/PolicyResolution.lean. The Lean model proves the visibility
 // contract for every rule set in its bound and prints these rows; this test runs the same rows through the
@@ -120,5 +120,33 @@ describe("the resolver agrees with the PolicyResolution vectors", () => {
   it("reports a retired skill as retired", () => {
     const { policy } = parsePolicy(vectors.find((v) => v.name === "retired")!.policy, ["itA"]);
     expect(explain(policy, "skill:itA", "a0", null).retired).toBe(true);
+  });
+});
+
+describe("plugin items manage only the cells a rule matches", () => {
+  const P = (body: string) => `[[rule]]\n${body}\n`;
+  const DENY_R0 = P('deny = ["plugin:foo"]\nto = { repos = "r0" }');
+  const GIVE_R0 = P('give = ["plugin:foo"]\nto = { repos = "r0" }');
+  const ONLY_CLAUDE = P('only = ["plugin:foo"]\nto = { agents = ["claude"] }');
+  const GIVE_ALL = P('give = ["plugin:foo"]\nto = { repos = "*" }');
+  it.each([
+    ["no rule", "", "claude", null, "observed"],
+    ["repo deny, in the repo", DENY_R0, "claude", "r0", "off"],
+    ["repo deny, user scope", DENY_R0, "claude", null, "observed"],
+    ["repo deny, other repo", DENY_R0, "claude", "r1", "observed"],
+    ["repo give, in the repo", GIVE_R0, "codex", "r0", "on"],
+    ["repo give, user scope", GIVE_R0, "codex", null, "observed"],
+    ["repo give, other repo", GIVE_R0, "codex", "r1", "observed"],
+    ["only claude, codex", ONLY_CLAUDE, "codex", null, "off"],
+    ["only claude, pi", ONLY_CLAUDE, "pi", "r0", "off"],
+    ["only claude, claude", ONLY_CLAUDE, "claude", null, "observed"],
+    ["only claude with a give, claude", ONLY_CLAUDE + GIVE_ALL, "claude", null, "on"],
+    ["only claude with a give, codex", ONLY_CLAUDE + GIVE_ALL, "codex", null, "off"],
+  ] as const)("%s", (_n, body, agent, repo, want) => {
+    const { policy, errors } = parsePolicy(body, []);
+    expect(errors).toEqual([]);
+    const e = explain(policy, "plugin:foo", agent, repo);
+    expect({ visible: e.visible, observed: e.observed === true }).toEqual({ visible: want === "on", observed: want === "observed" });
+    expect(effective(policy, agent, repo).plugins).toEqual({ on: want === "on" ? ["foo"] : [], off: want === "off" ? ["foo"] : [] });
   });
 });

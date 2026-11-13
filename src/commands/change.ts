@@ -4,6 +4,7 @@ import { discoverCheckouts } from "../device.js";
 import { planLinks } from "../render/links.js";
 import { planMcp } from "../render/mcp.js";
 import { planOverrides } from "../render/overrides.js";
+import { planPlugins } from "../render/plugins.js";
 import { checkControl } from "../external.js";
 import { externalLabel } from "../inventory.js";
 import { appendJournal, utc } from "../journal.js";
@@ -130,8 +131,9 @@ export const propose = (inv: Invocation, build: (ws: Workspace) => Proposal | Re
 
 const configState = (item: string, state: string) => {
   if (state === "given") return "enabled";
+  if (state === "observed") return state;
   if (state === "unselected" || state === "retired") return "absent";
-  return parseItemId(item)?.kind === "mcp" ? "disabled" : "absent";
+  return ["mcp", "plugin"].includes(parseItemId(item)?.kind ?? "") ? "disabled" : "absent";
 };
 
 function compact(effects: Effect[]): Effect[] {
@@ -156,7 +158,7 @@ function changedPairs(ws: Workspace, after: Policy, items: string[], scopes: Sco
       for (const s of scopes) {
         const from = explainAt(ws.policy, item, agent, s);
         const to = explainAt(after, item, agent, s);
-        if (from.visible !== to.visible) out.push({ item, agent, scope: s, before: resolvedState(from), after: resolvedState(to) });
+        if (from.visible !== to.visible || !!from.observed !== !!to.observed) out.push({ item, agent, scope: s, before: resolvedState(from), after: resolvedState(to) });
       }
     }
   }
@@ -376,8 +378,12 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
   const draft = structuredClone(loadState());
   const links = await planLinks(after, ws.device, "all", draft, inv.deps.env);
   const mcp = await planMcp(after, ws.device, "all", draft, { env: inv.deps.env, getSecret: inv.deps.getSecret });
-  const overrides = await Promise.all((await discoverCheckouts(ws.device)).map((co) => planOverrides(after, ws.device, co, draft, inv.deps.env)));
-  const cannot = [...links.needsYou, ...mcp.needsYou, ...overrides.flatMap((o) => o.needsYou)].filter((n) =>
+  const checkouts = await discoverCheckouts(ws.device);
+  const overrides = await Promise.all(checkouts.map((co) => planOverrides(after, ws.device, co, draft, inv.deps.env)));
+  const inventory = ws.inventory[ws.device.device] ?? { device: ws.device.device, observedAt: "", plugins: [], external: {} };
+  const plugins = await Promise.all([null, ...checkouts].map((checkout) =>
+    planPlugins({ policy: after, inventory, registry: ws.registry, agents: ws.agents, state: draft, checkout, env: inv.deps.env })));
+  const cannot = [...links.needsYou, ...mcp.needsYou, ...[...overrides, ...plugins].flatMap((o) => o.needsYou)].filter((n) =>
     n.reason_code === "cannot_enforce" && pairs.some((pair) =>
       (!n.agent || n.agent === pair.agent) && (!n.scope || n.scope === pair.scope.id) &&
       (mentionsItem(n.action, pair.item) || mentionsItem(n.action, pair.item.replace(/^[a-z]+:/, "")))));
