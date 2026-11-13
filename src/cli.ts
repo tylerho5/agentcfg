@@ -12,7 +12,7 @@ import { explainCommand, exportPatchCommand, formatEvents, logCommand, matrixCom
 import { adoptPath, newSkill, retire } from "./commands/skills.js";
 import { sourceAdd, sourceDiff, sourceRemove, sourceSwitch, sourceUpdate } from "./commands/sources.js";
 import { gitHook, gitHookBounded } from "./hooks/git.js";
-import { installedLaunch, spawnDetached } from "./hooks/launch.js";
+import { CHECKOUT_FLAG, installedLaunch, spawnDetached } from "./hooks/launch.js";
 import { watchMain } from "./hooks/watch.js";
 import { installDevice } from "./install.js";
 import { checkStore } from "./memory/check.js";
@@ -192,11 +192,12 @@ async function hook([kind, ...rest]: string[], deps: SyncDeps): Promise<void> {
     } else if (kind === "git-render") {
       await gitHook(rest, cwd, deps.env);
     } else if (kind === "sync") {
-      const jobs: Promise<unknown>[] = [sync({ scope: "all", quiet: true, withCwd: true }, deps)];
+      const at = rest[0] === CHECKOUT_FLAG ? rest[1] : undefined;
+      const jobs: Promise<unknown>[] = [sync({ scope: "all", quiet: true, withCwd: !!at }, at ? { ...deps, cwd: at } : deps)];
       if (isReady(memoryReady())) jobs.push(memorySync(deps));
       await Promise.allSettled(jobs);
     }
-    else if (kind) spawnDetached(installedLaunch(), ["hook", "sync"]);
+    else if (kind) spawnDetached(installedLaunch(), ["hook", "sync", CHECKOUT_FLAG, cwd]);
   } catch {
     // a hook never reports failure; status shows what the last sync did
   }

@@ -1,6 +1,6 @@
 import { EditConflictError, editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { NAME } from "../name.js";
-import { emptyStep, type Launch, type Step } from "./launch.js";
+import { CHECKOUT_FLAG, emptyStep, type Launch, type Step } from "./launch.js";
 
 // Plain JS with no top-level imports: a Pi extension that fails to load stops Pi from starting.
 export function piExtensionSource(l: Launch): string {
@@ -15,7 +15,7 @@ export default function (pi) {
         const { existsSync } = await import("node:fs");
         if (!existsSync(NODE) || !existsSync(CLI)) return;
         const { spawn } = await import("node:child_process");
-        const child = spawn(NODE, [CLI, "hook", "sync"], { detached: true, stdio: "ignore", windowsHide: true });
+        const child = spawn(NODE, [CLI, "hook", "sync", ${JSON.stringify(CHECKOUT_FLAG)}, process.cwd()], { detached: true, stdio: "ignore", windowsHide: true });
         child.on("error", () => {});
         child.unref();
       } catch {}
