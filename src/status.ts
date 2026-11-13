@@ -3,7 +3,7 @@ import { dirname, join, sep } from "node:path";
 import { safeMessage } from "./agents/mcpserver.js";
 import { activeAgents, loadRegistry, type AgentDef } from "./agents/registry.js";
 import { capture } from "./capture.js";
-import { checkoutAt, discoverCheckouts, expandHome, listLibrary, type Checkout, type Device } from "./device.js";
+import { discoverCheckouts, expandHome, listLibrary, type Checkout } from "./device.js";
 import { checkControl } from "./external.js";
 import { externalLabel, externalUnion, readInventories } from "./inventory.js";
 import { scanIntake } from "./intake.js";
@@ -20,7 +20,7 @@ import { pluginStates } from "./render/plugin-state.js";
 import { dirtyPaths } from "./repo.js";
 import { loadState, type State } from "./state.js";
 import { mcpLocation, ownedAt, ownedLocations } from "./surfaces.js";
-import { context, countRange, git, note, pendingOwnEdits, plural, readDevice, realOr, uncommitted, type Ctx, type SyncDeps } from "./sync.js";
+import { context, countRange, git, note, pendingOwnEdits, plural, readDevice, realOr, scopeCheckouts, uncommitted, type Ctx, type SyncDeps } from "./sync.js";
 import { changedSkillFolders, commitsBehind } from "./sources/cache.js";
 import { parsePolicyAt } from "./sources/catalog.js";
 import { observeNative, planNative, type NativeAction } from "./sources/native.js";
@@ -335,7 +335,7 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
 
 // A11: what a sync would do, computed by the same planners, with no writes.
 export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all"; withCwd?: boolean }): Promise<Result> {
-  const ctx = context({ scope: opts.scope, quiet: false }, deps);
+  const ctx = context({ ...opts, quiet: false }, deps);
   const out: Result = { status: "planned", changed: [], effect: [], unchanged: [], needsYou: [], next: [], changedText: "Nothing. This is a dry run." };
   const loaded = readDevice();
   if (!("device" in loaded)) {
@@ -364,11 +364,9 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all"; wi
   const policy = parsed.policy;
   const registry = loadRegistry(policy, ctx.env);
   const agents = activeAgents(policy).filter((a) => registry[a]);
-  const cwd = opts.scope === "here" || opts.withCwd ? await checkoutAt(ctx.cwd).catch(() => null) : null;
-  const scoped: Device = opts.scope === "here" ? { ...device, searchRoots: [cwd?.path ?? ctx.cwd] }
-    : cwd?.identity && cwd.worktrees.length ? { ...device, searchRoots: [...device.searchRoots, cwd.path] } : device;
+  const { scoped, here: start } = await scopeCheckouts(ctx, device, state, out.unchanged);
   const checkouts = await discoverCheckouts(scoped);
-  const here = opts.scope === "here" ? cwd : null;
+  const here = opts.scope === "here" ? start : null;
   const planned: Effect["state"] = "planned";
   const row = (item: string, agent: string, scope: string, layer: string, before: string, after: string) =>
     out.effect.push({ item, agent, scope, layer, before, after, state: planned });

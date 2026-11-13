@@ -19,7 +19,7 @@ let fx: Fixture;
 
 const cmd = (...argv: string[]) => run(argv, fx.deps);
 const json = (text: string) => JSON.parse(text) as {
-  status: string; commit: string; changed: { operation: string; summary: string }[]; effect: { item: string; agent: string; layer: string; before: string; after: string }[];
+  status: string; commit: string; changed: { operation: string; summary: string }[]; effect: { item: string; agent: string; scope: string; layer: string; before: string; after: string }[];
   unchanged: { reason_code: string; reason: string }[]; needs_you: { reason_code: string; action: string }[];
 };
 
@@ -256,11 +256,56 @@ describe("--repo by path or URL", () => {
     expect(state.keys["seen:github.com/acme/app"]).toBeUndefined();
   });
 
-  it("a session sync installs no git hook in a checkout outside the search roots", async () => {
+  const appSkill = `${BASE_POLICY}\n[[rule]]\ngive = ["skill:grill-with-docs"]\nto = { repos = "github.com/acme/app" }\n`;
+  const hooked = (dir: string) => existsSync(join(dir, ".git/hooks/post-checkout"));
+
+  it("a full sync keeps the links a session sync placed in a checkout outside the search roots, and neither installs a git hook there", async () => {
+    fx.restore();
+    start(appSkill);
     const dir = checkout("acme");
+    const link = join(dir, ".claude/skills/grill-with-docs");
     await run(["hook", "sync", "--checkout", dir], { ...fx.deps, cwd: dir });
-    expect(existsSync(join(dir, ".git/hooks/post-checkout"))).toBe(false);
-    expect(existsSync(join(fx.billing, ".git/hooks/post-checkout"))).toBe(true);
+    expect(existsSync(link)).toBe(true);
+    expect(hooked(dir)).toBe(false);
+    await run(["hook", "sync"], fx.deps);
+    expect(existsSync(link)).toBe(true);
+    expect(hooked(dir)).toBe(false);
+    expect(hooked(fx.billing)).toBe(true);
+  });
+
+  const seenAt = (dir: string) =>
+    writeFileSync(join(fx.home, ".config/agentcfg/owned.json"), JSON.stringify({ keys: { "seen:github.com/acme/app": JSON.stringify({ path: dir, lastSeen: "2026-11-01T12:00:00.000Z" }) } }));
+
+  it("a command's own sync renders a new repo rule into a recorded checkout", async () => {
+    const dir = checkout("acme");
+    seenAt(dir);
+    expect(json((await cmd("give", "skill:grill-with-docs", "--repo", dir, "--yes", "--json")).stdout).status).toBe("applied");
+    expect(existsSync(join(dir, ".claude/skills/grill-with-docs"))).toBe(true);
+    expect(hooked(dir)).toBe(false);
+  });
+
+  it.each([
+    ["no longer exists", (dir: string) => join(dir, "gone")],
+    ["has another origin", (dir: string) => (git(dir, "remote", "set-url", "origin", "git@github.com:other/app.git"), dir)],
+  ])("a full sync skips a recorded checkout that %s", async (_n, move) => {
+    fx.restore();
+    start(appSkill);
+    const dir = checkout("acme");
+    seenAt(move(dir));
+    await run(["hook", "sync"], fx.deps);
+    expect(existsSync(join(dir, ".claude/skills/grill-with-docs"))).toBe(false);
+  });
+
+  it("a dry run plans the recorded checkouts a sync renders, and not a home directory", async () => {
+    fx.restore();
+    start(`${appSkill}\n[[rule]]\ngive = ["skill:to-spec"]\nto = { repos = "github.com/acme/home" }\n`);
+    const dir = checkout("acme");
+    seenAt(dir);
+    git(fx.home, "init", "-q", "-b", "main");
+    git(fx.home, "remote", "add", "origin", "git@github.com:acme/home.git");
+    const scopes = json((await run(["sync", "--dry-run", "--json"], fx.deps)).stdout).effect.map((e) => e.scope);
+    expect(scopes).toContain("repo:github.com/acme/app");
+    expect(scopes).not.toContain("repo:github.com/acme/home");
   });
 
   it("skips a malformed seen record and keeps the others", async () => {

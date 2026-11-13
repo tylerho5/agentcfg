@@ -12,7 +12,7 @@ import { ruleId } from "../policy/edit.js";
 import { expandItems, explain, type Explanation, type RuleRef } from "../policy/resolve.js";
 import { parseItemId, type External, type Policy, type Rule, type Target } from "../policy/types.js";
 import { loadState } from "../state.js";
-import { readDevice, type SyncDeps } from "../sync.js";
+import { readDevice, seenCheckouts, type SyncDeps } from "../sync.js";
 import { findSecret, secretRefusal } from "./secret.js";
 import { parsePolicyAt } from "../sources/catalog.js";
 
@@ -110,23 +110,12 @@ export const listText = (xs: string[]) =>
 
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-// Checkouts a session-hook sync ran in on this device, as identity → path.
 function seenRepos(): [string, string][] {
-  let keys: Record<string, string>;
   try {
-    keys = loadState().keys;
+    return seenCheckouts(loadState());
   } catch {
     return [];
   }
-  return Object.entries(keys).flatMap(([k, v]) => {
-    if (!k.startsWith("seen:")) return [];
-    try {
-      const path = (JSON.parse(v) as { path?: unknown } | null)?.path;
-      return typeof path === "string" ? [[k.slice("seen:".length), path] as [string, string]] : [];
-    } catch {
-      return [];
-    }
-  });
 }
 
 function knownRepos(policy: Policy, checkouts: Checkout[], seen: [string, string][]): KnownRepo[] {

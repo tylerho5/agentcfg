@@ -208,11 +208,29 @@ const samePath = (a: string, b: string) => (process.platform === "win32" ? a.toL
 // A home directory under git holds the user's own agent files, which a checkout render would overwrite.
 const isHome = (dir: string) => samePath(realOr(dir), realOr(homedir()));
 
-async function scopeCheckouts(ctx: Ctx, device: Device, notes: Unchanged[]): Promise<{ scoped: Device; here: Checkout | null }> {
+// Checkouts a session-hook sync ran in on this device, as identity → path.
+export function seenCheckouts(state: State): [string, string][] {
+  return Object.entries(state.keys).flatMap(([k, v]) => {
+    if (!k.startsWith("seen:")) return [];
+    try {
+      const path = (JSON.parse(v) as { path?: unknown } | null)?.path;
+      return typeof path === "string" ? [[k.slice("seen:".length), path] as [string, string]] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+// Scope all renders the search_roots checkouts plus the starting checkout and every recorded one still on disk with its origin.
+export async function scopeCheckouts(ctx: Pick<Ctx, "opts" | "cwd">, device: Device, state: State, notes: Unchanged[]): Promise<{ scoped: Device; here: Checkout | null }> {
   if (ctx.opts.scope === "all") {
-    const here = ctx.opts.withCwd ? await checkoutAt(ctx.cwd).catch(() => null) : null;
-    if (!here?.identity || here.worktrees.length === 0 || here.worktrees.some(isHome)) return { scoped: device, here: null };
-    return { scoped: { ...device, searchRoots: [...device.searchRoots, here.path] }, here };
+    const usable = (c: Checkout | null, identity = c?.identity) =>
+      c?.identity && c.identity === identity && c.worktrees.length > 0 && !c.worktrees.some(isHome) ? c : null;
+    const here = usable(ctx.opts.withCwd ? await checkoutAt(ctx.cwd).catch(() => null) : null);
+    const seen = await Promise.all(seenCheckouts(state).map(async ([identity, path]) =>
+      usable(existsSync(path) ? await checkoutAt(path).catch(() => null) : null, identity)));
+    const extra = [...new Set([here, ...seen].flatMap((c) => (c ? [c.path] : [])))].filter((p) => !device.searchRoots.includes(p));
+    return { scoped: extra.length ? { ...device, searchRoots: [...device.searchRoots, ...extra] } : device, here };
   }
   const here = await checkoutAt(ctx.cwd).catch(() => null);
   if (!here || here.worktrees.length === 0) {
@@ -280,7 +298,6 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
 
   const repo = device.repo;
   const policyFile = join(repo, POLICY_FILE);
-  const { scoped, here } = await scopeCheckouts(ctx, device, notes);
 
   let state: State;
   try {
@@ -289,6 +306,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     out.needsYou.push({ reason_code: "state_unreadable", action: `Could not read the ownership state (${safeMessage(e)}); fix it, then sync again.` });
     return finish(ctx, device, out, notes, undefined);
   }
+  const { scoped, here } = await scopeCheckouts(ctx, device, state, notes);
   if (here?.identity) {
     state.keys[`seen:${here.identity}`] = JSON.stringify({ path: here.path, lastSeen: ctx.now().toISOString() });
     storeNote(out, saveState(state));
