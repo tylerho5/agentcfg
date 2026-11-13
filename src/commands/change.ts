@@ -4,6 +4,7 @@ import { discoverCheckouts } from "../device.js";
 import { planLinks } from "../render/links.js";
 import { planMcp } from "../render/mcp.js";
 import { planOverrides } from "../render/overrides.js";
+import { pluginStates } from "../render/plugin-state.js";
 import { planPlugins } from "../render/plugins.js";
 import { checkControl } from "../external.js";
 import { externalLabel } from "../inventory.js";
@@ -363,10 +364,11 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
   const rows = (state: Effect["state"]): Effect[] =>
     compact([...policyRows(pairs, state), ...configRows(pairs, state), ...(p.extraEffect?.(state) ?? [])]);
   const draft = structuredClone(loadState());
-  const links = await planLinks(after, ws.device, "all", draft, inv.deps.env);
+  const pluginState = pluginStates(after, ws.device, draft, inv.deps.env);
+  const links = await planLinks(after, ws.device, "all", draft, inv.deps.env, pluginState);
   const mcp = await planMcp(after, ws.device, "all", draft, { env: inv.deps.env, getSecret: inv.deps.getSecret });
   const checkouts = await discoverCheckouts(ws.device);
-  const overrides = await Promise.all(checkouts.map((co) => planOverrides(after, ws.device, co, draft, inv.deps.env)));
+  const overrides = await Promise.all(checkouts.map((co) => planOverrides(after, ws.device, co, draft, inv.deps.env, pluginState)));
   const inventory = ws.inventory[ws.device.device] ?? { device: ws.device.device, observedAt: "", plugins: [], external: {} };
   const plugins = await Promise.all([null, ...checkouts].map((checkout) =>
     planPlugins({ policy: after, inventory, registry: ws.registry, agents: ws.agents, state: draft, checkout, env: inv.deps.env })));

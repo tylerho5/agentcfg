@@ -11,14 +11,13 @@ import { editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { setMember, setPath } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
-import { deviceInventory } from "../inventory.js";
 import { effective } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
 import { saveState, type State } from "../state.js";
 import { gitPath, trackedPaths } from "../worktrees.js";
 import { inside, realish, writeExclude, type ExcludeAction } from "./links.js";
 import type { RenderOutcome } from "./outcome.js";
-import { pluginsAt, pluginSkills } from "./plugin-state.js";
+import { pluginSkills, pluginStates, type PluginStates } from "./plugin-state.js";
 
 export * from "./exports.js";
 
@@ -118,6 +117,7 @@ function duplicateFolders(root: string, visible: Set<string>): string[] {
 
 export async function planOverrides(
   policy: Policy, device: Device, co: Checkout, state: State, env: Env = process.env,
+  plugins: PluginStates = pluginStates(policy, device, state, env),
 ): Promise<OverridePlan> {
   const registry = loadRegistry(policy, env);
   const agents = activeAgents(policy).filter((a) => registry[a]);
@@ -150,9 +150,8 @@ export async function planOverrides(
 
   // A skill linked at user scope that a repo-scoped deny or a plugin on in this checkout takes over: an agent with a
   // skill lever turns the copy off there, and one without a lever has already been demoted to the checkout by planLinks.
-  const inventory = deviceInventory(device);
-  const pluginArgs = { registry, agents, inventory, env, plan: { policy, state } };
-  const [userOn, hereOn] = await Promise.all([pluginsAt({ ...pluginArgs, checkout: null }), pluginsAt({ ...pluginArgs, checkout: co })]);
+  const { inventory } = plugins;
+  const [userOn, hereOn] = await Promise.all([plugins.at(null), plugins.at(co)]);
   const hidden = (a: string): string[] => {
     const at = new Set(effective(policy, a, co.identity).skills);
     const atUser = pluginSkills(inventory, a, userOn[a]);

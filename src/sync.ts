@@ -22,6 +22,7 @@ import { classifyRemote, commitAndPush, dirtyPaths, ensureIgnore, fetchFailureAc
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
 import { applyOverrides, planOverrides, type OverrideAction } from "./render/overrides.js";
+import { pluginStates } from "./render/plugin-state.js";
 import { planPlugins } from "./render/plugins.js";
 import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js";
 import { getSecret, setSecret } from "./secrets.js";
@@ -475,8 +476,9 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     }
   };
 
+  const plugins = pluginStates(policy, scoped, state, ctx.env);
   await unit("all", async () => {
-    const plan = await planLinks(policy, scoped, plannerScope, state, ctx.env);
+    const plan = await planLinks(policy, scoped, plannerScope, state, ctx.env, plugins);
     const actions = plan.actions.filter(keep.link);
     const before = { ...state.links };
     const res = await applyLinks(actions, state, { prefer: device.linkKind });
@@ -547,7 +549,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
 
   for (const co of checkouts) {
     await unit("all", async () => {
-      const plan = await planOverrides(policy, scoped, co, state, ctx.env);
+      const plan = await planOverrides(policy, scoped, co, state, ctx.env, plugins);
       renderNeeds.push(...plan.needsYou);
       notes.push(...plan.unchanged);
       const excludes = plan.actions.filter((a): a is ExcludeAction => a.kind === "exclude");
@@ -617,9 +619,8 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   });
 
   await unit("all", async () => {
-    const inventory = readInventories(repo)[device.device] ?? { device: device.device, observedAt: "", plugins: [], external: {} };
     for (const checkout of [null, ...checkouts]) {
-      const plan = await planPlugins({ policy, inventory, registry, agents, state, checkout, env: ctx.env });
+      const plan = await planPlugins({ policy, inventory: plugins.inventory, registry, agents, state, checkout, env: ctx.env });
       renderNeeds.push(...plan.needsYou);
       notes.push(...plan.unchanged);
       if (!plan.actions.length) continue;
