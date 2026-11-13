@@ -16,6 +16,8 @@ export interface Explanation {
   blockedGrants: RuleRef[];
   retired?: boolean;
   undefinedMcp?: boolean;
+  // a plugin cell no rule matches: agentcfg leaves the agent's own state alone
+  observed?: boolean;
 }
 
 export interface Effective {
@@ -24,6 +26,7 @@ export interface Effective {
   usePlugin: string[];
   undefinedMcp: string[];
   sources: string[];
+  plugins: { on: string[]; off: string[] };
 }
 
 export interface Cell {
@@ -89,6 +92,7 @@ export function explain(p: Policy, item: string, agent: string, repo: string | n
   } else {
     out.decidedBy = refs([...failing, ...denies]);
     if (out.decidedBy.length > 0) out.blockedGrants = refs(grants);
+    else if (parsed?.kind === "plugin") out.observed = true;
   }
   return out;
 }
@@ -106,12 +110,15 @@ function candidates(p: Policy): string[] {
 }
 
 export function effective(p: Policy, agent: string, repo: string | null): Effective {
-  const out: Effective = { skills: [], mcp: [], usePlugin: [], undefinedMcp: [], sources: [] };
+  const out: Effective = { skills: [], mcp: [], usePlugin: [], undefinedMcp: [], sources: [], plugins: { on: [], off: [] } };
   const nativeSkill = (name: string) => sourcesOf(p, name).some((a) => sourceMode(p, a, agent) === "native");
   for (const item of candidates(p)) {
     const parsed = parseItemId(item)!;
     if (parsed.kind === "source") {
       if (explain(p, item, agent, repo).visible) out.sources.push(parsed.name);
+    } else if (parsed.kind === "plugin") {
+      const e = explain(p, item, agent, repo);
+      if (!e.observed) (e.visible ? out.plugins.on : out.plugins.off).push(parsed.name);
     } else if (parsed.kind === "skill" || parsed.kind === "mcp") {
       const e = explain(p, item, agent, repo);
       if (!e.visible) continue;

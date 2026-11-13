@@ -111,6 +111,7 @@ describe("effective", () => {
       usePlugin: ["skill:executing-plans"],
       undefinedMcp: ["context7", "exa"],
       sources: [],
+      plugins: { on: [], off: [] },
     });
     expect(effective(policy, "claude", FLY).mcp).not.toContain("datadog");
   });
