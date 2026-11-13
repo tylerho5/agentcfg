@@ -173,13 +173,13 @@ Each device's sync writes what it observes (plugins and packages with the skills
 | `tab` | Move between the project list and the grid |
 | `q` | Quit |
 
-`+ add path…` opens a project by typed path. Other devices are view-only. A cell that a broader rule decides, or that agentcfg cannot enforce, is read-only. A change reaches a running agent at its next session start, except that Claude picks up changes live.
+`+ add path…` opens a project by typed path. Other devices are view-only. A cell that a broader rule decides, or that agentcfg cannot enforce, is read-only. A change is written to agent config at once for user scope and for checkouts under `search_roots`; any other checkout is written by the sync that an agent session started there runs, which can finish after that session has read its config. Agents read the change at their next session start, except that Claude picks up changes live.
 
 ## How sync runs
 
 A sync pulls the repo, adopts new skill folders, captures native changes, commits and pushes, then renders links and settings for each agent. It runs from four triggers:
 
-- Claude and Codex session hooks and a Pi extension, which start a quiet sync in the background and return at once.
+- Claude and Codex session hooks and a Pi extension, which start a quiet sync in the background and return at once. The sync also renders the checkout the session started in, even outside `search_roots`.
 - A `post-checkout` git hook, which puts skills in place for new worktrees.
 - A timer every 20 minutes (launchd on macOS, systemd user timer on Linux, Task Scheduler on Windows).
 - A file watcher that waits for a changed folder to settle.
