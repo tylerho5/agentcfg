@@ -415,6 +415,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       Object.assign(state, { links: draft.links, keys: draft.keys, hashes: draft.hashes });
       storeNote(out, saveState(state));
       out.changed.push(...cap.changes, ...native.changes);
+      out.needsYou.push(...native.needsYou);
       out.effect.push(...cap.effects, ...native.effects);
       out.counts.captured_changes = cap.changes.length + native.changes.length;
       captured = true;
