@@ -218,6 +218,20 @@ it.each([
   expect(JSON.parse(state.keys[`pluginprior:${agent}:${USER[agent].id}`]!)).toEqual(prior);
 });
 
+it.each([
+  { name: "an all-agents deny", rules: pluginRule("give", ["claude"]) + pluginRule("deny", undefined, "*"), line: 4, text: "deny plugin:foo to every agent" },
+  { name: "an only that leaves the agent out", rules: pluginRule("only", ["codex"]), line: 1, text: "only plugin:foo to codex" },
+])("a switch-on that $name still decides writes no rule and goes under Needs you", ({ rules, line, text }) => {
+  USER.claude.write(true);
+  const state = withPrior("claude", true, false);
+  const cap = captureNative(rules, parse(rules), state, ENV, inventory(plugin("claude", "foo@m1")));
+  expect(cap.text).toBe(rules);
+  expect(cap.changes).toEqual([]);
+  expect(cap.needsYou).toEqual([expect.objectContaining({ reason_code: "capture_blocked", agent: "claude", scope: "user" })]);
+  expect(cap.needsYou[0]!.action).toContain(`agentcfg.toml:${line} (${text})`);
+  expect(cap.needsYou[0]!.action).toContain("switch it back");
+});
+
 it("a flip in the agent of a value the rule already matched is captured, not reverted", async () => {
   USER.claude.write(true);
   const give = pluginRule("give", ["claude"]);
