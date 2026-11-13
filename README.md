@@ -156,7 +156,7 @@ Use `plugin:<name>@<marketplace>` only when two marketplaces provide the same na
 
 A plugin's copy of a skill wins over agentcfg's link (`duplicate_skipped`). `use-plugin` is deprecated and does nothing.
 
-Each device's sync writes what it observes (plugins and packages with the skills and servers they provide, connectors, team-committed skills) to `devices/<device>.toml` in the skills repo. Rules can name a plugin that only another device has; a device renders only what it has installed. The old `[external]` table in `agentcfg.toml` is gone, and the first sync on the new version moves its entries into the device file.
+Each device's sync writes what it observes (plugins and packages with the skills and servers they provide, connectors, team-committed skills) to `devices/<device>.toml` in the skills repo. Rules can name a plugin that only another device has; a device renders only what it has installed. The old `[external]` table in `agentcfg.toml` is gone. The first sync on the new version removes it (reported once as `external_moved`) without copying its entries; each device's sync finds its own observations again and writes them to its device file.
 
 ## The terminal UI
 
@@ -166,14 +166,14 @@ Each device's sync writes what it observes (plugins and packages with the skills
 |---|---|
 | `space` | Toggle the item for the focused agent |
 | `a` | Toggle the item for every agent |
-| `u` | Undo the project-wide rule that decides the item |
+| `u` | Switch to user scope |
 | `e` | Explain the focused cell |
 | `/` | Filter items |
 | `d` | Switch device |
 | `tab` | Move between the project list and the grid |
 | `q` | Quit |
 
-`+ add path…` opens a project by typed path. Other devices are view-only. A cell that a broader rule decides, or that agentcfg cannot enforce, is read-only. A change reaches a running agent at its next session start, except that Claude reloads plugin changes live.
+`+ add path…` opens a project by typed path. Other devices are view-only. A cell that a broader rule decides, or that agentcfg cannot enforce, is read-only. A change reaches a running agent at its next session start, except that Claude picks up changes live.
 
 ## How sync runs
 
