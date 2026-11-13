@@ -27,6 +27,7 @@ Do not edit `~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`, `~/.codex/
 | "Turn Superpowers off" | `agentcfg source off superpowers`, show the plan, then rerun with `--yes` |
 | "What changed upstream in caveman?" | `agentcfg source diff caveman` |
 | "Take the new caveman" | `agentcfg source update caveman` |
+| "Use the Codex plugin for Superpowers" | `agentcfg source mode superpowers --mode codex=native`, show the plan, then rerun with `--yes` |
 
 Items are `skill:<name>`, `mcp:<name>` or `source:<alias>`. Scope a rule with `--agent <id>` and `--repo <name>` (repeat for more), or `--to <target>` for a target named in the policy.
 

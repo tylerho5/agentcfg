@@ -85,6 +85,30 @@ describe("source commands", { timeout: 30_000 }, () => {
     expect(existsSync(link())).toBe(true);
   });
 
+  it("mode switches one agent to native and leaves the others", async () => {
+    const up = makeUpstream({ ...FILES, ".claude-plugin/plugin.json": JSON.stringify({ name: "matt" }) });
+    fx = setupCli(BASE_POLICY);
+    expect((await sh("source", "add", "matt", up.url, "--yes")).code).toBe(0);
+    const args = ["source", "mode", "matt", "--mode", "codex=native", "--native", "codex=matt@upstream", "--adopt", "--yes"];
+    const r = await json(...args);
+    expect(r.code).toBe(0);
+    expect(r.out.effect).toContainEqual(expect.objectContaining({ item: "source:matt", agent: "codex", layer: "source", before: "flat", after: "native" }));
+    const remote = fx.remotePolicy();
+    expect(remote).toMatch(/modes\s*=\s*\{ claude = "flat", codex = "native", pi = "flat" \}/);
+    expect(remote).toMatch(/native\s*=\s*\{ codex = "matt@upstream" \}/);
+    expect(remote).toMatch(/adopt\s*=\s*true/);
+    expect((await json(...args)).out.status).toBe("no_change");
+  });
+
+  it("mode refuses native for a tree with no plugin manifest", async () => {
+    await added();
+    const before = fx.policy();
+    const r = await json("source", "mode", "matt", "--mode", "codex=native", "--yes");
+    expect(r.code).toBe(2);
+    expect(r.out.reason_code ?? JSON.stringify(r.out)).toContain("native_unsupported");
+    expect(fx.policy()).toBe(before);
+  });
+
   it("update moves the pin and prunes the old tree", async () => {
     const up = await added();
     const old = up.head();
