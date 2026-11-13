@@ -218,6 +218,27 @@ it.each([
   expect(JSON.parse(state.keys[`pluginprior:${agent}:${USER[agent].id}`]!)).toEqual(prior);
 });
 
+it("a flip in the agent of a value the rule already matched is captured, not reverted", async () => {
+  USER.claude.write(true);
+  const give = pluginRule("give", ["claude"]);
+  const inv = inventory(plugin("claude", "foo@m1"));
+  const render = async (text: string) => {
+    const policy = parse(text);
+    const registry = loadRegistry(policy);
+    const state = loadState();
+    const plan = await planPlugins({ policy, inventory: inv, registry, agents: activeAgents(policy).filter((a) => registry[a]), state, checkout: null });
+    await applyOverrides(plan.actions, state);
+  };
+  await render(give);
+  USER.claude.write(false);
+
+  const state = loadState();
+  const cap = captureNative(give, parse(give), state, ENV, inv);
+  expect(parse(cap.text).rules.map((r) => [r.verb, typeof r.to === "string" ? r.to : r.to.agents])).toEqual([["deny", ["claude"]]]);
+  await render(cap.text);
+  expect(JSON.parse(readFileSync(claudeSettings(), "utf8"))).toEqual({ enabledPlugins: { "foo@m1": false } });
+});
+
 it.each([
   { name: "a plugin no rule manages", rules: "", now: false },
   { name: "a value agentcfg wrote", rules: pluginRule("give", ["claude"]), now: true },
