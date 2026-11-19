@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { run } from "../src/cli.js";
@@ -32,6 +32,27 @@ it("here previews and applies without removing user-scope placements", async () 
   const actual = await sync({ scope: "here", quiet: false }, deps);
   expect(existsSync(userLink)).toBe(true);
   expect(actual.changed.filter((c) => c.operation === "unlink" || c.operation === "mcp_remove")).toEqual([]);
+}, 30_000);
+
+it("here leaves a Claude-only skill's user-scope fallback to the full sync", async () => {
+  fx = setupCli('[targets]\neverywhere = { repos = "*" }\n[[rule]]\ngive = ["skill:pr"]\nto = "everywhere"\n'
+    + '[[rule]]\nonly = ["skill:pr"]\nto = { repos = "github.com/acme/billing-worker", agents = ["claude"] }\n');
+  mkdirSync(join(fx.billing, ".agents/skills"), { recursive: true });
+  mkdirSync(join(fx.billing, ".claude"));
+  symlinkSync("../.agents/skills", join(fx.billing, ".claude/skills"));
+  const fallback = join(fx.home, ".claude/skills/pr");
+  const userSettings = join(fx.home, ".claude/settings.json");
+  const offIn = (file: string) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).skillOverrides : undefined);
+
+  const here = await sync({ scope: "here", quiet: false }, { ...fx.deps, cwd: fx.billing });
+  expect(existsSync(fallback)).toBe(false);
+  expect(offIn(userSettings)).toBeUndefined();
+  expect(here.needsYou.filter((n) => n.reason_code === "no_agent_root")).toEqual([]);
+
+  await sync({ scope: "all", quiet: false }, fx.deps);
+  expect(existsSync(fallback)).toBe(true);
+  expect(offIn(userSettings)).toEqual({ pr: "off" });
+  expect(offIn(join(fx.billing, ".claude/settings.local.json"))).toEqual({ pr: "on" });
 }, 30_000);
 
 it("a permitted sync dry run exits zero without needs-you", async () => {

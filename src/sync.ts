@@ -584,7 +584,8 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     }
   });
 
-  for (const a of planUserOverrides(policy, state, ctx.env)) {
+  // user-scope settings, like user-scope placement, change only in a full sync
+  for (const a of ctx.opts.scope === "all" ? planUserOverrides(policy, state, ctx.env) : []) {
     await unit(a.agent, async () => {
       const res = await applyOverrides([a], state);
       renderNeeds.push(...res.needsYou);
