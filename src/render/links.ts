@@ -356,10 +356,12 @@ export async function planLinks(
           for (const b of seers) {
             const own = rootsOf(b).find((r) => r.kind === "specific" && [...readers.get(r.path)!].every((c) => seers.includes(c)));
             // An agent with a skill lever takes the copy at user scope; its user settings turn it off outside the checkouts that see it.
+            // That is a user-scope placement, so only a full sync makes it.
             const solo = base !== null && registry[b]!.skillHide ? soloUserRoot(b) : undefined;
             if (own) add(own.path, skill, [b], scopeId, repo);
-            else if (solo) add(solo, skill, [b], "user", repo);
-            else needs(`root\0${b}\0${skill}\0${scopeId}`, {
+            else if (solo) {
+              if (scope === "all") add(solo, skill, [b], "user", repo);
+            } else needs(`root\0${b}\0${skill}\0${scopeId}`, {
               reason_code: "no_agent_root", agent: b, scope: scopeId,
               action: `${skill} is visible to ${b} but not to every agent reading ${root.path}, and ${b} has no folder of its own there. Change the rules so they agree.`,
             });
