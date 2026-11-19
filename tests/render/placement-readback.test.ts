@@ -9,7 +9,7 @@ import { effective } from "../../src/policy/resolve.js";
 import type { Policy } from "../../src/policy/types.js";
 import { applyLinks, planLinks } from "../../src/render/links.js";
 import { applyMcp, planMcp } from "../../src/render/mcp.js";
-import { applyOverrides, planOverrides } from "../../src/render/overrides.js";
+import { applyOverrides, planOverrides, planUserOverrides } from "../../src/render/overrides.js";
 import { loadState } from "../../src/state.js";
 import { git, tempDir } from "../helpers/git.js";
 
@@ -113,6 +113,10 @@ async function render(text: string, scope: string = "all"): Promise<Rendered> {
   out.needsYou.push(...links.needsYou, ...linkRes.needsYou);
   out.untouched.push(...links.unchanged, ...linkRes.unchanged);
   out.outcomes.push(...linkRes.outcomes);
+  const userRes = await applyOverrides(planUserOverrides(policy, state), state);
+  out.changed.push(...userRes.changed);
+  out.needsYou.push(...userRes.needsYou);
+  out.outcomes.push(...userRes.outcomes);
   const checkouts = scope === "all" ? await discoverCheckouts(device()) : [await checkoutAt(scope)];
   for (const co of checkouts) {
     const ov = await planOverrides(policy, device(), co, state);
@@ -140,8 +144,8 @@ const folderSkills = (root: string): string[] => {
 };
 
 // The skill folders an agent would load in one checkout, after its own hide levers. Claude's skillOverrides
-// disables the name for the whole checkout; Pi's "!folder" and Codex's [[skills.config]] path entries disable
-// only the repo copy, so the personal copy still wins.
+// merges per name from user to checkout settings and disables the name for the whole checkout; Pi's "!folder"
+// and Codex's [[skills.config]] path entries disable only the repo copy, so the personal copy still wins.
 function nativeSkills(agent: string, wt: string): Set<string> {
   const user = new Set<string>();
   const project = new Set<string>();
@@ -149,11 +153,11 @@ function nativeSkills(agent: string, wt: string): Set<string> {
   if (agent === "claude") {
     add(user, folderSkills(join(home, ".claude/skills")));
     add(project, folderSkills(join(wt, ".claude/skills")));
-    const local = join(wt, ".claude/settings.local.json");
-    if (existsSync(local)) {
-      const over = (json(local).skillOverrides ?? {}) as Record<string, string>;
-      for (const [n, v] of Object.entries(over)) if (v === "off") { user.delete(n); project.delete(n); }
+    const over: Record<string, string> = {};
+    for (const f of [join(home, ".claude/settings.json"), join(wt, ".claude/settings.local.json")]) {
+      if (existsSync(f)) Object.assign(over, json(f).skillOverrides ?? {});
     }
+    for (const [n, v] of Object.entries(over)) if (v === "off") { user.delete(n); project.delete(n); }
     return new Set([...user, ...project]);
   }
   if (agent === "pi") {

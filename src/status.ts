@@ -216,8 +216,9 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
       const wait = pendingOverride(a, state);
       const agent = a.kind === "codex" ? "codex"
         : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.skillHide?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
-      const [seen, now] = checked(wait, SHOWN, HIDDEN);
       for (const entry of a.entries) {
+        const on = a.kind === "json" && a.on?.includes(entry);
+        const [seen, now] = checked(wait, on ? HIDDEN : SHOWN, on ? SHOWN : HIDDEN);
         out.effect.push({ item: `skill:${entry}`, agent, scope: `repo:${co.identity ?? co.path}`, layer: "config", before: seen, after: now, state: "unchanged" });
       }
       if (wait) drift.push(`${a.file} needs its overrides updated`);
@@ -412,7 +413,10 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all"; wi
       if (a.kind === "exclude" || a.kind === "plugin" || !pendingOverride(a, state)) continue;
       const agent = a.kind === "codex" ? "codex"
         : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.skillHide?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
-      for (const entry of a.entries) row(`skill:${entry}`, agent, `repo:${co.identity ?? co.path}`, "config", "shown", "hidden");
+      for (const entry of a.entries) {
+        const on = a.kind === "json" && a.on?.includes(entry);
+        row(`skill:${entry}`, agent, `repo:${co.identity ?? co.path}`, "config", on ? "hidden" : "shown", on ? "shown" : "hidden");
+      }
     }
   }
   const mcp = await planMcp(policy, scoped, plannerScope, state, { env: ctx.env, getSecret: ctx.getSecret });
