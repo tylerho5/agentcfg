@@ -106,3 +106,17 @@ mutation off rule targets the first member only
 detects group_off_hides_members
 -   | .group g => allItems.filterMap fun i => if m g i then some ⟨r.verb, i, r.agents, r.repos⟩ else none
 +   | .group g => (allItems.filterMap fun i => if m g i then some ⟨r.verb, i, r.agents, r.repos⟩ else none).take 1
+
+# The user's "off" wins over the checkout's "on", so the fallback link stays hidden in the checkout that
+# resolves it. Caught by fallback_keeps_user_visible and #guard (badFallback 3).isEmpty.
+mutation user override wins over the checkout's
+detects fallback_keeps_user_visible
+-   fun i => hideLever p a c i || (!checkoutOn p a linked c i && userOff p a linked i)
++   fun i => hideLever p a c i || userOff p a linked i
+
+# The "on" is written from user scope instead of the checkout's resolution, so no checkout turns the
+# fallback link back on. Caught by fallback_keeps_user_visible and #guard (badFallback 3).isEmpty.
+mutation checkout on entry follows user scope
+detects fallback_keeps_user_visible
+-   fun i => userOff p a linked i && repoResolved p a c i
++   fun i => userOff p a linked i && userResolved p a i

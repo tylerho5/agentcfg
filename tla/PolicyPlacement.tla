@@ -30,7 +30,9 @@
      6 Converges    after the policy/filesystem stop changing, a fair sequence of
                     full syncs reaches a state where another full sync changes
                     nothing (liveness).
-   Plus NoTrackedWrite (a tracked path keeps its presence and is never owned).
+   Plus NoTrackedWrite (a tracked path keeps its presence and is never owned)
+   and NoStaleOverride (a user-scope "off" or a checkout "on" entry of the
+   user-scope fallback survives only for a current reason).
 
    Sources followed (current line numbers of this worktree):
      src/policy/resolve.ts:66-101   explain(): grants -> only (all must match) ->
@@ -77,6 +79,24 @@
      src/sync.ts:253-266            hereFilter: a --here sync filters actions to
                                     its own checkout
      src/sync.ts:505-600            stage order: links, then overrides, then mcp
+     src/render/links.ts:324-370    skill folders: a link goes into a folder
+                                    several agents read only while every reader
+                                    resolves the item there; otherwise into a
+                                    folder only the agent reads, else (an agent
+                                    with a skill lever) into its user-scope
+                                    folder (the fallback), else no_agent_root
+     src/render/overrides.ts:120-138  planUserOverrides: "off" in the user
+                                    settings for every item linked at the
+                                    agent's user folder that the rules do not
+                                    give at user scope (soloAtUser)
+     src/render/overrides.ts:183-187,228-231  "on" in a checkout's settings for
+                                    each of those items the checkout resolves
+     src/render/overrides.ts:363-395  editJson writes the entry's value; Claude
+                                    merges skillOverrides per name, the checkout
+                                    value over the user value, and an "off" hides
+                                    every copy of the name
+     src/sync.ts:587-602            the user-scope overrides run after links and
+                                    before the per-checkout overrides
    Ledger: .claude/plans/2026-11-01-agentcfg-ledger.md R50 (verified levers, else
    full-sync demotion, else cannot_enforce) and R51 (a partial sync never demotes).
 
@@ -92,10 +112,22 @@
      differ per kind (skills: claude has the lever, pi and codex demote; MCP: pi
      and codex have the lever, claude demotes). The renderer decides per kind,
      independently, so a per-kind run stands for a policy holding both kinds.
-   - Repo-scoped grants are not modelled: an item visible in a checkout is also
-     visible at user scope (RepoVisible is a subset of UserVisible). A grant that
-     only a repo rule gives is placed per checkout with no hide or demotion
-     decision, and adds nothing to the properties.
+   - A repo-scoped grant (granted) makes an item visible in one checkout for one
+     agent without making it visible at user scope; `give` to a repo and `only`
+     to a repo both resolve this way. It is placed per checkout, with no hide or
+     demotion decision, unless the folder it would go into is shared.
+   - Skill folders are reduced to reader sets. Family is the agents that read
+     one shared project folder in every checkout (.agents/skills: codex, pi);
+     SharedCo is the checkouts where every Slot agent reads it (a tracked
+     .claude/skills symlink to .agents/skills). Specific is the agents with a
+     project folder only they read (pi's .pi/skills), and Solo the agents whose
+     fallback is a user-scope folder only they read plus a settings lever that
+     merges per name from user to checkout scope (claude). A link written into
+     the shared folder is loaded by every reader; the guard that writes it only
+     when every reader resolves the item there is what makes the per-agent
+     cLink abstraction exact, and lean/Model/PolicyResolution.lean proves it.
+     With Family, SharedCo, Specific and Solo empty the model is the one-folder
+     model of earlier revisions.
    - "Native visibility" is a set abstraction over a symlink and a config key,
      not file bytes. A path is present or absent, and present paths are ours
      unless released.
@@ -150,25 +182,32 @@ EXTENDS Naturals, FiniteSets
 \* StartProvided: items an [external] plugin entry provides initially
 \* Changes: how many times the policy/filesystem may change
 \* HereSyncs: whether this device ever runs a --here sync as well as a full one
+\* Family: agents that read the one shared project skill folder in every checkout
+\* SharedCo: checkouts where every Slot agent reads that shared folder
+\* Specific: agents with a project skill folder only they read
+\* Solo: agents that fall back to a user-scope folder only they read (subset of Lever)
+\* GrantCo, GrantAgents: the initial repo-scoped grants, GrantCo x GrantAgents x Items
+\* Grants: whether a policy edit may add or remove a repo-scoped grant
 CONSTANTS Agents, Checkouts, Items, Lever, Slot, NeedsTrust, TrustHide,
           PluginAgents, PluginItems, StartVisible, StartDenied,
-          StartProvided, Changes, HereSyncs
+          StartProvided, Changes, HereSyncs,
+          Family, SharedCo, Specific, Solo, GrantCo, GrantAgents, Grants
 
 NoCo == "none"
-Phases == {"idle", "links", "repo", "hide"}
+Phases == {"idle", "links", "repo", "uoff", "hide"}
 Modes == {"none", "full", "here"}
 
 VARIABLES pc, mode, at, repA, repC, nb,
-          uLink, cLink, cRel, hide, ov,
-          visUser, hiddenHere, provided, tracked, untrusted, blocked, changes, dirty
+          uLink, cLink, cRel, hide, ov, uOff, on,
+          visUser, hiddenHere, granted, provided, tracked, untrusted, blocked, changes, dirty
 
 runv == <<pc, mode, at, repA, repC, nb>>            \* the running sync and its reports
-native == <<uLink, cLink, cRel, hide, ov>>          \* what is on disk in each scope
-policy == <<visUser, hiddenHere, provided, tracked, untrusted, blocked>>   \* the environment
+native == <<uLink, cLink, cRel, hide, ov, uOff, on>>  \* what is on disk in each scope
+policy == <<visUser, hiddenHere, granted, provided, tracked, untrusted, blocked>>   \* the environment
 vars == <<runv, native, policy, changes, dirty>>
 
-NbOf(n) == <<n.uLink, n.cLink, n.cRel, n.hide, n.ov>>
-Snap == [uLink |-> uLink, cLink |-> cLink, cRel |-> cRel, hide |-> hide, ov |-> ov]
+NbOf(n) == <<n.uLink, n.cLink, n.cRel, n.hide, n.ov, n.uOff, n.on>>
+Snap == [uLink |-> uLink, cLink |-> cLink, cRel |-> cRel, hide |-> hide, ov |-> ov, uOff |-> uOff, on |-> on]
 
 \* Projections of a tuple set onto one agent, one (checkout, agent) pair, or the
 \* pairs a partial sync was not scoped to.
@@ -179,7 +218,8 @@ Others(s) == {x \in s : x[1] # at}
 \* ---- resolved visibility (resolve.ts:66-101) ------------------------------
 UserVisible(a) == UAt(a, visUser)
 Excluded(co, a) == At(co, a, hiddenHere)
-RepoVisible(co, a) == UserVisible(a) \ Excluded(co, a)
+Granted(co, a) == At(co, a, granted)
+RepoVisible(co, a) == (UserVisible(a) \cup Granted(co, a)) \ Excluded(co, a)
 
 \* The checkouts this sync plans (links.ts:155, sync.ts:506).
 Scope == IF mode = "full" THEN Checkouts ELSE IF mode = "here" THEN {at} ELSE {}
@@ -197,13 +237,28 @@ Placed(a) == IF Unenforceable(a) THEN UserVisible(a) ELSE UserVisible(a) \ Demot
 \* Per-checkout placement: repo-visible items not kept at user scope.
 WantCo(co, a) == RepoVisible(co, a) \ Placed(a)
 
+\* ---- skill folders (links.ts:330-370) ------------------------------------
+\* The readers of the folder an agent's checkout links go into.
+SharedRd(co) == (Family \cup (IF co \in SharedCo THEN Slot ELSE {})) \cap Slot
+ReadersOf(co, a) == IF a \in SharedRd(co) THEN SharedRd(co) ELSE {a}
+\* links.ts:346-357: the folder takes the link when every reader resolves the item here (a reader that
+\* already links it at user scope resolves it here too, because sets[] holds only the items not kept there).
+FolderOK(co, a, i) == \A b \in ReadersOf(co, a) : i \in RepoVisible(co, b)
+\* Checkout placement: the shared folder when the readers agree, else a folder only the agent reads.
+CoDest(co, a) == {i \in WantCo(co, a) : FolderOK(co, a, i) \/ a \in Specific}
+\* links.ts:358-361: the user-scope fallback for an agent with a skill lever.
+SoloAt(co, a) == IF a \in Solo THEN WantCo(co, a) \ CoDest(co, a) ELSE {}
+\* links.ts:362-365: no folder at all, reported as no_agent_root.
+NoRoot(co, a) == WantCo(co, a) \ (CoDest(co, a) \cup SoloAt(co, a))
+SoloWant(a) == UNION {SoloAt(co, a) : co \in Scope}
+
 \* ---- tracked paths (links.ts:240-252) -------------------------------------
 TrackedAt(co, a) == At(co, a, tracked)
 OwnedAt(co, a) == At(co, a, cLink \ cRel)
 HeldAt(co, a) == TrackedAt(co, a) \cap OwnedAt(co, a)      \* released, left in place
-FrozenNew(co, a) == TrackedAt(co, a) \cap WantCo(co, a)    \* wanted, never created
+FrozenNew(co, a) == TrackedAt(co, a) \cap CoDest(co, a)    \* wanted, never created
 NoteAt(co, a) == HeldAt(co, a) \cup FrozenNew(co, a)
-CoWant(co, a) == WantCo(co, a) \ TrackedAt(co, a)
+CoWant(co, a) == CoDest(co, a) \ TrackedAt(co, a)
 \* The (agent, checkout) pairs this sync plans.
 Pairs == {<<a, co>> : a \in Agents, co \in Checkouts}
 InScope == {p \in Pairs : p[2] \in Scope}
@@ -215,7 +270,7 @@ Paths == {<<co, a, i>> : co \in Checkouts, a \in Agents, i \in Items}
 \* resolves visible is kept (links.ts readersSee): unlinking it would make the item vanish there until the
 \* next full sync. A full sync does drop it, because the user placement already covers the item.
 Unlinked(co, a) ==
-  LET base == (OwnedAt(co, a) \ WantCo(co, a)) \ HeldAt(co, a) IN
+  LET base == (OwnedAt(co, a) \ CoDest(co, a)) \ HeldAt(co, a) IN
   IF mode = "full" THEN base ELSE base \ RepoVisible(co, a)
 \* Per-checkout placement for one checkout. Placement and the unlink set are
 \* inside the checkout loop (links.ts:226-243, 293-295), so a --here sync leaves
@@ -237,9 +292,13 @@ OvMissing(co, a) == IF a \in PluginAgents THEN PluginItems \ provided ELSE {}
 \* Entries a tracked (blocked) file holds that the rules no longer want, or still lacks. The layer cannot
 \* write such a file, so any difference is a needs-you (overrides.ts:201-221, mcp.ts:376-398); the stored
 \* state would otherwise claim a hide nobody can clear.
+\* overrides.ts:183-187: "on" for an item linked at the agent's user folder that the rules give here but
+\* not at user scope, read back from the links the sync just wrote (state.links).
+OnSets(co, a) == IF a \in Solo THEN {i \in UAt(a, uLink) : i \notin UserVisible(a) /\ i \in RepoVisible(co, a)} ELSE {}
 HideDiff(co, a) ==
   (At(co, a, hide) \ HideSets(co, a)) \cup (HideSets(co, a) \ At(co, a, hide))
   \cup (At(co, a, ov) \ OvWant(co, a)) \cup (OvWant(co, a) \ At(co, a, ov))
+  \cup (At(co, a, on) \ OnSets(co, a)) \cup (OnSets(co, a) \ At(co, a, on))
 \* The layer refuses to write at all when git tracks the checkout's hide file
 \* (overrides.ts:201-217, mcp.ts:376-394). A lever that needs the folder trusted
 \* is refused an entry, but the file is still rewritten, so an entry it can no
@@ -253,8 +312,11 @@ LoadRisk(co, a) == a \in NeedsTrust /\ co \in untrusted
 \* lever applies, and minus checkout placement it will not load untrusted. The
 \* plugin override is net-zero here: it hides the personal copy so the plugin's
 \* copy loads instead (overrides.ts:163-179).
+\* A Solo agent's settings merge per name: the checkout's "off" (hide) and "on" win over the user's "off",
+\* and an "off" hides every copy of the name, the checkout link included.
+Off(co, a) == At(co, a, hide) \cup (UAt(a, uOff) \ At(co, a, on))
 Loaded(co, a) ==
-  LET seen == (UAt(a, uLink) \cup At(co, a, cLink)) \ At(co, a, hide) IN
+  LET seen == (UAt(a, uLink) \cup At(co, a, cLink)) \ Off(co, a) IN
   IF LoadRisk(co, a) THEN seen \ At(co, a, cLink) ELSE seen
 
 Q == pc = "idle" /\ mode = "full" /\ dirty = FALSE
@@ -262,10 +324,11 @@ Q == pc = "idle" /\ mode = "full" /\ dirty = FALSE
 Init ==
   /\ pc = "idle" /\ mode = "none" /\ at = NoCo
   /\ repA = {} /\ repC = {}
-  /\ nb = [uLink |-> {}, cLink |-> {}, cRel |-> {}, hide |-> {}, ov |-> {}]
-  /\ uLink = {} /\ cLink = {} /\ cRel = {} /\ hide = {} /\ ov = {}
+  /\ nb = [uLink |-> {}, cLink |-> {}, cRel |-> {}, hide |-> {}, ov |-> {}, uOff |-> {}, on |-> {}]
+  /\ uLink = {} /\ cLink = {} /\ cRel = {} /\ hide = {} /\ ov = {} /\ uOff = {} /\ on = {}
   /\ visUser = {<<a, i>> : a \in Agents, i \in StartVisible}
   /\ hiddenHere = {<<co, a, i>> : co \in StartDenied, a \in Agents, i \in Items}
+  /\ granted = {<<co, a, i>> : co \in GrantCo, a \in GrantAgents, i \in Items}
   /\ provided = StartProvided
   /\ tracked = {} /\ untrusted = {} /\ blocked = {}
   /\ changes = Changes /\ dirty = FALSE
@@ -287,22 +350,23 @@ StartHere(co) ==
   /\ repA' = {} /\ repC' = {}
   /\ UNCHANGED <<native, policy, changes, dirty>>
 
-\* links.ts:150-171 and 226: user placement. A --here sync never plans user scope
-\* (R51).
+\* links.ts:150-171 and 226: user placement, plus the fallback links the checkout loop adds at user
+\* scope (links.ts:361-363). applyLinks applies the whole plan at once, so both land in one step. A --here
+\* sync plans neither (R51): the fallback is added only when scope is "all".
 PlaceUser ==
   /\ pc = "links"
   /\ pc' = "repo"
   /\ uLink' = IF mode = "full"
-              THEN {p \in UPaths : p[2] \in Placed(p[1])}
+              THEN {p \in UPaths : p[2] \in Placed(p[1]) \cup SoloWant(p[1])}
               ELSE uLink
   /\ repA' = repA \cup {a \in Agents : Unenforceable(a)}
-  /\ UNCHANGED <<mode, at, repC, nb, cLink, cRel, hide, ov, policy, changes, dirty>>
+  /\ UNCHANGED <<mode, at, repC, nb, cLink, cRel, hide, ov, uOff, on, policy, changes, dirty>>
 
 \* links.ts:226-252 + mcp.ts:299-330, 408-420: per-checkout placement, tracked
 \* release, trust report.
 PlaceRepo ==
   /\ pc = "repo"
-  /\ pc' = "hide"
+  /\ pc' = "uoff"
   /\ cLink' = {x \in Paths : x[3] \in CoAfter(x[1], x[2])}
   /\ cRel' = {x \in Paths : x[3] \in RelAfter(x[1], x[2])}
   /\ repC' = repC
@@ -311,7 +375,20 @@ PlaceRepo ==
        \* links.ts:250-262 remembers a released path and reports while the rules exclude the item: the
        \* checkout keeps the tracked copy the full sync left, so silence would be an unenforced exclusion.
        \cup {p \in InScope : At(p[2], p[1], cRel) # {} /\ (At(p[2], p[1], cRel) \ RepoVisible(p[2], p[1])) # {}}
-  /\ UNCHANGED <<mode, at, repA, nb, uLink, hide, ov, policy, changes, dirty>>
+       \* links.ts:362-365: no folder the item can go into for this agent
+       \cup {p \in InScope : NoRoot(p[2], p[1]) # {}}
+  /\ UNCHANGED <<mode, at, repA, nb, uLink, hide, ov, uOff, on, policy, changes, dirty>>
+
+\* sync.ts:587-603, overrides.ts:120-138: "off" in the user settings for each item linked at a Solo agent's
+\* user folder that the rules do not give at user scope, from the links just written. Only a full sync
+\* writes user settings (R51).
+UserOff ==
+  /\ pc = "uoff"
+  /\ pc' = "hide"
+  /\ uOff' = IF mode = "full"
+             THEN {p \in UPaths : p[1] \in Solo /\ p \in uLink /\ p[2] \notin UserVisible(p[1])}
+             ELSE uOff
+  /\ UNCHANGED <<mode, at, repA, repC, nb, uLink, cLink, cRel, hide, ov, on, policy, changes, dirty>>
 
 \* The hide/override layer: overrides.ts:181-217 for skills, mcp.ts:292-330 for
 \* MCP. It rewrites the in-scope checkouts' entries from the policy, and writes
@@ -326,6 +403,8 @@ Hide ==
                 ELSE x \in hide}
   /\ ov' = {x \in Paths :
                 IF Rewrites(x[1]) THEN x[3] \in OvWant(x[1], x[2]) ELSE x \in ov}
+  /\ on' = {x \in Paths :
+                IF Rewrites(x[1]) THEN x[3] \in OnSets(x[1], x[2]) ELSE x \in on}
   /\ repC' = repC
        \cup {p \in InScope :
               \/ (p[2] \in blocked /\ (HideDiff(p[2], p[1]) \cup OvMissing(p[2], p[1])) # {})
@@ -333,7 +412,7 @@ Hide ==
               \/ (p[2] \notin blocked /\ OvMissing(p[2], p[1]) # {})
               \/ (p[2] \notin blocked /\ LoadRisk(p[2], p[1])
                   /\ (HideSets(p[2], p[1]) \cup OvWant(p[2], p[1]) \cup OvMissing(p[2], p[1])) # {})}
-  /\ UNCHANGED <<mode, at, repA, nb, uLink, cLink, cRel, policy, changes>>
+  /\ UNCHANGED <<mode, at, repA, nb, uLink, cLink, cRel, uOff, policy, changes>>
 
 \* ---- the environment between syncs ---------------------------------------
 \* A policy edit, a repo deny, a plugin entry added or removed, a path or a hide
@@ -347,7 +426,7 @@ EditVis ==
   /\ UNCHANGED <<runv, native>>
   /\ \E a \in Agents, i \in Items :
        /\ visUser' = IF <<a, i>> \in visUser THEN visUser \ {<<a, i>>} ELSE visUser \cup {<<a, i>>}
-       /\ UNCHANGED <<hiddenHere, provided, tracked, untrusted, blocked>>
+       /\ UNCHANGED <<granted, hiddenHere, provided, tracked, untrusted, blocked>>
 
 EditDeny ==
   /\ pc = "idle"
@@ -358,7 +437,7 @@ EditDeny ==
   /\ \E co \in Checkouts, a \in Agents, i \in Items :
        /\ hiddenHere' = IF <<co, a, i>> \in hiddenHere THEN hiddenHere \ {<<co, a, i>>}
                         ELSE hiddenHere \cup {<<co, a, i>>}
-       /\ UNCHANGED <<visUser, provided, tracked, untrusted, blocked>>
+       /\ UNCHANGED <<granted, visUser, provided, tracked, untrusted, blocked>>
 
 EditProvider ==
   /\ pc = "idle"
@@ -368,7 +447,7 @@ EditProvider ==
   /\ UNCHANGED <<runv, native>>
   /\ \E i \in Items :
        /\ provided' = IF i \in provided THEN provided \ {i} ELSE provided \cup {i}
-       /\ UNCHANGED <<visUser, hiddenHere, tracked, untrusted, blocked>>
+       /\ UNCHANGED <<granted, visUser, hiddenHere, tracked, untrusted, blocked>>
 
 EditTracked ==
   /\ pc = "idle"
@@ -379,7 +458,7 @@ EditTracked ==
   /\ \E co \in Checkouts, a \in Agents, i \in Items :
        /\ tracked' = IF <<co, a, i>> \in tracked THEN tracked \ {<<co, a, i>>}
                      ELSE tracked \cup {<<co, a, i>>}
-       /\ UNCHANGED <<visUser, hiddenHere, provided, untrusted, blocked>>
+       /\ UNCHANGED <<granted, visUser, hiddenHere, provided, untrusted, blocked>>
 
 EditTrust ==
   /\ pc = "idle"
@@ -389,7 +468,7 @@ EditTrust ==
   /\ UNCHANGED <<runv, native>>
   /\ \E co \in Checkouts :
        /\ untrusted' = IF co \in untrusted THEN untrusted \ {co} ELSE untrusted \cup {co}
-       /\ UNCHANGED <<visUser, hiddenHere, provided, tracked, blocked>>
+       /\ UNCHANGED <<granted, visUser, hiddenHere, provided, tracked, blocked>>
 
 EditBlocked ==
   /\ pc = "idle"
@@ -399,12 +478,24 @@ EditBlocked ==
   /\ UNCHANGED <<runv, native>>
   /\ \E co \in Checkouts :
        /\ blocked' = IF co \in blocked THEN blocked \ {co} ELSE blocked \cup {co}
-       /\ UNCHANGED <<visUser, hiddenHere, provided, tracked, untrusted>>
+       /\ UNCHANGED <<granted, visUser, hiddenHere, provided, tracked, untrusted>>
+
+EditGrant ==
+  /\ Grants
+  /\ pc = "idle"
+  /\ changes > 0
+  /\ changes' = changes - 1
+  /\ dirty' = TRUE
+  /\ UNCHANGED <<runv, native>>
+  /\ \E co \in Checkouts, a \in Agents, i \in Items :
+       /\ granted' = IF <<co, a, i>> \in granted THEN granted \ {<<co, a, i>>}
+                     ELSE granted \cup {<<co, a, i>>}
+       /\ UNCHANGED <<visUser, hiddenHere, provided, tracked, untrusted, blocked>>
 
 Next == (\/ StartFull
          \/ \E co \in Checkouts : StartHere(co)
-         \/ PlaceUser \/ PlaceRepo \/ Hide
-         \/ EditVis \/ EditDeny \/ EditProvider \/ EditTracked \/ EditTrust \/ EditBlocked)
+         \/ PlaceUser \/ PlaceRepo \/ UserOff \/ Hide
+         \/ EditVis \/ EditDeny \/ EditGrant \/ EditProvider \/ EditTracked \/ EditTrust \/ EditBlocked)
 
 \* Fairness: syncs keep running (device timers, git hooks). A device runs a FULL
 \* sync periodically and not only --here, so StartFull gets strong fairness: a
@@ -412,7 +503,7 @@ Next == (\/ StartFull
 \* choice of the caller, not a bug in the renderer. Every placement step of a
 \* started sync also completes. An edit has no fairness.
 Spec == Init /\ [][Next]_vars
-        /\ SF_vars(StartFull) /\ WF_vars(PlaceUser) /\ WF_vars(PlaceRepo) /\ WF_vars(Hide)
+        /\ SF_vars(StartFull) /\ WF_vars(PlaceUser) /\ WF_vars(PlaceRepo) /\ WF_vars(UserOff) /\ WF_vars(Hide)
 
 \* ---- checks ---------------------------------------------------------------
 TypeOK ==
@@ -428,8 +519,11 @@ TypeOK ==
   /\ cRel \subseteq cLink
   /\ hide \subseteq Checkouts \X Agents \X Items
   /\ ov \subseteq Checkouts \X Agents \X Items
+  /\ uOff \subseteq Agents \X Items
+  /\ on \subseteq Checkouts \X Agents \X Items
   /\ visUser \subseteq Agents \X Items
   /\ hiddenHere \subseteq Checkouts \X Agents \X Items
+  /\ granted \subseteq Checkouts \X Agents \X Items
   /\ provided \subseteq Items
   /\ tracked \subseteq Checkouts \X Agents \X Items
   /\ untrusted \subseteq Checkouts
@@ -451,6 +545,14 @@ Reported == Q => \A co \in Checkouts, a \in Agents :
 NoStaleHide == Q => \A co \in Checkouts, a \in Agents, i \in Items :
   <<co, a, i>> \in hide => (a \in Lever /\ i \in HideWant(co, a)) \/ co \in blocked
 
+\* 3b. The fallback's entries: a user "off" names a fallback link the rules do not give at user scope, and
+\* a checkout "on" names one the checkout resolves, unless git tracks that checkout's file.
+NoStaleOverride == Q =>
+  /\ \A a \in Agents, i \in Items :
+       <<a, i>> \in uOff => a \in Solo /\ <<a, i>> \in uLink /\ i \notin UserVisible(a)
+  /\ \A co \in Checkouts, a \in Agents, i \in Items :
+       <<co, a, i>> \in on => (a \in Solo /\ i \in OnSets(co, a)) \/ co \in blocked
+
 \* 4. No plugin preference without a provider.
 NoPluginWithoutProvider == Q => \A co \in Checkouts, a \in Agents, i \in Items :
   <<co, a, i>> \in ov => i \in provided
@@ -459,10 +561,12 @@ NoPluginWithoutProvider == Q => \A co \in Checkouts, a \in Agents, i \in Items :
 PartialSafe ==
   pc = "idle" /\ mode = "here" =>
     /\ uLink = nb.uLink
+    /\ uOff = nb.uOff
     /\ Others(cLink) = Others(nb.cLink)
     /\ Others(cRel) = Others(nb.cRel)
     /\ Others(hide) = Others(nb.hide)
     /\ Others(ov) = Others(nb.ov)
+    /\ Others(on) = Others(nb.on)
 
 \* A tracked path keeps its presence and is never owned: agentcfg never rewrites
 \* or removes it, and drops ownership instead (links.ts:236-250, 350-352).
@@ -498,5 +602,14 @@ ReachReleased == \E co \in Checkouts, a \in Agents, i \in Items : <<co, a, i>> \
 \* for the release path (links.ts:250-262).
 ReachReportedLate == pc = "idle"
   /\ \E co \in Checkouts, a \in Agents : Loaded(co, a) # RepoVisible(co, a) /\ (a \in repA \/ <<a, co>> \in repC)
+\* The fallback in force and sound: a user link the user settings turn off and a checkout turns back on.
+ReachSolo == ReachMatch /\ \E a \in Solo, i \in Items, co \in Checkouts :
+  <<a, i>> \in uLink /\ <<a, i>> \in uOff /\ <<co, a, i>> \in on
+\* ... where a checkout that has its own link of the item also needs the "on", because "off" hides by name.
+ReachSoloMixed == ReachMatch /\ \E a \in Solo, i \in Items, co \in Checkouts :
+  <<a, i>> \in uOff /\ <<co, a, i>> \in on /\ <<co, a, i>> \in cLink
+\* An item with no folder at all, reported: property 2 non-vacuous for no_agent_root.
+ReachNoRoot == pc = "idle" /\ mode = "full" /\ \E co \in Checkouts, a \in Agents :
+  NoRoot(co, a) # {} /\ <<a, co>> \in repC
 
 ====

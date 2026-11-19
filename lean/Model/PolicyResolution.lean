@@ -21,6 +21,12 @@ Source files and line ranges followed:
 - `src/render/overrides.ts:105-180` the per-agent hide levers and the plugin preference
   branch, which writes an override only when a plugin entry provides the item.
 - `src/policy/parse.ts:13-21` `pluginProvider`.
+- `src/render/links.ts:358-365` the user-scope fallback: when the shared family root refuses an
+  item and the agent has a skill lever, the item is linked into the agent's user-scope folder.
+  `src/render/overrides.ts:122-138` writes a user-scope "off" for every such link the rules do
+  not give at user scope, `overrides.ts:183-187` a checkout "on" where the checkout resolves it,
+  and `overrides.ts:363-395` writes each entry's value. Claude merges `skillOverrides` per name,
+  the checkout's value over the user's, and an "off" hides every copy of the name.
 
 Assumptions, i.e. the places where the model is smaller than the code:
 
@@ -225,6 +231,28 @@ def familyGuard (rd : List Agent) (pl : Placement) (i : Item) : Bool :=
     (!(seers rd pl i).isEmpty &&
       rd.all fun b => memAgent (seers rd pl i) b || pl.atUser b i)
 
+/-! ## 5b. The user-scope fallback (`links.ts:358-365`, `overrides.ts:122-138, 183-187`) -/
+
+/-- `soloAtUser` (`overrides.ts:122-127`): the user-scope "off" entries, the items linked at the
+agent's user folder that the rules do not give at user scope. -/
+def userOff (p : Policy) (a : Agent) (linked : ItemSet) : ItemSet :=
+  fun i => linked i && !userResolved p a i
+
+/-- `shown` (`overrides.ts:183-187`): the checkout's "on" entries, those items the checkout resolves. -/
+def checkoutOn (p : Policy) (a : Agent) (linked : ItemSet) (c : Repo) : ItemSet :=
+  fun i => userOff p a linked i && repoResolved p a c i
+
+/-- The merged override for one name: the checkout's entry ("off" from `hideLever`, "on" from
+`checkoutOn`) wins over the user's, so a name is off when the checkout says off, or when the user says
+off and the checkout does not say on. -/
+def mergedOff (p : Policy) (a : Agent) (linked : ItemSet) (c : Repo) : ItemSet :=
+  fun i => hideLever p a c i || (!checkoutOn p a linked c i && userOff p a linked i)
+
+/-- What the lever agent loads in `c`: its whole user placement, the fallback links (`linked`) and the
+checkout's own links (`proj`), minus every name the merged override turns off. -/
+def nativeFallback (p : Policy) (a : Agent) (linked proj : ItemSet) (c : Repo) : ItemSet :=
+  fun i => (userResolved p a i || linked i || proj i) && !mergedOff p a linked c i
+
 /-! ## 6. The plugin preference branch (`overrides.ts:160-180`) -/
 
 /-- `overrides.ts:172-179`: the override is written only after `pluginProvider` found a plugin
@@ -281,6 +309,14 @@ def P5 (p : Policy) (a : Agent) (cs : List Repo) : Bool :=
 def P6 (rd : List Agent) (pl : Placement) (i : Item) : Bool :=
   !familyGuard rd pl i ||
     rd.all fun b => memAgent (seers rd pl i) b || pl.atUser b i
+
+/-- Property 8 (`fallback_keeps_user_visible`): when the checkout's own links are items it resolves,
+and every item it resolves that user scope does not give is linked in the checkout or by the fallback,
+the agent loads exactly what the checkout resolves. -/
+def P8 (p : Policy) (a : Agent) (linked proj : ItemSet) (c : Repo) : Bool :=
+  !(allItems.all fun i => (!proj i || repoResolved p a c i) &&
+      (!(repoResolved p a c i && !userResolved p a i) || proj i || linked i)) ||
+    (nativeFallback p a linked proj c).agree (repoResolved p a c)
 
 /-- Property 7 (`no_plugin_no_hide`): without a provider the override is not written and the
 native view is the personal copy; with one, the plugin copy is present and the personal copy of
@@ -357,6 +393,30 @@ def badFamily : List (List Agent × Nat × Nat × Item) :=
           let pl : Placement := ⟨masks sm, masks um⟩
           if P6 rd pl i then none else some (rd, sm, um, i)
 
+/-- The item set of a 2-bit mask over `itA, itB`. -/
+def maskSet (m : Nat) : ItemSet := fun j => match j with
+  | .itA => bit m 0
+  | .itB => bit m 1
+
+/-- Rule sets of at most `k` rules, an agent, a checkout and fallback and checkout links that break
+property 8. -/
+def badFallback (k : Nat) : List (List Rule × Agent × Repo × Nat × Nat) :=
+  (visRuleSets k).flatMap fun rs =>
+    let p : Policy := ⟨rs, fun _ => false⟩
+    allAgents.flatMap fun a => allRepos.flatMap fun c =>
+      (List.range 4).flatMap fun lm => (List.range 4).filterMap fun pm =>
+        if P8 p a (maskSet lm) (maskSet pm) c then none else some (rs, a, c, lm, pm)
+
+/-- The search reaches the fallback in force: an item a checkout resolves and user scope does not give,
+in a checkout with no link of its own, so only the fallback link and the "on" can show it. -/
+def reachFallback (k : Nat) : Bool :=
+  (visRuleSets k).any fun rs =>
+    let p : Policy := ⟨rs, fun _ => false⟩
+    allAgents.any fun a => allRepos.any fun c =>
+      !(userResolved p a .itA) && repoResolved p a c .itA &&
+        nativeFallback p a (maskSet 1) (maskSet 0) c .itA &&
+        allRepos.any fun c' => !(repoResolved p a c' .itA) && !(nativeFallback p a (maskSet 1) (maskSet 0) c' .itA)
+
 /-- A non-matching give rule never changes the answer: for every give rule of the universe and
 every one-rule set, adding it to the front must leave `visible` alone. -/
 def badNonmatchingGive : List (List Rule × Agent × Scope) :=
@@ -397,6 +457,9 @@ def reachDemoted (k : Nat) : Bool :=
 #eval badNonmatchingGive
 #guard badNonmatchingGive.isEmpty
 #guard reachFailingOnly 3 && reachMatchingDeny 3 && reachDemoted 2
+#eval badFallback 3
+#guard (badFallback 3).isEmpty
+#guard reachFallback 2
 
 /-! ## 9. The properties, for every rule set -/
 
@@ -554,6 +617,21 @@ theorem shared_root_safe (rd : List Agent) (pl : Placement) (i : Item)
     rcases hb' with hs | hu
     · exact Or.inl (memAgent_eq_true_iff _ _ |>.mp hs)
     · exact Or.inr hu
+
+/-- The user-scope fallback compiles to what the checkout resolves. The user "off" hides a fallback link
+where the checkout does not resolve the item; the checkout's "on" keeps it visible where it does, together
+with any link of the same name the checkout has of its own, which the "off" would hide by name. -/
+theorem fallback_keeps_user_visible (p : Policy) (a : Agent) (linked proj : ItemSet) (c : Repo)
+    (hproj : ∀ i, proj i = true → repoResolved p a c i = true)
+    (hcover : ∀ i, repoResolved p a c i = true → userResolved p a i = false →
+      proj i = true ∨ linked i = true) :
+    nativeFallback p a linked proj c = repoResolved p a c := by
+  funext i
+  have hp := hproj i
+  have hc := hcover i
+  simp only [nativeFallback, mergedOff, checkoutOn, userOff, hideLever]
+  cases hU : userResolved p a i <;> cases hR : repoResolved p a c i <;>
+    cases hL : linked i <;> cases hP : proj i <;> simp_all
 
 /-- With no plugin provider the plugin override is not written and the native view is the
 personal copy. -/
