@@ -22,7 +22,7 @@ import type { Policy } from "./policy/types.js";
 import { classifyRemote, commitAndPush, dirtyPaths, ensureIgnore, fetchFailureAction, pull, pushFailureAction, withLock, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
-import { applyOverrides, planOverrides, type OverrideAction } from "./render/overrides.js";
+import { applyOverrides, planOverrides, planUserOverrides, type OverrideAction } from "./render/overrides.js";
 import { pluginStates } from "./render/plugin-state.js";
 import { planPlugins } from "./render/plugins.js";
 import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js";
@@ -584,6 +584,23 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     }
   });
 
+  for (const a of planUserOverrides(policy, state, ctx.env)) {
+    await unit(a.agent, async () => {
+      const res = await applyOverrides([a], state);
+      renderNeeds.push(...res.needsYou);
+      out.changed.push(...res.changed);
+      for (const o of res.outcomes) {
+        if (o.state === "failed") {
+          out.render.push({ destination: a.file, agent: a.agent, scope: "user", layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: o.reason_code });
+          continue;
+        }
+        touched.add(a.file);
+        out.effect.push({ item: o.item, agent: a.agent, scope: "user", layer: "config", before: o.before, after: o.after, state: "applied" });
+        out.render.push({ destination: a.file, agent: a.agent, scope: "user", item: o.item, layer: "config", before: o.before, after: o.after, state: "applied" });
+      }
+    }, a.file);
+  }
+
   for (const co of checkouts) {
     await unit("all", async () => {
       const plan = await planOverrides(policy, scoped, co, state, ctx.env, plugins);
@@ -608,10 +625,9 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
             out.render.push({ destination: a.file, agent, scope, layer: "config", before: "unchanged", after: "unchanged", state: "unchanged" });
             return;
           }
-          for (const c of res.changed) {
-            const on = c.operation === "override";
-            out.effect.push({ item: c.item, agent, scope, layer: "config", before: on ? "shown" : "hidden", after: on ? "hidden" : "shown", state: "applied" });
-            out.render.push({ destination: a.file, agent, scope, item: c.item, layer: "config", before: on ? "shown" : "hidden", after: on ? "hidden" : "shown", state: "applied" });
+          for (const o of res.outcomes.filter((x) => x.state === "applied")) {
+            out.effect.push({ item: o.item, agent, scope, layer: "config", before: o.before, after: o.after, state: "applied" });
+            out.render.push({ destination: a.file, agent, scope, item: o.item, layer: "config", before: o.before, after: o.after, state: "applied" });
           }
         }, a.file);
       }

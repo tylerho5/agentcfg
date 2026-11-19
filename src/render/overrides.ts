@@ -5,7 +5,7 @@ import {
   CodexRegionError, codexPartHash, codexRawPartHash, disabledOutsideRegion, PLUGINS_PART, pluginsBody, readCodexPlugins, readCodexRegion,
   replaceCodexPart, setCodexPluginEnabled, SKILLS_PART, skillsConfigBody,
 } from "../agents/codex.js";
-import { activeAgents, loadRegistry, type Env, type PluginToggleLever } from "../agents/registry.js";
+import { activeAgents, loadRegistry, type AgentDef, type Env, type PluginToggleLever } from "../agents/registry.js";
 import { expandHome, listLibrary, type Checkout, type Device } from "../device.js";
 import { editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { setMember, setPath } from "../jsonedit.js";
@@ -33,6 +33,8 @@ export interface JsonOverride {
   tracked: string;
   scope: string;
   agent: string;
+  // map entries written "on" instead of "off"
+  on?: string[];
 }
 
 export interface CodexOverride {
@@ -115,6 +117,26 @@ function duplicateFolders(root: string, visible: Set<string>): string[] {
   return names.filter((n) => visible.has(n) && realDir(join(root, n)) && existsSync(join(root, n, "SKILL.md"))).sort();
 }
 
+// Skills linked at the agent's user scope though the rules do not give them there, because a checkout's skill folder is
+// shared with other agents. The user settings turn them off and each checkout that sees them turns them back on.
+function soloAtUser(policy: Policy, def: AgentDef, a: string, state: State): string[] {
+  const roots = def.skillRoots.user.map((r) => realish(expandHome(r.path)));
+  const user = new Set(effective(policy, a, null).skills);
+  return [...new Set(Object.keys(state.links).filter((p) => roots.includes(dirname(p))).map((p) => basename(p)))]
+    .filter((s) => !user.has(s)).sort();
+}
+
+export function planUserOverrides(policy: Policy, state: State, env: Env = process.env): JsonOverride[] {
+  const registry = loadRegistry(policy, env);
+  return activeAgents(policy).filter((a) => registry[a]?.skillHide).flatMap((a): JsonOverride[] => {
+    const lever = registry[a]!.skillHide!;
+    const file = expandHome(lever.user);
+    const entries = soloAtUser(policy, registry[a]!, a, state);
+    if (!entries.length && !readOwned(state, file, lever.key).length) return [];
+    return [{ kind: "json", file, key: lever.key, shape: "map", entries, tracked: "cannot_enforce", scope: "user", agent: a }];
+  });
+}
+
 export async function planOverrides(
   policy: Policy, device: Device, co: Checkout, state: State, env: Env = process.env,
   plugins: PluginStates = pluginStates(policy, device, state, env),
@@ -158,6 +180,11 @@ export async function planOverrides(
     const here = pluginSkills(inventory, a, hereOn[a]);
     return effective(policy, a, null).skills.filter((s) => library.has(s) && !atUser.has(s) && (!at.has(s) || here.has(s))).sort();
   };
+  const shown = (a: string): string[] => {
+    const at = new Set(effective(policy, a, co.identity).skills);
+    const here = pluginSkills(inventory, a, hereOn[a]);
+    return soloAtUser(policy, registry[a]!, a, state).filter((s) => at.has(s) && !here.has(s));
+  };
   // A project copy that duplicates a link the agent really has at user scope is hidden by its own lever.
   // Rule-level visibility is not enough: an agent demoted to the checkout has no user copy to prefer.
   const ownedFolders = (a: string, root: string): string[] => {
@@ -169,11 +196,11 @@ export async function planOverrides(
       .filter((n) => atUser.has(n) && existsSync(join(root, n)));
   };
 
-  interface Want { file: string; key: string; shape: "list" | "map"; entries: Set<string>; hide: Set<string>; tracked: string; agent: string }
+  interface Want { file: string; key: string; shape: "list" | "map"; entries: Set<string>; hide: Set<string>; on: Set<string>; tracked: string; agent: string }
   const wants = new Map<string, Want>();
   const want = (file: string, key: string, shape: Want["shape"], tracked: string, agent: string): Want => {
     const id = `${file}\0${key}`;
-    if (!wants.has(id)) wants.set(id, { file, key, shape, entries: new Set(), hide: new Set(), tracked, agent });
+    if (!wants.has(id)) wants.set(id, { file, key, shape, entries: new Set(), hide: new Set(), on: new Set(), tracked, agent });
     return wants.get(id)!;
   };
 
@@ -197,6 +224,10 @@ export async function planOverrides(
         for (const n of hidden(a)) {
           w.entries.add(n);
           w.hide.add(n);
+        }
+        for (const n of shown(a)) {
+          w.entries.add(n);
+          w.on.add(n);
         }
       }
     }
@@ -242,7 +273,8 @@ export async function planOverrides(
       }
       sawJson = true;
       jsonFiles.push(w.file);
-      plan.actions.push({ kind: "json", file: w.file, key: w.key, shape: w.shape, entries, tracked: w.tracked, scope: scopeId, agent: w.agent });
+      const on = entries.filter((e) => w.on.has(e));
+      plan.actions.push({ kind: "json", file: w.file, key: w.key, shape: w.shape, entries, tracked: w.tracked, scope: scopeId, agent: w.agent, ...(on.length ? { on } : {}) });
     }
   }
 
@@ -325,10 +357,11 @@ interface JsonEdit {
   transform: (cur: string | null) => string | null | undefined;
   owned: string[];
   hand: string[];
+  prior: Record<string, unknown>;
 }
 
 function editJson(a: JsonOverride, owned: string[]): JsonEdit {
-  const edit: JsonEdit = { transform: () => undefined, owned, hand: [] };
+  const edit: JsonEdit = { transform: () => undefined, owned, hand: [], prior: {} };
   edit.transform = (cur) => {
     let obj: Record<string, unknown> = {};
     if (cur !== null && cur.trim() !== "") {
@@ -350,12 +383,14 @@ function editJson(a: JsonOverride, owned: string[]): JsonEdit {
     } else {
       if (had !== undefined && (typeof had !== "object" || had === null || Array.isArray(had))) throw new Error(`${a.key} is not an object`);
       const m = (had as Record<string, unknown> | undefined) ?? {};
-      const hand = a.entries.filter((e) => owned.includes(e) && m[e] !== "off");
+      const val = (e: string) => (a.on?.includes(e) ? "on" : "off");
+      const hand = a.entries.filter((e) => owned.includes(e) && m[e] !== val(e));
       const out = { ...m };
-      for (const o of owned) if (!a.entries.includes(o) && out[o] === "off") delete out[o];
-      for (const e of a.entries) if (!(e in out) && !hand.includes(e)) out[e] = "off";
+      for (const o of owned) if (!a.entries.includes(o) && (out[o] === "off" || out[o] === "on")) delete out[o];
+      for (const e of a.entries) if (!(e in out) && !hand.includes(e)) out[e] = val(e);
       edit.hand = hand;
-      edit.owned = [...a.entries.filter((e) => !hand.includes(e) && ((owned.includes(e) && m[e] === "off") || !(e in m))), ...hand];
+      edit.prior = m;
+      edit.owned = [...a.entries.filter((e) => !hand.includes(e) && ((owned.includes(e) && m[e] === val(e)) || !(e in m))), ...hand];
       next = Object.keys(out).length ? out : undefined;
     }
     if (JSON.stringify(had) === JSON.stringify(next)) return undefined;
@@ -380,14 +415,18 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
       out.outcomes.push({ item: "", agent, scope, layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: "override_failed", file: path });
     }
   };
-  const report = (file: string, agent: string, before: string[], after: string[], scope: string) => {
+  // An "on" entry shows a skill the user settings turn off, so it reports the opposite direction.
+  const report = (file: string, agent: string, before: string[], after: string[], scope: string, on: (e: string) => boolean = () => false) => {
+    const way = (e: string, b: string, x: string) => (on(e) ? [x, b] : [b, x]);
     for (const e of after.filter((x) => !before.includes(x))) {
-      out.changed.push({ operation: "override", item: `skill:${folderOf(e)}`, summary: `Set ${e} in ${file}` });
-      out.outcomes.push({ item: `skill:${folderOf(e)}`, agent, scope, layer: "config", before: "shown", after: "hidden", state: "applied", file });
+      const [b, x] = way(e, "shown", "hidden");
+      out.changed.push({ operation: "override", item: `skill:${folderOf(e)}`, summary: on(e) ? `Set ${e} on in ${file}` : `Set ${e} in ${file}` });
+      out.outcomes.push({ item: `skill:${folderOf(e)}`, agent, scope, layer: "config", before: b!, after: x!, state: "applied", file });
     }
     for (const e of before.filter((x) => !after.includes(x))) {
+      const [b, x] = way(e, "hidden", "shown");
       out.changed.push({ operation: "unoverride", item: `skill:${folderOf(e)}`, summary: `Removed ${e} from ${file}` });
-      out.outcomes.push({ item: `skill:${folderOf(e)}`, agent, scope, layer: "config", before: "hidden", after: "shown", state: "applied", file });
+      out.outcomes.push({ item: `skill:${folderOf(e)}`, agent, scope, layer: "config", before: b!, after: x!, state: "applied", file });
     }
   };
 
@@ -424,7 +463,7 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
           await editFile(a.file, edit.transform);
           writeOwned(state, a.file, a.key, edit.owned);
           if (!ownsAny(state, a.file)) delete state.keys[`exclude:${a.file}`];
-          report(a.file, a.agent, owned, edit.owned, a.scope);
+          report(a.file, a.agent, owned, edit.owned, a.scope, (e) => (a.on?.includes(e) ?? false) || edit.prior[e] === "on");
           if (edit.hand.length) {
             out.needsYou.push({
               reason_code: "hand_edited",

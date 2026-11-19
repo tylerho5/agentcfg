@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parse } from "smol-toml";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -8,7 +8,7 @@ import type { Runner } from "../../src/exec.js";
 import { parsePolicy } from "../../src/policy/parse.js";
 import { applyLinks, planLinks } from "../../src/render/links.js";
 import { applyMcp, planMcp } from "../../src/render/mcp.js";
-import { applyOverrides, planOverrides } from "../../src/render/overrides.js";
+import { applyOverrides, planOverrides, planUserOverrides } from "../../src/render/overrides.js";
 import { loadState } from "../../src/state.js";
 import { git, tempDir } from "../helpers/git.js";
 
@@ -113,6 +113,11 @@ async function render(text: string) {
   needsYou.push(...links.needsYou, ...linkRes.needsYou);
   unchanged.push(...links.unchanged, ...linkRes.unchanged);
   outcomes.push(...(linkRes.outcomes ?? []));
+
+  const userRes = await applyOverrides(planUserOverrides(policy, state), state);
+  changed.push(...userRes.changed);
+  needsYou.push(...userRes.needsYou);
+  outcomes.push(...userRes.outcomes);
 
   for (const co of await discoverCheckouts(device())) {
     const ov = await planOverrides(policy, device(), co, state);
@@ -244,6 +249,30 @@ describe("a repo-scoped deny of an item given at user scope", () => {
     git(a, "commit", "-q", "-m", "tracked settings");
     const { needsYou } = await render(POLICY + DENY_A);
     expect(needsYou.map((n) => n.reason_code)).toContain("cannot_enforce");
+  });
+});
+
+describe("a Claude-only skill in a checkout whose .claude/skills is the shared .agents/skills", () => {
+  it("links it at Claude's user scope, turned off there and on in that checkout, and clears it all when the rule goes", async () => {
+    mkdirSync(join(a, ".agents/skills"), { recursive: true });
+    mkdirSync(join(a, ".claude"));
+    symlinkSync("../.agents/skills", join(a, ".claude/skills"));
+    const claudeOnly = `[targets]\neverywhere = { repos = "*" }\n[[rule]]\ngive = ["skill:x"]\nto = "everywhere"\n`
+      + `[[rule]]\nonly = ["skill:x"]\nto = { repos = "github.com/o/a", agents = ["claude"] }\n`;
+
+    const { needsYou, outcomes } = await render(claudeOnly);
+    expect(needsYou).toEqual([]);
+    expect(readlinkSync(join(home, ".claude/skills/x"))).toBe(join(lib, "x"));
+    expect(existsSync(join(a, ".agents/skills/x"))).toBe(false);
+    expect(json(join(home, ".claude/settings.json"))).toEqual({ skillOverrides: { x: "off" } });
+    expect(json(join(a, ".claude/settings.local.json"))).toEqual({ skillOverrides: { x: "on" } });
+    expect(existsSync(join(b, ".claude/settings.local.json"))).toBe(false);
+    expect(outcomes.find((o) => o.scope === "repo:github.com/o/a")).toMatchObject({ item: "skill:x", agent: "claude", after: "shown" });
+
+    await render(`[targets]\n`);
+    expect(existsSync(join(home, ".claude/skills/x"))).toBe(false);
+    expect(existsSync(join(home, ".claude/settings.json"))).toBe(false);
+    expect(existsSync(join(a, ".claude/settings.local.json"))).toBe(false);
   });
 });
 

@@ -321,6 +321,12 @@ export async function planLinks(
     else desired.set(path, { kind: "link", skill, target, path, agents: [...seers].sort(), scope: scopeId });
   };
 
+  const soloUserRoot = (a: string): string | undefined => {
+    const userRoots = (b: string) => registry[b]!.skillRoots.user.map((r) => realish(expandHome(r.path)));
+    const others = new Set(agents.filter((b) => b !== a).flatMap(userRoots));
+    return userRoots(a).find((p) => !others.has(p));
+  };
+
   const place = (scopeId: string, base: string | null, sets: Record<string, string[]>, atUser: Record<string, Set<string>>, repo: string | null) => {
     const rootsOf = (a: string) => {
       const def: AgentDef = registry[a]!;
@@ -349,7 +355,10 @@ export async function planLinks(
           }
           for (const b of seers) {
             const own = rootsOf(b).find((r) => r.kind === "specific" && [...readers.get(r.path)!].every((c) => seers.includes(c)));
+            // An agent with a skill lever takes the copy at user scope; its user settings turn it off outside the checkouts that see it.
+            const solo = base !== null && registry[b]!.skillHide ? soloUserRoot(b) : undefined;
             if (own) add(own.path, skill, [b], scopeId, repo);
+            else if (solo) add(solo, skill, [b], "user", repo);
             else needs(`root\0${b}\0${skill}\0${scopeId}`, {
               reason_code: "no_agent_root", agent: b, scope: scopeId,
               action: `${skill} is visible to ${b} but not to every agent reading ${root.path}, and ${b} has no folder of its own there. Change the rules so they agree.`,
