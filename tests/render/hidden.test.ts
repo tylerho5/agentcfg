@@ -254,13 +254,8 @@ describe("a repo-scoped deny of an item given at user scope", () => {
 
 describe("a Claude-only skill in a checkout whose .claude/skills is the shared .agents/skills", () => {
   it("links it at Claude's user scope, turned off there and on in that checkout, and clears it all when the rule goes", async () => {
-    mkdirSync(join(a, ".agents/skills"), { recursive: true });
-    mkdirSync(join(a, ".claude"));
-    symlinkSync("../.agents/skills", join(a, ".claude/skills"));
-    const claudeOnly = `[targets]\neverywhere = { repos = "*" }\n[[rule]]\ngive = ["skill:x"]\nto = "everywhere"\n`
-      + `[[rule]]\nonly = ["skill:x"]\nto = { repos = "github.com/o/a", agents = ["claude"] }\n`;
-
-    const { needsYou, outcomes } = await render(claudeOnly);
+    sharedFolder();
+    const { needsYou, outcomes } = await render(CLAUDE_ONLY);
     expect(needsYou).toEqual([]);
     expect(readlinkSync(join(home, ".claude/skills/x"))).toBe(join(lib, "x"));
     expect(existsSync(join(a, ".agents/skills/x"))).toBe(false);
@@ -274,7 +269,45 @@ describe("a Claude-only skill in a checkout whose .claude/skills is the shared .
     expect(existsSync(join(home, ".claude/settings.json"))).toBe(false);
     expect(existsSync(join(a, ".claude/settings.local.json"))).toBe(false);
   });
+
+  it("switches the checkout's entry to off when a repo deny replaces the rule, and back to on", async () => {
+    sharedFolder();
+    const denied = `[targets]\neverywhere = { repos = "*" }\n[[rule]]\ngive = ["skill:x"]\nto = "everywhere"\n`
+      + `[[rule]]\ndeny = ["skill:x"]\nto = { repos = "github.com/o/a" }\n`;
+    const local = join(a, ".claude/settings.local.json");
+
+    await render(CLAUDE_ONLY);
+    expect(json(local)).toEqual({ skillOverrides: { x: "on" } });
+    const off = await render(denied);
+    expect(off.needsYou.filter((n) => n.reason_code === "hand_edited")).toEqual([]);
+    expect(json(local)).toEqual({ skillOverrides: { x: "off" } });
+    expect(existsSync(join(home, ".claude/settings.json"))).toBe(false);
+    expect(off.outcomes.find((o) => o.scope === "repo:github.com/o/a")).toMatchObject({ item: "skill:x", before: "shown", after: "hidden" });
+
+    const on = await render(CLAUDE_ONLY);
+    expect(on.needsYou.filter((n) => n.reason_code === "hand_edited")).toEqual([]);
+    expect(json(local)).toEqual({ skillOverrides: { x: "on" } });
+    expect(json(join(home, ".claude/settings.json"))).toEqual({ skillOverrides: { x: "off" } });
+  });
+
+  it("refuses the fallback while Claude's user settings cannot take the off", async () => {
+    sharedFolder();
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    writeFileSync(join(home, ".claude/settings.json"), "{ not json");
+    const { needsYou } = await render(CLAUDE_ONLY);
+    expect(existsSync(join(home, ".claude/skills/x"))).toBe(false);
+    expect(needsYou.filter((n) => n.reason_code === "no_agent_root").map((n) => n.action)).toEqual([expect.stringContaining("is not valid JSON")]);
+  });
 });
+
+const CLAUDE_ONLY = `[targets]\neverywhere = { repos = "*" }\n[[rule]]\ngive = ["skill:x"]\nto = "everywhere"\n`
+  + `[[rule]]\nonly = ["skill:x"]\nto = { repos = "github.com/o/a", agents = ["claude"] }\n`;
+
+function sharedFolder() {
+  mkdirSync(join(a, ".agents/skills"), { recursive: true });
+  mkdirSync(join(a, ".claude"));
+  symlinkSync("../.agents/skills", join(a, ".claude/skills"));
+}
 
 async function realpath(p: string) {
   const { realpathSync } = await import("node:fs");
