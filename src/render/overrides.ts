@@ -15,7 +15,7 @@ import { effective } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
 import { saveState, type State } from "../state.js";
 import { gitPath, trackedPaths } from "../worktrees.js";
-import { inside, realish, writeExclude, type ExcludeAction } from "./links.js";
+import { fallbackLinks, inside, realish, writeExclude, type ExcludeAction } from "./links.js";
 import type { RenderOutcome } from "./outcome.js";
 import { pluginSkills, pluginStates, type PluginStates } from "./plugin-state.js";
 
@@ -92,9 +92,15 @@ export const readOwned = (state: State, file: string, key: string): string[] => 
     return [];
   }
 };
-const writeOwned = (state: State, file: string, key: string, owned: string[]) => {
-  if (owned.length) state.keys[ownedKey(file, key)] = JSON.stringify([...owned].sort());
-  else delete state.keys[ownedKey(file, key)];
+// The owned map entries agentcfg wrote "on"; it wrote the others "off".
+export const onKey = (key: string) => `${key}:on`;
+const writeOwned = (state: State, file: string, key: string, owned: string[], on = readOwned(state, file, onKey(key))) => {
+  const put = (k: string, v: string[]) => {
+    if (v.length) state.keys[ownedKey(file, k)] = JSON.stringify([...v].sort());
+    else delete state.keys[ownedKey(file, k)];
+  };
+  put(key, owned);
+  put(onKey(key), on.filter((e) => owned.includes(e)));
 };
 // One checkout file can hold entries for several levers; its git exclude stays while any of them is owned.
 const ownsAny = (state: State, file: string) => Object.keys(state.keys).some((k) => k.startsWith(`override:${file}:`));
@@ -117,13 +123,11 @@ function duplicateFolders(root: string, visible: Set<string>): string[] {
   return names.filter((n) => visible.has(n) && realDir(join(root, n)) && existsSync(join(root, n, "SKILL.md"))).sort();
 }
 
-// Skills linked at the agent's user scope though the rules do not give them there, because a checkout's skill folder is
-// shared with other agents. The user settings turn them off and each checkout that sees them turns them back on.
-function soloAtUser(policy: Policy, def: AgentDef, a: string, state: State): string[] {
+// Skills linked at the agent's user scope as the fallback for a checkout whose skill folder is shared with other agents.
+// The user settings turn them off and each checkout that sees them turns them back on.
+function soloAtUser(def: AgentDef, state: State): string[] {
   const roots = def.skillRoots.user.map((r) => realish(expandHome(r.path)));
-  const user = new Set(effective(policy, a, null).skills);
-  return [...new Set(Object.keys(state.links).filter((p) => roots.includes(dirname(p))).map((p) => basename(p)))]
-    .filter((s) => !user.has(s)).sort();
+  return [...new Set(fallbackLinks(state).filter((p) => roots.includes(dirname(p))).map((p) => basename(p)))].sort();
 }
 
 export function planUserOverrides(policy: Policy, state: State, env: Env = process.env): JsonOverride[] {
@@ -131,7 +135,7 @@ export function planUserOverrides(policy: Policy, state: State, env: Env = proce
   return activeAgents(policy).filter((a) => registry[a]?.skillHide).flatMap((a): JsonOverride[] => {
     const lever = registry[a]!.skillHide!;
     const file = expandHome(lever.user);
-    const entries = soloAtUser(policy, registry[a]!, a, state);
+    const entries = soloAtUser(registry[a]!, state);
     if (!entries.length && !readOwned(state, file, lever.key).length) return [];
     return [{ kind: "json", file, key: lever.key, shape: "map", entries, tracked: "cannot_enforce", scope: "user", agent: a }];
   });
@@ -183,7 +187,7 @@ export async function planOverrides(
   const shown = (a: string): string[] => {
     const at = new Set(effective(policy, a, co.identity).skills);
     const here = pluginSkills(inventory, a, hereOn[a]);
-    return soloAtUser(policy, registry[a]!, a, state).filter((s) => at.has(s) && !here.has(s));
+    return soloAtUser(registry[a]!, state).filter((s) => at.has(s) && !here.has(s));
   };
   // A project copy that duplicates a link the agent really has at user scope is hidden by its own lever.
   // Rule-level visibility is not enough: an agent demoted to the checkout has no user copy to prefer.
@@ -304,11 +308,13 @@ export interface AdoptOverridesResult {
   needsYou: NeedsYou[];
 }
 
-function jsonEntries(text: string, key: string): string[] {
+// Map entries count when they hold the given value, or either value agentcfg writes.
+function jsonEntries(text: string, key: string, value?: (e: string) => string): string[] {
   const doc: unknown = JSON.parse(text);
   const v = typeof doc === "object" && doc !== null ? (doc as Record<string, unknown>)[key] : undefined;
+  const has = (x: unknown, k: string) => (value ? x === value(k) : x === "off" || x === "on");
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string")
-    : typeof v === "object" && v !== null ? Object.keys(v).filter((k) => (v as Record<string, unknown>)[k] === "off") : [];
+    : typeof v === "object" && v !== null ? Object.keys(v).filter((k) => has((v as Record<string, unknown>)[k], k)) : [];
 }
 
 const readEntries = async (file: string, key: string): Promise<string[] | null> => {
@@ -330,7 +336,7 @@ export async function adoptOverrides(actions: OverrideAction[], state: State): P
       const text = await readText(a.file);
       if (text === null) continue;
       if (a.kind === "codex") present = disabledOutsideRegion(text);
-      else present = jsonEntries(text, a.key);
+      else present = jsonEntries(text, a.key, (e) => (a.on?.includes(e) ? "on" : "off"));
     } catch (e) {
       out.needsYou.push({ reason_code: "override_failed", action: `Could not read ${a.file} (${e instanceof SyntaxError ? "not valid JSON" : errCode(e)}); fix it, then import again.` });
       continue;
@@ -339,7 +345,7 @@ export async function adoptOverrides(actions: OverrideAction[], state: State): P
     const owned = readOwned(state, a.file, key);
     const adopt = a.entries.filter((e) => present.includes(e) && !owned.includes(e));
     if (!adopt.length) continue;
-    writeOwned(state, a.file, key, [...owned, ...adopt]);
+    writeOwned(state, a.file, key, [...owned, ...adopt], [...readOwned(state, a.file, onKey(key)), ...adopt.filter((e) => a.kind === "json" && a.on?.includes(e))]);
     for (const e of adopt) {
       out.changed.push({
         operation: "own", item: `skill:${folderOf(e)}`,
@@ -356,12 +362,14 @@ const folderOf = (entry: string) => (entry.endsWith("SKILL.md") ? basename(dirna
 interface JsonEdit {
   transform: (cur: string | null) => string | null | undefined;
   owned: string[];
+  on: string[];
   hand: string[];
   prior: Record<string, unknown>;
+  flipped: string[];
 }
 
-function editJson(a: JsonOverride, owned: string[]): JsonEdit {
-  const edit: JsonEdit = { transform: () => undefined, owned, hand: [], prior: {} };
+function editJson(a: JsonOverride, owned: string[], ownedOn: string[]): JsonEdit {
+  const edit: JsonEdit = { transform: () => undefined, owned, on: ownedOn, hand: [], prior: {}, flipped: [] };
   edit.transform = (cur) => {
     let obj: Record<string, unknown> = {};
     if (cur !== null && cur.trim() !== "") {
@@ -384,13 +392,17 @@ function editJson(a: JsonOverride, owned: string[]): JsonEdit {
       if (had !== undefined && (typeof had !== "object" || had === null || Array.isArray(had))) throw new Error(`${a.key} is not an object`);
       const m = (had as Record<string, unknown> | undefined) ?? {};
       const val = (e: string) => (a.on?.includes(e) ? "on" : "off");
-      const hand = a.entries.filter((e) => owned.includes(e) && m[e] !== val(e));
+      // An owned entry that still holds the value agentcfg wrote may switch between "off" (a repo hide) and "on" (a fallback shown).
+      const ours = (e: string) => owned.includes(e) && m[e] === (ownedOn.includes(e) ? "on" : "off");
+      const hand = a.entries.filter((e) => owned.includes(e) && !ours(e));
       const out = { ...m };
-      for (const o of owned) if (!a.entries.includes(o) && (out[o] === "off" || out[o] === "on")) delete out[o];
-      for (const e of a.entries) if (!(e in out) && !hand.includes(e)) out[e] = val(e);
+      for (const o of owned) if (!a.entries.includes(o) && ours(o)) delete out[o];
+      for (const e of a.entries) if ((!(e in out) && !hand.includes(e)) || ours(e)) out[e] = val(e);
       edit.hand = hand;
       edit.prior = m;
-      edit.owned = [...a.entries.filter((e) => !hand.includes(e) && ((owned.includes(e) && m[e] === val(e)) || !(e in m))), ...hand];
+      edit.flipped = a.entries.filter((e) => ours(e) && m[e] !== val(e));
+      edit.owned = [...a.entries.filter((e) => !hand.includes(e) && (ours(e) || !(e in m))), ...hand];
+      edit.on = edit.owned.filter((e) => (hand.includes(e) ? ownedOn.includes(e) : val(e) === "on"));
       next = Object.keys(out).length ? out : undefined;
     }
     if (JSON.stringify(had) === JSON.stringify(next)) return undefined;
@@ -459,11 +471,12 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
         if (blocked.some((w) => inside(w, a.file))) continue;
         try {
           const owned = readOwned(state, a.file, a.key);
-          const edit = editJson(a, owned);
+          const edit = editJson(a, owned, readOwned(state, a.file, onKey(a.key)));
           await editFile(a.file, edit.transform);
-          writeOwned(state, a.file, a.key, edit.owned);
+          writeOwned(state, a.file, a.key, edit.owned, edit.on);
           if (!ownsAny(state, a.file)) delete state.keys[`exclude:${a.file}`];
-          report(a.file, a.agent, owned, edit.owned, a.scope, (e) => (a.on?.includes(e) ?? false) || edit.prior[e] === "on");
+          const before = owned.filter((e) => !edit.flipped.includes(e));
+          report(a.file, a.agent, before, edit.owned, a.scope, (e) => (edit.owned.includes(e) ? a.on?.includes(e) ?? false : edit.prior[e] === "on"));
           if (edit.hand.length) {
             out.needsYou.push({
               reason_code: "hand_edited",
