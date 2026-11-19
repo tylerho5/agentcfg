@@ -21,11 +21,12 @@ Source files and line ranges followed:
 - `src/render/overrides.ts:105-180` the per-agent hide levers and the plugin preference
   branch, which writes an override only when a plugin entry provides the item.
 - `src/policy/parse.ts:13-21` `pluginProvider`.
-- `src/render/links.ts:358-365` the user-scope fallback: when the shared family root refuses an
-  item and the agent has a skill lever, the item is linked into the agent's user-scope folder.
-  `src/render/overrides.ts:122-138` writes a user-scope "off" for every such link the rules do
-  not give at user scope, `overrides.ts:183-187` a checkout "on" where the checkout resolves it,
-  and `overrides.ts:363-395` writes each entry's value. Claude merges `skillOverrides` per name,
+- `src/render/links.ts:390-404` the user-scope fallback: when the shared family root refuses an
+  item and the agent has a skill lever whose user settings can be written, the item is linked into
+  the agent's user-scope folder, and `links.ts:701-705` records the link.
+  `src/render/overrides.ts:126-142` writes a user-scope "off" for every recorded fallback link,
+  `overrides.ts:187-191` a checkout "on" where the checkout resolves it, and
+  `overrides.ts:371-410` writes each entry's value. Claude merges `skillOverrides` per name,
   the checkout's value over the user's, and an "off" hides every copy of the name.
 
 Assumptions, i.e. the places where the model is smaller than the code:
@@ -231,14 +232,15 @@ def familyGuard (rd : List Agent) (pl : Placement) (i : Item) : Bool :=
     (!(seers rd pl i).isEmpty &&
       rd.all fun b => memAgent (seers rd pl i) b || pl.atUser b i)
 
-/-! ## 5b. The user-scope fallback (`links.ts:358-365`, `overrides.ts:122-138, 183-187`) -/
+/-! ## 5b. The user-scope fallback (`links.ts:390-404`, `overrides.ts:126-142, 187-191`) -/
 
-/-- `soloAtUser` (`overrides.ts:122-127`): the user-scope "off" entries, the items linked at the
-agent's user folder that the rules do not give at user scope. -/
-def userOff (p : Policy) (a : Agent) (linked : ItemSet) : ItemSet :=
-  fun i => linked i && !userResolved p a i
+/-- `soloAtUser` (`overrides.ts:128-131`): the user-scope "off" entries, the recorded fallback links.
+The planner places one only for an item user scope does not give, but the theorem below needs no
+such premise: a name user scope gives is turned back on wherever the checkout resolves it. -/
+def userOff (_p : Policy) (_a : Agent) (linked : ItemSet) : ItemSet :=
+  fun i => linked i
 
-/-- `shown` (`overrides.ts:183-187`): the checkout's "on" entries, those items the checkout resolves. -/
+/-- `shown` (`overrides.ts:187-191`): the checkout's "on" entries, those items the checkout resolves. -/
 def checkoutOn (p : Policy) (a : Agent) (linked : ItemSet) (c : Repo) : ItemSet :=
   fun i => userOff p a linked i && repoResolved p a c i
 

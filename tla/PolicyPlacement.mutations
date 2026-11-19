@@ -38,14 +38,8 @@ mutation a hide entry is added and never cleared
 # invisible in that checkout for good.
 detects NoStaleHide
 only plain-
--   /\ hide' = {x \in Paths :
--                 IF Rewrites(x[1])
--                 THEN x[3] \in (IF CanHide(x[1], x[2]) THEN HideSets(x[1], x[2]) ELSE {})
--                 ELSE x \in hide}
-+   /\ hide' = {x \in Paths :
-+                 IF Rewrites(x[1])
-+                 THEN x[3] \in (IF CanHide(x[1], x[2]) THEN HideSets(x[1], x[2]) ELSE {}) \/ x \in hide
-+                 ELSE x \in hide}
+-   /\ hide' = {x \in Paths : IF Rewrites(x[1]) THEN NewCur(x) = "off" ELSE x \in hide}
++   /\ hide' = {x \in Paths : IF Rewrites(x[1]) THEN NewCur(x) = "off" \/ x \in hide ELSE x \in hide}
 
 mutation the plugin override is written with no provider
 # overrides.ts:186-196 skips an item pluginProvider does not resolve and reports
@@ -128,39 +122,39 @@ mutation a --here sync writes the user settings
 # sync.ts:587-588 plans the user-scope overrides only in a full sync.
 detects PartialSafe
 only solo-shared
--             ELSE uOff
-+             ELSE {p \in UPaths : p[1] \in Solo /\ p \in uLink /\ p[2] \notin UserVisible(p[1])}
+-   /\ uOff' = IF mode = "full" /\ ~uBlocked THEN uFb ELSE uOff
++   /\ uOff' = IF ~uBlocked THEN uFb \cup {p \in UPaths : p[2] \in SoloWant(p[1])} ELSE uOff
 
 mutation the fallback link is never turned off at user scope
 # overrides.ts:129-138 writes "off" for every fallback link. Without it the link is loaded in every
 # checkout, including one whose rules do not give the item.
 detects Sound
 only solo-shared
--             THEN {p \in UPaths : p[1] \in Solo /\ p \in uLink /\ p[2] \notin UserVisible(p[1])}
-+             THEN {}
+-   /\ uOff' = IF mode = "full" /\ ~uBlocked THEN uFb ELSE uOff
++   /\ uOff' = IF mode = "full" /\ ~uBlocked THEN {} ELSE uOff
 
 mutation "on" is written only where the checkout has no link of its own
 # overrides.ts:183-187 writes "on" in every checkout that resolves the item. Claude's "off" hides every
 # copy of the name, so a checkout with its own link loses the item without the "on" too.
 detects Sound
 only solo-shared
-- OnSets(co, a) == IF a \in Solo THEN {i \in UAt(a, uLink) : i \notin UserVisible(a) /\ i \in RepoVisible(co, a)} ELSE {}
-+ OnSets(co, a) == IF a \in Solo THEN {i \in UAt(a, uLink) : i \notin UserVisible(a) /\ i \in RepoVisible(co, a) /\ i \notin At(co, a, cLink)} ELSE {}
+- OnSets(co, a) == IF a \in Solo THEN {i \in UAt(a, uFb) : i \in RepoVisible(co, a)} ELSE {}
++ OnSets(co, a) == IF a \in Solo THEN {i \in UAt(a, uFb) : i \in RepoVisible(co, a) /\ i \notin At(co, a, cLink)} ELSE {}
 
-mutation the user "off" also names items the rules give at user scope
-# soloAtUser (overrides.ts:122-127) drops the items given at user scope. Keeping them turns off a normal
-# user placement.
+mutation the user "off" names every user link, not only the recorded fallback links
+# soloAtUser (overrides.ts:128-131) reads the fallback links applyLinks recorded. Inferring them from the user
+# links turns off a normal user placement.
 detects NoStaleOverride
 only solo-shared
--             THEN {p \in UPaths : p[1] \in Solo /\ p \in uLink /\ p[2] \notin UserVisible(p[1])}
-+             THEN {p \in UPaths : p[1] \in Solo /\ p \in uLink}
+-   /\ uOff' = IF mode = "full" /\ ~uBlocked THEN uFb ELSE uOff
++   /\ uOff' = IF mode = "full" /\ ~uBlocked THEN {p \in uLink : p[1] \in Solo} ELSE uOff
 
 mutation an "on" entry is kept after the checkout stops resolving the item
-# editJson (overrides.ts:363-395) removes an owned entry the plan no longer wants.
+# editJson (overrides.ts:371-410) removes an owned entry the plan no longer wants.
 detects NoStaleOverride
 only solo-shared
--                IF Rewrites(x[1]) THEN x[3] \in OnSets(x[1], x[2]) ELSE x \in on}
-+                IF Rewrites(x[1]) THEN x[3] \in OnSets(x[1], x[2]) \/ x \in on ELSE x \in on}
+-   ELSE IF Ours(x) THEN "none" ELSE Cur(x)
++   ELSE IF Ours(x) /\ Cur(x) # "on" THEN "none" ELSE Cur(x)
 
 mutation an item with no folder is not reported
 # links.ts:362-365 reports no_agent_root when no folder can take the item for the agent.
@@ -168,3 +162,28 @@ detects Reported
 only solo-none
 -       \cup {p \in InScope : NoRoot(p[2], p[1]) # {}}
 +       \cup {}
+
+mutation an owned entry the rules switch between "off" and "on" counts as a hand edit
+# editJson (overrides.ts:394-405) rewrites an owned entry that still holds the value agentcfg wrote. Treating
+# a value that differs from the wanted one as a hand edit leaves "on" where a repo deny wants "off" and
+# reports hand_edited on every sync.
+detects NoFalseHand
+only solo-flip
+- Ours(x) == Wrote(x) # "none" /\ Cur(x) = Wrote(x)
++ Ours(x) == Wrote(x) # "none" /\ Cur(x) = Wrote(x) /\ (WantOf(x) = "none" \/ Cur(x) = WantOf(x))
+
+mutation an owned entry is rewritten whatever its value
+# editJson compares the file value with the one agentcfg wrote (onKey records the "on" ones). Owning the name
+# alone overwrites a value the user set by hand.
+detects KeepHand
+only solo-hand
+- Ours(x) == Wrote(x) # "none" /\ Cur(x) = Wrote(x)
++ Ours(x) == Wrote(x) # "none"
+
+mutation the fallback is chosen when the user settings cannot be written
+# links.ts:393-398 takes the fallback only while userLeverBlock finds the user settings writable. Without the
+# check the link is placed, the "off" is never written, and the item loads in every checkout.
+detects FallbackNoLeak
+only solo-userblock
+- SoloAt(co, a) == IF a \in Solo /\ ~uBlocked THEN WantCo(co, a) \ CoDest(co, a) ELSE {}
++ SoloAt(co, a) == IF a \in Solo THEN WantCo(co, a) \ CoDest(co, a) ELSE {}
