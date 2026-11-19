@@ -114,3 +114,57 @@ detects Reported
 only stale-tracked-hide
 -              \/ (p[2] \in blocked /\ (HideDiff(p[2], p[1]) \cup OvMissing(p[2], p[1])) # {})
 +              \/ (p[2] \in blocked /\ (HideSets(p[2], p[1]) \cup OvWant(p[2], p[1]) \cup OvMissing(p[2], p[1])) # {})
+
+mutation a --here sync places the user-scope fallback
+# links.ts:361-363 adds the fallback link only when scope is "all". Adding it in a --here sync changes
+# user scope, and the user "off" that follows hides the item by name in every other checkout until the
+# next full sync writes their "on".
+detects PartialSafe
+only solo-shared
+-              ELSE uLink
++              ELSE uLink \cup {p \in UPaths : p[2] \in SoloWant(p[1])}
+
+mutation a --here sync writes the user settings
+# sync.ts:587-588 plans the user-scope overrides only in a full sync.
+detects PartialSafe
+only solo-shared
+-             ELSE uOff
++             ELSE {p \in UPaths : p[1] \in Solo /\ p \in uLink /\ p[2] \notin UserVisible(p[1])}
+
+mutation the fallback link is never turned off at user scope
+# overrides.ts:129-138 writes "off" for every fallback link. Without it the link is loaded in every
+# checkout, including one whose rules do not give the item.
+detects Sound
+only solo-shared
+-             THEN {p \in UPaths : p[1] \in Solo /\ p \in uLink /\ p[2] \notin UserVisible(p[1])}
++             THEN {}
+
+mutation "on" is written only where the checkout has no link of its own
+# overrides.ts:183-187 writes "on" in every checkout that resolves the item. Claude's "off" hides every
+# copy of the name, so a checkout with its own link loses the item without the "on" too.
+detects Sound
+only solo-shared
+- OnSets(co, a) == IF a \in Solo THEN {i \in UAt(a, uLink) : i \notin UserVisible(a) /\ i \in RepoVisible(co, a)} ELSE {}
++ OnSets(co, a) == IF a \in Solo THEN {i \in UAt(a, uLink) : i \notin UserVisible(a) /\ i \in RepoVisible(co, a) /\ i \notin At(co, a, cLink)} ELSE {}
+
+mutation the user "off" also names items the rules give at user scope
+# soloAtUser (overrides.ts:122-127) drops the items given at user scope. Keeping them turns off a normal
+# user placement.
+detects NoStaleOverride
+only solo-shared
+-             THEN {p \in UPaths : p[1] \in Solo /\ p \in uLink /\ p[2] \notin UserVisible(p[1])}
++             THEN {p \in UPaths : p[1] \in Solo /\ p \in uLink}
+
+mutation an "on" entry is kept after the checkout stops resolving the item
+# editJson (overrides.ts:363-395) removes an owned entry the plan no longer wants.
+detects NoStaleOverride
+only solo-shared
+-                IF Rewrites(x[1]) THEN x[3] \in OnSets(x[1], x[2]) ELSE x \in on}
++                IF Rewrites(x[1]) THEN x[3] \in OnSets(x[1], x[2]) \/ x \in on ELSE x \in on}
+
+mutation an item with no folder is not reported
+# links.ts:362-365 reports no_agent_root when no folder can take the item for the agent.
+detects Reported
+only solo-none
+-       \cup {p \in InScope : NoRoot(p[2], p[1]) # {}}
++       \cup {}
