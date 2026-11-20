@@ -368,7 +368,8 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all"; wi
   const policy = parsed.policy;
   const registry = loadRegistry(policy, ctx.env);
   const agents = activeAgents(policy).filter((a) => registry[a]);
-  const { scoped, here: start } = await scopeCheckouts(ctx, device, state, out.unchanged);
+  const { scoped, here: start, needsYou: unreadable } = await scopeCheckouts(ctx, device, state, out.unchanged);
+  out.needsYou.push(...unreadable);
   const checkouts = await discoverCheckouts(scoped);
   const here = opts.scope === "here" ? start : null;
   const planned: Effect["state"] = "planned";
