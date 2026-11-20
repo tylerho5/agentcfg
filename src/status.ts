@@ -15,7 +15,7 @@ import { NATIVE_AGENTS, parseItemId, type Policy } from "./policy/types.js";
 import { inside, planLinks, type Action } from "./render/links.js";
 import { planExports, type ExportState } from "./render/exports.js";
 import { planMcp } from "./render/mcp.js";
-import { planOverrides, type OverrideAction } from "./render/overrides.js";
+import { onKey, planOverrides, readOwned, type OverrideAction } from "./render/overrides.js";
 import { pluginStates } from "./render/plugin-state.js";
 import { dirtyPaths } from "./repo.js";
 import { loadState, type State } from "./state.js";
@@ -57,7 +57,18 @@ function pendingOverride(a: OverrideAction, state: State): boolean {
     }
   });
   const mine = a.kind === "json" ? owned : owned.filter((p) => a.scope.some((w) => inside(w, p)));
-  return JSON.stringify([...mine].sort()) !== JSON.stringify([...new Set(a.entries)].sort());
+  if (JSON.stringify([...mine].sort()) !== JSON.stringify([...new Set(a.entries)].sort())) return true;
+  if (a.kind !== "json" || a.shape !== "map") return false;
+  // An entry that still holds the value agentcfg wrote, "off" or "on", but should now hold the other one.
+  const wroteOn = readOwned(state, a.file, onKey(a.key));
+  let m: Record<string, unknown>;
+  try {
+    m = (JSON.parse(readFileSync(a.file, "utf8")) as Record<string, Record<string, unknown>>)[a.key] ?? {};
+  } catch {
+    return false;
+  }
+  const wrote = (e: string) => (wroteOn.includes(e) ? "on" : "off");
+  return a.entries.some((e) => m[e] === wrote(e) && wrote(e) !== (a.on?.includes(e) ? "on" : "off"));
 }
 
 // A7: the observed state of a checked location. Status writes nothing, so both ends are the observation.
@@ -216,8 +227,9 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
       const wait = pendingOverride(a, state);
       const agent = a.kind === "codex" ? "codex"
         : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.skillHide?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
-      const [seen, now] = checked(wait, SHOWN, HIDDEN);
       for (const entry of a.entries) {
+        const on = a.kind === "json" && a.on?.includes(entry);
+        const [seen, now] = checked(wait, on ? HIDDEN : SHOWN, on ? SHOWN : HIDDEN);
         out.effect.push({ item: `skill:${entry}`, agent, scope: `repo:${co.identity ?? co.path}`, layer: "config", before: seen, after: now, state: "unchanged" });
       }
       if (wait) drift.push(`${a.file} needs its overrides updated`);
@@ -416,7 +428,10 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all"; wi
       if (a.kind === "exclude" || a.kind === "plugin" || !pendingOverride(a, state)) continue;
       const agent = a.kind === "codex" ? "codex"
         : agents.find((id) => [registry[id]!.hideRepoCopy?.file, registry[id]!.skillHide?.file].some((f) => f && a.file.endsWith(`${sep}${f}`))) ?? "all";
-      for (const entry of a.entries) row(`skill:${entry}`, agent, `repo:${co.identity ?? co.path}`, "config", "shown", "hidden");
+      for (const entry of a.entries) {
+        const on = a.kind === "json" && a.on?.includes(entry);
+        row(`skill:${entry}`, agent, `repo:${co.identity ?? co.path}`, "config", on ? "hidden" : "shown", on ? "shown" : "hidden");
+      }
     }
   }
   const mcp = await planMcp(policy, scoped, plannerScope, state, { env: ctx.env, getSecret: ctx.getSecret });

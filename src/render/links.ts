@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep 
 import { activeAgents, loadRegistry, projectTrusted, type AgentDef, type Env, type ManualOnlyMarker } from "../agents/registry.js";
 import { checkoutAt, discoverCheckouts, expandHome, listLibrary, type Checkout, type Device } from "../device.js";
 import { mergeExclude } from "../gitexclude.js";
+import { trackedStatus } from "../fsedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
 import { effective, explain, expandItems, sourceMode, sourcesOf } from "../policy/resolve.js";
@@ -23,6 +24,8 @@ export interface LinkAction {
   path: string;
   agents: string[];
   scope: string;
+  // linked at the agent's user scope because a checkout shares its skill folder with other agents
+  fallback?: true;
 }
 
 export interface UnlinkAction {
@@ -91,6 +94,31 @@ export const releasedAt = (state: State): string[] =>
 export const setReleased = (state: State, p: string): void => {
   state.keys[RELEASED + p] = "1";
 };
+// User-scope links placed as the fallback, which the lever's user settings turn off.
+const FALLBACK = "fallback:";
+export const fallbackLinks = (state: State): string[] =>
+  Object.keys(state.keys).filter((k) => k.startsWith(FALLBACK)).map((k) => k.slice(FALLBACK.length)).sort();
+
+// Why the lever's user settings cannot take an "off", or null when they can. Without the "off" a fallback link shows everywhere.
+async function userLeverBlock(file: string, key: string): Promise<string | null> {
+  const tracked = await trackedStatus(file);
+  if (tracked !== "untracked") return tracked === "tracked" ? "is tracked by git" : "could not be checked against git";
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT" ? null : `could not be read (${errCode(e)})`;
+  }
+  if (!text.trim()) return null;
+  try {
+    const doc: unknown = JSON.parse(text);
+    const v = typeof doc === "object" && doc !== null && !Array.isArray(doc) ? (doc as Record<string, unknown>)[key] : null;
+    return v === undefined || (typeof v === "object" && v !== null && !Array.isArray(v)) ? null : `has no ${key} object`;
+  } catch {
+    return "is not valid JSON";
+  }
+}
+
 export const clearReleased = (state: State, p: string): void => {
   delete state.keys[RELEASED + p];
 };
@@ -297,7 +325,7 @@ export async function planLinks(
     placed[a] = userSkills[a]!.filter((s) => !hidden.has(s));
   }
 
-  const add = (root: string, skill: string, seers: string[], scopeId: string, repo: string | null) => {
+  const add = (root: string, skill: string, seers: string[], scopeId: string, repo: string | null, fallback = false) => {
     const providers = new Map(seers.flatMap((a) => providersOf(skill, a, repo)).map((p) => [p.id, p]));
     if (providers.size === 0) {
       // a skill whose only source is switched off is simply absent
@@ -318,8 +346,19 @@ export async function planLinks(
     const path = join(root, skill);
     const prev = desired.get(path);
     if (prev) prev.agents = [...new Set([...prev.agents, ...seers])].sort();
-    else desired.set(path, { kind: "link", skill, target, path, agents: [...seers].sort(), scope: scopeId });
+    else desired.set(path, { kind: "link", skill, target, path, agents: [...seers].sort(), scope: scopeId, ...(fallback ? { fallback: true as const } : {}) });
   };
+
+  const soloUserRoot = (a: string): string | undefined => {
+    const userRoots = (b: string) => registry[b]!.skillRoots.user.map((r) => realish(expandHome(r.path)));
+    const others = new Set(agents.filter((b) => b !== a).flatMap(userRoots));
+    return userRoots(a).find((p) => !others.has(p));
+  };
+  const leverBlock: Record<string, string | null> = {};
+  for (const a of agents) {
+    const lever = registry[a]!.skillHide;
+    if (lever) leverBlock[a] = await userLeverBlock(expandHome(lever.user), lever.key);
+  }
 
   const place = (scopeId: string, base: string | null, sets: Record<string, string[]>, atUser: Record<string, Set<string>>, repo: string | null) => {
     const rootsOf = (a: string) => {
@@ -357,10 +396,18 @@ export async function planLinks(
           }
           for (const b of seers) {
             const own = rootsOf(b).find((r) => r.kind === "specific" && [...readers.get(r.path)!].every((c) => seers.includes(c)));
+            // An agent with a skill lever takes the copy at user scope; its user settings turn it off outside the checkouts that see it.
+            // That is a user-scope placement, so only a full sync makes it.
+            const lever = base !== null ? registry[b]!.skillHide : undefined;
+            const solo = lever && leverBlock[b] === null ? soloUserRoot(b) : undefined;
             if (own) add(own.path, skill, [b], scopeId, repo);
-            else needs(`root\0${b}\0${skill}\0${scopeId}`, {
+            else if (solo) {
+              if (scope === "all" && !desired.has(join(solo, skill))) add(solo, skill, [b], "user", repo, true);
+            } else needs(`root\0${b}\0${skill}\0${scopeId}`, {
               reason_code: "no_agent_root", agent: b, scope: scopeId,
-              action: `${skill} is visible to ${b} but not to every agent reading ${root.path}, and ${b} has no folder of its own there. Change the rules so they agree.`,
+              action: `${skill} is visible to ${b} but not to every agent reading ${root.path}, and ${b} has no folder of its own there`
+                + (lever && leverBlock[b] ? `; ${NAME} links it at user scope only when it can turn it off in ${expandHome(lever.user)}, which ${leverBlock[b]}` : "")
+                + ". Change the rules so they agree.",
             });
           }
         }
@@ -662,8 +709,11 @@ export async function applyLinks(actions: Action[], state: State, opts: LinkOpti
       } catch (e) {
         failed(a.path, errCode(e));
       }
+      if (a.kind === "link" && a.fallback && state.links[a.path] !== undefined) state.keys[FALLBACK + a.path] = "1";
+      else if (a.kind === "link") delete state.keys[FALLBACK + a.path];
     }
   } finally {
+    for (const p of fallbackLinks(state)) if (state.links[p] === undefined) delete state.keys[FALLBACK + p];
     for (const x of excludes) {
       if (blocked.some((w) => x.worktrees.includes(w))) continue;
       try {

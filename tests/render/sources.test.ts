@@ -3,6 +3,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Device } from "../../src/device.js";
 import { applyLinks, planLinks } from "../../src/render/links.js";
+import { planUserOverrides } from "../../src/render/overrides.js";
 import { ensurePinTree, fetchSource, pinTree } from "../../src/sources/cache.js";
 import { parsePolicyAt } from "../../src/sources/catalog.js";
 import { loadState } from "../../src/state.js";
@@ -141,6 +142,7 @@ describe("flat source links", () => {
 
       const after = await sync(text + deny(off));
       expect(after.needsYou.filter((n) => n.reason_code === "skill_clash")).toEqual([]);
+      expect(planUserOverrides(parsePolicyAt(lib, text + deny(off)).policy, loadState())).toEqual([]);
       expect(linksUnder(home)).toContain(".claude/skills/grilling");
     });
   });
