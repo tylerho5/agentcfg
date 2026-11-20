@@ -19,7 +19,7 @@ import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, exitCode, renderJson, renderText, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
 import { stripExternal } from "./policy/edit.js";
 import type { Policy } from "./policy/types.js";
-import { classifyRemote, commitAndPush, dirtyPaths, ensureIgnore, fetchFailureAction, pull, pushFailureAction, withLock, type PullState, type PushResult } from "./repo.js";
+import { classifyRemote, commitAndPush, dirtyPaths, ensureIgnore, fetchFailureAction, pull, pushFailureAction, SYNC_COMMIT_PREFIX, withLock, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
 import { applyOverrides, planOverrides, type OverrideAction } from "./render/overrides.js";
@@ -165,7 +165,7 @@ function mcpEffect(op: string): [string, string] {
 function commitMessage(device: string, changed: Change[]): string {
   const items = [...new Set(changed.filter((c) => c.operation !== "give").map((c) => `${c.operation} ${c.item}`))];
   const head = items.slice(0, 3).join(", ") + (items.length > 3 ? `, +${items.length - 3} more` : "");
-  return `${NAME}: sync from ${device}${head ? `: ${head}` : ""}`;
+  return `${SYNC_COMMIT_PREFIX}${device}${head ? `: ${head}` : ""}`;
 }
 
 export interface Ctx {
@@ -789,7 +789,7 @@ async function commitOwnEdits(device: Device, out: SyncResult, state: State, pat
     return false;
   }
   try {
-    const res = await commitAndPush(repo, `${NAME}: sync from ${device.device}: commit earlier sync edits`, paths);
+    const res = await commitAndPush(repo, `${SYNC_COMMIT_PREFIX}${device.device}: commit earlier sync edits`, paths);
     storeNote(out, clearOwnEdits(state));
     out.commit = res.commit;
     out.pushed = res.pushed;
@@ -855,7 +855,7 @@ export async function commitSkillEdits(
   }
   const items = [...hit.keys()].sort().map((n) => `skill:${n}`);
   try {
-    const res = await commitAndPush(repo, `${NAME}: sync from ${device.device}: commit edits to ${items.join(", ")}`, paths);
+    const res = await commitAndPush(repo, `${SYNC_COMMIT_PREFIX}${device.device}: commit edits to ${items.join(", ")}`, paths);
     out.commit = res.commit;
     out.pushed = res.pushed;
     if (res.pushed && out.counts) out.counts.pushed_commits += 1;
