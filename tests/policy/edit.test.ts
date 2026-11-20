@@ -181,7 +181,7 @@ describe("stripExternal", () => {
 describe("writeSource", () => {
   const sha = (c: string) => c.repeat(40);
   const def: SourceFields = {
-    repo: "https://github.com/obra/superpowers", ref: "main", pin: sha("a"), skillsPath: "skills",
+    repo: "https://github.com/obra/superpowers", ref: "main", follow: false, pin: sha("a"), skillsPath: "skills",
     modes: { claude: "native", codex: "flat" }, native: { claude: "superpowers@claude-plugins-official" }, adopt: false,
   };
   const blockOf = (text: string) => /\[sources\.matt\][^[]*/.exec(text)?.[0] ?? "";
@@ -192,6 +192,7 @@ describe("writeSource", () => {
     ["adds a source", () => added, { matt: { ...def, skills: null } }],
     ["changes only the pin", () => writeSource(added, "matt", { ...def, pin: sha("b") }), { matt: { ...def, pin: sha("b"), skills: null } }],
     ["adopt and pick round trip", () => writeSource(added, "matt", { ...def, adopt: true, pick: ["grilling"] }), { matt: { ...def, adopt: true, pick: ["grilling"], skills: ["grilling"] } }],
+    ["follow round trips", () => writeSource(added, "matt", { ...def, follow: true }), { matt: { ...def, follow: true, skills: null } }],
     ["removes a source", () => writeSource(added, "matt", null), {}],
   ])("%s", (_n, run, expected) => {
     expect(parse(edited(contract, run)).policy.sources).toEqual(expected);

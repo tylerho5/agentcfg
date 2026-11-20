@@ -19,7 +19,7 @@ import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, exitCode, renderJson, renderText, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
 import { stripExternal } from "./policy/edit.js";
 import type { Policy } from "./policy/types.js";
-import { classifyRemote, commitAndPush, dirtyPaths, ensureIgnore, fetchFailureAction, pull, pushFailureAction, withLock, type PullState, type PushResult } from "./repo.js";
+import { classifyRemote, commitAndPush, dirtyPaths, ensureIgnore, fetchFailureAction, mergeMoves, pull, pushFailureAction, withLock, withMoves, type FollowMove, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
 import { applyOverrides, planOverrides, type OverrideAction } from "./render/overrides.js";
@@ -31,7 +31,7 @@ import { loadState, saveState, type State } from "./state.js";
 import { clearRemoved } from "./surfaces.js";
 import { pinTree, pruneTrees } from "./sources/cache.js";
 import { captureNative, sourcePlugins } from "./sources/capture.js";
-import { parsePolicyAt, refreshSources } from "./sources/catalog.js";
+import { droppedFollows, parsePolicyAt, refreshSources, type PinMove } from "./sources/catalog.js";
 import { applyNative, planNative } from "./sources/native.js";
 
 export type Stage = "pull" | "intake" | "capture" | "external" | "commit" | "render" | "journal";
@@ -165,10 +165,12 @@ function mcpEffect(op: string): [string, string] {
   return ["outdated", "enabled"];
 }
 
+const SYNC_SUBJECT = `${NAME}: sync from `;
+
 function commitMessage(device: string, changed: Change[]): string {
   const items = [...new Set(changed.filter((c) => c.operation !== "give").map((c) => `${c.operation} ${c.item}`))];
   const head = items.slice(0, 3).join(", ") + (items.length > 3 ? `, +${items.length - 3} more` : "");
-  return `${NAME}: sync from ${device}${head ? `: ${head}` : ""}`;
+  return `${SYNC_SUBJECT}${device}${head ? `: ${head}` : ""}`;
 }
 
 export interface Ctx {
@@ -332,6 +334,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   if (pullState && pullState !== "dirty") storeNote(out, clearOwnEdits(state));
   if (pullState === "ok" || pullState === "ahead") {
     out.counts.pulled_commits = headBefore ? await countRange(repo, [`${headBefore}..HEAD`]) : 0;
+    if (headBefore && out.counts.pulled_commits) out.needsYou.push(...(await droppedFollows(repo, headBefore)));
   } else if (pullState) {
     out.stages.pull = pullState === "offline" || pullState === "fetch_failed" ? "failed" : "not_run";
     if (pullState === "offline") notes.push(note("pull_offline", `Could not reach the remote; rendered from the local ${POLICY_FILE}`));
@@ -346,10 +349,12 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     out.needsYou.push({ reason_code: "policy_unreadable", action: `Could not read ${policyFile} (${safeMessage(e)}); fix it, then sync again.` });
     return finish(ctx, device, out, notes, pullState);
   }
+  let followed: { text: string; moves: PinMove[] } = { text, moves: [] };
   try {
     const refreshed = await refreshSources(text);
     out.needsYou.push(...refreshed.needsYou);
     notes.push(...refreshed.notes);
+    followed = refreshed;
   } catch (e) {
     out.needsYou.push({ reason_code: "source_fetch_failed", action: `Could not refresh the sources (${safeMessage(e)}); fix it, then sync again.` });
   }
@@ -397,6 +402,17 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       policy = p.policy;
       return true;
     };
+    let moved: PinMove[] = [];
+    if (followed.moves.length && accept(followed.text)) {
+      moved = followed.moves;
+      writeAtomic(policyFile, followed.text);
+      text = followed.text;
+      for (const m of followed.moves) {
+        const [item, from, to] = [`source:${m.alias}`, m.from.slice(0, 7), m.to.slice(0, 7)];
+        out.changed.push({ operation: "source_follow", item, summary: `Moved ${item} from ${from} to ${to}, the head of ${m.ref}` });
+        out.effect.push({ item, agent: "all", scope: "user", layer: "source", before: from, after: to, state: "applied" });
+      }
+    }
     await stage("intake", async () => {
       if (pullState !== "fetch_failed") {
         const bundled = await ensureBundledSkill(repo, text, ctx);
@@ -484,7 +500,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       }
     })();
     if (text !== original || adopted.length || ignore.length || written.length) {
-      recordOwnEdits(repo, state, text !== original, adopted, [...ignore, ...written]);
+      recordOwnEdits(repo, state, text !== original, adopted, [...ignore, ...written], moved);
       storeNote(out, saveState(state));
     }
     if (parsePolicyAt(repo, text).errors.length) {
@@ -706,6 +722,8 @@ function ownedPin(value: string): string | undefined {
 }
 
 const OWN_EDITS = "sync:uncommitted";
+// The follow moves inside the recorded edits, so the commit that finally takes them can say which pin changes were automatic.
+const OWN_MOVES = "sync:follow-moves";
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const mentions = (text: string, item: string) => new RegExp(`(^|[\\s(])${escapeRe(item)}(?=$|[\\s.,;:)])`).test(text);
 
@@ -740,16 +758,26 @@ function filesUnder(repo: string, rel: string): string[] {
   return out;
 }
 
-export function recordOwnEdits(repo: string, state: State, policyWritten: boolean, adopted: string[], files: string[] = []) {
+function readOwnMoves(state: State): FollowMove[] {
+  try {
+    return state.keys[OWN_MOVES] ? (JSON.parse(state.keys[OWN_MOVES]) as FollowMove[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function recordOwnEdits(repo: string, state: State, policyWritten: boolean, adopted: string[], files: string[] = [], moves: FollowMove[] = []) {
   const rec: OwnEdits = { ...readOwnEdits(state) };
   const paths = [...(policyWritten ? [POLICY_FILE] : []), ...files, ...adopted.flatMap((f) => filesUnder(repo, f))];
   for (const rel of paths) rec[rel] = entryId(repo, rel);
   state.keys[OWN_EDITS] = JSON.stringify(rec);
+  if (moves.length) state.keys[OWN_MOVES] = JSON.stringify(mergeMoves(readOwnMoves(state), moves.map(({ alias, from, to }) => ({ alias, from, to }))));
 }
 
 function clearOwnEdits(state: State): NeedsYou | null {
   if (state.keys[OWN_EDITS] === undefined) return null;
   delete state.keys[OWN_EDITS];
+  delete state.keys[OWN_MOVES];
   return saveState(state);
 }
 
@@ -782,7 +810,7 @@ async function commitOwnEdits(device: Device, out: SyncResult, state: State, pat
     return false;
   }
   try {
-    const res = await commitAndPush(repo, `${NAME}: sync from ${device.device}: commit earlier sync edits`, paths);
+    const res = await commitAndPush(repo, withMoves(`${SYNC_SUBJECT}${device.device}: commit earlier sync edits`, readOwnMoves(state)), paths);
     storeNote(out, clearOwnEdits(state));
     out.commit = res.commit;
     out.pushed = res.pushed;
@@ -848,7 +876,7 @@ export async function commitSkillEdits(
   }
   const items = [...hit.keys()].sort().map((n) => `skill:${n}`);
   try {
-    const res = await commitAndPush(repo, `${NAME}: sync from ${device.device}: commit edits to ${items.join(", ")}`, paths);
+    const res = await commitAndPush(repo, `${SYNC_SUBJECT}${device.device}: commit edits to ${items.join(", ")}`, paths);
     out.commit = res.commit;
     out.pushed = res.pushed;
     if (res.pushed && out.counts) out.counts.pushed_commits += 1;
@@ -881,7 +909,7 @@ async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unc
   if (!dirty && ahead === 0) return;
   let res: PushResult;
   try {
-    res = await commitAndPush(repo, commitMessage(device.device, out.changed), paths);
+    res = await commitAndPush(repo, withMoves(commitMessage(device.device, out.changed), readOwnMoves(state)), paths);
   } catch (e) {
     out.stages.commit = "failed";
     out.needsYou.push(uncommitted(repo, await dirtyPaths(repo).catch(() => []), e));
