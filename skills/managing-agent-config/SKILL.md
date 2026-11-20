@@ -7,7 +7,7 @@ description: Use when the user asks to add, remove, limit, or explain a skill or
 
 `agentcfg` owns every agent's skills and MCP servers on this device. It keeps one policy file, `agentcfg.toml`, in the user's skills repo and writes each agent's own files from it.
 
-Do not edit `~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`, `~/.codex/config.toml`, `~/.pi/agent/mcp-adapter.json`, skill folders under `.claude/skills` or `.agents/skills`, or `agentcfg.toml` by hand. Do not run `claude mcp add` or `pi mcp add`. Run the matching `agentcfg` command instead, then report its output to the user.
+Do not edit `~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`, `~/.codex/config.toml`, `~/.pi/agent/mcp-adapter.json`, skill folders under `.claude/skills` or `.agents/skills`, or `agentcfg.toml` by hand. Do not run `claude mcp add`, `claude mcp remove` or `pi mcp add`; removing a server inside an agent turns it off for that agent on this device until it is added back. Run the matching `agentcfg` command instead, then report its output to the user.
 
 ## Commands
 
@@ -26,6 +26,7 @@ Do not edit `~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`, `~/.codex/
 | "Get rid of the old-deploy skill" | `agentcfg retire old-deploy` |
 | "Why does Codex see grill-with-docs here?" | `agentcfg explain skill:grill-with-docs --agent codex` |
 | "Is everything in sync?" | `agentcfg status` |
+| "Asana says it needs authentication" | `agentcfg login asana` (tell the user to run it, since sign-in opens a browser and may prompt; `--agent <id>` for one agent) |
 | "Turn Superpowers off" | `agentcfg source off superpowers`, show the plan, then rerun with `--yes` |
 | "What changed upstream in caveman?" | `agentcfg source diff caveman` |
 | "Take the new caveman" | `agentcfg source update caveman` |
