@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { run } from "../src/cli.js";
@@ -294,6 +294,31 @@ describe("--repo by path or URL", () => {
     seenAt(move(dir));
     await run(["hook", "sync"], fx.deps);
     expect(existsSync(join(dir, ".claude/skills/grill-with-docs"))).toBe(false);
+  });
+
+  it("a full sync keeps the links in a recorded checkout git cannot read, and reports it", async () => {
+    fx.restore();
+    start(appSkill);
+    const dir = checkout("acme");
+    const link = join(dir, ".claude/skills/grill-with-docs");
+    await run(["hook", "sync", "--checkout", dir], { ...fx.deps, cwd: dir });
+    expect(existsSync(link)).toBe(true);
+    appendFileSync(join(dir, ".git/config"), "\n[broken\n");
+    const out = json((await cmd("sync", "--json")).stdout);
+    expect(existsSync(link)).toBe(true);
+    expect(out.needs_you).toContainEqual(expect.objectContaining({ reason_code: "checkout_unreadable" }));
+  });
+
+  it("reports a skill folder checked out as a file and links nothing into it", async () => {
+    fx.restore();
+    start(appSkill);
+    const dir = checkout("acme");
+    mkdirSync(join(dir, ".claude"), { recursive: true });
+    writeFileSync(join(dir, ".claude/skills"), "../.agents/skills");
+    const out = json((await run(["sync", "--here", "--json"], { ...fx.deps, cwd: dir })).stdout);
+    expect(readFileSync(join(dir, ".claude/skills"), "utf8")).toBe("../.agents/skills");
+    expect(out.needs_you).toContainEqual(expect.objectContaining({ reason_code: "skill_root_not_folder" }));
+    expect(out.needs_you.map((n) => n.reason_code)).not.toContain("link_failed");
   });
 
   it("a dry run plans the recorded checkouts a sync renders, and not a home directory", async () => {
