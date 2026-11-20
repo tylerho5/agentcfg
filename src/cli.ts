@@ -9,6 +9,7 @@ import { importCommand } from "./commands/import.js";
 import { ignoreCommand } from "./commands/ignore.js";
 import { revoke, ruleCommand, targetCommand, usePlugin } from "./commands/items.js";
 import { explainCommand, exportPatchCommand, formatEvents, logCommand, matrixCommand, statusCommand, syncCommand } from "./commands/query.js";
+import { loginCommand } from "./commands/login.js";
 import { adoptPath, newSkill, retire } from "./commands/skills.js";
 import { sourceAdd, sourceDiff, sourceRemove, sourceSetMode, sourceSwitch, sourceUpdate } from "./commands/sources.js";
 import { gitHook, gitHookBounded } from "./hooks/git.js";
@@ -100,6 +101,10 @@ const COMMANDS: CommandSpec[] = [
     },
   },
   { name: "status", description: "Check rendered config against the policy", handler: (inv) => statusCommand(inv) },
+  {
+    name: "login", args: "<server>", options: [["--agent <id>", "An agent; repeat for more", "list"], ["--no-browser", "Print the sign-in URL instead of opening a browser"]],
+    description: "Sign an MCP server in for each agent it is given to", handler: (inv, [server], o) => loginCommand(inv, server!, { agent: o.agent as string[], noBrowser: o.browser === false }),
+  },
   {
     name: "explain", args: "<item>", options: [["--repo <name>", "The repo to explain"], ["--agent <id>", "An agent; repeat for more", "list"]],
     description: "Explain why an item resolves the way it does", handler: (inv, [item], o) => explainCommand(inv, item!, { agent: o.agent as string[], repo: o.repo as string | undefined }),
