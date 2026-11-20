@@ -227,22 +227,33 @@ export function seenCheckouts(state: State): [string, string][] {
 }
 
 // Scope all renders the search_roots checkouts plus the starting checkout and every recorded one still on disk with its origin.
-export async function scopeCheckouts(ctx: Pick<Ctx, "opts" | "cwd">, device: Device, state: State, notes: Unchanged[]): Promise<{ scoped: Device; here: Checkout | null }> {
+export async function scopeCheckouts(ctx: Pick<Ctx, "opts" | "cwd">, device: Device, state: State, notes: Unchanged[]): Promise<{ scoped: Device; here: Checkout | null; needsYou: NeedsYou[] }> {
+  const needsYou: NeedsYou[] = [];
   if (ctx.opts.scope === "all") {
     const usable = (c: Checkout | null, identity = c?.identity) =>
       c?.identity && c.identity === identity && c.worktrees.length > 0 && !c.worktrees.some(isHome) ? c : null;
     const here = usable(ctx.opts.withCwd ? await checkoutAt(ctx.cwd).catch(() => null) : null);
-    const seen = await Promise.all(seenCheckouts(state).map(async ([identity, path]) =>
-      usable(existsSync(path) ? await checkoutAt(path).catch(() => null) : null, identity)));
+    const seen = await Promise.all(seenCheckouts(state).map(async ([identity, path]) => {
+      if (!existsSync(path)) return null;
+      try {
+        return usable(await checkoutAt(path), identity);
+      } catch (e) {
+        needsYou.push({
+          reason_code: "checkout_unreadable", scope: `repo:${identity}`,
+          action: `git could not read ${path} (${safeMessage(e).split(/\r?\n/)[0]}); ${NAME} skipped it and left its links and settings as they are. Fix the checkout, then sync again.`,
+        });
+        return null;
+      }
+    }));
     const extra = [...new Set([here, ...seen].flatMap((c) => (c ? [c.path] : [])))].filter((p) => !device.searchRoots.includes(p));
-    return { scoped: extra.length ? { ...device, searchRoots: [...device.searchRoots, ...extra] } : device, here };
+    return { scoped: extra.length ? { ...device, searchRoots: [...device.searchRoots, ...extra] } : device, here, needsYou };
   }
   const here = await checkoutAt(ctx.cwd).catch(() => null);
   if (!here || here.worktrees.length === 0) {
     notes.push(note("cwd_not_repo", `${ctx.cwd} is not a git checkout; synced user scope only`));
-    return { scoped: { ...device, searchRoots: [] }, here: null };
+    return { scoped: { ...device, searchRoots: [] }, here: null, needsYou };
   }
-  return { scoped: { ...device, searchRoots: [here.path] }, here };
+  return { scoped: { ...device, searchRoots: [here.path] }, here, needsYou };
 }
 
 function hereFilter(registry: Record<string, AgentDef>, agents: string[], scope: SyncOptions["scope"], here: Checkout | null) {
@@ -312,7 +323,8 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     out.needsYou.push({ reason_code: "state_unreadable", action: `Could not read the ownership state (${safeMessage(e)}); fix it, then sync again.` });
     return finish(ctx, device, out, notes, undefined);
   }
-  const { scoped, here } = await scopeCheckouts(ctx, device, state, notes);
+  const { scoped, here, needsYou: unreadable } = await scopeCheckouts(ctx, device, state, notes);
+  out.needsYou.push(...unreadable);
   if (here?.identity) {
     state.keys[`seen:${here.identity}`] = JSON.stringify({ path: here.path, lastSeen: ctx.now().toISOString() });
     storeNote(out, saveState(state));

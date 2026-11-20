@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { lstat, mkdir, readFile, readlink, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { activeAgents, loadRegistry, projectTrusted, type AgentDef, type Env, type ManualOnlyMarker } from "../agents/registry.js";
@@ -325,7 +325,15 @@ export async function planLinks(
     const rootsOf = (a: string) => {
       const def: AgentDef = registry[a]!;
       const roots = base === null ? def.skillRoots.user : def.skillRoots.project;
-      return roots.map((r) => ({ kind: r.kind, path: realish(base === null ? expandHome(r.path) : join(base, r.path)) }));
+      return roots.map((r) => ({ kind: r.kind, rel: r.path, path: realish(base === null ? expandHome(r.path) : join(base, r.path)) }))
+        .filter((r) => {
+          if (base === null || !statSync(r.path, { throwIfNoEntry: false })?.isFile()) return true;
+          needs(`file-root\0${r.path}`, {
+            reason_code: "skill_root_not_folder", scope: scopeId,
+            action: `${r.path} is a file where a skill folder belongs, so ${NAME} linked nothing there. If git tracks it as a symlink, it was checked out with core.symlinks off: run git config --global core.symlinks true, then git -C ${base} checkout -- ${r.rel}.`,
+          });
+          return false;
+        });
     };
     const readers = new Map<string, Set<string>>();
     for (const a of agents) for (const r of rootsOf(a)) readers.set(r.path, (readers.get(r.path) ?? new Set()).add(a));
@@ -468,8 +476,11 @@ export async function planLinks(
     }
   }
 
+  // A checkout that still exists but was not scanned this run (git refused it, or it left the search roots) keeps its links.
+  const userRoots = new Set(Object.values(registry).flatMap((d) => d.skillRoots.user.map((r) => realish(expandHome(r.path)))));
+  const unscanned = (p: string) => !covered.some((w) => inside(w, p)) && !userRoots.has(realish(dirname(p))) && existsSync(dirname(p));
   const unlinks: UnlinkAction[] = Object.entries(state.links)
-    .filter(([p]) => !desired.has(p) && !held.has(p) && (scope === "all" || (covered.some((w) => inside(w, p)) && !readersSee(p, basename(p)))))
+    .filter(([p]) => !desired.has(p) && !held.has(p) && (scope === "all" ? !unscanned(p) : covered.some((w) => inside(w, p)) && !readersSee(p, basename(p))))
     .map(([path, target]) => ({ kind: "unlink", skill: basename(path), path, target }));
   const links = [...desired.values()].sort((a, b) => a.path.localeCompare(b.path));
   for (const a of plan.actions) {
