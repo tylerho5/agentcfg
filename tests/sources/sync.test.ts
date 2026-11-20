@@ -28,12 +28,14 @@ afterEach(() => {
 const grilling = (body = "a") => ({ "skills/cat/grilling/SKILL.md": `---\nname: grilling\n---\n${body}\n`, "skills/cat/other/SKILL.md": "---\nname: other\n---\n" });
 const GIVE = '\n[[rule]]\ngive = ["source:matt"]\nto = "everywhere"\n';
 
-function flatPolicy(repo: string, pin: string) {
-  return `${BASE_POLICY}\n[sources.matt]\nrepo = ${JSON.stringify(repo)}\npin = "${pin}"\npick = ["grilling"]\nmodes = { claude = "flat", codex = "flat", pi = "flat" }\n${GIVE}`;
+function flatPolicy(repo: string, pin: string, follow = false) {
+  return `${BASE_POLICY}\n[sources.matt]\nrepo = ${JSON.stringify(repo)}\n${follow ? "follow = true\n" : ""}pin = "${pin}"\npick = ["grilling"]\nmodes = { claude = "flat", codex = "flat", pi = "flat" }\n${GIVE}`;
 }
 
 const sync_ = (): Promise<SyncResult> => sync({ scope: "all", quiet: false }, fx.deps);
 const needs = (r: { needsYou: { reason_code: string }[] }) => r.needsYou.map((n) => n.reason_code);
+const sourceNeeds = (r: { needsYou: { reason_code: string }[] }) => needs(r).filter((c) => c.startsWith("source_"));
+const pinOf = (sha: string) => new RegExp(`pin\\s*=\\s*"${sha}"`);
 
 function failingSsh(message: string) {
   const script = join(fx.home, "ssh.sh");
@@ -51,16 +53,40 @@ describe("sources in sync and status", { timeout: 30_000 }, () => {
     head0 = up.head();
   });
 
-  it("sync links the pinned source and holds the pin", async () => {
-    fx = setupCli(flatPolicy(up.url, head0));
-    const first = await sync_();
-    expect(needs(first)).toEqual([]);
+  it.each<[string, boolean, (up: Upstream, at: { pin: string; parent: string }) => string]>([
+    ["a pinned source keeps its pin", false, (u, at) => (u.commit(grilling("c")), at.pin)],
+    ["a followed source moves to the new head", true, (u) => u.commit(grilling("c"))],
+    ["a followed source takes a rewritten ref", true, (u) => {
+      const rewritten = makeUpstream(grilling("rewritten"));
+      git(u.bare, "fetch", "-q", rewritten.bare, "+main:refs/heads/main");
+      return rewritten.head();
+    }],
+    ["a followed source never moves back to an older head", true, (u, at) => (git(u.bare, "update-ref", "refs/heads/main", at.parent), at.pin)],
+  ])("%s", async (_n, follow, move) => {
+    const at = { parent: head0, pin: up.commit(grilling("b")) };
+    fx = setupCli(flatPolicy(up.url, at.pin, follow));
+    expect(sourceNeeds(await sync_())).toEqual([]);
     const link = join(fx.home, ".claude", "skills", "grilling");
-    expect(realpathSync(link)).toContain(join("pins", head0));
-    up.commit(grilling("b"));
+    expect(realpathSync(link)).toContain(join("pins", at.pin));
+    const want = move(up, at);
+    const r = await sync_();
+    expect(fx.remotePolicy()).toMatch(pinOf(want));
+    expect(realpathSync(link)).toContain(join("pins", want));
+    const moved = r.effect.filter((e) => e.item === "source:matt" && e.layer === "source" && e.state === "applied");
+    expect(moved).toEqual(want === at.pin ? [] : [expect.objectContaining({ before: at.pin.slice(0, 7), after: want.slice(0, 7) })]);
+  });
+
+  it("status shows a followed source and its pending move instead of asking for an update", async () => {
+    fx = setupCli(flatPolicy(up.url, head0, true));
     await sync_();
-    expect(realpathSync(link)).toContain(join("pins", head0));
-    expect(fx.policy()).toContain(`pin = "${head0}"`);
+    up.commit(grilling("b"));
+    expect((await fetchSource("matt", up.url)).state).toBe("ok");
+    const r = await status(fx.deps);
+    expect(needs(r)).not.toContain("source_behind");
+    expect(r.unchanged.find((u) => u.reason_code === "source_follows")?.reason).toBe(
+      `source:matt follows main at ${head0.slice(0, 7)}; the next sync moves it 1 commit forward; changed skills: grilling`,
+    );
+    expect(r.next).toContain(`${NAME} sync`);
   });
 
   it("status reports a source that is behind", async () => {
@@ -89,15 +115,20 @@ describe("sources in sync and status", { timeout: 30_000 }, () => {
     expect(realpathSync(link)).toContain(join("pins", head0));
   });
 
-  it("offline keeps the last good state", async () => {
-    fx = setupCli(flatPolicy("ssh://offline.invalid/o/matt.git", head0));
+  it.each([
+    ["an offline", false, "ssh: Could not resolve hostname offline.invalid", "source_offline"],
+    ["an offline", true, "ssh: Could not resolve hostname offline.invalid", "source_offline"],
+    ["a refused", true, "git@github.com: Permission denied (publickey).", "source_auth"],
+  ])("%s fetch keeps the last good state (follow %s)", async (_kind, follow, message, code) => {
+    fx = setupCli(flatPolicy("ssh://offline.invalid/o/matt.git", head0, follow));
+    up.commit(grilling("b"));
     expect((await fetchSource("matt", up.url)).state).toBe("ok");
     await ensurePinTree("matt", head0);
-    failingSsh("ssh: Could not resolve hostname offline.invalid");
+    failingSsh(message);
     const r = await sync_();
-    expect(r.needsYou.filter((n) => n.reason_code.startsWith("source_"))).toEqual([]);
-    expect(r.unchanged.map((u) => u.reason_code)).toContain("source_offline");
+    expect([...sourceNeeds(r), ...r.unchanged.map((u) => u.reason_code).filter((c) => c.startsWith("source_"))]).toEqual([code]);
     expect(realpathSync(join(fx.home, ".claude", "skills", "grilling"))).toContain(join("pins", head0));
+    expect(fx.policy()).toMatch(pinOf(head0));
   });
 
   it("auth failure names the URL, never a token", async () => {

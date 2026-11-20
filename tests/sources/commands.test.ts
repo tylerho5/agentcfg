@@ -1,9 +1,10 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { run } from "../../src/cli.js";
 import { pinTree } from "../../src/sources/cache.js";
 import { BASE_POLICY, setupCli, writeRemote, type Fixture } from "../helpers/cli-fixture.js";
+import { git, tempDir } from "../helpers/git.js";
 import { makeUpstream, type Upstream } from "../helpers/upstream.js";
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -121,6 +122,38 @@ describe("source commands", { timeout: 30_000 }, () => {
     expect((await sh("source", "update", "matt", "--to", old, "--yes")).code).toBe(0);
     expect(fx.policy()).toMatch(pinOf(old));
     expect(realpathSync(link())).toContain(join("pins", old));
+  });
+
+  it.each<[string, string[], (h: { old: string; next: string }) => string[], "old" | "next", boolean]>([
+    ["add --follow, then a plain update, keeps following", ["--follow"], () => [], "next", true],
+    ["update --follow moves to the head and follows", [], () => ["--follow"], "next", true],
+    ["update --no-follow stops following and keeps the pin", ["--follow"], () => ["--no-follow"], "old", false],
+    ["update --to pins a commit and stops following", ["--follow"], (h) => ["--to", h.old], "old", false],
+  ])("%s", async (_n, addFlags, updateFlags, want, follows) => {
+    const up = makeUpstream(FILES);
+    fx = setupCli(BASE_POLICY);
+    expect((await sh("source", "add", "matt", up.url, ...addFlags, "--yes")).code).toBe(0);
+    const h = { old: up.head(), next: up.commit({ "skills/cat/grilling/SKILL.md": "---\nname: grilling\n---\nnew\n" }) };
+    expect((await sh("source", "update", "matt", ...updateFlags(h), "--yes")).code).toBe(0);
+    const remote = fx.remotePolicy();
+    expect(remote).toMatch(pinOf(h[want]));
+    expect(/follow\s*=\s*true/.test(remote)).toBe(follows);
+    expect(realpathSync(link())).toContain(join("pins", h[want]));
+  });
+
+  it("update refuses --to with --follow before it pulls", async () => {
+    const up = await added();
+    const other = join(tempDir(), "other");
+    git(fx.home, "clone", "-q", fx.bare, other);
+    writeFileSync(join(other, "note.md"), "x\n");
+    git(other, "add", "-A");
+    git(other, "-c", "user.name=o", "-c", "user.email=o@example.com", "commit", "-qm", "remote edit");
+    git(other, "push", "-q");
+    const head = git(fx.clone, "rev-parse", "HEAD");
+    const r = await json("source", "update", "matt", "--to", up.head(), "--follow", "--yes");
+    expect(r.code).toBe(2);
+    expect(r.out.needs_you.map((n: { reason_code: string }) => n.reason_code)).toEqual(["usage"]);
+    expect(git(fx.clone, "rev-parse", "HEAD")).toBe(head);
   });
 
   it("diff --json lists commits, per-skill patches and changes outside skills", async () => {

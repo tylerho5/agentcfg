@@ -28,6 +28,7 @@ export interface SourceAddFlags {
   native: string[];
   pick: string[];
   adopt: boolean;
+  follow: boolean;
 }
 
 export interface SourceDiffJson {
@@ -147,12 +148,12 @@ export function sourceAdd(inv: Invocation, alias: string, repo: string, f: Sourc
     const unsupported = nativeRefusal(ws, alias, tree, req.modes);
     if (unsupported) return unsupported;
     const def: SourceFields = {
-      repo, ref, pin, skillsPath, modes: req.modes, native: req.native, adopt: f.adopt,
+      repo, ref, follow: f.follow, pin, skillsPath, modes: req.modes, native: req.native, adopt: f.adopt,
       ...(f.pick.length ? { pick: f.pick } : {}),
     };
     const rule = { verb: "give" as const, items: [itemOf(alias)], to: "everywhere" };
     return {
-      op: "source_add", summary: `Added ${itemOf(alias)} at ${pin.slice(0, 7)}`, items: [itemOf(alias)], targets: [EVERYWHERE], rule,
+      op: "source_add", summary: `Added ${itemOf(alias)} at ${pin.slice(0, 7)}${f.follow ? `, following ${ref}` : ""}`, items: [itemOf(alias)], targets: [EVERYWHERE], rule,
       edit: (text) => {
         const withSource = writeSource(text, alias, def);
         return addRule(ws.policy.targets["everywhere"] ? withSource : upsertTarget(withSource, "everywhere", EVERYWHERE), rule).text;
@@ -248,31 +249,47 @@ export function sourceSetMode(inv: Invocation, alias: string, f: { mode: string[
   });
 }
 
-export function sourceUpdate(inv: Invocation, alias: string, f: { to?: string }): Promise<Result> {
+const pinState = (def: Pick<SourceDef, "follow" | "ref">) => (def.follow ? `follows ${def.ref}` : "pinned");
+
+// A --to pin stops a followed source following, or the next sync would move it back to the head.
+export async function sourceUpdate(inv: Invocation, alias: string, f: { to?: string; follow?: boolean }): Promise<Result> {
+  if (f.to && f.follow) return usage("--to pins a commit and --follow moves the pin to the branch head; use one.");
   return propose(inv, async (ws) => {
     const def = ws.policy.sources[alias];
     if (!def) return unknownSource(ws, alias);
     const item = itemOf(alias);
-    const fetched = await fetchSource(alias, def.repo);
-    if (fetched.state !== "ok" && !f.to) return fetchRefusal(alias, def.repo, fetched);
-    const target = f.to ?? (await refHead(alias, def.ref));
-    if (!target) {
-      return refused("unknown_ref", {
-        effectNote: "None. The branch was not found.", unchanged: `${redactUrl(def.repo)} has no branch ${def.ref}`,
-        needs: "Fix ref in agentcfg.toml", next: "Fix the file, then retry",
-      });
-    }
-    if (!(await ensurePinTree(alias, target))) {
-      return refused("unknown_commit", {
-        effectNote: "None. The commit was not found.", unchanged: `${redactUrl(def.repo)} has no commit ${target}; --to needs the full 40-character sha`,
-        needs: "Name a commit the repo has", next: `Run ${NAME} source diff ${alias} to see the commits`,
-      });
+    const follow = f.follow ?? (f.to ? false : def.follow);
+    let target = def.pin;
+    if (f.to || f.follow !== false) {
+      const fetched = await fetchSource(alias, def.repo);
+      if (fetched.state !== "ok" && !f.to) return fetchRefusal(alias, def.repo, fetched);
+      const found = f.to ?? (await refHead(alias, def.ref));
+      if (!found) {
+        return refused("unknown_ref", {
+          effectNote: "None. The branch was not found.", unchanged: `${redactUrl(def.repo)} has no branch ${def.ref}`,
+          needs: "Fix ref in agentcfg.toml", next: "Fix the file, then retry",
+        });
+      }
+      if (!(await ensurePinTree(alias, found))) {
+        return refused("unknown_commit", {
+          effectNote: "None. The commit was not found.", unchanged: `${redactUrl(def.repo)} has no commit ${found}; --to needs the full 40-character sha`,
+          needs: "Name a commit the repo has", next: `Run ${NAME} source diff ${alias} to see the commits`,
+        });
+      }
+      target = found;
     }
     const [from, to] = [def.pin.slice(0, 7), target.slice(0, 7)];
-    const base = { items: [item], targets: [EVERYWHERE], summary: `Moved ${item} from ${from} to ${to}` };
-    if (target === def.pin) return noChange(ws, base, `${item} is already at ${from}. Nothing was written`);
-    const row = (state: Effect["state"]): Effect[] => [{ item, agent: "all", scope: "user", layer: "source", before: from, after: to, state }];
-    return { ...base, op: "source_update", edit: (text) => writeSource(text, alias, { ...fieldsOf(def), pin: target }), extraEffect: row };
+    const after = { ...def, follow };
+    const moved = target !== def.pin ? `Moved ${item} from ${from} to ${to}` : "";
+    const switched = follow !== def.follow ? (follow ? `${item} follows ${def.ref}` : `${item} stopped following ${def.ref}`) : "";
+    const summary = [moved, switched].filter(Boolean).join("; ");
+    const base = { items: [item], targets: [EVERYWHERE], summary };
+    if (!moved && !switched) return noChange(ws, base, `${item} is already at ${from}${follow ? `, following ${def.ref}` : ""}. Nothing was written`);
+    const row = (state: Effect["state"]): Effect[] => [
+      ...(moved ? [{ item, agent: "all", scope: "user", layer: "source", before: from, after: to, state }] : []),
+      ...(switched ? [{ item, agent: "all", scope: "user", layer: "source", before: pinState(def), after: pinState(after), state }] : []),
+    ];
+    return { ...base, op: "source_update", edit: (text) => writeSource(text, alias, { ...fieldsOf(def), follow, pin: target }), extraEffect: row };
   });
 }
 

@@ -31,6 +31,7 @@ Do not edit `~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`, `~/.codex/
 | "Turn Superpowers off" | `agentcfg source off superpowers`, show the plan, then rerun with `--yes` |
 | "What changed upstream in caveman?" | `agentcfg source diff caveman` |
 | "Take the new caveman" | `agentcfg source update caveman` |
+| "Always use the latest caveman" | Check that every device runs an agentcfg build with `--follow` (an older build drops the setting when it rewrites the source), then `agentcfg source update caveman --follow`, show the plan, then rerun with `--yes` (undo with `--no-follow`) |
 | "Use the Codex plugin for Superpowers" | `agentcfg source mode superpowers --mode codex=native`, show the plan, then rerun with `--yes` |
 
 Items are `skill:<name>`, `mcp:<name>`, `plugin:<name>` or `source:<alias>`. A plugin no rule names stays as the agent has it. Use `plugin:<name>@<marketplace>` only when two marketplaces share a name. Pi per-repo rules can only turn a package off, and Codex and Pi need the project trusted for per-repo entries to apply. Scope a rule with `--agent <id>` and `--repo <name, path or URL>` (repeat for more), or `--to <target>` for a target named in the policy.

@@ -77,6 +77,12 @@ export async function refHead(alias: string, ref: string): Promise<string | null
   return r?.status === 0 && SHA.test(r.stdout) ? r.stdout : null;
 }
 
+// null when the clone lacks either commit, so ancestry is unknown.
+export async function isAncestor(alias: string, ancestor: string, descendant: string): Promise<boolean | null> {
+  const r = await git(alias, ["merge-base", "--is-ancestor", ancestor, descendant]);
+  return r?.status === 0 ? true : r?.status === 1 ? false : null;
+}
+
 export async function commitsBehind(alias: string, pin: string, ref: string): Promise<number | null> {
   if (!SHA.test(pin)) return null;
   const r = await git(alias, ["rev-list", "--count", `${pin}..refs/heads/${ref}`]);
