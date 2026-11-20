@@ -5,10 +5,11 @@ import { externalUnion, readInventories } from "../inventory.js";
 import { runGit } from "../git.js";
 import { NAME } from "../name.js";
 import type { NeedsYou, Unchanged } from "../output.js";
+import { writeSource } from "../policy/edit.js";
 import { parsePolicy } from "../policy/parse.js";
-import type { Policy, PolicyError } from "../policy/types.js";
+import type { Policy, PolicyError, SourceDef } from "../policy/types.js";
 import { redactUrl } from "../redact.js";
-import { ensurePinTree, fetchSource, pinTree, scanSkills, sourceRoot } from "./cache.js";
+import { ensurePinTree, fetchSource, isAncestor, pinTree, refHead, scanSkills, sourceRoot } from "./cache.js";
 
 export interface SourceSkills {
   alias: string;
@@ -53,8 +54,22 @@ async function pinReachable(alias: string, pin: string): Promise<boolean> {
   }
 }
 
-export async function refreshSources(text: string): Promise<{ needsYou: NeedsYou[]; notes: Unchanged[] }> {
-  const out = { needsYou: [] as NeedsYou[], notes: [] as Unchanged[] };
+export interface PinMove {
+  alias: string;
+  ref: string;
+  from: string;
+  to: string;
+}
+
+// The pin stays unless the head is provably not behind it; a rewritten ref, which shares no line with the pin, moves it.
+async function followHead(alias: string, def: SourceDef): Promise<string | null> {
+  const head = await refHead(alias, def.ref);
+  if (!head || head === def.pin || (await isAncestor(alias, head, def.pin)) !== false) return null;
+  return (await ensurePinTree(alias, head)) ? head : null;
+}
+
+export async function refreshSources(text: string): Promise<{ needsYou: NeedsYou[]; notes: Unchanged[]; text: string; moves: PinMove[] }> {
+  const out = { needsYou: [] as NeedsYou[], notes: [] as Unchanged[], text, moves: [] as PinMove[] };
   const { policy } = parsePolicy(text, []);
   for (const [alias, def] of Object.entries(policy.sources)) {
     const item = `source:${alias}`;
@@ -73,8 +88,14 @@ export async function refreshSources(text: string): Promise<{ needsYou: NeedsYou
     } else if (fetched.state === "failed") {
       out.needsYou.push({ reason_code: "source_fetch_failed", action: `Could not fetch ${item} from ${url} (${fetched.detail}); check the URL and access, then sync again.` });
     }
+    const head = fetched.state === "ok" && def.follow ? await followHead(alias, def) : null;
+    if (head) {
+      const { skills: _skills, ...fields } = def;
+      out.text = writeSource(out.text, alias, { ...fields, pin: head });
+      out.moves.push({ alias, ref: def.ref, from: def.pin, to: head });
+    }
     const tree = await ensurePinTree(alias, def.pin);
-    if (fetched.state === "ok" && (!tree || !(await pinReachable(alias, def.pin)))) {
+    if (!head && fetched.state === "ok" && (!tree || !(await pinReachable(alias, def.pin)))) {
       out.needsYou.push({
         reason_code: "source_pin_missing",
         action: `${item} is pinned to ${def.pin.slice(0, 7)}, which ${url} no longer has${tree ? "; the copy on this device keeps serving" : ""}. Run ${NAME} source update ${alias} --to <sha> to choose another commit.`,

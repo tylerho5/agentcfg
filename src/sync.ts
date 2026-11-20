@@ -30,7 +30,7 @@ import { getSecret, setSecret } from "./secrets.js";
 import { loadState, saveState, type State } from "./state.js";
 import { pinTree, pruneTrees } from "./sources/cache.js";
 import { captureNative, sourcePlugins } from "./sources/capture.js";
-import { parsePolicyAt, refreshSources } from "./sources/catalog.js";
+import { parsePolicyAt, refreshSources, type PinMove } from "./sources/catalog.js";
 import { applyNative, planNative } from "./sources/native.js";
 
 export type Stage = "pull" | "intake" | "capture" | "external" | "commit" | "render" | "journal";
@@ -342,10 +342,12 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     out.needsYou.push({ reason_code: "policy_unreadable", action: `Could not read ${policyFile} (${safeMessage(e)}); fix it, then sync again.` });
     return finish(ctx, device, out, notes, pullState);
   }
+  let followed: { text: string; moves: PinMove[] } = { text, moves: [] };
   try {
     const refreshed = await refreshSources(text);
     out.needsYou.push(...refreshed.needsYou);
     notes.push(...refreshed.notes);
+    followed = refreshed;
   } catch (e) {
     out.needsYou.push({ reason_code: "source_fetch_failed", action: `Could not refresh the sources (${safeMessage(e)}); fix it, then sync again.` });
   }
@@ -393,6 +395,15 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       policy = p.policy;
       return true;
     };
+    if (followed.moves.length && accept(followed.text)) {
+      writeAtomic(policyFile, followed.text);
+      text = followed.text;
+      for (const m of followed.moves) {
+        const [item, from, to] = [`source:${m.alias}`, m.from.slice(0, 7), m.to.slice(0, 7)];
+        out.changed.push({ operation: "source_follow", item, summary: `Moved ${item} from ${from} to ${to}, the head of ${m.ref}` });
+        out.effect.push({ item, agent: "all", scope: "user", layer: "source", before: from, after: to, state: "applied" });
+      }
+    }
     await stage("intake", async () => {
       if (pullState !== "fetch_failed") {
         const bundled = await ensureBundledSkill(repo, text, ctx);

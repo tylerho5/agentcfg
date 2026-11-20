@@ -429,7 +429,7 @@ export function refineConfig(res: Result, pairs: Pair[] = []): Result {
 }
 
 const REMOTE_CODES = new Set(["fetch_failed", "push_auth", "push_rejected"]);
-const SYNC_OWN_OPS = new Set(["adopt", "give", "capture"]);
+const SYNC_OWN_OPS = new Set(["adopt", "give", "capture", "source_follow"]);
 function pushFailed(inv: Invocation, ws: Workspace, res: Result, short: string, reason: string | undefined) {
   const kind = classifyRemote(reason);
   try {
