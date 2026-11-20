@@ -123,6 +123,23 @@ describe("source commands", { timeout: 30_000 }, () => {
     expect(realpathSync(link())).toContain(join("pins", old));
   });
 
+  it.each<[string, string[], (h: { old: string; next: string }) => string[], "old" | "next", boolean]>([
+    ["add --follow, then a plain update, keeps following", ["--follow"], () => [], "next", true],
+    ["update --follow moves to the head and follows", [], () => ["--follow"], "next", true],
+    ["update --no-follow stops following and keeps the pin", ["--follow"], () => ["--no-follow"], "old", false],
+    ["update --to pins a commit and stops following", ["--follow"], (h) => ["--to", h.old], "old", false],
+  ])("%s", async (_n, addFlags, updateFlags, want, follows) => {
+    const up = makeUpstream(FILES);
+    fx = setupCli(BASE_POLICY);
+    expect((await sh("source", "add", "matt", up.url, ...addFlags, "--yes")).code).toBe(0);
+    const h = { old: up.head(), next: up.commit({ "skills/cat/grilling/SKILL.md": "---\nname: grilling\n---\nnew\n" }) };
+    expect((await sh("source", "update", "matt", ...updateFlags(h), "--yes")).code).toBe(0);
+    const remote = fx.remotePolicy();
+    expect(remote).toMatch(pinOf(h[want]));
+    expect(/follow\s*=\s*true/.test(remote)).toBe(follows);
+    expect(realpathSync(link())).toContain(join("pins", h[want]));
+  });
+
   it("diff --json lists commits, per-skill patches and changes outside skills", async () => {
     const up = await added();
     up.commit({ "skills/cat/grilling/SKILL.md": "---\nname: grilling\n---\nnew line\n", "README.md": "changed\n" }, "tweak");
