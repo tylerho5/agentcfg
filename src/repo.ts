@@ -10,7 +10,7 @@ import { NAME, POLICY_FILE } from "./name.js";
 import { addRule, defineItem, removeRule, ruleId, setExport, upsertTarget, writeSource } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
 import type { External, McpDef, Policy, Rule, SkillSettings, SourceFields, Target } from "./policy/types.js";
-import { sourceSkillNames } from "./sources/catalog.js";
+import { sourceSkillNames, type PinMove } from "./sources/catalog.js";
 import { redactUrl } from "./redact.js";
 
 export type PullState = "ok" | "dirty" | "ahead" | "diverged" | "offline" | "fetch_failed";
@@ -107,15 +107,51 @@ export async function pull(repo: string, opts: GitOptions = {}): Promise<PullRes
 }
 
 export const OWN_COMMIT_PREFIX = `${NAME}: `;
-export const SYNC_COMMIT_PREFIX = `${OWN_COMMIT_PREFIX}sync from `;
 
-// Rebases the local-only commits onto ref when every one of them is a commit agentcfg made.
+// A pin move a sync made to follow a ref, carried as a commit trailer so replay can tell it from a deliberate pin change.
+export type FollowMove = Pick<PinMove, "alias" | "from" | "to">;
+const FOLLOW_TRAILER = "Agentcfg-Follow";
+const FOLLOW_LINE = new RegExp(`^${FOLLOW_TRAILER}: ([a-z0-9][a-z0-9-]*) ([0-9a-f]{40}) ([0-9a-f]{40})$`, "gm");
+
+export const withMoves = (message: string, moves: FollowMove[]): string =>
+  moves.length ? `${message}\n\n${moves.map((m) => `${FOLLOW_TRAILER}: ${m.alias} ${m.from} ${m.to}`).join("\n")}` : message;
+
+// Chains a source's moves (a to b, then b to c) into one, so the record matches the net pin change.
+export function mergeMoves(moves: FollowMove[], next: FollowMove[]): FollowMove[] {
+  const out = [...moves];
+  for (const m of next) {
+    const at = out.findIndex((e) => e.alias === m.alias);
+    if (at < 0) out.push(m);
+    else out[at] = out[at]!.to === m.from ? { alias: m.alias, from: out[at]!.from, to: m.to } : m;
+  }
+  return out;
+}
+
+interface LocalCommit {
+  sha: string;
+  subject: string;
+  moves: FollowMove[];
+}
+
+async function localCommits(repo: string, ref: string): Promise<LocalCommit[]> {
+  const log = (await must(repo, ["log", "--no-show-signature", "--reverse", "--format=%x00%H%n%B", `${ref}..HEAD`])).stdout;
+  return log.split("\0").filter(Boolean).map((entry) => {
+    const [sha = "", subject = "", ...body] = entry.split("\n");
+    const moves = [...body.join("\n").matchAll(FOLLOW_LINE)].map(([, alias, from, to]) => ({ alias: alias!, from: from!, to: to! }));
+    return { sha, subject, moves };
+  });
+}
+
+// Rebases the local-only commits onto ref when every one of them is a commit agentcfg made. A commit
+// carrying a follow move is replayed instead, because git would land its pin line wherever it merges cleanly.
 async function rebaseOwnCommits(repo: string, ref: string): Promise<boolean> {
-  const subjects = (await must(repo, ["log", "--format=%s", `${ref}..HEAD`])).stdout.split("\n");
-  if (!subjects.every((s) => s.startsWith(OWN_COMMIT_PREFIX))) return false;
-  const r = await runGit(repo, ["rebase", "-q", ref]);
-  if (r.status === 0) return true;
-  await runGit(repo, ["rebase", "--abort"]).catch(() => undefined);
+  const commits = await localCommits(repo, ref);
+  if (!commits.every((c) => c.subject.startsWith(OWN_COMMIT_PREFIX))) return false;
+  if (!commits.some((c) => c.moves.length)) {
+    const r = await runGit(repo, ["rebase", "-q", ref]);
+    if (r.status === 0) return true;
+    await runGit(repo, ["rebase", "--abort"]).catch(() => undefined);
+  }
   return replayOwnCommits(repo, ref);
 }
 
@@ -129,7 +165,9 @@ type ReplayOp =
   | { kind: "skill"; name: string; def: SkillSettings }
   | { kind: "bundle"; name: string; items: string[] }
   | { kind: "export"; repo: string; skills: Record<string, string> }
-  | { kind: "source"; alias: string; def: SourceFields | null };
+  | { kind: "source"; alias: string; def: SourceFields | null }
+  | { kind: "source_fields"; alias: string; set: Partial<SourceFields>; def: SourceFields }
+  | { kind: "follow"; move: FollowMove };
 
 const sortKeys = (v: unknown): unknown =>
   Array.isArray(v) ? v.map(sortKeys) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, sortKeys((v as Record<string, unknown>)[k])])) : v;
@@ -138,7 +176,7 @@ const ruleKey = (r: Rule) => canon({ verb: r.verb, items: [...r.items].sort(), t
 
 const ruleGroup = (r: Rule) => canon({ verb: r.verb, to: r.to });
 
-function opsBetween(before: Policy, after: Policy, synced: boolean): ReplayOp[] {
+function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayOp[] {
   const ops: ReplayOp[] = [];
   const idOf = (r: Rule) => r.id ?? ruleId(r);
   const beforeIds = new Map(before.rules.map((r) => [idOf(r), r]));
@@ -197,9 +235,18 @@ function opsBetween(before: Policy, after: Policy, synced: boolean): ReplayOp[] 
   for (const alias of new Set([...Object.keys(before.sources), ...Object.keys(after.sources)])) {
     const was = fields(before.sources[alias]);
     const now = fields(after.sources[alias]);
-    // A sync moves a pin only to follow a ref, and the next sync recomputes that move from the remote policy.
-    if (synced && was && now && canon({ ...was, pin: now.pin }) === canon(now)) continue;
-    if (canon(was) !== canon(now)) ops.push({ kind: "source", alias, def: now });
+    if (canon(was) === canon(now)) continue;
+    if (!was || !now) {
+      ops.push({ kind: "source", alias, def: now });
+      continue;
+    }
+    const changed = (Object.keys({ ...was, ...now }) as (keyof SourceFields)[]).filter((k) => canon(was[k]) !== canon(now[k]));
+    const move = moves.find((m) => m.alias === alias && m.from === was.pin && m.to === now.pin);
+    // source update sets pin and follow together, so a deliberate change to either replays both.
+    const deliberate = changed.includes("follow") || (changed.includes("pin") && !move);
+    if (move && !deliberate) ops.push({ kind: "follow", move });
+    const keys = [...changed.filter((k) => k !== "pin" && k !== "follow"), ...(deliberate ? (["pin", "follow"] as const) : [])];
+    if (keys.length) ops.push({ kind: "source_fields", alias, set: Object.fromEntries(keys.map((k) => [k, now[k]])), def: now });
   }
   for (const [repo, skills] of Object.entries(after.exports)) {
     const was = before.exports[repo] ?? {};
@@ -209,8 +256,16 @@ function opsBetween(before: Policy, after: Policy, synced: boolean): ReplayOp[] 
   return ops;
 }
 
-function applyOp(text: string, op: ReplayOp, library: string[], external: Record<string, Readonly<External>>, ruleAliases: Map<string, string>): string {
+function applyOp(
+  text: string, op: ReplayOp, library: string[], external: Record<string, Readonly<External>>, ruleAliases: Map<string, string>, kept: FollowMove[],
+): string {
   const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t), external);
+  const sourceAt = (alias: string): SourceFields | undefined => {
+    const def = parse(text).policy.sources[alias];
+    if (!def) return undefined;
+    const { skills: _skills, ...rest } = def;
+    return rest;
+  };
   switch (op.kind) {
     case "rule": return addRule(text, op.rule).text;
     case "unrule": {
@@ -239,6 +294,18 @@ function applyOp(text: string, op: ReplayOp, library: string[], external: Record
     case "bundle": return defineItem(text, `bundle:${op.name}`, op.items);
     case "export": return setExport(text, op.repo, op.skills);
     case "source": return writeSource(text, op.alias, op.def);
+    case "source_fields": {
+      const current = sourceAt(op.alias);
+      return writeSource(text, op.alias, current ? { ...current, ...op.set } : op.def);
+    }
+    // A follow move lands only where the remote still follows from the same pin; elsewhere the remote's pin
+    // stands and the next sync recomputes the move from the remote's follow.
+    case "follow": {
+      const current = sourceAt(op.move.alias);
+      if (!current?.follow || current.pin !== op.move.from) return text;
+      kept.push(op.move);
+      return writeSource(text, op.move.alias, { ...current, pin: op.move.to });
+    }
   }
 }
 
@@ -292,10 +359,7 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
     const [mine, theirs] = await Promise.all([show(repo, `HEAD:${p}`), show(repo, `${ref}:${p}`)]);
     if (mine !== theirs) return false;
   }
-  const commits = (await must(repo, ["log", "--no-show-signature", "--reverse", "--format=%H %s", `${ref}..HEAD`])).stdout.split("\n").filter(Boolean).map((line) => {
-    const at = line.indexOf(" ");
-    return { sha: line.slice(0, at), synced: line.slice(at + 1).startsWith(SYNC_COMMIT_PREFIX) };
-  });
+  const commits = await localCommits(repo, ref);
   if (!commits.length) return false;
   const remoteText = await show(repo, `${ref}:${POLICY_FILE}`);
   if (remoteText === null) return false;
@@ -304,7 +368,8 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
   const external = externalUnion(readInventories(repo));
   let text = remoteText;
   const ruleAliases = new Map<string, string>();
-  for (const { sha: c, synced } of commits) {
+  const kept: FollowMove[] = [];
+  for (const { sha: c, moves } of commits) {
     const before = (await show(repo, `${c}^:${POLICY_FILE}`)) ?? "# policy\n";
     const after = await show(repo, `${c}:${POLICY_FILE}`);
     if (after === null) return false;
@@ -314,13 +379,13 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
     if (pb.errors.length) continue;
     let ops: ReplayOp[];
     try {
-      ops = opsBetween(pb.policy, pa.policy, synced);
+      ops = opsBetween(pb.policy, pa.policy, moves);
     } catch {
       return false;
     }
     for (const op of ops) {
       try {
-        text = applyOp(text, op, library, external, ruleAliases);
+        text = applyOp(text, op, library, external, ruleAliases, kept);
       } catch {
         return false;
       }
@@ -349,7 +414,8 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
     writeFileSync(join(repo, POLICY_FILE), text);
     await must(repo, ["add", "-A"]);
     if ((await runGit(repo, ["diff", "--cached", "--quiet"])).status !== 0) {
-      await must(repo, ["-c", "user.useConfigOnly=true", "commit", "-q", "-m", `${OWN_COMMIT_PREFIX}sync: replay local commits onto the remote`]);
+      const message = withMoves(`${OWN_COMMIT_PREFIX}sync: replay local commits onto the remote`, mergeMoves([], kept));
+      await must(repo, ["-c", "user.useConfigOnly=true", "commit", "-q", "-m", message]);
     }
     settled = true;
     return true;
@@ -433,13 +499,20 @@ async function pushWithRetry(repo: string): Promise<{ pushed: boolean; reason?: 
       return { pushed: false, reason: `${remoteReasonLine(r.stderr)}; local commits are not agentcfg's own, so they were not rebased` };
     }
 
+    const up = await upstreamRef(repo);
+    if (up && (await localCommits(repo, up)).some((c) => c.moves.length)) {
+      const fetched = await runGit(repo, ["fetch", "origin"], { timeoutMs: FETCH_TIMEOUT_MS });
+      if (fetched.status !== 0) return { pushed: false, reason: fetched.stderr.trim() || `fetch exited ${fetched.status}` };
+      if (!(await replayOwnCommits(repo, up))) return { pushed: false, reason: "rebase conflict while retrying push: the local commits could not be replayed onto the remote" };
+      r = await push(repo);
+      return r.status === 0 ? { pushed: true } : { pushed: false, reason: r.stderr.trim() || `push exited ${r.status}` };
+    }
     const rebase = await runGit(repo, ["pull", "--rebase", "--autostash"], { timeoutMs: FETCH_TIMEOUT_MS });
     if (rebase.status !== 0) {
       const gitDir = (await runGit(repo, ["rev-parse", "--git-path", "rebase-merge"])).stdout;
       const applyDir = (await runGit(repo, ["rev-parse", "--git-path", "rebase-apply"])).stdout;
       const inRebase = [gitDir, applyDir].some((p) => existsSync(isAbsolute(p) ? p : join(repo, p)));
       await runGit(repo, ["rebase", "--abort"]).catch(() => undefined);
-      const up = await upstreamRef(repo);
       if (up && (await replayOwnCommits(repo, up))) {
         r = await push(repo);
         if (r.status === 0) return { pushed: true };
