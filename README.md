@@ -82,7 +82,7 @@ A captured native key that the fields above do not cover lands in this table. A 
 
 Capture does not take a server whose command is an absolute path outside the home folder, starts with `./` or `../`, or needs a native `cwd`; those only run on one device or inside one agent, so you define them by hand. A server the agent has switched off (`enabled = false` in Codex, `"disabled": true` in Pi) is given to that agent only.
 
-A server removed inside an agent stays removed on that device only: agentcfg leaves it off for that agent there, reports it once under Needs you (`removed_locally`), and changes neither `agentcfg.toml` nor any other device. Adding it back in the agent restores it. To turn a server off everywhere, use `agentcfg deny`. Logins survive agentcfg's own rewrites: each agent keys a stored login by the server's name and URL, so only a change to those signs an agent out.
+A server removed inside an agent stays removed on that device only: agentcfg leaves it off for that agent there, reports it once under Needs you (`removed_locally`), and changes neither `agentcfg.toml` nor any other device. `agentcfg restore <server> [--agent <id>]` brings it back, as does adding it back in the agent; a later rule that stops giving the server also ends the record. To turn a server off everywhere, use `agentcfg deny`. Logins survive agentcfg's own rewrites: each agent keys a stored login by the server's name and URL, so only a change to those signs an agent out.
 
 Claude Code has no per-repo switch for a user-scope server. When a rule excludes a server in one repo, agentcfg keeps Claude's user entry, so repos it has not discovered keep the server, and reports `cannot_enforce` for that repo. Codex and Pi turn the server off in that repo.
 
@@ -118,6 +118,7 @@ Capture skips an ignored server for that agent, and render neither writes nor re
 | `target add\|edit <name>` | Add or edit a target (`--repos`, `--agents`) |
 | `sync [--here]` | Pull, adopt, capture, render and push |
 | `login <server>` | Sign an MCP server in for each agent it is given to (`--agent`, `--no-browser`) |
+| `restore <server>` | Bring back an MCP server an agent removed on this device (`--agent`) |
 | `status` | Check rendered config against the policy |
 | `explain <item>` | Explain why an item resolves the way it does |
 | `matrix` | Show every item by agent and scope (`--repo` or `--agent`) |
