@@ -105,6 +105,16 @@ export function setRemoved(state: State, loc: string, names: string[]): void {
   for (const n of names) state.keys[p + n] = "1";
 }
 
+// Drops the removal records for these servers, at locations of these MCP kinds (every kind when omitted).
+export function clearRemoved(state: State, names: string[], kinds?: string[]): void {
+  for (const k of Object.keys(state.keys)) {
+    if (!k.startsWith("mcpremoved:")) continue;
+    const rest = k.slice("mcpremoved:".length);
+    const name = rest.slice(rest.lastIndexOf(":") + 1);
+    if (names.includes(name) && (!kinds || kinds.includes(rest.split(":")[0]!))) delete state.keys[k];
+  }
+}
+
 export const hiddenLocations = (state: State): string[] =>
   [...new Set(Object.keys(state.keys).filter((k) => k.startsWith("mcphide:")).map((k) => k.slice("mcphide:".length)))];
 

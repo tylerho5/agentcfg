@@ -28,6 +28,7 @@ import { planPlugins } from "./render/plugins.js";
 import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js";
 import { getSecret, setSecret } from "./secrets.js";
 import { loadState, saveState, type State } from "./state.js";
+import { clearRemoved } from "./surfaces.js";
 import { pinTree, pruneTrees } from "./sources/cache.js";
 import { captureNative, sourcePlugins } from "./sources/capture.js";
 import { parsePolicyAt, refreshSources } from "./sources/catalog.js";
@@ -53,6 +54,8 @@ export interface SyncOptions {
   quiet: boolean;
   // With scope all, also render and record the checkout at the working directory.
   withCwd?: boolean;
+  // Servers to bring back where an agent removed them on this device, at locations of these MCP kinds.
+  restore?: { names: string[]; kinds?: string[] };
 }
 
 export interface SyncCounts {
@@ -302,6 +305,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   let state: State;
   try {
     state = loadState();
+    if (ctx.opts.restore) clearRemoved(state, ctx.opts.restore.names, ctx.opts.restore.kinds);
   } catch (e) {
     out.needsYou.push({ reason_code: "state_unreadable", action: `Could not read the ownership state (${safeMessage(e)}); fix it, then sync again.` });
     return finish(ctx, device, out, notes, undefined);

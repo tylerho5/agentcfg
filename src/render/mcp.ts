@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { chmod, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { claudeCurrent, runClaudeMcp } from "../agents/claude.js";
 import { CodexRegionError, codexMcpCodec, codexTrusted } from "../agents/codex.js";
 import type { Hashes, McpFileCodec, NativeServer, Servers } from "../agents/mcpserver.js";
@@ -303,11 +303,18 @@ export async function planMcp(
     if (registry[a]!.mcpHide) continue;
     const user = new Set(userNames[a]);
     const hidden = new Set<string>();
-    for (const co of checkouts) for (const n of user) if (!repoNames[co.path]![a]!.includes(n)) hidden.add(n);
+    const repos = new Set<string>();
+    for (const co of checkouts) {
+      for (const n of user) {
+        if (repoNames[co.path]![a]!.includes(n)) continue;
+        hidden.add(n);
+        repos.add(co.identity ?? co.path);
+      }
+    }
     if (!hidden.size) continue;
     need(`no-hide\0${a}`, {
       reason_code: "cannot_enforce", agent: a,
-      action: `${agentLabel(a)} has no per-repo off switch, so ${NAME} keeps ${[...hidden].sort().map((n) => `mcp:${n}`).join(", ")} in its user config and cannot turn it off in the repo the rules exclude. Remove the repo rule, or turn the server off in that repo by hand.`,
+      action: `${agentLabel(a)} has no per-repo off switch, so ${NAME} keeps ${[...hidden].sort().map((n) => `mcp:${n}`).join(", ")} in its user config and cannot turn it off in ${[...repos].sort().join(", ")}, which the rules exclude. Remove the repo rule, or turn the server off in that repo by hand.`,
     });
   }
 
@@ -371,8 +378,17 @@ export async function planMcp(
       continue;
     }
     const co = checkouts.find((c) => c.worktrees.some((w) => w === path || inside(w, path) || (kind === "claude" && path === `local:${c.path}`)));
+    const userLoc = kind === "claude" ? path === "user" : userFiles.has(path);
+    // A project file whose checkout is gone leaves nothing to keep: forget the location, as for Claude above.
+    if (!co && !userLoc && kind !== "claude" && !existsSync(dirname(path))) {
+      setOwned(state, loc, {});
+      setHidden(state, loc, []);
+      setPendingAdd(state, loc, []);
+      setRemoved(state, loc, []);
+      continue;
+    }
     // A checkout that still exists but was not discovered this run (moved remote, outside the search roots) keeps its entries.
-    if (!co && (scope !== "all" || !(kind === "claude" ? path === "user" : userFiles.has(path)))) continue;
+    if (!co && (scope !== "all" || !userLoc)) continue;
     const base = co ? co.worktrees.find((w) => inside(w, path)) ?? co.path : null;
     if (kind === "claude") {
       const cwd = path === "user" ? null : path.slice("local:".length);

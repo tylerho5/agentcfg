@@ -79,5 +79,8 @@ describe("codex mcp region rewrite", () => {
     expect(parse(next)).toMatchObject({ mcp_servers: { held: { url: "https://h.example/mcp" }, other: { command: "new" } } });
     const removed = codexMcpCodec.write(text, { desired: {}, set: [], remove: ["held"], own: { other: "h2" } })!;
     expect(Object.keys((parse(removed) as { mcp_servers: object }).mcp_servers)).toEqual(["other"]);
+    const released = codexMcpCodec.write(text, { desired: {}, set: [], remove: [], own: { held: "h1", other: "h2" }, release: ["held"] })!;
+    expect(readCodexRegion(released).mcp).not.toContain("held");
+    expect(parse(released)).toMatchObject({ mcp_servers: { held: { url: "https://h.example/mcp" } } });
   });
 });

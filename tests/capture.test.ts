@@ -8,6 +8,7 @@ import { parsePolicy } from "../src/policy/parse.js";
 import { visible } from "../src/policy/resolve.js";
 import { applyMcp, planMcp } from "../src/render/mcp.js";
 import { loadState, saveState, stateFile } from "../src/state.js";
+import { ownedAt, removedAt, setOwned, setRemoved } from "../src/surfaces.js";
 import { git, tempDir } from "./helpers/git.js";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
@@ -276,6 +277,27 @@ describe("capture", () => {
     const out = await run(text);
     expect([out.text, out.needsYou]).toEqual([text, []]);
     expect(Object.keys(out.state.keys).filter((k) => k.startsWith("mcpremoved:"))).toEqual([]);
+  });
+
+  it("a later deny ends a removal record, so giving the server again brings it back", async () => {
+    const text = BASE + rule("give", ["ctx"], "everywhere");
+    await render(text);
+    write(piUser(), `{"mcpServers": {}}`);
+    await run(text);
+    await run(text + rule("deny", ["ctx"], "pi-only"));
+    await render(text);
+    expect(JSON.parse(read(piUser())).mcpServers.ctx).toEqual({ command: "npx", args: ["-y", "ctx"] });
+  });
+
+  it("forgets the state of a project file whose checkout is gone", async () => {
+    const loc = `codex:${join(home, "gone/.codex/config.toml")}`;
+    const state = loadState();
+    setOwned(state, loc, { ctx: "h" });
+    setRemoved(state, loc, ["exa"]);
+    saveState(state);
+    const after = loadState();
+    await planMcp(parsePolicy(BASE + rule("give", ["ctx"], "everywhere"), []).policy, device(), "all", after, { getSecret: async () => null });
+    expect([ownedAt(after, loc), removedAt(after, loc)]).toEqual([{}, []]);
   });
 
   it("entries agentcfg rendered itself are ignored, formatting-only edits included", async () => {

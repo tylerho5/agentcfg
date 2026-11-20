@@ -288,7 +288,8 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
 
     const hidden = hiddenAt(opts.state, s.location);
     const ignored = policy.agents[s.agent]?.mcp?.ignore ?? [];
-    const removed = removedAt(opts.state, s.location).filter((name) => !(name in servers));
+    // A record lasts while the server is gone and the policy still gives it; a later deny or revoke ends it.
+    const removed = removedAt(opts.state, s.location).filter((name) => !(name in servers) && visible(policy, `mcp:${name}`, s.agent, s.repo));
     for (const name of Object.keys(servers).sort()) {
       const native = servers[name]!;
       const off = native.disabled === true || native.enabled === false;
@@ -385,7 +386,7 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
       out.effects.push({ item, agent: s.agent, scope: s.scope, layer: "config", before: "enabled", after: "removed here", state: "applied" });
       out.needsYou.push({
         reason_code: "removed_locally", agent: s.agent, scope: s.scope,
-        action: `${label} removed ${item} from ${s.file} on this device, so ${NAME} leaves it off for ${label} here; ${POLICY_FILE} and other devices are unchanged. Add it back in ${label} to restore it, or run \`${NAME} deny ${item} --agent ${s.agent}\` to turn it off everywhere.`,
+        action: `${label} removed ${item} from ${s.file} on this device, so ${NAME} leaves it off for ${label} here; ${POLICY_FILE} and other devices are unchanged. Run \`${NAME} restore ${item} --agent ${s.agent}\` to bring it back, or \`${NAME} deny ${item} --agent ${s.agent}\` to turn it off everywhere.`,
       });
     }
     setRemoved(opts.state, s.location, removed);
