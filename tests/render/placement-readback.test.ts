@@ -304,8 +304,8 @@ describe("resolved visibility matches the native files", () => {
       expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
       const again = await render(text);
       expect(again.changed).toEqual([]);
-      // The manual-invocation marker stays missing until the user edits the skill, so it is reported every run.
-      expect(again.needsYou.filter((n) => n.reason_code !== "manual_marker_missing")).toEqual([]);
+      // A missing manual marker and a repo exclusion Claude cannot enforce are standing conditions, reported every run.
+      expect(again.needsYou.filter((n) => !["manual_marker_missing", "cannot_enforce"].includes(n.reason_code))).toEqual([]);
     });
   }
 

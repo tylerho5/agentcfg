@@ -302,8 +302,24 @@ describe("sync", () => {
 
     git(a.clone, "reset", "-q", "--hard", kind === "diverged" ? "origin/main" : "HEAD");
     await sync({ scope: "all", quiet: false }, a.deps());
-    expect(readFileSync(join(a.clone, "agentcfg.toml"), "utf8")).toMatch(/deny = \["mcp:demo"\]/);
+    expect(readFileSync(join(a.clone, "agentcfg.toml"), "utf8")).not.toMatch(/deny =/);
     expect(JSON.parse(readFileSync(piFile, "utf8")).mcpServers).toEqual({});
+  });
+
+  it("restore brings back a server an agent removed on this device, and only that one", async () => {
+    const bare = remote(DEMO_EVERYWHERE);
+    const a = device("a", bare);
+    a.use();
+    await sync({ scope: "all", quiet: false }, a.deps());
+    const piFile = join(a.home, ".pi/agent/mcp-adapter.json");
+    writeFileSync(piFile, JSON.stringify({ mcpServers: {} }));
+    await sync({ scope: "all", quiet: false }, a.deps());
+    await sync({ scope: "all", quiet: false }, a.deps());
+    expect(JSON.parse(readFileSync(piFile, "utf8")).mcpServers).toEqual({});
+    await sync({ scope: "all", quiet: false, restore: { names: ["other"] } }, a.deps());
+    expect(JSON.parse(readFileSync(piFile, "utf8")).mcpServers).toEqual({});
+    await sync({ scope: "all", quiet: false, restore: { names: ["demo"] } }, a.deps());
+    expect(JSON.parse(readFileSync(piFile, "utf8")).mcpServers.demo).toBeDefined();
   });
 
   it("a dirty clone with an unreadable policy does not claim it rendered", async () => {

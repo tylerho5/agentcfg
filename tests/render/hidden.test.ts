@@ -152,12 +152,10 @@ describe("a repo-scoped deny of an item given at user scope", () => {
     expect(readlinkSync(join(b, ".agents/skills/x"))).toBe(join(lib, "x"));
     expect(existsSync(join(a, ".agents/skills/x"))).toBe(false);
 
-    // Claude MCP has no local-scope disable, so the user entry is demoted too.
-    expect(json(claudeUser()).mcpServers ?? {}).toEqual({});
+    // Claude MCP has no local-scope disable; the user entry stays so undiscovered checkouts keep it.
+    expect(json(claudeUser()).mcpServers).toEqual({ ctx: { type: "stdio", command: "npx", args: ["-y", "ctx"] } });
     expect(json(claudeUser()).projects?.[await realpath(a)]?.mcpServers ?? {}).toEqual({});
-    expect(json(claudeUser()).projects[await realpath(b)].mcpServers).toEqual({
-      ctx: { type: "stdio", command: "npx", args: ["-y", "ctx"] },
-    });
+    expect(json(claudeUser()).projects?.[await realpath(b)]?.mcpServers ?? {}).toEqual({});
 
     // Pi and Codex MCP have a verified per-checkout disable: user entry stays, denied checkout hides it.
     expect(json(piUser()).mcpServers.ctx).toEqual({ command: "npx", args: ["-y", "ctx"] });
@@ -183,7 +181,8 @@ describe("a repo-scoped deny of an item given at user scope", () => {
     expect(of("mcp:ctx", "pi", a)?.after).toBe("disabled");
     expect(of("mcp:ctx", "codex", a)?.after).toBe("disabled");
     expect(of("mcp:ctx", "claude", a)).toBeUndefined();
-    expect(needsYou).toEqual([]);
+    expect(needsYou.map((n) => n.reason_code)).toEqual(["cannot_enforce"]);
+    expect(needsYou[0]!.action).toMatch(/^Claude has no per-repo off switch/);
   });
 
   it("is idempotent: a second run changes nothing", async () => {
@@ -192,7 +191,7 @@ describe("a repo-scoped deny of an item given at user scope", () => {
     await render(POLICY + DENY_A);
     const second = await render(POLICY + DENY_A);
     expect(second.changed).toEqual([]);
-    expect(second.needsYou).toEqual([]);
+    expect(second.needsYou.map((n) => n.reason_code)).toEqual(["cannot_enforce"]);
   });
 
   it("clears the per-checkout hide when the rule goes away", async () => {

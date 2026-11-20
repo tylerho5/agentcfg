@@ -10,7 +10,7 @@ import type { Policy, Rule } from "../policy/types.js";
 import { PLUGIN_KEY, pluginValue, readOwned, readPrior, readWrote, type PluginWant } from "../render/overrides.js";
 import type { State } from "../state.js";
 import { pinTree } from "./cache.js";
-import { observeNative, pluginName } from "./native.js";
+import { nativeReadable, observeNative, pluginName } from "./native.js";
 
 const OWNED = /^native:([^:]+):([^:]+)$/;
 
@@ -51,6 +51,7 @@ export function captureNative(
     if (!lever || !own || !policy.sources[alias]) continue;
     if (sourceMode(policy, alias, agent) !== "native" || !explain(policy, `source:${alias}`, agent, null).visible) continue;
 
+    if (!nativeReadable(lever)) continue;
     const seen = observeNative(lever, own.key);
     if (!own.enabled || (seen.present && seen.enabled)) continue;
     text = addRule(text, { verb: "deny", items: [`source:${alias}`], to: { agents: [agent] } }).text;
