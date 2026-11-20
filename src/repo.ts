@@ -107,6 +107,7 @@ export async function pull(repo: string, opts: GitOptions = {}): Promise<PullRes
 }
 
 export const OWN_COMMIT_PREFIX = `${NAME}: `;
+export const SYNC_COMMIT_PREFIX = `${OWN_COMMIT_PREFIX}sync from `;
 
 // Rebases the local-only commits onto ref when every one of them is a commit agentcfg made.
 async function rebaseOwnCommits(repo: string, ref: string): Promise<boolean> {
@@ -137,7 +138,7 @@ const ruleKey = (r: Rule) => canon({ verb: r.verb, items: [...r.items].sort(), t
 
 const ruleGroup = (r: Rule) => canon({ verb: r.verb, to: r.to });
 
-function opsBetween(before: Policy, after: Policy): ReplayOp[] {
+function opsBetween(before: Policy, after: Policy, synced: boolean): ReplayOp[] {
   const ops: ReplayOp[] = [];
   const idOf = (r: Rule) => r.id ?? ruleId(r);
   const beforeIds = new Map(before.rules.map((r) => [idOf(r), r]));
@@ -196,6 +197,8 @@ function opsBetween(before: Policy, after: Policy): ReplayOp[] {
   for (const alias of new Set([...Object.keys(before.sources), ...Object.keys(after.sources)])) {
     const was = fields(before.sources[alias]);
     const now = fields(after.sources[alias]);
+    // A sync moves a pin only to follow a ref, and the next sync recomputes that move from the remote policy.
+    if (synced && was && now && canon({ ...was, pin: now.pin }) === canon(now)) continue;
     if (canon(was) !== canon(now)) ops.push({ kind: "source", alias, def: now });
   }
   for (const [repo, skills] of Object.entries(after.exports)) {
@@ -289,7 +292,10 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
     const [mine, theirs] = await Promise.all([show(repo, `HEAD:${p}`), show(repo, `${ref}:${p}`)]);
     if (mine !== theirs) return false;
   }
-  const commits = (await must(repo, ["rev-list", "--reverse", `${ref}..HEAD`])).stdout.split("\n").filter(Boolean);
+  const commits = (await must(repo, ["log", "--no-show-signature", "--reverse", "--format=%H %s", `${ref}..HEAD`])).stdout.split("\n").filter(Boolean).map((line) => {
+    const at = line.indexOf(" ");
+    return { sha: line.slice(0, at), synced: line.slice(at + 1).startsWith(SYNC_COMMIT_PREFIX) };
+  });
   if (!commits.length) return false;
   const remoteText = await show(repo, `${ref}:${POLICY_FILE}`);
   if (remoteText === null) return false;
@@ -298,7 +304,7 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
   const external = externalUnion(readInventories(repo));
   let text = remoteText;
   const ruleAliases = new Map<string, string>();
-  for (const c of commits) {
+  for (const { sha: c, synced } of commits) {
     const before = (await show(repo, `${c}^:${POLICY_FILE}`)) ?? "# policy\n";
     const after = await show(repo, `${c}:${POLICY_FILE}`);
     if (after === null) return false;
@@ -308,7 +314,7 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
     if (pb.errors.length) continue;
     let ops: ReplayOp[];
     try {
-      ops = opsBetween(pb.policy, pa.policy);
+      ops = opsBetween(pb.policy, pa.policy, synced);
     } catch {
       return false;
     }
