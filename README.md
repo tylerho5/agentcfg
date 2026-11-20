@@ -103,11 +103,11 @@ Capture skips an ignored server for that agent, and render neither writes nor re
 | `new <skill>` | Create a skill in the library |
 | `adopt <path>` | Adopt a skill folder into the library |
 | `retire <skill>` | Retire a skill and remove its managed links |
-| `source add <alias> <repo>` | Pin an upstream repo as a source (`--ref`, `--path`, `--mode`, `--native`, `--pick`, `--adopt`) |
+| `source add <alias> <repo>` | Pin an upstream repo as a source (`--ref`, `--path`, `--mode`, `--native`, `--pick`, `--adopt`, `--follow`) |
 | `source remove <alias>` | Drop a source and its rules |
 | `source on\|off <alias>` | Turn a source on or off for every agent |
 | `source mode <alias>` | Change how agents take a source (`--mode`, `--native`, `--adopt`) |
-| `source update <alias>` | Move the pin to the branch head, or to `--to <sha>` |
+| `source update <alias>` | Move the pin to the branch head, or to `--to <sha>`; `--follow` keeps it at the head on every sync, `--no-follow` stops that |
 | `source diff <alias>` | Show what changed upstream since the pin |
 | `target add\|edit <name>` | Add or edit a target (`--repos`, `--agents`) |
 | `sync [--here]` | Pull, adopt, capture, render and push |
@@ -131,7 +131,8 @@ A source is an upstream git repo that agentcfg clones into a per-device cache (`
 [sources.matt]
 repo        = "https://github.com/mattpocock/skills"
 ref         = "main"                  # the branch `source diff` compares against
-pin         = "<40-character sha>"    # written by `source add` and `source update`
+follow      = true                    # optional: every sync moves the pin to the head of ref
+pin         = "<40-character sha>"    # written by `source add`, `source update` and follow
 skills_path = "skills"                # searched recursively for folders holding SKILL.md
 pick        = ["grilling"]            # optional: take only these skills
 modes       = { claude = "flat", codex = "flat", pi = "flat" }
@@ -141,7 +142,9 @@ modes       = { claude = "flat", codex = "flat", pi = "flat" }
 
 Each agent takes a source in one of two modes. In `flat` mode agentcfg links each skill folder from the pinned tree into the agent's skill folders, as it does for library skills; hooks, subagent definitions, commands and MCP servers in the source are not delivered. In `native` mode agentcfg installs the source through the agent's own plugin (Claude Code, Codex) or package (Pi) entry, from a local marketplace named `agentcfg-<alias>` that points at the pinned tree, so hooks keep working. `--native <agent>=<id>` records the agent's own id for the source (for example `superpowers@claude-plugins-official`), and `--adopt` lets agentcfg replace an existing install of that id; `source remove` puts the original back. `source mode <alias>` changes these later: `--mode codex=native --native codex=<id> --adopt` moves Codex to native without touching the other agents. If two providers give one skill name to an agent (two sources, or a source and the library), agentcfg links neither and lists both under Needs you. A plugin that is on for an agent, at user scope or in a checkout, also counts as a provider. When a plugin and an agentcfg link would give an agent the same skill, agentcfg skips its link there (`duplicate_skipped` under Unchanged, with the `deny plugin:<name>` rule that would bring the link back); when two plugins give the same skill, it lists them under Needs you (`duplicate_plugins`). Existing `use_plugin` rules do nothing.
 
-Sync fetches each source but never moves the pin, so an upstream push reaches no agent until you update. `status` lists a source that is behind. `source diff <alias>` prints the upstream commits since the pin, then the changes grouped by skill folder; changes outside `skills_path` are listed without patches. It runs through `$PAGER` on a terminal, and `--json` gives the same data. `source update <alias>` moves the pin (`--to <sha>` rolls back), commits, pushes and re-renders.
+Sync fetches each source. It leaves the pin alone unless the source has `follow = true`, so an upstream push reaches no agent until you update. `status` lists a source that is behind. `source diff <alias>` prints the upstream commits since the pin, then the changes grouped by skill folder; changes outside `skills_path` are listed without patches. It runs through `$PAGER` on a terminal, and `--json` gives the same data. `source update <alias>` moves the pin (`--to <sha>` rolls back), commits, pushes and re-renders.
+
+A followed source (`follow = true`, set with `source add --follow` or `source update <alias> --follow`) moves its pin to the head of `ref` on every sync that fetches it, then commits and pushes the new pin with the sync's other edits. The 20-minute timer under [How sync runs](#how-sync-runs) is enough to bring an upstream push to every device without a command. A sync that cannot fetch the source keeps the pin. The pin never moves to a head that is an ancestor of it, so a device that fetched before the newest commit cannot take the pin back; a rewritten ref, such as a force-push to history that does not contain the pin, still moves it. If two devices move the pin at the same moment to different heads, the push that loses replays its pin over the winner's, and the next sync on either device moves it forward again. `status` lists a followed source under Unchanged, with the move the next sync will make, instead of asking for an update. `source update <alias> --no-follow` stops following and leaves the pin where it is; `--to <sha>` also stops following, since a followed pin would move straight back to the head.
 
 `source off <alias>` adds a `deny source:<alias>` rule for everywhere and `source on <alias>` removes it, so the switch travels through git like any other change and shows in `agentcfg log`. Turning a native source off inside the agent is captured the same way.
 
