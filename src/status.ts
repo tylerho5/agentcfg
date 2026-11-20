@@ -258,17 +258,20 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
   out.needsYou.push(...nativePlan.needsYou);
   for (const a of nativePlan.actions) pending(`source:${a.alias}`, a.agent, "user", OBSERVED_BEFORE[a.op], `source:${a.alias} needs a native ${a.op} in ${agentLabel(a.agent)}`);
   const diffs: string[] = [];
+  let followSync = false;
   for (const [alias, def] of Object.entries(policy.sources)) {
     const item = `source:${alias}`;
     const pin7 = def.pin.slice(0, 7);
     out.effect.push({ item, agent: "all", scope: "user", layer: "source", before: pin7, after: pin7, state: "unchanged" });
     const behind = await commitsBehind(alias, def.pin, def.ref);
-    if (behind) {
-      const changed = await changedSkillFolders(alias, def.pin, def.ref, def.skillsPath);
-      out.needsYou.push({
-        reason_code: "source_behind",
-        action: `${item} is ${plural(behind, "commit")} behind ${def.ref}${changed.length ? `; changed skills: ${changed.join(", ")}` : ""}.`,
-      });
+    const changed = behind ? await changedSkillFolders(alias, def.pin, def.ref, def.skillsPath) : [];
+    const skillsText = changed.length ? `; changed skills: ${changed.join(", ")}` : "";
+    if (def.follow) {
+      const reason = `${item} follows ${def.ref} at ${pin7}${behind ? `; the next sync moves it ${plural(behind, "commit")} forward${skillsText}` : ""}`;
+      out.unchanged.push({ items: [item], reason_code: "source_follows", reason, text: `${reason}.` });
+      if (behind) followSync = true;
+    } else if (behind) {
+      out.needsYou.push({ reason_code: "source_behind", action: `${item} is ${plural(behind, "commit")} behind ${def.ref}${skillsText}.` });
       diffs.push(`${NAME} source diff ${alias}`);
     }
     for (const agent of NATIVE_AGENTS) {
@@ -329,7 +332,7 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
   } else {
     out.unchanged.push(note("in_sync", `Checked ${plural(skills.size, "skill")} and ${plural(servers.size, "MCP server")}. All match ${POLICY_FILE}. Live state was not checked`));
   }
-  const syncable = out.needsYou.some((n) => n.reason_code !== "source_behind");
+  const syncable = followSync || out.needsYou.some((n) => n.reason_code !== "source_behind");
   out.next = [...(syncable ? [`${NAME} sync`] : []), ...diffs];
   return out;
 }

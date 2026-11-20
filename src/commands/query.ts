@@ -35,9 +35,10 @@ function reason(ws: Workspace, item: string, agent: string, scope: Scope, e: Exp
   else text = `No rule gives ${item} to ${agentLabel(agent)} in ${scopeLabel(ws, scope.id)}. Nothing selects it`;
   if (item.startsWith("skill:")) {
     for (const alias of sourcesOf(ws.policy, item.slice("skill:".length))) {
+      const src = ws.policy.sources[alias]!;
       text += sourceMode(ws.policy, alias, agent) === "native"
         ? `. ${agentLabel(agent)} loads it through the native install of source:${alias}`
-        : `. It comes from source:${alias} at ${ws.policy.sources[alias]!.pin.slice(0, 7)}`;
+        : `. It comes from source:${alias} at ${src.pin.slice(0, 7)}${src.follow ? `, which follows ${src.ref}` : ""}`;
     }
   }
   return text + externalNote(ws, item);
