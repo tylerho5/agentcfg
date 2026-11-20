@@ -252,11 +252,11 @@ export function sourceSetMode(inv: Invocation, alias: string, f: { mode: string[
 const pinState = (def: Pick<SourceDef, "follow" | "ref">) => (def.follow ? `follows ${def.ref}` : "pinned");
 
 // A --to pin stops a followed source following, or the next sync would move it back to the head.
-export function sourceUpdate(inv: Invocation, alias: string, f: { to?: string; follow?: boolean }): Promise<Result> {
+export async function sourceUpdate(inv: Invocation, alias: string, f: { to?: string; follow?: boolean }): Promise<Result> {
+  if (f.to && f.follow) return usage("--to pins a commit and --follow moves the pin to the branch head; use one.");
   return propose(inv, async (ws) => {
     const def = ws.policy.sources[alias];
     if (!def) return unknownSource(ws, alias);
-    if (f.to && f.follow) return usage("--to pins a commit and --follow moves the pin to the branch head; use one.");
     const item = itemOf(alias);
     const follow = f.follow ?? (f.to ? false : def.follow);
     let target = def.pin;
