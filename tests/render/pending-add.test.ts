@@ -7,7 +7,7 @@ import type { Runner } from "../../src/exec.js";
 import { parsePolicy } from "../../src/policy/parse.js";
 import { applyMcp, planMcp } from "../../src/render/mcp.js";
 import { loadState, type State } from "../../src/state.js";
-import { pendingAddAt } from "../../src/surfaces.js";
+import { pendingAddAt, removedAt } from "../../src/surfaces.js";
 import { git, tempDir } from "../helpers/git.js";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
@@ -51,6 +51,7 @@ to   = "everywhere"
 
 interface Mode {
   failAdd?: boolean;
+  throwAdd?: boolean;
   missingAdd?: boolean;
   failRemove?: boolean;
 }
@@ -65,6 +66,7 @@ function fakeClaude(mode: Mode = {}): Runner {
     if (verb === "add-json") {
       if (mode.missingAdd) throw Object.assign(new Error("spawn claude ENOENT"), { code: "ENOENT" });
       if (mode.failAdd) return { status: 1, stdout: "", stderr: "boom" };
+      if (mode.throwAdd) throw Object.assign(new Error("Command failed: claude (killed after 30000ms)"), { killed: true, signal: "SIGTERM" });
       table[args[4]!] = JSON.parse(args[5]!);
     } else {
       if (mode.failRemove) return { status: 1, stdout: "", stderr: "remove failed" };
@@ -102,22 +104,26 @@ describe("a failed Claude update", () => {
     await run(["-y", "ctx2"], { failRemove: true }, true);
     expect(pendingAddAt(loadState(), LOC)).toEqual([]);
     writeFileSync(claudeJson(), JSON.stringify({ mcpServers: {} }));
-    const captured = await capture(device(), policy(["-y", "ctx2"]), { state: loadState(), checkouts: [] });
-    expect(captured.text).toContain("deny =");
+    const state = loadState();
+    const captured = await capture(device(), policy(["-y", "ctx2"]), { state, checkouts: [] });
+    expect(captured.needsYou.map((n) => n.reason_code)).toEqual(["removed_locally"]);
+    expect(removedAt(state, LOC)).toEqual(["ctx"]);
   });
 
-  it("records a pending add instead of leaving the absence to be captured as a deny", async () => {
+  it.each([
+    ["fails", { failAdd: true }],
+    ["times out", { throwAdd: true }],
+  ] as const)("records a pending add when the re-add %s, instead of leaving the absence to read as a removal", async (_label, mode) => {
     await run(["-y", "ctx"]);
     expect(json(claudeJson()).mcpServers!.ctx).toEqual({ type: "stdio", command: "npx", args: ["-y", "ctx"] });
 
-    const failed = await run(["-y", "ctx2"], { failAdd: true });
+    const failed = await run(["-y", "ctx2"], mode);
     expect(failed.needsYou.map((n) => n.reason_code)).toContain("mcp_failed");
     expect(json(claudeJson()).mcpServers!.ctx).toBeUndefined();
     // Capture must read this absence as agentcfg's own failure, not the user's removal.
     expect(pendingAddAt(failed.state, LOC)).toEqual(["ctx"]);
     const captured = await capture(device(), policy(["-y", "ctx2"]), { state: loadState(), checkouts: [], getSecret: async () => null });
-    expect(captured.changes.filter((c) => c.summary.includes("removal"))).toEqual([]);
-    expect(captured.text).not.toContain("deny =");
+    expect(captured.needsYou.map((n) => n.reason_code)).not.toContain("removed_locally");
 
     const retried = await run(["-y", "ctx2"]);
     expect(retried.res.needsYou).toEqual([]);

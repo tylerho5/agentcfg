@@ -97,10 +97,10 @@ const cases: Record<string, Result> = {
     effect: [fx("mcp:discord", "pi", REPO, "policy", "unselected", "given")],
     unchanged: [unchanged("The existing Pi server config. It already matches the new rule.")],
   }),
-  "Harness removal captured as a per-agent deny": make("applied", {
-    changed: [give("Captured Pi’s removal of mcp:discord as a deny rule in agentcfg.toml")],
-    effect: [fx("mcp:discord", "pi", REPO, "policy", "given", "denied")],
-    unchanged: [unchanged("The definition and targets for other agents. This deny applies only to Pi in side-project.")],
+  "Harness removal kept on this device": make("applied", {
+    effect: [fx("mcp:discord", "pi", REPO, "config", "enabled", "removed here")],
+    unchanged: [unchanged("agentcfg.toml and other devices.")],
+    needsYou: [needs("Pi removed mcp:discord on this device, so agentcfg leaves it off for Pi here. Add it back in Pi to restore it.", "removed_locally")],
   }),
   "Retired, tracked copies remain": make("applied", {
     changed: [{ operation: "retire", item: "skill:squash-commits", summary: "Retired skill:squash-commits and removed its managed user links" }],

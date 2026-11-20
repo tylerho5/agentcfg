@@ -328,9 +328,10 @@ export const codexMcpCodec: McpFileCodec = {
     // elsewhere (an adopted table outside the region) must not be resurrected by a rebuild of the region.
     const region = readCodexMcp(readCodexRegion(raw)[MCP_PART] ?? "");
     const inRegion = new Set(Object.keys(region));
+    // An owned server held back this run (its credential could not be read) keeps the entry it has.
     const mine = Object.fromEntries(Object.keys(w.own)
-      .filter((n) => w.desired[n] && !outside.includes(n) && (w.set.includes(n) || inRegion.has(n)))
-      .map((n) => [n, w.desired[n]!]));
+      .filter((n) => !outside.includes(n) && (w.desired[n] ? w.set.includes(n) || inRegion.has(n) : inRegion.has(n) && !w.remove.includes(n)))
+      .map((n) => [n, w.desired[n] ?? region[n]!]));
     const freed = Object.fromEntries((w.release ?? []).filter((n) => inRegion.has(n) && !(n in mine)).map((n) => [n, region[n]!]));
     const withMcp = replaceCodexPart(raw, MCP_PART, mcpServersBody(mine));
     let next = replaceCodexPart(withMcp, MCP_DISABLED_PART, disabledServersBody([...off]));

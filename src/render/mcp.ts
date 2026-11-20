@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { chmod, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { claudeCurrent, runClaudeMcp } from "../agents/claude.js";
@@ -13,14 +13,14 @@ import { checkoutAt, discoverCheckouts, expandHome, type Checkout, type Device }
 import { runCommand, type Runner } from "../exec.js";
 import { EditConflictError, editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { NAME } from "../name.js";
-import type { Change, NeedsYou, Unchanged } from "../output.js";
+import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
 import { effective } from "../policy/resolve.js";
 import type { McpDef, Policy } from "../policy/types.js";
 import { getSecret } from "../secrets.js";
 import { saveState, type State } from "../state.js";
 import {
-  claudeConfigFile, hiddenAt, hiddenLocations, MCP_FORMATS, mcpLocation, ownedAt, ownedLocations, pendingAddAt,
-  setHidden, setOwned, setPendingAdd, stampKey as stampOf, type FileKind, type McpFormat,
+  claudeConfigFile, hiddenAt, hiddenLocations, MCP_FORMATS, mcpLocation, ownedAt, ownedLocations, pendingAddAt, removedAt,
+  setHidden, setOwned, setPendingAdd, setRemoved, stampKey as stampOf, type FileKind, type McpFormat,
 } from "../surfaces.js";
 import { gitPath, trackedPaths } from "../worktrees.js";
 import { deviceExternal } from "../inventory.js";
@@ -148,6 +148,13 @@ export function reconcile(
 type Located = McpFileAction | ClaudeMcpAction;
 const locOf = (a: Located) => mcpLocation(a.kind, a.kind === "claude" ? a.cwd : a.file);
 const stampKey = (a: Located) => stampOf(locOf(a));
+// Codex and Pi read an OAuth client secret only from their own config file, so a file holding one is owner-only.
+async function keepPrivate(file: string, text: string | null): Promise<void> {
+  if (process.platform === "win32" || !text || !/client_?secret/i.test(text)) return;
+  const mode = (await stat(file).catch(() => null))?.mode;
+  if (mode !== undefined && mode & 0o077) await chmod(file, mode & 0o700).catch(() => undefined);
+}
+
 const where = (a: Located) => (a.kind === "claude" ? `Claude ${a.claudeScope} scope${a.cwd ? ` in ${a.cwd}` : ""}` : a.file);
 
 async function readOrNull(path: string): Promise<string | null> {
@@ -290,32 +297,25 @@ export async function planMcp(
   ])) as Record<string, Record<string, string[]>>;
 
   // A server visible at user scope but not in some checkout needs a per-checkout hide. An agent with a verified
-  // lever keeps its user entry and hides it there; one without a lever is demoted to per-checkout rendering.
-  const placed = Object.fromEntries(agents.map((a) => [a, userNames[a]!])) as Record<string, string[]>;
+  // lever keeps its user entry and hides it there. One without a lever keeps its user entry too: dropping it would
+  // take the server from every checkout this device has not discovered, so the repo's exclusion is reported instead.
   for (const a of agents) {
     if (registry[a]!.mcpHide) continue;
     const user = new Set(userNames[a]);
     const hidden = new Set<string>();
-    // Demotion is a user-scope change: only a full sync knows every checkout that would lose the entry.
-    if (scope === "all") for (const co of checkouts) for (const n of user) if (!repoNames[co.path]![a]!.includes(n)) hidden.add(n);
+    for (const co of checkouts) for (const n of user) if (!repoNames[co.path]![a]!.includes(n)) hidden.add(n);
     if (!hidden.size) continue;
-    const fmt = MCP_FORMATS[registry[a]!.mcp.format];
-    if (!fmt?.project || !registry[a]!.mcp.project) {
-      need(`no-project\0${a}`, {
-        reason_code: "cannot_enforce", agent: a,
-        action: `${a} has no per-checkout MCP file, so it cannot hide ${[...hidden].sort().join(", ")} in the repo the rules exclude. Remove the deny rule or edit ${a}'s own config by hand.`,
-      });
-      continue;
-    }
-    placed[a] = userNames[a]!.filter((n) => !hidden.has(n));
+    need(`no-hide\0${a}`, {
+      reason_code: "cannot_enforce", agent: a,
+      action: `${agentLabel(a)} has no per-repo off switch, so ${NAME} keeps ${[...hidden].sort().map((n) => `mcp:${n}`).join(", ")} in its user config and cannot turn it off in the repo the rules exclude. Remove the repo rule, or turn the server off in that repo by hand.`,
+    });
   }
 
-  if (scope === "all") for (const a of agents) await place(a, placed[a]!, null);
+  if (scope === "all") for (const a of agents) await place(a, userNames[a]!, null);
   for (const co of checkouts) {
     for (const a of agents) {
       const user = new Set(userNames[a]);
-      const kept = new Set(placed[a]);
-      await place(a, repoNames[co.path]![a]!.filter((n) => !user.has(n) || !kept.has(n)), co);
+      await place(a, repoNames[co.path]![a]!.filter((n) => !user.has(n)), co);
     }
   }
 
@@ -346,6 +346,7 @@ export async function planMcp(
 
   // A lever file agentcfg only ever hid entries in still needs a pass to clear them once the rule is gone.
   const ownedLocs = ownedLocations(state);
+  const userFiles = new Set(agents.flatMap((x) => (registry[x]!.mcp.user ? [expandHome(registry[x]!.mcp.user!)] : [])));
   for (const loc of [...ownedLocs, ...hiddenLocations(state)]) {
     if (targets.has(loc)) continue;
     const [kind, ...rest] = loc.split(":");
@@ -362,6 +363,7 @@ export async function planMcp(
       setOwned(state, loc, {});
       setHidden(state, loc, []);
       setPendingAdd(state, loc, []);
+      setRemoved(state, loc, []);
       plan.unchanged.push({
         items: [], reason_code: "checkout_gone",
         reason: `${path.slice("local:".length)} no longer exists, so ${NAME} stopped owning its Claude local entries`,
@@ -369,7 +371,8 @@ export async function planMcp(
       continue;
     }
     const co = checkouts.find((c) => c.worktrees.some((w) => w === path || inside(w, path) || (kind === "claude" && path === `local:${c.path}`)));
-    if (scope !== "all" && !co) continue;
+    // A checkout that still exists but was not discovered this run (moved remote, outside the search roots) keeps its entries.
+    if (!co && (scope !== "all" || !(kind === "claude" ? path === "user" : userFiles.has(path)))) continue;
     const base = co ? co.worktrees.find((w) => inside(w, path)) ?? co.path : null;
     if (kind === "claude") {
       const cwd = path === "user" ? null : path.slice("local:".length);
@@ -396,6 +399,14 @@ export async function planMcp(
   for (const t of [...targets.values()].sort((x, y) => locOf(x.action).localeCompare(locOf(y.action)))) {
     const a = t.action;
     const loc = locOf(a);
+    const gone = removedAt(state, loc).filter((n) => n in a.desired);
+    for (const n of gone) delete a.desired[n];
+    if (gone.length) {
+      plan.unchanged.push({
+        items: gone.map((n) => `mcp:${n}`), reason_code: "removed_locally",
+        reason: `${where(a)} leaves out ${gone.join(", ")}; it was removed there on this device`,
+      });
+    }
     // A credential that cannot be read must not strip a working reachable entry: keep what the agent has and say so.
     if (missingCred.size) {
       const ownedNow = ownedAt(state, loc);
@@ -656,7 +667,9 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
         let written: string | null | undefined;
         let hidden: string[] = [];
         let move: string[] = [];
+        let text: string | null = null;
         await editFile(a.file, (cur) => {
+          text = cur;
           const v = codec.view(cur, owned, state.hashes[stampKey(a)], hiddenAt(state, loc));
           current = v.current;
           r = reconcile(v.current, a.desired, v.owned, v.fixed, !!opts.hold, a.hold);
@@ -672,6 +685,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
             : codec.write(cur, { desired: a.desired, set: r.set, remove: r.remove, own: r.own, hide: { set: hideSet, remove: hideRemove }, release: move });
           return written;
         }, opts);
+        await keepPrivate(a.file, written ?? text);
         if (blocked) {
           if (!r!.hand.length) {
             out.needsYou.push({ reason_code: "hand_edited", scope: a.scope, action: `${a.file} has hand edits inside the ${NAME} region (mcp). Move them out of the region or delete that part, then sync again.` });

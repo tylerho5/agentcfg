@@ -104,6 +104,17 @@ it.each(["claude", "codex", "pi"] as const)("%s: an in-agent switch-off becomes 
   else expect(JSON.parse(key!)).toMatchObject({ enabled: false });
 });
 
+it.each([
+  ["claude", () => put(claudeInstalled(), '{"plugins": {')],
+  ["codex", () => put(codexConfig(), "[plugins.\n")],
+  ["pi", () => put(piSettings(), "")],
+] as const)("%s: a config caught half-written is not read as a switch-off", (agent, halfWritten) => {
+  halfWritten();
+  const text = policyText();
+  const cap = captureNative(text, parse(text), owned(agent), ENV);
+  expect([cap.text, cap.changes]).toEqual([text, []]);
+});
+
 it.each(["claude", "codex", "pi"] as const)("%s: an install agentcfg never made is not captured", (agent) => {
   OBSERVE[agent]();
   const text = policyText();

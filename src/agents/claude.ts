@@ -123,8 +123,10 @@ export async function runClaudeMcp(run: Runner, ops: ClaudeOps): Promise<ClaudeO
         if (removed) out.pendingAdd.push(n);
       }
     } catch (e) {
-      if (!commandMissing(e)) throw e;
-      out.missing = true;
+      // A timeout or spawn error after the remove must still leave the entry pending, not read as a removal.
+      if (!removed && !commandMissing(e)) throw e;
+      if (commandMissing(e)) out.missing = true;
+      else out.failed.push(n);
       if (removed) out.pendingAdd.push(n);
     }
   }
