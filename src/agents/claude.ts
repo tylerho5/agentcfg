@@ -11,8 +11,11 @@ export const claude = (env: Env): AgentDef => ({
   },
   mcp: { user: `${envDir(env, "CLAUDE_CONFIG_DIR", "~")}/.claude.json`, project: ".mcp.json", format: "claude" },
   manualOnly: { kind: "frontmatter", key: "disable-model-invocation", value: "true" },
-  // skillOverrides keys the skill name and applies to the checkout's settings.local.json.
-  skillHide: { kind: "claude-skill-overrides", file: ".claude/settings.local.json", key: "skillOverrides" },
+  // skillOverrides keys the skill name; Claude merges it per name across scopes, and a checkout's "on" beats a user "off".
+  skillHide: {
+    kind: "claude-skill-overrides", file: ".claude/settings.local.json", key: "skillOverrides",
+    user: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/settings.json`,
+  },
   pluginToggle: {
     kind: "json-map",
     user: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/settings.json`,
