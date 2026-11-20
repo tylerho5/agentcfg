@@ -19,7 +19,7 @@ import { MCP_COMMON_KEYS, type McpDef, type Policy, type Target } from "./policy
 import { trackedPaths } from "./worktrees.js";
 import { getSecret as readSecret, setSecret as storeSecret } from "./secrets.js";
 import type { State } from "./state.js";
-import { hiddenAt, ownedAt, pendingAddAt, setOwned, setPendingAdd, stampKey, surfaces, type McpFormat, type Surface } from "./surfaces.js";
+import { hiddenAt, ownedAt, pendingAddAt, removedAt, setOwned, setPendingAdd, setRemoved, stampKey, surfaces, type McpFormat, type Surface } from "./surfaces.js";
 import { sourceSkillNames } from "./sources/catalog.js";
 
 export interface Conflict {
@@ -243,12 +243,12 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
     out.needsYou.push({ reason_code: "policy_invalid", agent: s.agent, scope: s.scope, action: `Could not capture ${item} from ${s.file} (${r.errors[0]!.message}); edit ${POLICY_FILE} by hand.` });
     return null;
   };
-  const addRuleText = (base: string, item: string, s: Surface, verb: "give" | "deny", scoped = verb === "deny"): string | null => {
+  const addGive = (base: string, item: string, s: Surface, scoped: boolean): string | null => {
     try {
       const t = targetFor(policy, base, s, scoped);
-      return addRule(t.text, { verb, items: [item], to: t.to }).text;
+      return addRule(t.text, { verb: "give", items: [item], to: t.to }).text;
     } catch (e) {
-      out.needsYou.push({ reason_code: "policy_invalid", agent: s.agent, scope: s.scope, action: `Could not add a ${verb} rule for ${item} (${(e as Error).message}); edit ${POLICY_FILE} by hand.` });
+      out.needsYou.push({ reason_code: "policy_invalid", agent: s.agent, scope: s.scope, action: `Could not add a give rule for ${item} (${(e as Error).message}); edit ${POLICY_FILE} by hand.` });
       return null;
     }
   };
@@ -288,6 +288,7 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
 
     const hidden = hiddenAt(opts.state, s.location);
     const ignored = policy.agents[s.agent]?.mcp?.ignore ?? [];
+    const removed = removedAt(opts.state, s.location).filter((name) => !(name in servers));
     for (const name of Object.keys(servers).sort()) {
       const native = servers[name]!;
       const off = native.disabled === true || native.enabled === false;
@@ -330,7 +331,7 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
       // A native add must not widen a narrow grant: a matching give or a blocking only/deny keeps it off.
       const give = !e.visible && e.blockedGrants.length === 0 && e.decidedBy.length === 0;
       if (give) {
-        const t = addRuleText(next, item, s, "give", off);
+        const t = addGive(next, item, s, off);
         if (t === null) continue;
         next = t;
         changes.push({ operation: "capture", item, summary: `Captured ${label}’s addition of ${item} as a give rule${off ? ` for ${label} only` : ""} in ${POLICY_FILE}` });
@@ -379,14 +380,15 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
       delete own[name];
       ownChanged = true;
       if (!visible(policy, item, s.agent, s.repo)) continue;
-      const next = addRuleText(text, item, s, "deny");
-      const edited = next === null ? null : check(next, item, s);
-      if (!edited) continue;
-      text = next!;
-      policy = edited;
-      out.changes.push({ operation: "capture", item, summary: `Captured ${label}’s removal of ${item} as a deny rule in ${POLICY_FILE}` });
-      out.effects.push({ item, agent: s.agent, scope: s.scope, layer: "policy", before: "given", after: "denied", state: "applied" });
+      // A removal inside one agent stays on this device: the shared policy and every other device are untouched.
+      removed.push(name);
+      out.effects.push({ item, agent: s.agent, scope: s.scope, layer: "config", before: "enabled", after: "removed here", state: "applied" });
+      out.needsYou.push({
+        reason_code: "removed_locally", agent: s.agent, scope: s.scope,
+        action: `${label} removed ${item} from ${s.file} on this device, so ${NAME} leaves it off for ${label} here; ${POLICY_FILE} and other devices are unchanged. Add it back in ${label} to restore it, or run \`${NAME} deny ${item} --agent ${s.agent}\` to turn it off everywhere.`,
+      });
     }
+    setRemoved(opts.state, s.location, removed);
 
     if (ownChanged && s.format.restamp) {
       const st = s.format.restamp(raw, Object.keys(own).filter((n) => servers[n] && serverHash(servers[n]!) === own[n]));

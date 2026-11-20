@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runClaudeMcp } from "../src/agents/claude.js";
@@ -100,6 +100,9 @@ describe("OAuth render ↔ capture", () => {
     for (const agent of ["claude", "pi", "codex"] as const) {
       const mapped = toDef(got[agent]!, home, { format: FORMAT[agent], agent, server: "slack" });
       expect(mapped, agent).toEqual({ def: expected[agent], secrets: expected[agent].oauth?.client_secret ? [["SLACK_CLIENT_SECRET", "slack-secret-1"]] : [] });
+    }
+    if (def.oauth?.client_secret && process.platform !== "win32") {
+      for (const f of [join(home, ".codex/config.toml"), join(home, ".pi/agent/mcp-adapter.json")]) expect(statSync(f).mode & 0o077, f).toBe(0);
     }
   });
 

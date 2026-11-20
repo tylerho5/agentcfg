@@ -302,7 +302,7 @@ describe("sync", () => {
 
     git(a.clone, "reset", "-q", "--hard", kind === "diverged" ? "origin/main" : "HEAD");
     await sync({ scope: "all", quiet: false }, a.deps());
-    expect(readFileSync(join(a.clone, "agentcfg.toml"), "utf8")).toMatch(/deny = \["mcp:demo"\]/);
+    expect(readFileSync(join(a.clone, "agentcfg.toml"), "utf8")).not.toMatch(/deny =/);
     expect(JSON.parse(readFileSync(piFile, "utf8")).mcpServers).toEqual({});
   });
 

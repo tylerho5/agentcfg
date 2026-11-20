@@ -120,6 +120,27 @@ const piPackages = (file: string): unknown[] => {
   return Array.isArray(packages) ? packages : [];
 };
 
+// A file that exists but cannot be read or parsed (often caught mid-write) says nothing about what is installed.
+const parses = (file: string, parse: (text: string) => unknown): boolean => {
+  let text: string;
+  try {
+    text = readFileSync(expandHome(file), "utf8");
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT";
+  }
+  try {
+    return text.trim() !== "" && (parse(text), true);
+  } catch {
+    return false;
+  }
+};
+
+export function nativeReadable(lever: NativeLever): boolean {
+  if (lever.kind === "claude-plugin") return parses(lever.installed, JSON.parse) && parses(lever.settings, JSON.parse);
+  if (lever.kind === "codex-plugin") return parses(lever.config, parseToml);
+  return parses(lever.settings, JSON.parse);
+}
+
 export function observeNative(lever: NativeLever, key: string): { present: boolean; enabled: boolean } {
   if (lever.kind === "claude-plugin") {
     const installs = asRecord(readJsonObject(lever.installed).plugins)[key];
