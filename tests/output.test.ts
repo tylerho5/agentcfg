@@ -100,7 +100,7 @@ const cases: Record<string, Result> = {
   "Harness removal kept on this device": make("applied", {
     effect: [fx("mcp:discord", "pi", REPO, "config", "enabled", "removed here")],
     unchanged: [unchanged("agentcfg.toml and other devices.")],
-    needsYou: [needs("Pi removed mcp:discord on this device, so agentcfg leaves it off for Pi here. Add it back in Pi to restore it.", "removed_locally")],
+    needsYou: [needs("Pi removed mcp:discord on this device, so agentcfg leaves it off for Pi here. Run agentcfg restore mcp:discord --agent pi to bring it back.", "removed_locally")],
   }),
   "Retired, tracked copies remain": make("applied", {
     changed: [{ operation: "retire", item: "skill:squash-commits", summary: "Retired skill:squash-commits and removed its managed user links" }],
@@ -118,7 +118,7 @@ const cases: Record<string, Result> = {
     changed: [{ operation: "sync", item: "library", summary: "Pulled 2 commits. Adopted 1 skill. Captured 1 change. Rendered 2 files. Pushed 1 commit." }],
     effect: [
       fx("skill:trace-search", "pi", "user", "source", "harness folder", "library link"),
-      fx("mcp:discord", "pi", REPO, "policy", "given", "denied"),
+      fx("mcp:discord", "pi", REPO, "policy", "unselected", "given"),
     ],
     unchanged: [unchanged("winbox is 3 commits behind the pushed revision, based on its last sync receipt.", "device_behind")],
     needsYou: [needs("Sync winbox.", "device_behind")],
