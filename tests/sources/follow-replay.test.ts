@@ -102,7 +102,8 @@ describe("a followed source when two devices race", { timeout: 60_000 }, () => {
     expect((await sh(a, "source", "update", "matt", "--no-follow")).code).toBe(0);
 
     reconnect();
-    await syncOn(b);
+    const r = await syncOn(b);
+    expect(r.needsYou.map((n) => n.reason_code)).not.toContain("source_follow_dropped");
     expect(sharedSource(bare)).toMatchObject({ pin: pinned, follow: false });
     expect(servedPin(b)).toContain(join("pins", pinned));
   });
@@ -167,4 +168,18 @@ describe("a followed source when two devices race", { timeout: 60_000 }, () => {
       expect(sharedSource(bare)).toMatchObject({ pin: head, follow });
     },
   );
+
+  it("reports a followed source whose follow key another device dropped while rewriting the source", async () => {
+    const { bare, a, b, reconnect } = await race();
+    reconnect();
+    const text = policyOf(a);
+    const { skills: _s, ...fields } = parsePolicy(text, []).policy.sources["matt"]!;
+    writeFileSync(join(a.clone, "agentcfg.toml"), writeSource(text, "matt", { ...fields, follow: false, native: { codex: "matt@x" } }));
+    git(a.clone, "commit", "-qam", "agentcfg: Updated source:matt's native settings");
+    git(a.clone, "push", "-q");
+
+    const r = await syncOn(b);
+    expect(r.needsYou.map((n) => n.reason_code)).toContain("source_follow_dropped");
+    expect(sharedSource(bare)).toMatchObject({ follow: false });
+  });
 });

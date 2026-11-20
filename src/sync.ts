@@ -30,7 +30,7 @@ import { getSecret, setSecret } from "./secrets.js";
 import { loadState, saveState, type State } from "./state.js";
 import { pinTree, pruneTrees } from "./sources/cache.js";
 import { captureNative, sourcePlugins } from "./sources/capture.js";
-import { parsePolicyAt, refreshSources, type PinMove } from "./sources/catalog.js";
+import { droppedFollows, parsePolicyAt, refreshSources, type PinMove } from "./sources/catalog.js";
 import { applyNative, planNative } from "./sources/native.js";
 
 export type Stage = "pull" | "intake" | "capture" | "external" | "commit" | "render" | "journal";
@@ -330,6 +330,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   if (pullState && pullState !== "dirty") storeNote(out, clearOwnEdits(state));
   if (pullState === "ok" || pullState === "ahead") {
     out.counts.pulled_commits = headBefore ? await countRange(repo, [`${headBefore}..HEAD`]) : 0;
+    if (headBefore && out.counts.pulled_commits) out.needsYou.push(...(await droppedFollows(repo, headBefore)));
   } else if (pullState) {
     out.stages.pull = pullState === "offline" || pullState === "fetch_failed" ? "failed" : "not_run";
     if (pullState === "offline") notes.push(note("pull_offline", `Could not reach the remote; rendered from the local ${POLICY_FILE}`));
