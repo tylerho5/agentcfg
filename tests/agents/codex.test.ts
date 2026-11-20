@@ -69,3 +69,18 @@ describe("codex region repair", () => {
     expect(repairCodexRegion(fixed.text, ["a@m"])).toBeNull();
   });
 });
+
+describe("codex mcp region rewrite", () => {
+  it("keeps an owned server held back this run while another server is written", () => {
+    const text = replaceCodexPart("", "mcp", `[mcp_servers.held]\nurl = "https://h.example/mcp"\n\n[mcp_servers.other]\ncommand = "old"`);
+    const next = codexMcpCodec.write(text, {
+      desired: { other: { command: "new" } }, set: ["other"], remove: [], own: { held: "h1", other: "h2" },
+    })!;
+    expect(parse(next)).toMatchObject({ mcp_servers: { held: { url: "https://h.example/mcp" }, other: { command: "new" } } });
+    const removed = codexMcpCodec.write(text, { desired: {}, set: [], remove: ["held"], own: { other: "h2" } })!;
+    expect(Object.keys((parse(removed) as { mcp_servers: object }).mcp_servers)).toEqual(["other"]);
+    const released = codexMcpCodec.write(text, { desired: {}, set: [], remove: [], own: { held: "h1", other: "h2" }, release: ["held"] })!;
+    expect(readCodexRegion(released).mcp).not.toContain("held");
+    expect(parse(released)).toMatchObject({ mcp_servers: { held: { url: "https://h.example/mcp" } } });
+  });
+});

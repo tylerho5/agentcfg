@@ -8,6 +8,7 @@ import { parsePolicy } from "../src/policy/parse.js";
 import { visible } from "../src/policy/resolve.js";
 import { applyMcp, planMcp } from "../src/render/mcp.js";
 import { loadState, saveState, stateFile } from "../src/state.js";
+import { ownedAt, removedAt, setOwned, setRemoved } from "../src/surfaces.js";
 import { git, tempDir } from "./helpers/git.js";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
@@ -62,10 +63,10 @@ const fakeClaude: Runner = async (_cmd, args, opts = {}) => {
   return { status: 0, stdout: "", stderr: "" };
 };
 
-async function render(text: string) {
+async function render(text: string, dev = device()) {
   const { policy } = parsePolicy(text, []);
   const state = loadState();
-  const plan = await planMcp(policy, device(), "all", state, { getSecret: async (n) => secrets[n] ?? null });
+  const plan = await planMcp(policy, dev, "all", state, { getSecret: async (n) => secrets[n] ?? null });
   const result = await applyMcp(plan.actions, state, { run: fakeClaude });
   return [...plan.needsYou, ...result.needsYou];
 }
@@ -121,7 +122,7 @@ describe("capture", () => {
     expect([again.text, again.changes]).toEqual([out.text, []]);
   });
 
-  it("claude mcp remove exa in side-project → deny for claude in side-project only", async () => {
+  it("claude mcp remove exa in side-project stays in that checkout on this device", async () => {
     const fbw = repo("side-project", "git@github.com:friend/side-project.git");
     const text = `[mcp.exa]\nurl = "https://mcp.exa.ai/mcp"\n` + BASE + rule("give", ["exa"], "side-project");
     await render(text);
@@ -130,16 +131,22 @@ describe("capture", () => {
     write(claudeJson(), JSON.stringify(doc));
 
     const out = await run(text);
-    expect(out.policy.rules).toContainEqual(expect.objectContaining({ verb: "deny", items: ["mcp:exa"], to: { repos: FBW, agents: ["claude"] } }));
-    expect(out.policy.mcp.exa).toEqual({ url: "https://mcp.exa.ai/mcp" });
-    expect(AGENTS.map((a) => visible(out.policy, "mcp:exa", a, FBW))).toEqual([false, true, true]);
-    expect(out.changes.map((c) => c.summary)).toEqual(["Captured Claude’s removal of mcp:exa as a deny rule in agentcfg.toml"]);
+    expect(out.text).toBe(text);
     expect(out.effects).toEqual([
-      { item: "mcp:exa", agent: "claude", scope: `repo:${FBW}`, layer: "policy", before: "given", after: "denied", state: "applied" },
+      { item: "mcp:exa", agent: "claude", scope: `repo:${FBW}`, layer: "config", before: "enabled", after: "removed here", state: "applied" },
     ]);
-    expect(Object.keys(out.state.hashes).filter((k) => k.includes("claude:local"))).toEqual([]);
     expect((await render(out.text)).filter((n) => !["codex_untrusted", "pi_untrusted"].includes(n.reason_code))).toEqual([]);
     expect(JSON.parse(read(claudeJson())).projects[fbw].mcpServers).toEqual({});
+  });
+
+  it("a checkout this run does not discover keeps the entries agentcfg wrote there", async () => {
+    const fbw = repo("side-project", "git@github.com:friend/side-project.git");
+    const text = `[mcp.exa]\nurl = "https://mcp.exa.ai/mcp"\n` + BASE + rule("give", ["exa"], "side-project");
+    await render(text);
+    const before = JSON.parse(read(claudeJson())).projects[fbw].mcpServers;
+    expect(Object.keys(before)).toEqual(["exa"]);
+    await render(text, { ...device(), searchRoots: [] });
+    expect(JSON.parse(read(claudeJson())).projects[fbw].mcpServers).toEqual(before);
   });
 
   it.each([
@@ -244,13 +251,53 @@ describe("capture", () => {
     expect(out.policy.rules).toEqual([expect.objectContaining({ verb: "give", items: ["mcp:notion"], to })]);
   });
 
-  it("a user-scope removal denies only that agent everywhere", async () => {
+  const dropJson = (f: string) => {
+    const doc = JSON.parse(read(f));
+    delete doc.mcpServers.ctx;
+    write(f, JSON.stringify(doc));
+  };
+  it.each([
+    ["claude", claudeJson, dropJson],
+    ["codex", codexUser, (f: string) => write(f, read(f).replace(/\[mcp_servers\.ctx\]\n(?:[^[#\n].*\n)*/, ""))],
+    ["pi", piUser, dropJson],
+  ] as const)("a %s removal stays on this device and a re-add brings it back", async (agent, file, drop) => {
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    const text = BASE + rule("give", ["ctx"], "everywhere");
+    await render(text);
+    const entry = read(file());
+    drop(file());
+    const removed = await run(text);
+    expect(removed.text).toBe(text);
+    expect(removed.needsYou).toEqual([expect.objectContaining({ reason_code: "removed_locally", agent })]);
+    const left = read(file());
+    await render(text);
+    expect(read(file())).toBe(left);
+
+    write(file(), entry);
+    const out = await run(text);
+    expect([out.text, out.needsYou]).toEqual([text, []]);
+    expect(Object.keys(out.state.keys).filter((k) => k.startsWith("mcpremoved:"))).toEqual([]);
+  });
+
+  it("a later deny ends a removal record, so giving the server again brings it back", async () => {
     const text = BASE + rule("give", ["ctx"], "everywhere");
     await render(text);
     write(piUser(), `{"mcpServers": {}}`);
-    const out = await run(text);
-    expect(out.policy.rules).toContainEqual(expect.objectContaining({ verb: "deny", items: ["mcp:ctx"], to: { agents: ["pi"] } }));
-    expect(AGENTS.map((a) => visible(out.policy, "mcp:ctx", a, FBW))).toEqual([true, false, true]);
+    await run(text);
+    await run(text + rule("deny", ["ctx"], "pi-only"));
+    await render(text);
+    expect(JSON.parse(read(piUser())).mcpServers.ctx).toEqual({ command: "npx", args: ["-y", "ctx"] });
+  });
+
+  it("forgets the state of a project file whose checkout is gone", async () => {
+    const loc = `codex:${join(home, "gone/.codex/config.toml")}`;
+    const state = loadState();
+    setOwned(state, loc, { ctx: "h" });
+    setRemoved(state, loc, ["exa"]);
+    saveState(state);
+    const after = loadState();
+    await planMcp(parsePolicy(BASE + rule("give", ["ctx"], "everywhere"), []).policy, device(), "all", after, { getSecret: async () => null });
+    expect([ownedAt(after, loc), removedAt(after, loc)]).toEqual([{}, []]);
   });
 
   it("entries agentcfg rendered itself are ignored, formatting-only edits included", async () => {

@@ -67,6 +67,8 @@ Every `oauth` field is optional. `client_secret`, like each `env` entry, is the 
 | Pi | `"auth": "oauth"` and `"oauth": { "clientId", "clientSecret", "redirectUri": "http://localhost:<port>/callback", "scope": "a b" }`. |
 | Codex | `scopes = [...]` and `oauth = { client_id, client_secret, callback_port, callback_url = "http://localhost:<port>/callback" }` on the server table. |
 
+Codex and Pi read a client secret only from their own config file, and Codex reads it again on every token refresh, so the value is written there. agentcfg makes a file that holds one readable by its owner only (macOS and Linux). Codex also ignores the per-server `callback_url` and sends `127.0.0.1` as the redirect host, which a provider that registered `localhost` rejects. `agentcfg login <server>` signs a server in for each agent it is given to and passes Codex the `localhost` callback for that login. Codex adds a fixed path after `/callback`, so a provider that requires an exact redirect match (Asana) needs that full URL registered as well.
+
 Settings that only one agent has go in a `native.<agent>` table, which is merged into that agent's entry and no other:
 
 ```toml
@@ -79,6 +81,10 @@ excludeTools = ["notion-query-data-sources"]
 A captured native key that the fields above do not cover lands in this table. A native table cannot set `command`, `args`, `url`, `env`, `oauth`, `type`, `auth` or `scopes`, and a key that carries a credential (an `Authorization` header, a token, a client secret) is refused there as it is everywhere else in the policy.
 
 Capture does not take a server whose command is an absolute path outside the home folder, starts with `./` or `../`, or needs a native `cwd`; those only run on one device or inside one agent, so you define them by hand. A server the agent has switched off (`enabled = false` in Codex, `"disabled": true` in Pi) is given to that agent only.
+
+A server removed inside an agent stays removed on that device only: agentcfg leaves it off for that agent there, reports it once under Needs you (`removed_locally`), and changes neither `agentcfg.toml` nor any other device. `agentcfg restore <server> [--agent <id>]` brings it back, as does adding it back in the agent; a later rule that stops giving the server also ends the record. To turn a server off everywhere, use `agentcfg deny`. Logins survive agentcfg's own rewrites: each agent keys a stored login by the server's name and URL, so only a change to those signs an agent out.
+
+Claude Code has no per-repo switch for a user-scope server. When a rule excludes a server in one repo, agentcfg keeps Claude's user entry, so repos it has not discovered keep the server, and reports `cannot_enforce` for that repo. Codex and Pi turn the server off in that repo.
 
 A server the agent manages itself goes on that agent's ignore list. `agentcfg ignore mcp:node_repl --agent codex` adds it, and `agentcfg unignore mcp:node_repl --agent codex` takes it off:
 
@@ -111,6 +117,8 @@ Capture skips an ignored server for that agent, and render neither writes nor re
 | `source diff <alias>` | Show what changed upstream since the pin |
 | `target add\|edit <name>` | Add or edit a target (`--repos`, `--agents`) |
 | `sync [--here]` | Pull, adopt, capture, render and push |
+| `login <server>` | Sign an MCP server in for each agent it is given to (`--agent`, `--no-browser`) |
+| `restore <server>` | Bring back an MCP server an agent removed on this device (`--agent`) |
 | `status` | Check rendered config against the policy |
 | `explain <item>` | Explain why an item resolves the way it does |
 | `matrix` | Show every item by agent and scope (`--repo` or `--agent`) |
