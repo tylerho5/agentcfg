@@ -67,6 +67,8 @@ export const NATIVE_AGENTS = ["claude", "codex", "pi"] as const;
 export interface SourceDef {
   repo: string;
   ref: string;
+  // true moves pin to the head of ref on every sync that fetches the source
+  follow: boolean;
   pin: string;
   skillsPath: string;
   pick?: string[];

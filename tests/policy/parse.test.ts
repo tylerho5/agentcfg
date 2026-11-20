@@ -260,7 +260,7 @@ modes = { claude = "flat", pi = "flat", codex = "flat" }
       const { policy, errors } = parse(design);
       expect(errors).toEqual([]);
       expect(policy.sources["superpowers"]).toEqual({
-        repo: superpowers.repo, ref: "main", pin: sha("0"), skillsPath: "skills",
+        repo: superpowers.repo, ref: "main", follow: false, pin: sha("0"), skillsPath: "skills",
         modes: { claude: "native", pi: "native", codex: "flat" },
         native: { claude: "superpowers@claude-plugins-official", pi: "git:github.com/obra/superpowers" },
         adopt: false, skills: null,

@@ -339,11 +339,11 @@ export function setMcpIgnore(text: string, agent: string, names: string[], dropE
   return doc.text;
 }
 
-const SOURCE_KEYS = ["repo", "ref", "pin", "skills_path", "pick", "modes", "native", "adopt"] as const;
+const SOURCE_KEYS = ["repo", "ref", "follow", "pin", "skills_path", "pick", "modes", "native", "adopt"] as const;
 
 function sourceEntries(def: SourceFields): [string, Value][] {
   const value: Record<(typeof SOURCE_KEYS)[number], Value | undefined> = {
-    repo: def.repo, ref: def.ref, pin: def.pin, skills_path: def.skillsPath, pick: def.pick,
+    repo: def.repo, ref: def.ref, follow: def.follow ? true : undefined, pin: def.pin, skills_path: def.skillsPath, pick: def.pick,
     modes: Object.keys(def.modes).length ? def.modes : undefined,
     native: Object.keys(def.native).length ? def.native : undefined,
     adopt: def.adopt ? true : undefined,

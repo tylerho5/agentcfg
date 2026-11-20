@@ -170,6 +170,7 @@ function readSource(
   if (v.repo === undefined) err(loc, "repo is required");
   else if (repo !== undefined && sourceUrlCredential(repo)) err(loc, "repo carries a credential; use the device's git authentication instead");
   const ref = field(v, "ref", "string", loc, err) ?? "main";
+  const follow = field(v, "follow", "boolean", loc, err) ?? false;
   const pin = field(v, "pin", "string", loc, err);
   if (v.pin === undefined) err(loc, "pin is required");
   else if (pin !== undefined && !FULL_SHA.test(pin)) err(loc, "pin must be a full commit sha (40 hex characters)");
@@ -207,7 +208,7 @@ function readSource(
   if (bad) return undefined;
 
   const def: SourceDef = {
-    repo: repo!, ref, pin: pin!, skillsPath, modes, native, adopt,
+    repo: repo!, ref, follow, pin: pin!, skillsPath, modes, native, adopt,
     skills: alias in sourceSkills ? sourceSkills[alias]! : pick ?? null,
   };
   if (pick !== undefined) def.pick = pick;

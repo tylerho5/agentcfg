@@ -133,10 +133,11 @@ const COMMANDS: CommandSpec[] = [
           ["--native <agent=id>", "The agent's own id for the source, to recognize an existing install; repeat for more", "list"],
           ["--pick <skill>", "Take only this skill; repeat for more", "list"],
           ["--adopt", "Take over an existing native install of the source"],
+          ["--follow", "Move the pin to the branch head on every sync"],
         ],
         handler: (inv, [alias, repo], o) => sourceAdd(inv, alias!, repo!, {
           ref: o.ref as string | undefined, path: o.path as string | undefined, mode: o.mode as string[], native: o.native as string[],
-          pick: o.pick as string[], adopt: !!o.adopt,
+          pick: o.pick as string[], adopt: !!o.adopt, follow: !!o.follow,
         }),
       },
       { name: "remove", args: "<alias>", description: "Drop a source and its rules", handler: (inv, [alias]) => sourceRemove(inv, alias!) },
@@ -152,8 +153,13 @@ const COMMANDS: CommandSpec[] = [
         handler: (inv, [alias], o) => sourceSetMode(inv, alias!, { mode: o.mode as string[], native: o.native as string[], adopt: !!o.adopt }),
       },
       {
-        name: "update", args: "<alias>", options: [["--to <sha>", "Move to this commit instead of the branch head"]],
-        description: "Move a source's pin", handler: (inv, [alias], o) => sourceUpdate(inv, alias!, { to: o.to as string | undefined }),
+        name: "update", args: "<alias>",
+        options: [
+          ["--to <sha>", "Move to this commit instead of the branch head; stops following"],
+          ["--follow", "Move to the branch head now and on every sync"],
+          ["--no-follow", "Stop following the branch; the pin stays unless --to moves it"],
+        ],
+        description: "Move a source's pin", handler: (inv, [alias], o) => sourceUpdate(inv, alias!, { to: o.to as string | undefined, follow: o.follow as boolean | undefined }),
       },
       {
         name: "diff", args: "<alias>", description: "Show what changed upstream since the pin",
