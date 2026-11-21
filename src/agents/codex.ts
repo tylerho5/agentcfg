@@ -342,9 +342,33 @@ export const codexMcpCodec: McpFileCodec = {
       const body = mcpServersBody(freed).split("\n").join(eol);
       next = `${next}${next === "" || next.endsWith("\n") ? "" : eol}${next === "" ? "" : eol}${body}${eol}`;
     }
+    if (w.strip?.length) next = removeCodexTables(next, w.strip);
     return next.trim() === "" && text !== null ? null : next;
   },
 };
+
+// Drops [mcp_servers.<name>] tables, and their subtables, that sit outside the agentcfg region.
+export function removeCodexTables(text: string, names: string[]): string {
+  const keys = names.flatMap((n) => [JSON.stringify(n), `'${n}'`, ...(/^[A-Za-z0-9_-]+$/.test(n) ? [n] : [])]).map(reEscape).join("|");
+  const header = new RegExp(`^\\s*\\[\\s*mcp_servers\\s*\\.\\s*(?:${keys})\\s*(?:\\.[^\\]]*)?\\]\\s*(#.*)?$`);
+  let inRegion = false;
+  let dropping = false;
+  const kept = text.split(/(?<=\n)/).filter((l) => {
+    const body = l.replace(/\r?\n$/, "").trim();
+    if (body === BEGIN) inRegion = true;
+    if (inRegion) {
+      dropping = false;
+      if (body === END) inRegion = false;
+      return true;
+    }
+    if (body.startsWith("[")) dropping = header.test(body);
+    return !dropping;
+  });
+  const next = kept.join("");
+  const left = outsideRegion(next).filter((n) => names.includes(n));
+  if (left.length) throw new FormatError(`codex config defines ${left.map((n) => `mcp:${n}`).join(", ")} in a form ${NAME} cannot remove`);
+  return next;
+}
 
 export const PLUGINS_PART = "plugins";
 

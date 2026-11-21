@@ -64,11 +64,13 @@ describe("A14: a command reports the config its render applied, once", () => {
   }, 30_000);
 
   it("does not turn a conflict observation into an applied config effect", async () => {
-    // Pi holds its own definition of datadog, so capture keeps both files and reports a conflict.
+    expect([0, 1]).toContain((await cmd("deny", "mcp:datadog", "--agent", "pi", "--yes")).code);
+    // Pi then holds its own definition of datadog, so giving it back can only report a conflict.
     mkdirSync(join(fx.home, ".pi/agent"), { recursive: true });
     writeFileSync(join(fx.home, ".pi/agent/mcp-adapter.json"), JSON.stringify({ mcpServers: { datadog: { command: "python" } } }));
+    const seen = journal().length;
 
-    const r = await cmd("deny", "mcp:datadog", "--agent", "pi", "--yes", "--json");
+    const r = await cmd("revoke", "mcp:datadog", "--agent", "pi", "--yes", "--json");
     const out = JSON.parse(r.stdout) as Json;
     const row = out.effect.find((e) => e.item === "mcp:datadog" && e.agent === "pi" && e.layer === "config");
 
@@ -76,7 +78,7 @@ describe("A14: a command reports the config its render applied, once", () => {
     expect(row).toBeDefined();
     expect(row!.state).toBe("unchanged");
     expect(row!.before).toBe(row!.after);
-    expect(journal().filter((e) => e.event === "applied" && e.item === "mcp:datadog" && e.agent === "pi")).toEqual([]);
+    expect(journal().slice(seen).filter((e) => e.event === "applied" && e.item === "mcp:datadog" && e.agent === "pi")).toEqual([]);
   }, 30_000);
 
   it("does not report an applied config effect for a failed destination", async () => {
