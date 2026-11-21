@@ -378,3 +378,17 @@ describe("--repo by path or URL", () => {
     expect(fx.remotePolicy()).toMatch(/^acme-app\s+= \{ repos = "github.com\/acme\/app" \}$/m);
   });
 });
+
+describe("a rule that leaves an older rule deciding nothing", () => {
+  beforeEach(() => start(BASE_POLICY));
+
+  it("drops the older rule in the same commit and reports it", async () => {
+    const r = await cmd("deny", "skill:rpr", "--repo", "billing-worker", "--yes", "--json");
+    expect(r.code).toBe(0);
+    const out = json(r.stdout);
+    expect(out.changed).toContainEqual(expect.objectContaining({ operation: "prune", summary: expect.stringMatching(/Dropped skill:rpr from .*give skill:rpr/) }));
+    expect(fx.policy()).toContain('deny = ["skill:rpr"]');
+    expect(fx.policy()).not.toContain('give = ["skill:rpr"]');
+    expect(git(fx.bare, "log", "--format=%s", "main")).toMatch(/Denied skill:rpr.*\. Dropped 1 redundant rule item/);
+  });
+});
