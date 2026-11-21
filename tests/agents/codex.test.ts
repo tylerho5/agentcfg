@@ -84,3 +84,23 @@ describe("codex mcp region rewrite", () => {
     expect(parse(released)).toMatchObject({ mcp_servers: { held: { url: "https://h.example/mcp" } } });
   });
 });
+
+describe("codexMcpCodec strip", () => {
+  const text = [
+    '[mcp_servers.maestro]', 'url = "https://maestro.example.com/mcp"', '',
+    '[mcp_servers.maestro.env]', 'TOKEN = "x"', '',
+    '[mcp_servers.keep]', 'command = "keep"', '',
+    '# agentcfg managed region begin', '# agentcfg part: mcp', '[mcp_servers.replit]', 'url = "https://replit.example.com/mcp"', '# agentcfg managed region end', '',
+  ].join("\n");
+
+  it("removes a table outside the region with its subtables and keeps everything else", () => {
+    const next = codexMcpCodec.write(text, { desired: {}, set: [], remove: [], own: { replit: "h" }, strip: ["maestro"] })!;
+    expect(parse(next)).toEqual({ mcp_servers: { keep: { command: "keep" }, replit: { url: "https://replit.example.com/mcp" } } });
+    expect(readCodexRegion(next).mcp).toBe(readCodexRegion(text).mcp);
+  });
+
+  it("refuses a definition it cannot cut out as a table", () => {
+    const inline = 'mcp_servers = { maestro = { url = "https://maestro.example.com/mcp" } }\n';
+    expect(() => codexMcpCodec.write(inline, { desired: {}, set: [], remove: [], own: {}, strip: ["maestro"] })).toThrow(/cannot remove/);
+  });
+});

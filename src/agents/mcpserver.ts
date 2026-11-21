@@ -60,6 +60,8 @@ export interface McpWrite {
   hide?: { set: string[]; remove: string[] };
   // entries inside the block that agentcfg no longer owns: kept in the file, outside the block
   release?: string[];
+  // entries agentcfg did not write that the rules turn off here: removed wherever they sit in the file
+  strip?: string[];
 }
 
 // One native file format. view() reads what is there; write() returns the new text (undefined keeps, null deletes).

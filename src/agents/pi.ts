@@ -74,7 +74,7 @@ export const jsonMcpCodec: McpFileCodec = {
     return { current, owned };
   },
   hidden: (text) => Object.entries(readMcpJson(text)).filter(([, def]) => offStub(def)).map(([n]) => n),
-  write: (text, w) => editMcpJson(text, Object.fromEntries(w.set.map((n) => [n, w.desired[n]!])), w.remove, w.hide),
+  write: (text, w) => editMcpJson(text, Object.fromEntries(w.set.map((n) => [n, w.desired[n]!])), [...w.remove, ...(w.strip ?? [])], w.hide),
 };
 
 // Project resources Pi loads only after the folder is trusted (docs/security.md, docs/trust-manager).
