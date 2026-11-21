@@ -84,3 +84,23 @@ describe("codex mcp region rewrite", () => {
     expect(parse(released)).toMatchObject({ mcp_servers: { held: { url: "https://h.example/mcp" } } });
   });
 });
+
+describe("codexMcpCodec strip", () => {
+  const text = [
+    '[mcp_servers.sentry]', 'url = "https://sentry.example.com/mcp"', '',
+    '[mcp_servers.sentry.env]', 'TOKEN = "x"', '',
+    '[mcp_servers.keep]', 'command = "keep"', '',
+    '# agentcfg managed region begin', '# agentcfg part: mcp', '[mcp_servers.vercel]', 'url = "https://vercel.example.com/mcp"', '# agentcfg managed region end', '',
+  ].join("\n");
+
+  it("removes a table outside the region with its subtables and keeps everything else", () => {
+    const next = codexMcpCodec.write(text, { desired: {}, set: [], remove: [], own: { vercel: "h" }, strip: ["sentry"] })!;
+    expect(parse(next)).toEqual({ mcp_servers: { keep: { command: "keep" }, vercel: { url: "https://vercel.example.com/mcp" } } });
+    expect(readCodexRegion(next).mcp).toBe(readCodexRegion(text).mcp);
+  });
+
+  it("refuses a definition it cannot cut out as a table", () => {
+    const inline = 'mcp_servers = { sentry = { url = "https://sentry.example.com/mcp" } }\n';
+    expect(() => codexMcpCodec.write(inline, { desired: {}, set: [], remove: [], own: {}, strip: ["sentry"] })).toThrow(/cannot remove/);
+  });
+});

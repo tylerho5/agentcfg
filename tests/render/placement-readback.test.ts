@@ -455,34 +455,18 @@ describe("resolved visibility matches the native files", () => {
     expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
   });
 
-  it("reports a checkout that replaces the off stub with its own definition", async () => {
+  it("replaces a checkout's own definition of a hidden server with the off stub, each time it comes back", async () => {
     trust(a);
     trust(b);
     const text = `${DEFS}[[rule]]\ngive = ["mcp:ctx"]\nto = "everywhere"\n[[rule]]\ndeny = ["mcp:ctx"]\nto = "a-only"\n`;
-    await render(text);
-    expect(json(join(a, ".pi/mcp-adapter.json")).mcpServers.ctx).toEqual({ disabled: true });
-    write(join(a, ".pi/mcp-adapter.json"), JSON.stringify({ mcpServers: { ctx: { command: "hand" } } }));
-    const view = await render(text);
-    expect(view.needsYou.map((n) => n.reason_code)).toContain("cannot_enforce");
-    expect(json(join(a, ".pi/mcp-adapter.json")).mcpServers.ctx).toEqual({ command: "hand" });
-  });
-
-  it("reports a checkout that defines the hidden server itself", async () => {
-    trust(a);
-    trust(b);
-    write(join(a, ".pi/mcp-adapter.json"), JSON.stringify({ mcpServers: { ctx: { command: "hand" } } }));
-    const view = await render(`${DEFS}[[rule]]\ngive = ["mcp:ctx"]\nto = "everywhere"\n[[rule]]\ndeny = ["mcp:ctx"]\nto = "a-only"\n`);
-    // Pi's adapter file defines ctx itself, so the off stub would do nothing: no hide is claimed for it.
-    expect(view.outcomes.filter((o) => o.item === "mcp:ctx" && o.after === "disabled").map((o) => o.agent)).toEqual(["codex"]);
-    expect(view.needsYou.map((n) => n.reason_code)).toContain("cannot_enforce");
-    expect(view.needsYou.find((n) => n.reason_code === "cannot_enforce")?.action).toContain("mcp:ctx");
-    expect(nativeMcp("pi", await checkoutAt(a)).has("ctx")).toBe(true);
-    expect(nativeMcp("codex", await checkoutAt(a)).has("ctx")).toBe(false);
-    expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
-
-    // The same checkout replacing the stub agentcfg wrote with its own definition keeps the report.
-    const again = await render(`${DEFS}[[rule]]\ngive = ["mcp:ctx"]\nto = "everywhere"\n[[rule]]\ndeny = ["mcp:ctx"]\nto = "a-only"\n`);
-    expect(again.needsYou.map((n) => n.reason_code)).toContain("cannot_enforce");
-    expect(nativeMcp("pi", await checkoutAt(a)).has("ctx")).toBe(true);
+    for (let i = 0; i < 2; i++) {
+      write(join(a, ".pi/mcp-adapter.json"), JSON.stringify({ mcpServers: { ctx: { command: "hand" } } }));
+      const view = await render(text);
+      expect(json(join(a, ".pi/mcp-adapter.json")).mcpServers.ctx).toEqual({ disabled: true });
+      expect(view.needsYou.filter((n) => n.reason_code === "cannot_enforce" && (n as { agent?: string }).agent === "pi")).toEqual([]);
+      expect(nativeMcp("pi", await checkoutAt(a)).has("ctx")).toBe(false);
+      expect(nativeMcp("codex", await checkoutAt(a)).has("ctx")).toBe(false);
+      expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
+    }
   });
 });

@@ -2,19 +2,20 @@ import { existsSync } from "node:fs";
 import { chmod, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { claudeCurrent, runClaudeMcp } from "../agents/claude.js";
-import { CodexRegionError, codexMcpCodec, codexTrusted } from "../agents/codex.js";
+import { claudeCurrent, readClaudeMcp, runClaudeMcp } from "../agents/claude.js";
+import { CodexRegionError, codexMcpCodec, codexTrusted, readCodexMcp } from "../agents/codex.js";
 import type { Hashes, McpFileCodec, NativeServer, Servers } from "../agents/mcpserver.js";
 import { mapStrings, safeMessage, serverHash } from "../agents/mcpserver.js";
 import { renderOAuth } from "../agents/oauth.js";
-import { jsonMcpCodec } from "../agents/pi.js";
+import { jsonMcpCodec, readMcpJson } from "../agents/pi.js";
+import { toDef } from "../capture.js";
 import { activeAgents, envDir, loadRegistry, projectTrusted, type Env } from "../agents/registry.js";
 import { checkoutAt, discoverCheckouts, expandHome, type Checkout, type Device } from "../device.js";
 import { runCommand, type Runner } from "../exec.js";
 import { EditConflictError, editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
-import { effective } from "../policy/resolve.js";
+import { effective, explain } from "../policy/resolve.js";
 import type { McpDef, Policy } from "../policy/types.js";
 import { getSecret } from "../secrets.js";
 import { saveState, type State } from "../state.js";
@@ -47,6 +48,8 @@ export interface McpFileAction {
   agent?: string;
   // servers the agent manages itself: agentcfg drops its ownership and leaves the entries in place
   release?: string[];
+  // entries agentcfg did not write that the rules turn off for every agent reading this file
+  strip?: string[];
 }
 
 export interface ClaudeMcpAction {
@@ -60,6 +63,7 @@ export interface ClaudeMcpAction {
   // client secrets by server, passed to `claude mcp add-json --client-secret`; Claude keeps them out of its config
   clientSecrets?: Record<string, string>;
   release?: string[];
+  strip?: string[];
 }
 
 export type McpAction = McpFileAction | ClaudeMcpAction | ConnectorsAction | ExcludeAction;
@@ -190,11 +194,35 @@ function ownedFor(a: Located, state: State): Hashes {
 }
 
 // move: released entries still inside the block agentcfg writes, which a write must carry out of it.
+// Strip entries still in the config: present, not wanted here, and not owned.
+const stripOf = (a: Located, current: Hashes, own: Hashes) =>
+  (a.strip ?? []).filter((n) => current[n] !== undefined && !(n in a.desired) && own[n] === undefined);
+
+// An unedited owned entry outside the region that the rules no longer give goes the same way as a strip entry.
+function withStrip(a: Located, current: Hashes, r: Reconcile): { r: Reconcile; strip: string[] } {
+  const gone = r.stuck.filter((n) => current[n] === r.own[n]);
+  const own = { ...r.own };
+  for (const n of gone) delete own[n];
+  return { r: { ...r, stuck: r.stuck.filter((n) => !gone.includes(n)), own }, strip: [...stripOf(a, current, r.own), ...gone] };
+}
+
 export async function previewMcp(a: Located, state: State, hold: boolean): Promise<Reconcile & { move: string[] }> {
   const owned = ownedFor(a, state);
-  if (a.kind === "claude") return { ...reconcile(await claudeCurrent(a.config, a.cwd, owned), a.desired, owned, [], hold, a.hold, pendingAddAt(state, locOf(a))), move: [] };
+  if (a.kind === "claude") {
+    const current = await claudeCurrent(a.config, a.cwd, owned);
+    const r = reconcile(current, a.desired, owned, [], hold, a.hold, pendingAddAt(state, locOf(a)));
+    return { ...r, remove: [...r.remove, ...stripOf(a, current, r.own)], move: [] };
+  }
   const v = CODECS[a.kind].view(await readOrNull(a.file), owned, state.hashes[stampKey(a)], hiddenAt(state, locOf(a)));
-  return { ...reconcile(v.current, a.desired, v.owned, v.fixed, hold, a.hold), move: (a.release ?? []).filter((n) => v.region?.includes(n)) };
+  const { r, strip } = withStrip(a, v.current, reconcile(v.current, a.desired, v.owned, v.fixed, hold, a.hold));
+  return { ...r, remove: [...r.remove, ...strip], move: (a.release ?? []).filter((n) => v.region?.includes(n)) };
+}
+
+// The native definitions at one destination, as the agent wrote them.
+async function nativeAt(a: Located): Promise<Servers> {
+  if (a.kind === "claude") return readClaudeMcp(await readFile(a.config, "utf8"), a.cwd) ?? {};
+  const text = await readOrNull(a.file);
+  return a.kind === "codex" ? readCodexMcp(text ?? "") : readMcpJson(text);
 }
 
 // Native state of one destination, for decisions the plan makes before it writes anything.
@@ -401,15 +429,78 @@ export async function planMcp(
     }
   }
 
+  const readersOf = (a: Located, base: string | null) => agents.filter((x) => {
+    const m = registry[x]!.mcp;
+    if (MCP_FORMATS[m.format]?.kind !== a.kind) return false;
+    if (a.kind === "claude") return claudeConfig(x) === a.config;
+    return (!!m.user && expandHome(m.user) === a.file) || (base !== null && !!m.project && join(base, m.project) === a.file);
+  });
+
+  // An entry agentcfg did not write goes when the rules turn its server off for every agent reading that config.
+  const offHere = (agent: string, repo: string | null, n: string) => {
+    if (ignored(agent).includes(n)) return false;
+    const e = explain(policy, `mcp:${n}`, agent, repo);
+    return !e.visible && e.decidedBy.length > 0;
+  };
+  const stripSpots: Target[] = [];
+  for (const a of agents) {
+    const m = registry[a]!.mcp;
+    const fmt = MCP_FORMATS[m.format];
+    if (!fmt) continue;
+    if (fmt.kind === "claude") {
+      if (scope === "all") stripSpots.push({ action: claudeAction(a, null, "user"), base: null, checkout: null });
+      for (const co of checkouts) stripSpots.push({ action: claudeAction(a, co.path, scopeOf(co)), base: co.path, checkout: co });
+      continue;
+    }
+    if (scope === "all" && m.user) stripSpots.push({ action: { kind: fmt.kind, file: expandHome(m.user), scope: "user", desired: {}, agent: a }, base: null, checkout: null });
+    if (!m.project) continue;
+    for (const co of checkouts) {
+      for (const b of fmt.project === "checkout" ? [co.path] : co.worktrees) {
+        stripSpots.push({ action: { kind: fmt.kind, file: join(b, m.project), scope: scopeOf(co), desired: {}, agent: a }, base: b, checkout: co });
+      }
+    }
+  }
+  // Capture moves a native entry's inline secrets to the credential store first, so strip only after it ran.
+  const scanned = new Set<string>();
+  for (const s of opts.hold ? [] : stripSpots) {
+    const loc = locOf(s.action);
+    if (scanned.has(loc)) continue;
+    scanned.add(loc);
+    const a = s.action;
+    let stubs: string[] = [];
+    if (a.kind !== "claude") {
+      if (!existsSync(a.file)) continue;
+      if (s.base && s.checkout && (await trackedPaths(s.base, [a.file]))?.size !== 0) continue;
+      stubs = await readOrNull(a.file).then((t) => CODECS[a.kind].hidden(t)).catch(() => []);
+    }
+    const present = await currentAt(a, state).catch(() => ({} as Hashes));
+    const owned = ownedAt(state, loc);
+    const desired = targets.get(loc)?.action.desired ?? {};
+    const readers = readersOf(a, s.base);
+    const repo = s.checkout ? s.checkout.identity : null;
+    const strip = Object.keys(present)
+      .filter((n) => owned[n] === undefined && !(n in desired) && !stubs.includes(n) && readers.length > 0 && readers.every((x) => offHere(x, repo, n)))
+      .sort();
+    // An entry holding a credential stays: capture moves secrets only for entries it can take, so removing it could lose one.
+    const raw = strip.length ? await nativeAt(a).catch(() => ({} as Servers)) : {};
+    const held = strip.filter((n) => {
+      const m = raw[n] ? toDef(raw[n]!, homedir(), { format: MCP_FORMATS[registry[readers[0]!]!.mcp.format], agent: readers[0], server: n }) : null;
+      return !m || !("def" in m) || m.secrets.length > 0;
+    });
+    if (held.length) {
+      need(`strip-held\0${loc}`, {
+        reason_code: "cannot_enforce", scope: a.scope,
+        action: `${where(a)} defines ${held.map((n) => `mcp:${n}`).join(", ")} with a credential in the entry, and the rules turn ${held.length === 1 ? "it" : "them"} off here. ${NAME} left ${held.length === 1 ? "it" : "them"} in place so the credential is not lost; delete the entry by hand.`,
+      });
+    }
+    const go = strip.filter((n) => !held.includes(n));
+    if (go.length) target(s).action.strip = go;
+  }
+
   // A destination releases the servers every agent that writes it ignores.
   for (const t of targets.values()) {
     const a = t.action;
-    const at = agents.filter((x) => {
-      const m = registry[x]!.mcp;
-      if (MCP_FORMATS[m.format]?.kind !== a.kind) return false;
-      if (a.kind === "claude") return claudeConfig(x) === a.config;
-      return (!!m.user && expandHome(m.user) === a.file) || (t.base !== null && !!m.project && join(t.base, m.project) === a.file);
-    });
+    const at = readersOf(a, t.base);
     const release = at.length ? ignored(at[0]!).filter((n) => at.every((x) => ignored(x).includes(n))) : [];
     if (release.length) a.release = release;
   }
@@ -495,7 +586,7 @@ export async function planMcp(
       const ownedHere = ownedAt(state, loc);
       const present = await currentAt(a, state).catch(() => ({} as Hashes));
       // A stub agentcfg wrote is not a definition (currentAt drops it), so this also catches a stub replaced by hand.
-      const theirs = wantHide.filter((n) => present[n] !== undefined && ownedHere[n] === undefined);
+      const theirs = wantHide.filter((n) => present[n] !== undefined && ownedHere[n] === undefined && !(a.strip ?? []).includes(n));
       if (theirs.length) {
         a.hide = wantHide.filter((n) => !theirs.includes(n));
         need(`own-hide\0${a.file}`, {
@@ -650,7 +741,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
         const current = await claudeCurrent(a.config, a.cwd, owned);
         const r = reconcile(current, a.desired, owned, [], !!opts.hold, a.hold, pendingAddAt(state, loc));
         const res = await runClaudeMcp(opts.run ?? runCommand, {
-          scope: a.claudeScope, cwd: a.cwd, desired: a.desired, set: r.set, remove: r.remove, present: Object.keys(current), clientSecrets: a.clientSecrets,
+          scope: a.claudeScope, cwd: a.cwd, desired: a.desired, set: r.set, remove: [...r.remove, ...stripOf(a, current, r.own)], present: Object.keys(current), clientSecrets: a.clientSecrets,
         });
         const own = { ...r.own };
         const keep = (n: string) => {
@@ -687,21 +778,23 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
         let hidden: string[] = [];
         let move: string[] = [];
         let text: string | null = null;
+        let strip: string[] = [];
         await editFile(a.file, (cur) => {
           text = cur;
           const v = codec.view(cur, owned, state.hashes[stampKey(a)], hiddenAt(state, loc));
           current = v.current;
-          r = reconcile(v.current, a.desired, v.owned, v.fixed, !!opts.hold, a.hold);
+          ({ r, strip } = withStrip(a, v.current, reconcile(v.current, a.desired, v.owned, v.fixed, !!opts.hold, a.hold)));
           move = (a.release ?? []).filter((n) => v.region?.includes(n));
           const clash = new Set(Object.keys(r.own));
-          const hideSet = (a.hide ?? []).filter((n) => !hideOwnedH.includes(n) && !clash.has(n));
+          // A stripped definition that had replaced an off stub gets the stub back.
+          const hideSet = (a.hide ?? []).filter((n) => (!hideOwnedH.includes(n) || strip.includes(n)) && !clash.has(n));
           const hideRemove = hideOwnedH.filter((n) => !(a.hide ?? []).includes(n));
           hidden = [...hideOwnedH.filter((n) => !hideRemove.includes(n)), ...hideSet].sort();
-          const writes = r.set.length > 0 || r.remove.length > 0 || hideSet.length > 0 || hideRemove.length > 0 || move.length > 0;
+          const writes = r.set.length > 0 || r.remove.length > 0 || strip.length > 0 || hideSet.length > 0 || hideRemove.length > 0 || move.length > 0;
           blocked = (writes && !!v.edited) || (r.hand.length > 0 && !!codec.blockOnHand);
           written = blocked || !writes
             ? undefined
-            : codec.write(cur, { desired: a.desired, set: r.set, remove: r.remove, own: r.own, hide: { set: hideSet, remove: hideRemove }, release: move });
+            : codec.write(cur, { desired: a.desired, set: r.set, remove: r.remove, own: r.own, hide: { set: hideSet, remove: hideRemove }, release: move, strip });
           return written;
         }, opts);
         await keepPrivate(a.file, written ?? text);
@@ -710,6 +803,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
             out.needsYou.push({ reason_code: "hand_edited", scope: a.scope, action: `${a.file} has hand edits inside the ${NAME} region (mcp). Move them out of the region or delete that part, then sync again.` });
           }
           r = { ...r!, set: [], remove: [], own: owned };
+          strip = [];
           hidden = hideOwnedH;
         } else if (codec.stamp && written !== undefined) {
           const st = codec.stamp(written);
@@ -719,7 +813,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
         setOwned(state, loc, r!.own);
         if (!blocked) setHidden(state, loc, hidden);
         if (Object.keys(r!.own).length === 0 && !hidden.length) delete state.keys[`exclude:${a.file}`];
-        report(a, r!, current);
+        report(a, { ...r!, remove: [...r!.remove, ...strip] }, current);
         if (!blocked && written !== undefined) {
           for (const n of move) out.changed.push({ operation: "mcp_release", item: `mcp:${n}`, summary: `Moved mcp:${n} out of the ${NAME} region in ${a.file}` });
         }
