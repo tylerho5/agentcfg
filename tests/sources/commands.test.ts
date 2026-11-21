@@ -61,6 +61,7 @@ describe("source commands", { timeout: 30_000 }, () => {
     expect((await sh("source", "off", "matt", "--yes")).code).toBe(0);
     expect(existsSync(link())).toBe(false);
     expect(fx.policy()).toContain('deny = ["source:matt"]');
+    expect(fx.policy()).not.toContain('give = ["source:matt"]');
     const log = await json("log");
     expect(log.out.events.some((e: { subject?: string }) => e.subject?.includes("source:matt"))).toBe(true);
 
