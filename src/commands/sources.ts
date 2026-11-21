@@ -205,7 +205,8 @@ export function sourceSwitch(inv: Invocation, alias: string, on: boolean): Promi
     if (!denies.length) return noChange(ws, base, `${item} is already on`);
     return {
       ...base, op: "source_on",
-      edit: (text) => denies.reduce((acc, r) => removeRule(acc, r.id ?? ruleId(r)), text),
+      // `source off` prunes the give its deny shadowed, so turning the source back on restores it.
+      edit: (text) => addRule(denies.reduce((acc, r) => removeRule(acc, r.id ?? ruleId(r)), text), { verb: "give", items: [item], to: "everywhere" }).text,
     };
   });
 }

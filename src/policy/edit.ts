@@ -388,6 +388,16 @@ export function dropItem(text: string, item: string): string {
   }
 }
 
+export function dropRuleItems(text: string, id: string, items: string[]): string {
+  const doc = new Doc(text);
+  const hit = readRules(doc.lines, doc.blocks()).find(({ rule }) => rule && (rule.id === id || ruleId(rule) === id));
+  if (!hit?.rule) throw new Error(`no rule with id "${id}"`);
+  const left = hit.rule.items.filter((i) => !items.includes(i));
+  if (left.length === 0) doc.removeLines(hit.block.header, hit.block.contentEnd);
+  else doc.setKey(hit.block, scanEntries(doc.lines, hit.block), hit.rule.verb, render(left));
+  return doc.text;
+}
+
 export function setExport(text: string, repo: string, skills: Record<string, string>): string {
   const doc = new Doc(text);
   doc.upsertEntry("exports", repo, render(skills));

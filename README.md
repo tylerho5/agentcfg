@@ -43,7 +43,7 @@ only = ["mcp:discord"]
 to   = "pi-only"
 ```
 
-An agent sees an item in a repo when any `give` matches, every `only` matches and no `deny` matches. Rule order does not matter. Items are `skill:<name>`, `mcp:<name>`, `bundle:<name>`, `plugin:<name>` or `source:<alias>`. Repos are identified by their `origin` remote. Each device's sync records what it observes (installed plugins, org plugins, connectors and team-committed skills) in `devices/<device>.toml` in the skills repo, read-only.
+An agent sees an item in a repo when any `give` matches, every `only` matches and no `deny` matches. Rule order does not matter. Every command that writes the policy also drops rule items that no longer decide anything: a `give` that a `deny` covers, a `deny` inside a wider `deny`, or the older of two grants for the same agents and repos. A `deny` that no `give` reaches stays, since it keeps capture from adopting the item. The dropped items are listed under Changed and in the commit message. Items are `skill:<name>`, `mcp:<name>`, `bundle:<name>`, `plugin:<name>` or `source:<alias>`. Repos are identified by their `origin` remote. Each device's sync records what it observes (installed plugins, org plugins, connectors and team-committed skills) in `devices/<device>.toml` in the skills repo, read-only.
 
 ### MCP servers
 
@@ -160,7 +160,7 @@ The sync commit names each pin move it made in an `Agentcfg-Follow: <alias> <fro
 
 Upgrade agentcfg on every device before you turn follow on. A build without follow support leaves the key out when it rewrites a source table (`source mode`, `source update`, or a replayed sync), and that turns follow off for every device. When a newer build pulls a commit that dropped `follow` and also changed the source's other settings, it lists the source under Needs you as `source_follow_dropped`; upgrade the old device, then run `source update <alias> --follow`.
 
-`source off <alias>` adds a `deny source:<alias>` rule for everywhere and `source on <alias>` removes it, so the switch travels through git like any other change and shows in `agentcfg log`. Turning a native source off inside the agent is captured the same way.
+`source off <alias>` adds a `deny source:<alias>` rule for everywhere, which drops the `give` it covers, and `source on <alias>` removes the deny and gives the source to everywhere again, so the switch travels through git like any other change and shows in `agentcfg log`. Turning a native source off inside the agent is captured the same way.
 
 ## Plugins
 
