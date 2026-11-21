@@ -14,7 +14,7 @@ import { effective, expandItems, explain, sourceMode } from "./policy/resolve.js
 import { NATIVE_AGENTS, parseItemId, type Policy } from "./policy/types.js";
 import { inside, planLinks, type Action } from "./render/links.js";
 import { planExports, type ExportState } from "./render/exports.js";
-import { planMcp } from "./render/mcp.js";
+import { planMcp, previewMcp } from "./render/mcp.js";
 import { onKey, planOverrides, readOwned, type OverrideAction } from "./render/overrides.js";
 import { pluginStates } from "./render/plugin-state.js";
 import { dirtyPaths } from "./repo.js";
@@ -450,6 +450,8 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all"; wi
         return (m.user && realOr(expandHome(m.user)) === realOr(a.file)) || (m.project && a.file.endsWith(`${sep}${m.project}`));
       }) ?? "all";
     for (const name of Object.keys(a.desired)) row(`mcp:${name}`, agent, a.scope, "config", owned.has(name) ? "outdated" : "absent", "enabled");
+    const r = await previewMcp(a, state, false).catch(() => null);
+    for (const name of r?.remove ?? []) row(`mcp:${name}`, agent, a.scope, "config", "enabled", "absent");
   }
 
   const nativePlan = planNative(policy, state, ctx.env);
