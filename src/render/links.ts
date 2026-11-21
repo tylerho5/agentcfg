@@ -124,6 +124,7 @@ export const clearReleased = (state: State, p: string): void => {
 };
 
 export const inside = (dir: string, p: string) => {
+  if (!isAbsolute(p)) return false;
   const rel = relative(dir, p);
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 };
