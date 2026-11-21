@@ -442,3 +442,20 @@ describe("a server the agent ignores", () => {
     if (kind === "codex") expect(readCodexRegion(read(codexUser())).mcp).not.toContain("ctx");
   });
 });
+
+describe("a repo-scoped plan started inside a checkout", () => {
+  it("does not plan Claude's user scope, so owned user servers are not removed", async () => {
+    const dir = repo("app", "https://github.com/acme/app.git");
+    const { policy } = parsePolicy(DEFS + rule("give", ["ctx"], "everywhere"), []);
+    const state = loadState();
+    setOwned(state, mcpLocation("claude", null), { ctx: "h" });
+    const before = process.cwd();
+    process.chdir(dir);
+    try {
+      const plan = await planMcp(policy, device(), dir, state, { getSecret: async () => null });
+      expect(plan.actions.filter((a) => a.kind === "claude" && a.cwd === null)).toEqual([]);
+    } finally {
+      process.chdir(before);
+    }
+  });
+});

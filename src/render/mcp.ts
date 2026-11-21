@@ -190,7 +190,7 @@ function ownedFor(a: Located, state: State): Hashes {
 }
 
 // move: released entries still inside the block agentcfg writes, which a write must carry out of it.
-async function preview(a: Located, state: State, hold: boolean): Promise<Reconcile & { move: string[] }> {
+export async function previewMcp(a: Located, state: State, hold: boolean): Promise<Reconcile & { move: string[] }> {
   const owned = ownedFor(a, state);
   if (a.kind === "claude") return { ...reconcile(await claudeCurrent(a.config, a.cwd, owned), a.desired, owned, [], hold, a.hold, pendingAddAt(state, locOf(a))), move: [] };
   const v = CODECS[a.kind].view(await readOrNull(a.file), owned, state.hashes[stampKey(a)], hiddenAt(state, locOf(a)));
@@ -377,7 +377,10 @@ export async function planMcp(
       });
       continue;
     }
-    const co = checkouts.find((c) => c.worktrees.some((w) => w === path || inside(w, path) || (kind === "claude" && path === `local:${c.path}`)));
+    // Claude locations are "user" or "local:<checkout>", not paths: inside() would resolve them against the process cwd.
+    const co = kind === "claude"
+      ? checkouts.find((c) => path === `local:${c.path}`)
+      : checkouts.find((c) => c.worktrees.some((w) => w === path || inside(w, path)));
     const userLoc = kind === "claude" ? path === "user" : userFiles.has(path);
     // A project file whose checkout is gone leaves nothing to keep: forget the location, as for Claude above.
     if (!co && !userLoc && kind !== "claude" && !existsSync(dirname(path))) {
@@ -389,7 +392,7 @@ export async function planMcp(
     }
     // A checkout that still exists but was not discovered this run (moved remote, outside the search roots) keeps its entries.
     if (!co && (scope !== "all" || !userLoc)) continue;
-    const base = co ? co.worktrees.find((w) => inside(w, path)) ?? co.path : null;
+    const base = co ? (kind === "claude" ? co.path : co.worktrees.find((w) => inside(w, path)) ?? co.path) : null;
     if (kind === "claude") {
       const cwd = path === "user" ? null : path.slice("local:".length);
       target({ action: claudeAction("claude", cwd, cwd ? `repo:${co?.identity ?? cwd}` : "user"), base, checkout: co ?? null });
@@ -530,7 +533,7 @@ export async function planMcp(
     }
     let r: Reconcile & { move: string[] };
     try {
-      r = await preview(a, state, !!opts.hold);
+      r = await previewMcp(a, state, !!opts.hold);
     } catch (e) {
       need(`read\0${loc}`, { reason_code: "mcp_failed", scope: a.scope, action: `Could not read ${a.kind === "claude" ? a.config : a.file} (${safeMessage(e)}); fix it, then sync again.` });
       continue;
