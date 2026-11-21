@@ -11,6 +11,8 @@ import { externalLabel } from "../inventory.js";
 import { appendJournal, utc } from "../journal.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type NeedsYou, type Result, type Unchanged } from "../output.js";
+import { dropRuleItems, ruleId } from "../policy/edit.js";
+import { redundantRuleItems } from "../policy/prune.js";
 import { visible } from "../policy/resolve.js";
 import { parseItemId, type Policy, type Rule, type Target } from "../policy/types.js";
 import { classifyRemote, commitAndPush, fetchFailureAction, pull, pushFailureAction, remoteReasonLine, withLock } from "../repo.js";
@@ -305,20 +307,21 @@ function otherAgents(ws: Workspace, p: Proposal, effect: Effect[]) {
   return out;
 }
 
-function planned(inv: Invocation, effect: Effect[], needsYes: boolean): Result {
+function planned(inv: Invocation, effect: Effect[], needsYes: boolean, pruned: string[] = []): Result {
+  const prunes = pruned.map((t) => note("redundant_rule", `The write will also drop a rule item. ${t}`));
   if (inv.flags.dryRun) {
     const argv = inv.argv.filter((a) => a !== "--dry-run");
     if (needsYes && !argv.includes("--yes")) argv.push("--yes");
     return result("planned", {
       changedText: "Nothing. This is a dry run.", effect,
-      unchanged: [note("dry_run", `${POLICY_FILE} and harness files. --dry-run writes nothing`)], next: [commandLine(argv)],
+      unchanged: [note("dry_run", `${POLICY_FILE} and harness files. --dry-run writes nothing`), ...prunes], next: [commandLine(argv)],
       plannedExit: needsYes ? 2 : 0,
     });
   }
   const n = effect.length;
   return result("planned", {
     changedText: "Nothing. This is a plan.", effect,
-    unchanged: [note("confirmation_required", `${POLICY_FILE} and harness files. This change needs --yes`)],
+    unchanged: [note("confirmation_required", `${POLICY_FILE} and harness files. This change needs --yes`), ...prunes],
     needsYou: [needs("confirmation_required", n === 1 ? "Review this effect" : `Review these ${n} effects`)],
     next: [commandLine([...inv.argv, "--yes"])],
   });
@@ -340,8 +343,17 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
     return invalid((e as Error).message, POLICY_FILE);
   }
   if (next === ws.text) return noChange(ws, p, p.alreadyText?.());
-  const parsed = parsePolicyAt(ws.repo, next, p.libraryExtra ?? []);
+  let parsed = parsePolicyAt(ws.repo, next, p.libraryExtra ?? []);
   if (parsed.errors.length) return invalid(parsed.errors[0]!.message, parsed.errors[0]!.location);
+  const pruned = redundantRuleItems(parsed.policy, p.rule && (p.rule.id ?? ruleId(p.rule)));
+  if (pruned.length) {
+    const byRule = new Map<string, string[]>();
+    for (const x of pruned) byRule.set(x.id, [...(byRule.get(x.id) ?? []), x.item]);
+    next = [...byRule].reduce((text, [id, items]) => dropRuleItems(text, id, items), next);
+    parsed = parsePolicyAt(ws.repo, next, p.libraryExtra ?? []);
+    if (parsed.errors.length) return invalid(parsed.errors[0]!.message, parsed.errors[0]!.location);
+  }
+  const prunedText = pruned.map((x) => `Dropped ${x.item} from ${ruleName(ws, { id: x.id, verb: x.rule.verb, items: x.rule.items, to: x.rule.to })}; other rules decide every agent and scope it named.`);
   const after = parsed.policy;
   const items = expandItems(after, expandItems(ws.policy, p.items));
   const onlyInvolved = [ws.policy, after].some((pol) =>
@@ -375,7 +387,7 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
     needsYou: cannot, next: [`Fix the items under Needs you, then retry.`],
   });
   const wide = !p.skipPlan && (!!p.confirm || needsPlan(ws, p, after, items, scopes));
-  if (inv.flags.dryRun || (wide && !inv.flags.yes)) return planned(inv, rows("planned"), wide);
+  if (inv.flags.dryRun || (wide && !inv.flags.yes)) return planned(inv, rows("planned"), wide, prunedText);
 
   try {
     p.beforeWrite?.();
@@ -386,12 +398,16 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
   }
   const effect = rows("applied");
   let base = result("applied", {
-    changed: [{ operation: p.op, item: p.items.join(", "), summary: p.summary }], effect,
+    changed: [
+      { operation: p.op, item: p.items.join(", "), summary: p.summary },
+      ...pruned.map((x, i) => ({ operation: "prune", item: x.item, summary: prunedText[i]! })),
+    ], effect,
     unchanged: otherAgents(ws, p, effect),
     ...(effect.length ? {} : { effectNote: "None. No agent or scope resolves differently." }),
   });
   if (p.decorate) base = p.decorate(base);
-  const done = await commitAndRender(inv, ws, `${NAME}: ${p.summary}`, p.paths ?? [], base);
+  const tidy = pruned.length ? `. Dropped ${plural(pruned.length, "redundant rule item")}` : "";
+  const done = await commitAndRender(inv, ws, `${NAME}: ${p.summary}${tidy}`, p.paths ?? [], base);
   return refineConfig(done, pairs);
 }
 
