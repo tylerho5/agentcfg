@@ -310,7 +310,6 @@ describe("MCP rendering", () => {
   it.each([
     ["equal", '"-y", "ctx"', true, false, []],
     ["different", '"-y", "ctx@2"', true, false, ["definition_conflict"]],
-    ["no longer given", '"-y", "ctx"', false, false, ["outside_region"]],
     ["no longer given, then edited by hand", '"-y", "ctx"', false, true, ["outside_region"]],
   ])("an adopted Codex table outside the region is never rewritten through it (%s)", async (_label, args, given, edited, codes) => {
     let outside = `[mcp_servers.ctx]\ncommand = "npx"\nargs = [${args}]\n`;
@@ -328,6 +327,20 @@ describe("MCP rendering", () => {
     expect(parse(text.slice(outside.length))).toEqual({ mcp_servers: { extra: { command: "x" } } });
     expect(needsYou.map((n) => n.reason_code)).toEqual(codes);
     expect(loadState().hashes[`mcp:${loc}#ctx`]).toBe(hash);
+  });
+
+  it("removes an unedited adopted Codex table outside the region once no rule gives it", async () => {
+    const outside = `[mcp_servers.ctx]\ncommand = "npx"\nargs = ["-y", "ctx"]\n`;
+    write(codexUser(), outside);
+    const loc = mcpLocation("codex", codexUser());
+    const state = loadState();
+    setOwned(state, loc, { ctx: serverHash((parse(outside) as { mcp_servers: Record<string, Record<string, unknown>> }).mcp_servers.ctx!) });
+    saveState(state);
+    const extra = `[mcp.extra]\ncommand = "x"\n` + rule("give", ["extra"], "everywhere");
+    const { needsYou } = await run(DEFS + extra + `[[rule]]\nonly = ["mcp:ctx", "mcp:extra"]\nto = { agents = ["codex"] }\n`);
+    expect(parse(read(codexUser()))).toEqual({ mcp_servers: { extra: { command: "x" } } });
+    expect(needsYou).toEqual([]);
+    expect(loadState().hashes[`mcp:${loc}#ctx`]).toBeUndefined();
   });
 
   it.each([
@@ -457,5 +470,29 @@ describe("a repo-scoped plan started inside a checkout", () => {
     } finally {
       process.chdir(before);
     }
+  });
+});
+
+describe("entries agentcfg did not write", () => {
+  it("removes the ones the rules turn off and leaves undecided entries, off stubs and tracked files alone", async () => {
+    const app = repo("app", "https://github.com/acme/app");
+    const team = repo("team", "https://github.com/acme/team");
+    const token = { command: "discord-mcp", env: { DISCORD_TOKEN: "tok-inline-123" } };
+    write(join(app, ".pi/mcp-adapter.json"), JSON.stringify({ mcpServers: { ctx: { command: "npx" }, mine: { command: "mine" }, atlas: { disabled: true }, discord: token } }));
+    write(join(app, ".codex/config.toml"), '[mcp_servers.ctx]\ncommand = "npx"\n\n[mcp_servers.mine]\ncommand = "mine"\n');
+    write(claudeJson(), JSON.stringify({ projects: { [app]: { mcpServers: { ctx: { command: "npx" }, mine: { command: "mine" } } } } }));
+    write(join(team, ".pi/mcp-adapter.json"), JSON.stringify({ mcpServers: { ctx: { command: "npx" } } }));
+    git(team, "add", ".pi/mcp-adapter.json");
+    git(team, "commit", "-q", "-m", "team config");
+
+    const { result, needsYou } = await run(DEFS + rule("deny", ["ctx", "atlas", "discord"], "everywhere"));
+
+    expect(json(join(app, ".pi/mcp-adapter.json")).mcpServers).toEqual({ mine: { command: "mine" }, atlas: { disabled: true }, discord: token });
+    expect(needsYou.filter((n) => n.reason_code === "cannot_enforce").map((n) => n.action)).toEqual([expect.stringMatching(/mcp:discord with a credential/)]);
+    expect(JSON.stringify(needsYou)).not.toContain("tok-inline");
+    expect(parse(read(join(app, ".codex/config.toml")))).toEqual({ mcp_servers: { mine: { command: "mine" } } });
+    expect(json(claudeJson()).projects[app].mcpServers).toEqual({ mine: { command: "mine" } });
+    expect(json(join(team, ".pi/mcp-adapter.json")).mcpServers).toEqual({ ctx: { command: "npx" } });
+    expect(result.changed.filter((c) => c.operation === "mcp_remove").map((c) => c.item)).toEqual(["mcp:ctx", "mcp:ctx", "mcp:ctx"]);
   });
 });

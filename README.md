@@ -82,6 +82,8 @@ A captured native key that the fields above do not cover lands in this table. A 
 
 Capture does not take a server whose command is an absolute path outside the home folder, starts with `./` or `../`, or needs a native `cwd`; those only run on one device or inside one agent, so you define them by hand. A server the agent has switched off (`enabled = false` in Codex, `"disabled": true` in Pi) is given to that agent only.
 
+A server entry agentcfg did not write is removed when the rules turn that server off for every agent that reads the file, in an untracked user or project config of a discovered checkout. A Codex table outside the agentcfg region goes with its subtables, as does an adopted one that no rule gives any more. agentcfg keeps an off stub (`"disabled": true`, or a Codex `enabled = false` entry), a tracked file, an entry it cannot read as a definition, and an entry holding a credential; the last two are reported under Needs you. Nothing is removed in a sync whose capture did not run.
+
 A server removed inside an agent stays removed on that device only: agentcfg leaves it off for that agent there, reports it once under Needs you (`removed_locally`), and changes neither `agentcfg.toml` nor any other device. `agentcfg restore <server> [--agent <id>]` brings it back, as does adding it back in the agent; a later rule that stops giving the server also ends the record. To turn a server off everywhere, use `agentcfg deny`. Logins survive agentcfg's own rewrites: each agent keys a stored login by the server's name and URL, so only a change to those signs an agent out.
 
 Claude Code has no per-repo switch for a user-scope server. When a rule excludes a server in one repo, agentcfg keeps Claude's user entry, so repos it has not discovered keep the server, and reports `cannot_enforce` for that repo. Codex and Pi turn the server off in that repo.
@@ -308,7 +310,7 @@ Exit codes: 0 done, 1 done but needs you, 2 refused (including a plan waiting fo
 - Permissions, model choices, auth tokens and Pi approvals.
 - Agent settings other than skills and MCP servers.
 - Git-tracked files outside the policy repo. Repo-level overrides go in git-excluded local files, and when a repo tracks the file that would be needed, agentcfg reports it and writes nothing.
-- Anything in a native config file that agentcfg did not write. It records a hash of each key or block it owns.
+- Anything in a native config file that agentcfg did not write, with one exception: an MCP server entry the rules turn off (`deny`, or an `only` that leaves the agent out) for every agent reading that file. agentcfg records a hash of each key or block it owns.
 - Plugin and package entries, except those a `plugin:` or `source:` rule names, those it created for a source, or those it was told to adopt (`adopt = true`).
 
 Secrets are referenced by name in the policy: environment variable names under `env`, and a credential name for `oauth.client_secret`. A literal secret found in a native file is moved to the device's credential store and replaced by its name; a captured client secret is stored as `<SERVER>_CLIENT_SECRET` unless the policy already names one.
