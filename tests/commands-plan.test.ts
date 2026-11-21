@@ -91,3 +91,17 @@ describe("A13: export-patch produces the patch status points at", () => {
     expect(n?.action).toContain("agentcfg export-patch pr --repo billing-worker");
   });
 });
+
+describe("sync --dry-run previews MCP removals", () => {
+  const grant = '\n[[rule]]\ngive = ["mcp:ctx"]\nto   = "pi-only"\n';
+  beforeEach(() => {
+    fx = setupCli(`[mcp.ctx]\ncommand = "npx"\n\n${BASE_POLICY}${grant}`);
+  });
+
+  it("lists a server the sync would remove", async () => {
+    expect((await cmd("sync", "--yes")).code).toBe(0);
+    writeFileSync(join(fx.clone, "agentcfg.toml"), fx.policy().replace(grant, "\n"));
+    const out = JSON.parse((await cmd("sync", "--dry-run", "--json")).stdout) as { effect: { item: string; agent: string; layer: string; before: string; after: string }[] };
+    expect(out.effect).toContainEqual(expect.objectContaining({ item: "mcp:ctx", agent: "pi", layer: "config", before: "enabled", after: "absent" }));
+  });
+});
