@@ -112,9 +112,9 @@ describe("effective", () => {
 describe("matrix", () => {
   it("repo mode: agents as columns, cells carry on and deciding rules", () => {
     const m = matrix(policy, { repo: FLY });
-    expect(m.columns).toEqual(["claude", "pi", "codex", "opencode"]);
+    expect(m.columns).toEqual(["claude", "pi", "codex", "antigravity", "opencode"]);
     const row = m.rows.find((r) => r.item === "mcp:datadog")!;
-    expect(row.cells.map((c) => c.on)).toEqual([false, true, false, false]);
+    expect(row.cells.map((c) => c.on)).toEqual([false, true, false, false, false]);
     expect(row.cells[1]!.decidedBy.length).toBe(2);
   });
 

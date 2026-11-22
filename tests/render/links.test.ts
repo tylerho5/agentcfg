@@ -146,7 +146,7 @@ describe("skill links", () => {
     symlinkSync("../.agents/skills", join(repo, ".claude/skills"));
     const { plan, result } = await sync(`[[rule]]\ngive = ["skill:a"]\nto = { repos = "github.com/o/alpha" }\n`);
     expect(result.changed).toHaveLength(1);
-    expect(plan.actions.filter((a) => a.kind === "link").map((a) => a.agents)).toEqual([["claude", "codex", "pi"]]);
+    expect(plan.actions.filter((a) => a.kind === "link").map((a) => a.agents)).toEqual([["antigravity", "claude", "codex", "pi"]]);
     expect(readlinkSync(join(repo, ".agents/skills/a"))).toBe(join(lib, "a"));
     expect(readFileSync(join(repo, ".git/info/exclude"), "utf8")).toContain("/.agents/skills/a\n");
   });
@@ -164,7 +164,7 @@ describe("skill links", () => {
     const { result, needsYou, unchanged } = await sync(everywhere(["pr"]));
     const after = lstatSync(path).isSymbolicLink() ? readlinkSync(path) : readFileSync(join(path, "SKILL.md"), "utf8");
     expect(after).toBe(before);
-    expect(result.changed.map((c) => c.summary)).toEqual([expect.stringContaining(".agents")]);
+    expect(result.changed.map((c) => c.summary)).toEqual([expect.stringContaining(".agents"), expect.stringContaining(".gemini")]);
     const reported = [...needsYou.map((n) => n.reason_code), ...unchanged.map((u) => u.reason_code)];
     expect(reported).toEqual([code]);
   });
