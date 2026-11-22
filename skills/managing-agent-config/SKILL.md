@@ -7,7 +7,7 @@ description: Use when the user asks to add, remove, limit, or explain a skill or
 
 `agentcfg` owns every agent's skills and MCP servers on this device. It keeps one policy file, `agentcfg.toml`, in the user's skills repo and writes each agent's own files from it.
 
-Do not edit `~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`, `~/.codex/config.toml`, `~/.pi/agent/mcp-adapter.json`, `~/.gemini/config/mcp_config.json`, skill folders under `.claude/skills`, `.agents/skills` or `~/.gemini/config/skills`, or `agentcfg.toml` by hand. Do not run `claude mcp add`, `claude mcp remove` `pi mcp add` or `agy mcp add`; removing a server inside an agent turns it off for that agent on this device until `agentcfg restore` brings it back. Run the matching `agentcfg` command instead, then report its output to the user.
+Do not edit `~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`, `~/.codex/config.toml`, `~/.pi/agent/mcp-adapter.json`, `~/.gemini/config/mcp_config.json`, skill folders under `.claude/skills`, `.agents/skills` or `~/.gemini/config/skills`, or `agentcfg.toml` by hand. Do not run `claude mcp add`, `claude mcp remove`, `pi mcp add` or `agy mcp add`; removing a server inside an agent turns it off for that agent on this device until `agentcfg restore` brings it back. Run the matching `agentcfg` command instead, then report its output to the user.
 
 ## Commands
 
