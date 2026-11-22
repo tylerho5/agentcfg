@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Runner } from "../src/exec.js";
+import { installAntigravityHook, sessionCwd } from "../src/hooks/antigravity.js";
 import { installSessionHook } from "../src/hooks/claude.js";
 import { gitHook, installGitHooks } from "../src/hooks/git.js";
 import { stableNode, type Launch } from "../src/hooks/launch.js";
@@ -190,6 +191,35 @@ describe("agent session hooks", () => {
     const r = spawnSync("sh", ["-c", command], { encoding: "utf8" });
     expect([r.status, r.stdout, r.stderr]).toEqual([0, "", ""]);
     if (present) expect(JSON.parse(readFileSync(out, "utf8"))).toEqual([cli, "hook", "claude"]);
+  });
+
+  it("Antigravity hook owns one named entry with a flat SessionStart list and keeps the user's hooks", async () => {
+    const file = join(home, ".gemini/config/hooks.json");
+    const theirs = { PreToolUse: [{ matcher: "run_command", hooks: [{ command: "./guard.sh" }] }] };
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, `${JSON.stringify({ "safety-gate": theirs }, null, 2)}
+`);
+
+    expect((await installAntigravityHook(file, launch("/opt/a/cli.js"))).changed).toHaveLength(1);
+    const doc = JSON.parse(readFileSync(file, "utf8"));
+    expect(doc["safety-gate"]).toEqual(theirs);
+    const [ours, ...rest] = doc.agentcfg.SessionStart;
+    expect(rest).toEqual([]);
+    expect(ours).toMatchObject({ type: "command" });
+    expect(ours.command.endsWith(`"/opt/a/cli.js" hook antigravity`)).toBe(true);
+
+    expect((await installAntigravityHook(file, launch("/opt/a/cli.js"))).changed).toHaveLength(0);
+    await installAntigravityHook(file, launch("/opt/b/cli.js"));
+    expect(JSON.parse(readFileSync(file, "utf8")).agentcfg.SessionStart[0].command).toContain("/opt/b/cli.js");
+  });
+
+  it.each([
+    ['{"conversationId":"c1","cwd":"/work/app","hookEventName":"SessionStart"}', "/work/app"],
+    ['{"cwd":""}', undefined],
+    ["not json", undefined],
+    ["", undefined],
+  ])("Antigravity hook input %j names the session folder %j", (input, want) => {
+    expect(sessionCwd(input)).toBe(want);
   });
 
   it("Pi extension module loads even if agentcfg is missing", async () => {

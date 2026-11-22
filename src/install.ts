@@ -9,6 +9,7 @@ import { configDir, discoverCheckouts, expandHome, listLibrary, loadDevice, type
 import { runCommand } from "./exec.js";
 import { editFile } from "./fsedit.js";
 import { runGit } from "./git.js";
+import { installAntigravityHook } from "./hooks/antigravity.js";
 import { installSessionHook } from "./hooks/claude.js";
 import { installCodexHook } from "./hooks/codex.js";
 import { installGitHooks, POST_CHECKOUT } from "./hooks/git.js";
@@ -48,6 +49,7 @@ const HOOKS: Record<string, HookInstaller> = {
   "claude-session-start": (def, file, l, state, platform) => installSessionHook(def.id, file, l, state, platform),
   "codex-hook": (_def, file, l, state, platform) => installCodexHook(file, l, state, platform),
   "pi-extension": (_def, file, l) => installPiExtension(file, l),
+  "antigravity-hook": (_def, file, l, _state, platform) => installAntigravityHook(file, l, platform),
 };
 
 export const repoDirName = (url: string) => normalizeRemote(url).split(/[\\/]/).filter(Boolean).pop()!.replace(/\.git$/, "");

@@ -37,7 +37,7 @@ it("renders the projects and grid, and space runs the model's toggle invocation"
   const app = render(createElement(App, { ws, deps: fx.deps, run }));
   try {
     await until(app.lastFrame, "skill:pr");
-    for (const text of ["user scope", "billing", "side-project", "mcp:discord", "Claude", "Codex", "Pi"]) expect(app.lastFrame()).toContain(text);
+    for (const text of ["user scope", "billing", "side-project", "mcp:discord", "Antigravity", "Claude", "Codex", "Pi"]) expect(app.lastFrame()).toContain(text);
 
     app.stdin.write("/");
     await until(app.lastFrame, "/ filter");
@@ -47,7 +47,7 @@ it("renders the projects and grid, and space runs the model's toggle invocation"
     expect(app.lastFrame()).not.toContain("mcp:discord");
     app.stdin.write(" ");
     await vi.waitFor(() => expect(run).toHaveBeenCalled());
-    expect(run).toHaveBeenCalledWith(await toggle(ws, USER_SCOPE, "skill:pr", ["claude"]), false);
+    expect(run).toHaveBeenCalledWith(await toggle(ws, USER_SCOPE, "skill:pr", ["antigravity"]), false);
     await until(app.lastFrame, "Unchanged: Unknown repo: x.");
   } finally {
     app.unmount();

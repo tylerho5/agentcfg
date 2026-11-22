@@ -16,6 +16,14 @@ describe("agent registry", () => {
     expect(userPaths({ [name]: "/env/dir" }, agent)).toEqual(withEnv);
   });
 
+  it("antigravity reads its own user skill folder and the shared project one", () => {
+    const def = builtinAgents({}).antigravity!;
+    expect(userPaths({}, "antigravity")).toEqual(["family:~/.gemini/config/skills"]);
+    expect(def.skillRoots.project).toEqual([{ path: ".agents/skills", kind: "family" }]);
+    expect(def.mcp).toEqual({ user: "~/.gemini/config/mcp_config.json", format: "mcp-json" });
+    expect(def.hook).toEqual({ kind: "antigravity-hook", file: "~/.gemini/config/hooks.json" });
+  });
+
   it("extends copies a built-in, then applies the user entry", () => {
     const text = readFileSync(new URL("../fixtures/agentcfg.toml", import.meta.url), "utf8");
     const { policy } = parsePolicy(text, []);
