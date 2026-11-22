@@ -77,3 +77,14 @@ run collision-rename | CrossDevice=FALSE Fail={} CrashAt={} Races={"destFolder"}
 run collision-copy | CrossDevice=TRUE Fail={} CrashAt={} Races={"destFolder"} TrackedSource=FALSE TwoSkills=FALSE
 # two adoptions of different skills sharing the ownership store
 run two-skills | CrossDevice=FALSE Fail={} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=TRUE
+
+#@ smoke
+# Smoke tier: one run per block above, the smallest that still exercises it (one adoption, one failing step).
+# verify:formal runs this section by default and the section above with --full.
+spec SkillAdoption.tla
+check INVARIANTS TypeOK NoBothCopiesLost CopyVerifiedBeforeSourceRemoval
+check INVARIANTS DestinationNeverOverwritten TrackedSourceNotMoved
+check INVARIANTS OwnershipMatchesNative RollbackRestores PolicyMatchesDisk
+check INVARIANTS OwnershipPersistsOrReports
+reach RollbackWindow | rollback-ok
+run rollback-ok | CrossDevice=FALSE Fail={"policyWrite"} CrashAt={} Races={} TrackedSource=FALSE TwoSkills=FALSE

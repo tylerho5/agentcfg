@@ -106,3 +106,18 @@ run conv-tracked | Agents={a1} Checkouts={c1,c2} Items={i1} Lever={} Slot={a1} N
 run conv-solo | Agents={a1,a2} Checkouts={c1,c2} Items={i1} Lever={a1} Slot={a1,a2} NeedsTrust={} TrustHide={} PluginAgents={} PluginItems={} StartVisible={} StartDenied={} StartProvided={} Changes=2 HereSyncs=FALSE Family={a2} SharedCo={c1} Specific={} Solo={a1} GrantCo={c1,c2} GrantAgents={a1} Grants=TRUE HandEdits=FALSE UserBlock=FALSE
 run conv-solo-here | Agents={a1,a2} Checkouts={c1,c2} Items={i1} Lever={a1} Slot={a1,a2} NeedsTrust={} TrustHide={} PluginAgents={} PluginItems={} StartVisible={} StartDenied={} StartProvided={} Changes=2 HereSyncs=TRUE Family={a2} SharedCo={c1} Specific={} Solo={a1} GrantCo={c1,c2} GrantAgents={a1} Grants=TRUE HandEdits=FALSE UserBlock=FALSE
 run conv-here | Agents={a1,a2} Checkouts={c1,c2} Items={i1} Lever={a1} Slot={a1,a2} NeedsTrust={} TrustHide={} PluginAgents={} PluginItems={} StartVisible={i1} StartDenied={c1} StartProvided={} Changes=2 HereSyncs=TRUE Family={} SharedCo={} Specific={} Solo={} GrantCo={} GrantAgents={} Grants=FALSE HandEdits=FALSE UserBlock=FALSE
+
+#@ smoke
+# Smoke tier: one run per block above, the smallest that still exercises it (one agent, one or two checkouts, one item).
+# verify:formal runs this section by default and the section above with --full.
+spec PolicyPlacement.tla
+check INVARIANTS TypeOK Sound Reported NoStaleHide NoPluginWithoutProvider PartialSafe NoTrackedWrite NoStaleOverride NoFalseHand KeepHand FallbackNoLeak
+reach ReachMatch | plain-skill-lever
+reach ReachHere | plain-skill-lever
+run plain-skill-lever | Agents={a1} Checkouts={c1} Items={i1} Lever={a1} Slot={a1} NeedsTrust={} TrustHide={} PluginAgents={} PluginItems={} StartVisible={i1} StartDenied={} StartProvided={} Changes=1 HereSyncs=TRUE Family={} SharedCo={} Specific={} Solo={} GrantCo={} GrantAgents={} Grants=FALSE HandEdits=FALSE UserBlock=FALSE
+spec PolicyPlacement.tla
+check INVARIANTS TypeOK Reported NoStaleHide NoPluginWithoutProvider PartialSafe NoTrackedWrite NoStaleOverride NoFalseHand KeepHand FallbackNoLeak
+run trust-hide | Agents={a1} Checkouts={c1,c2} Items={i1} Lever={a1} Slot={a1} NeedsTrust={} TrustHide={a1} PluginAgents={} PluginItems={} StartVisible={i1} StartDenied={c1} StartProvided={} Changes=1 HereSyncs=TRUE Family={} SharedCo={} Specific={} Solo={} GrantCo={} GrantAgents={} Grants=FALSE HandEdits=FALSE UserBlock=FALSE
+spec PolicyPlacement.tla
+check PROPERTIES Converges
+run conv-lever | Agents={a1} Checkouts={c1} Items={i1} Lever={a1} Slot={a1} NeedsTrust={} TrustHide={} PluginAgents={} PluginItems={} StartVisible={i1} StartDenied={} StartProvided={} Changes=2 HereSyncs=FALSE Family={} SharedCo={} Specific={} Solo={} GrantCo={} GrantAgents={} Grants=FALSE HandEdits=FALSE UserBlock=FALSE

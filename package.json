@@ -30,7 +30,8 @@
     "prepack": "npm run build",
     "package": "node scripts/pack.mjs",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "verify:formal": "node scripts/verify-formal.mjs"
   },
   "dependencies": {
     "commander": "^14.0.3",
