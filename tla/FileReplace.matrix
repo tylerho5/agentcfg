@@ -87,3 +87,18 @@ run live-adv-one | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shap
 run live-tempwrite-fails | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={"tmpwrite"} CrashBudget=0
 run live-refused | Versions={v0} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="tracked" AdvWrites=0 Fails={} CrashBudget=0
 run live-store | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="store" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0
+
+#@ smoke
+# Smoke tier: one run per block above, the smallest that still exercises it (one adversary write on one file).
+# verify:formal runs this section by default and the section above with --full.
+spec FileReplace.tla
+check INVARIANTS TypeOK AtomicContent NoLostUpdate TrackedNeverWritten UnknownNeverWritten
+check INVARIANTS NoStrayTempOnFinish NoWriteWithoutChange
+reach RereadMismatch | adv-one
+reach AdvBeforeRead | adv-one
+reach AdvDuringRead | adv-one
+reach AdvAfterPublish | adv-one
+run adv-one | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0
+spec FileReplace.tla
+check PROPERTIES BoundedRetry
+run live-no-failure | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0
