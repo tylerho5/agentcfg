@@ -2,7 +2,7 @@ import { basename } from "node:path";
 import { Box, render, Text, useApp, useInput, useStdout } from "ink";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listText, loadWorkspace, pathInput, reloadOf, resolveRepo, type Invocation, type Workspace } from "../commands/common.js";
-import { revoke, ruleCommand } from "../commands/items.js";
+import { reachCommand } from "../commands/items.js";
 import { explainCommand } from "../commands/query.js";
 import { checkoutAt } from "../device.js";
 import { NAME, POLICY_FILE } from "../name.js";
@@ -16,7 +16,7 @@ export function commandRunner(deps: SyncDeps): CommandRunner {
   return (cmd, yes) => {
     const inv: Invocation = { argv: yes ? [...cmd.argv, "--yes"] : cmd.argv, flags: { json: false, dryRun: false, yes }, deps };
     const flags = { agent: cmd.agents, repo: cmd.repo ? [cmd.repo] : undefined };
-    return cmd.command === "revoke" ? revoke(inv, cmd.item, cmd.id, flags) : ruleCommand(inv, cmd.command, cmd.item, flags);
+    return reachCommand(inv, cmd.command, cmd.item, flags);
   };
 }
 

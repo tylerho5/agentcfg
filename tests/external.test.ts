@@ -2,9 +2,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { checkoutAt, type Device } from "../src/device.js";
-import { checkControl, discoverExternal, discoverInventory, parseConnectors, type ExternalOptions } from "../src/external.js";
+import { checkControl, discoverExternal, discoverInventory, parseConnectors, type Ask, type ExternalOptions } from "../src/external.js";
 import type { PluginEntry } from "../src/inventory.js";
-import type { Rule } from "../src/policy/types.js";
 import { git, initRepo, tempDir } from "./helpers/git.js";
 
 const put = (path: string, text: string) => {
@@ -199,7 +198,7 @@ describe("discoverInventory", () => {
 });
 
 describe("checkControl", () => {
-  const rule = (verb: Rule["verb"], item: string): Rule => ({ verb, items: [item], to: "all" });
+  const rule = (verb: Ask["verb"], item: string): Ask => ({ verb, items: [item] });
   const entries = async () => discover();
 
   it("refuses a deny on a plugin skill, naming the entry", async () => {
@@ -213,7 +212,6 @@ describe("checkControl", () => {
   });
 
   it.each([
-    ["use_plugin", "skill:org-skills:gh-stack", false],
     ["give", "skill:org-skills:gh-stack", true],
     ["only", "skill:org-skills:gh-stack", true],
     ["deny", "skill:pr", true],
@@ -227,7 +225,7 @@ describe("checkControl", () => {
   });
 
   it("refuses turning off a source while a Codex plugin serves its skills", async () => {
-    const off: Rule = { verb: "deny", items: ["source:superpowers", "skill:brainstorming"], to: "everywhere" };
+    const off: Ask = { verb: "deny", items: ["source:superpowers", "skill:brainstorming"] };
     expect(checkControl(off, await entries())).toMatchObject({
       entry: "plugin:superpowers", item: "source:superpowers", owner_action: expect.stringMatching(/codex plugin remove/),
     });
@@ -238,7 +236,7 @@ describe("checkControl", () => {
     ["deny", ["codex"], true],
     ["only", ["claude"], true],
   ] as const)("%s source:superpowers to agents %j refused=%s", async (verb, agents, refused) => {
-    const r: Rule = { verb, items: ["source:superpowers"], to: "t" };
+    const r: Ask = { verb, items: ["source:superpowers"] };
     expect(checkControl(r, await entries(), new Set(), { agents: [...agents] }) !== null).toBe(refused);
   });
 

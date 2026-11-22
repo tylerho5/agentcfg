@@ -7,8 +7,8 @@ import { checkExport, exportPatch, resolveExport } from "../render/exports.js";
 import { planSync, status } from "../status.js";
 import { sync } from "../sync.js";
 import {
-  checkAgents, checkItem, expandItems, externalOf, listText, loadWorkspace, note, refused, resolveRepo, resolvedState, result, ruleLocation, ruleText,
-  scopeLabel, targetLabel, usage, type Invocation, type Scope, type Workspace,
+  checkAgents, checkItem, entryLocation, expandItems, externalOf, listText, loadWorkspace, note, refused, resolveRepo, resolvedState, result,
+  scopeLabel, usage, type Invocation, type Scope, type Workspace,
 } from "./common.js";
 
 const isWorkspace = (w: Workspace | Result): w is Workspace => "policy" in w;
@@ -21,18 +21,13 @@ function externalNote(ws: Workspace, item: string): string {
 }
 
 function reason(ws: Workspace, item: string, agent: string, scope: Scope, e: Explanation): string {
-  if (e.retired) return `${POLICY_FILE} [skills] retires ${item}. Retirement takes precedence over every rule`;
-  const loc = (r: (typeof e.decidedBy)[number]) => ruleLocation(ws, r);
-  const over = e.blockedGrants[0];
-  const deny = e.decidedBy.find((r) => r.verb === "deny");
-  const only = e.decidedBy.find((r) => r.verb === "only");
-  const give = e.decidedBy.find((r) => r.verb === "give");
+  if (e.retired) return `${POLICY_FILE} [skills] retires ${item}. A retired skill is off everywhere`;
+  const where = `${agentLabel(agent)} in ${scopeLabel(ws, scope.id)}`;
   let text: string;
-  if (e.visible) text = `${loc(give!)} gives this target. ${only ? `The only at ${loc(only)} includes it` : "No only or deny rule excludes it"}`;
-  else if (deny) text = `${loc(deny)} denies this target. ${over ? `That deny takes precedence over the give at ${loc(over)}` : "No rule gives it here either"}`;
-  else if (only) text = `${loc(only)} limits ${item} to ${targetLabel(ws, only.to)}. ${over ? `That only takes precedence over the give at ${loc(over)}` : "No rule gives it here either"}`;
-  else if (e.observed) text = `No rule names ${item} for ${agentLabel(agent)} in ${scopeLabel(ws, scope.id)}. ${NAME} leaves it as the agent has it`;
-  else text = `No rule gives ${item} to ${agentLabel(agent)} in ${scopeLabel(ws, scope.id)}. Nothing selects it`;
+  if (e.excluded) text = `${entryLocation(ws, e.entry!)} excludes ${item.slice("skill:".length)}, so it is off for ${where}`;
+  else if (e.entry) text = `${entryLocation(ws, e.entry)}, so ${item} is ${e.visible ? "on" : "off"} for ${where}`;
+  else if (e.observed) text = `No entry names ${item}. ${NAME} leaves it as ${agentLabel(agent)} has it`;
+  else text = `No entry names ${item}, so nothing selects it for ${where}`;
   if (item.startsWith("skill:")) {
     for (const alias of sourcesOf(ws.policy, item.slice("skill:".length))) {
       const src = ws.policy.sources[alias]!;
@@ -95,10 +90,9 @@ export async function matrixCommand(inv: Invocation, f: { agent?: string; repo?:
       const repo = "agent" in axis ? (col === "user" ? null : col) : axis.repo;
       const s = resolvedState(explain(ws.policy, row.item, agent, repo));
       const cell = row.cells[i]!;
-      const first = cell.decidedBy.find((r) => (r.verb === "give") === cell.on) ?? cell.decidedBy[0];
       effect.push({
         item: row.item, agent, scope: repo ? `repo:${repo}` : "user", layer: "policy", before: s, after: s, state: "unchanged",
-        reason: first ? `${ruleLocation(ws, first)} ${ruleText(ws, first)}` : "No rule selects it",
+        reason: cell.entry ? entryLocation(ws, cell.entry) : "No entry selects it",
       });
     });
   }

@@ -40,7 +40,7 @@ export interface McpFileAction {
   file: string;
   scope: string;
   desired: Servers;
-  // servers defined at user scope and hidden by a rule in this checkout
+  // servers defined at user scope and hidden by their entry in this checkout
   hide?: string[];
   // native entries left exactly as they are this run (a credential could not be read, or the clone is dirty)
   hold?: string[];
@@ -48,7 +48,7 @@ export interface McpFileAction {
   agent?: string;
   // servers the agent manages itself: agentcfg drops its ownership and leaves the entries in place
   release?: string[];
-  // entries agentcfg did not write that the rules turn off for every agent reading this file
+  // entries agentcfg did not write that the policy turns off for every agent reading this file
   strip?: string[];
 }
 
@@ -198,7 +198,7 @@ function ownedFor(a: Located, state: State): Hashes {
 const stripOf = (a: Located, current: Hashes, own: Hashes) =>
   (a.strip ?? []).filter((n) => current[n] !== undefined && !(n in a.desired) && own[n] === undefined);
 
-// An unedited owned entry outside the region that the rules no longer give goes the same way as a strip entry.
+// An unedited owned entry outside the region that the policy no longer gives goes the same way as a strip entry.
 function withStrip(a: Located, current: Hashes, r: Reconcile): { r: Reconcile; strip: string[] } {
   const gone = r.stuck.filter((n) => current[n] === r.own[n]);
   const own = { ...r.own };
@@ -281,13 +281,9 @@ export async function planMcp(
     ({ kind: "claude", claudeScope: cwd ? "local" : "user", cwd, config: claudeConfig(agent), scope: scopeId, desired: {} });
   const scopeOf = (co: Checkout | null | undefined) => (co ? `repo:${co.identity ?? co.path}` : "user");
 
-  const place = async (agent: string, names: string[], co: Checkout | null) => {
+  const place = async (agent: string, defined: string[], co: Checkout | null) => {
     const def = registry[agent]!;
     const fmt = MCP_FORMATS[def.mcp.format];
-    for (const n of names.filter((x) => !policy.mcp[x])) {
-      need(`undefined\0${n}`, { reason_code: "dependency_missing", action: `mcp:${n} is given by a rule, but ${NAME}.toml has no [mcp.${n}] definition. Define it or drop the rule.` });
-    }
-    const defined = names.filter((x) => policy.mcp[x]);
     if (!defined.length) return;
     if (!fmt) {
       need(`format\0${agent}`, { reason_code: "mcp_format_unsupported", agent, action: `${NAME} cannot write MCP format "${def.mcp.format}" for ${agent}; configure ${defined.join(", ")} by hand.` });
@@ -342,7 +338,7 @@ export async function planMcp(
     if (!hidden.size) continue;
     need(`no-hide\0${a}`, {
       reason_code: "cannot_enforce", agent: a,
-      action: `${agentLabel(a)} has no per-repo off switch, so ${NAME} keeps ${[...hidden].sort().map((n) => `mcp:${n}`).join(", ")} in its user config and cannot turn it off in ${[...repos].sort().join(", ")}, which the rules exclude. Remove the repo rule, or turn the server off in that repo by hand.`,
+      action: `${agentLabel(a)} has no per-repo off switch, so ${NAME} keeps ${[...hidden].sort().map((n) => `mcp:${n}`).join(", ")} in its user config and cannot turn it off in ${[...repos].sort().join(", ")}, which its entry excludes. Give that repo back in the entry, or turn the server off in that repo by hand.`,
     });
   }
 
@@ -379,7 +375,7 @@ export async function planMcp(
   }
   const wantedHideFiles = new Set([...hideByAgent.values()].flat().map((h) => h.file));
 
-  // A lever file agentcfg only ever hid entries in still needs a pass to clear them once the rule is gone.
+  // A lever file agentcfg only ever hid entries in still needs a pass to clear them once the entry stops hiding them.
   const ownedLocs = ownedLocations(state);
   const userFiles = new Set(agents.flatMap((x) => (registry[x]!.mcp.user ? [expandHome(registry[x]!.mcp.user!)] : [])));
   for (const loc of [...ownedLocs, ...hiddenLocations(state)]) {
@@ -436,11 +432,11 @@ export async function planMcp(
     return (!!m.user && expandHome(m.user) === a.file) || (base !== null && !!m.project && join(base, m.project) === a.file);
   });
 
-  // An entry agentcfg did not write goes when the rules turn its server off for every agent reading that config.
+  // An entry agentcfg did not write goes when the policy turns its server off for every agent reading that config.
   const offHere = (agent: string, repo: string | null, n: string) => {
     if (ignored(agent).includes(n)) return false;
     const e = explain(policy, `mcp:${n}`, agent, repo);
-    return !e.visible && e.decidedBy.length > 0;
+    return !e.visible && e.entry !== null;
   };
   const stripSpots: Target[] = [];
   for (const a of agents) {
@@ -490,7 +486,7 @@ export async function planMcp(
     if (held.length) {
       need(`strip-held\0${loc}`, {
         reason_code: "cannot_enforce", scope: a.scope,
-        action: `${where(a)} defines ${held.map((n) => `mcp:${n}`).join(", ")} with a credential in the entry, and the rules turn ${held.length === 1 ? "it" : "them"} off here. ${NAME} left ${held.length === 1 ? "it" : "them"} in place so the credential is not lost; delete the entry by hand.`,
+        action: `${where(a)} defines ${held.map((n) => `mcp:${n}`).join(", ")} with a credential in the entry, and the policy turns ${held.length === 1 ? "it" : "them"} off here. ${NAME} left ${held.length === 1 ? "it" : "them"} in place so the credential is not lost; delete the entry by hand.`,
       });
     }
     const go = strip.filter((n) => !held.includes(n));
@@ -568,13 +564,13 @@ export async function planMcp(
         if (stillHidden.length) {
           need(`tracked-stale-hide\0${a.file}`, {
             reason_code: "cannot_enforce", agent: leverAgent, scope: a.scope,
-            action: `${a.file} is tracked by git, so ${NAME} cannot clear the off entry it wrote for ${stillHidden.map((n) => `mcp:${n}`).join(", ")}. ${stillHidden.length === 1 ? "It stays" : "They stay"} hidden in ${a.scope} until the file stops being tracked or the rules change.`,
+            action: `${a.file} is tracked by git, so ${NAME} cannot clear the off entry it wrote for ${stillHidden.map((n) => `mcp:${n}`).join(", ")}. ${stillHidden.length === 1 ? "It stays" : "They stay"} hidden in ${a.scope} until the file stops being tracked or the policy changes.`,
           });
         }
         if (wantHide.length) {
           need(`tracked-hide\0${a.file}`, {
             reason_code: "cannot_enforce", agent: leverAgent, scope: a.scope,
-            action: `${a.file} is tracked by git, so ${NAME} cannot hide ${wantHide.map((n) => `mcp:${n}`).join(", ")} in ${a.scope}. ${NAME} does not edit tracked files; the server stays visible in that repo until the rules or the file change.`,
+            action: `${a.file} is tracked by git, so ${NAME} cannot hide ${wantHide.map((n) => `mcp:${n}`).join(", ")} in ${a.scope}. ${NAME} does not edit tracked files; the server stays visible in that repo until the policy or the file changes.`,
           });
         }
         continue;
@@ -591,7 +587,7 @@ export async function planMcp(
         a.hide = wantHide.filter((n) => !theirs.includes(n));
         need(`own-hide\0${a.file}`, {
           reason_code: "cannot_enforce", agent: leverAgent, scope: a.scope,
-          action: `${a.file} defines ${theirs.map((n) => `mcp:${n}`).join(", ")} itself, so ${NAME} cannot hide it in ${a.scope}. Remove that definition or change the rules.`,
+          action: `${a.file} defines ${theirs.map((n) => `mcp:${n}`).join(", ")} itself, so ${NAME} cannot hide it in ${a.scope}. Remove that definition or change the entry.`,
         });
       }
     }
@@ -613,7 +609,7 @@ export async function planMcp(
           a.hide = [];
           need(`trust-hide\0${t.checkout.path}`, {
             reason_code: "cannot_enforce", agent: "codex", scope: a.scope,
-            action: `Codex reads ${a.file} only in a trusted project, so ${NAME} cannot hide ${wantHide.map((n) => `mcp:${n}`).join(", ")} in ${t.checkout.path}. Trust the project in Codex or change the rules.`,
+            action: `Codex reads ${a.file} only in a trusted project, so ${NAME} cannot hide ${wantHide.map((n) => `mcp:${n}`).join(", ")} in ${t.checkout.path}. Trust the project in Codex or change the entry.`,
           });
         }
         if (items.length) need(`trust\0${t.checkout.path}`, {

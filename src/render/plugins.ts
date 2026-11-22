@@ -13,6 +13,7 @@ import type { State } from "../state.js";
 import { gitPath, trackedPaths } from "../worktrees.js";
 import { PLUGIN_KEY, readOwned, type OverridePlan, type PluginWant } from "./overrides.js";
 import { cellAt } from "./plugin-state.js";
+import { names } from "../policy/reach.js";
 
 export interface PluginPlanArgs {
   policy: Policy;
@@ -59,12 +60,12 @@ export async function planPlugins(args: PluginPlanArgs): Promise<OverridePlan> {
     const lever = def.pluginToggle;
     if (!lever) {
       if (co) continue;
-      // Only a rule that lists this agent asks it for something it cannot do.
-      const naming = policy.rules.filter((r) => (typeof r.to === "string" ? policy.targets[r.to] : r.to)?.agents?.includes(a));
-      for (const item of [...new Set(naming.flatMap((r) => r.items).filter((i) => parseItemId(i)?.kind === "plugin"))].sort()) {
+      // Only an entry that names this agent asks it for something it cannot do.
+      const naming = Object.keys(policy.reach).filter((i) => parseItemId(i)?.kind === "plugin" && names(policy.reach[i]!, a));
+      for (const item of naming.sort()) {
         need({
           reason_code: "cannot_enforce", agent: a,
-          action: `${agentLabel(a)} has no per-agent plugin switch, so ${NAME} cannot enforce ${item} for ${a}. Leave ${a} out of the rule.`,
+          action: `${agentLabel(a)} has no per-agent plugin switch, so ${NAME} cannot enforce ${item} for ${a}. Leave ${a} out of its entry.`,
         });
       }
       continue;
@@ -125,7 +126,7 @@ export async function planPlugins(args: PluginPlanArgs): Promise<OverridePlan> {
         if (user === "off" || hits.some((p) => !p.enabled)) {
           need({
             reason_code: "cannot_enforce", agent: a, scope: scopeId,
-            action: `Pi can turn ${item} on in one repo only by installing a project copy, and ${NAME} does not install plugins. Turn it on at user scope or change the rules.`,
+            action: `Pi can turn ${item} on in one repo only by installing a project copy, and ${NAME} does not install plugins. Turn it on at user scope or change its entry.`,
           });
         }
         continue;
@@ -155,7 +156,7 @@ export async function planPlugins(args: PluginPlanArgs): Promise<OverridePlan> {
       for (const w of want.filter((x) => keep.includes(x.id))) {
         need({
           reason_code: "plugin_changed_in_checkout", agent: a, scope: scopeId,
-          action: `${w.item} was changed in ${agentLabel(a)} in ${file} after ${NAME} turned it ${w.on ? "on" : "off"} there, so ${NAME} left it as it is. Change the rules to match, or set it back, then sync again.`,
+          action: `${w.item} was changed in ${agentLabel(a)} in ${file} after ${NAME} turned it ${w.on ? "on" : "off"} there, so ${NAME} left it as it is. Change its entry to match, or set it back, then sync again.`,
         });
       }
       plan.actions.push({

@@ -41,12 +41,6 @@ const device = (): Device => ({ device: "t", repo: join(home, "lib"), searchRoot
 const policy = (args: string[]) => `[mcp.ctx]
 command = "npx"
 args    = ${JSON.stringify(args)}
-
-[targets]
-everywhere = { repos = "*" }
-[[rule]]
-give = ["mcp:ctx"]
-to   = "everywhere"
 `;
 
 interface Mode {

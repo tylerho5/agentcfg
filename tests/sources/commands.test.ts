@@ -15,6 +15,7 @@ afterEach(() => fx?.restore());
 
 const FILES = { "skills/cat/grilling/SKILL.md": "---\nname: grilling\n---\nask\n", "README.md": "readme\n" };
 const pinOf = (sha: string) => new RegExp(`pin\\s*=\\s*"${sha}"`);
+const OFF = /\[sources\.matt\]\n(?:[^\n]*\n)*?agents\s*= \[\]$/m;
 const link = () => join(fx.home, ".claude", "skills", "grilling");
 const sh = (...argv: string[]) => run(argv, fx.deps);
 const json = async (...argv: string[]) => {
@@ -43,7 +44,6 @@ describe("source commands", { timeout: 30_000 }, () => {
     const remote = fx.remotePolicy();
     expect(remote).toContain("[sources.matt]");
     expect(remote).toMatch(pinOf(up.head()));
-    expect(remote).toMatch(/give = \["source:matt"\]/);
     expect(existsSync(link())).toBe(true);
   });
 
@@ -60,30 +60,29 @@ describe("source commands", { timeout: 30_000 }, () => {
     await added();
     expect((await sh("source", "off", "matt", "--yes")).code).toBe(0);
     expect(existsSync(link())).toBe(false);
-    expect(fx.policy()).toContain('deny = ["source:matt"]');
-    expect(fx.policy()).not.toContain('give = ["source:matt"]');
+    expect(fx.policy()).toMatch(OFF);
     const log = await json("log");
     expect(log.out.events.some((e: { subject?: string }) => e.subject?.includes("source:matt"))).toBe(true);
 
     expect((await sh("source", "on", "matt", "--yes")).code).toBe(0);
     expect(existsSync(link())).toBe(true);
-    expect(fx.policy()).not.toContain('deny = ["source:matt"]');
+    expect(fx.policy()).not.toMatch(OFF);
 
     const again = await json("source", "on", "matt");
     expect(again.code).toBe(0);
     expect(again.out.status).toBe("no_change");
   });
 
-  it("on clears an agent-only deny captured from an in-agent switch-off", async () => {
+  it("on clears an agent exclusion captured from an in-agent switch-off", async () => {
     await added();
-    writeRemote(fx, "agentcfg.toml", `${fx.policy()}\n[[rule]]\ndeny = ["source:matt"]\nto   = { agents = ["claude"] }\n`);
+    writeRemote(fx, "agentcfg.toml", fx.policy().replace("[sources.matt]\n", '[sources.matt]\nagents = { except = ["claude"] }\n'));
     expect((await sh("sync", "--yes")).code).toBe(0);
     expect(existsSync(link())).toBe(false);
 
     const on = await json("source", "on", "matt", "--yes");
     expect(on.code).toBe(0);
     expect(on.out.status).not.toBe("no_change");
-    expect(fx.policy()).not.toContain('deny = ["source:matt"]');
+    expect(fx.policy()).not.toContain("except");
     expect(existsSync(link())).toBe(true);
   });
 
@@ -169,7 +168,7 @@ describe("source commands", { timeout: 30_000 }, () => {
     expect(d.out.outside).toEqual([{ path: "README.md", status: "modified" }]);
   });
 
-  it("remove drops the entry, its rules and the link", async () => {
+  it("remove drops the entry and the link", async () => {
     await added();
     expect((await sh("source", "remove", "matt", "--yes")).code).toBe(0);
     expect(fx.policy()).not.toContain("[sources.matt]");

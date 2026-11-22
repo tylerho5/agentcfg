@@ -7,7 +7,7 @@ import { remote } from "./helpers/two-clone.js";
 
 // R41: only a clone whose local-only commits are all agentcfg's own is rebased or replayed.
 // A user-authored commit keeps the refusal and is never rewritten or pushed.
-const SEED = '[targets]\neverywhere = { repos = "*" }\n';
+const SEED = "[plugins]\n";
 
 function pair(root: string) {
   const bare = remote(root, SEED, { "pr/SKILL.md": "skill" });
@@ -21,7 +21,7 @@ function pair(root: string) {
   return { bare, a, b };
 }
 
-const give = (item: string) => `${SEED}\n[[rule]]\ngive = ["${item}"]\nto = "everywhere"\n`;
+const give = (...names: string[]) => `${SEED}${names.map((n) => `${n} = {}\n`).join("")}`;
 
 it("a rejected push does not rebase or push a user-authored commit", async () => {
   const root = tempDir();
@@ -30,11 +30,11 @@ it("a rejected push does not rebase or push a user-authored commit", async () =>
   git(b, "commit", "-qam", "my own skill edit");
   const userCommit = git(b, "rev-parse", "HEAD");
 
-  writeFileSync(join(a, "agentcfg.toml"), give("mcp:zz"));
+  writeFileSync(join(a, "agentcfg.toml"), give("zz"));
   git(a, "commit", "-qam", "other device work");
   git(a, "push", "-q");
 
-  writeFileSync(join(b, "agentcfg.toml"), give("mcp:yy"));
+  writeFileSync(join(b, "agentcfg.toml"), give("yy"));
   const res = await commitAndPush(b, "agentcfg: sync from b", ["agentcfg.toml"]);
   expect(res.pushed).toBe(false);
   expect(git(b, "rev-list", "HEAD").split("\n")).toContain(userCommit);
@@ -45,16 +45,16 @@ it("a rejected push does not rebase or push a user-authored commit", async () =>
 it("a rejected push still replays agentcfg's own conflicting commits", async () => {
   const root = tempDir();
   const { bare, a, b } = pair(root);
-  writeFileSync(join(b, "agentcfg.toml"), give("mcp:yy"));
-  git(b, "commit", "-qam", "agentcfg: give mcp:yy");
-  writeFileSync(join(a, "agentcfg.toml"), give("mcp:zz"));
-  git(a, "commit", "-qam", "agentcfg: give mcp:zz");
+  writeFileSync(join(b, "agentcfg.toml"), give("yy"));
+  git(b, "commit", "-qam", "agentcfg: give plugin:yy");
+  writeFileSync(join(a, "agentcfg.toml"), give("zz"));
+  git(a, "commit", "-qam", "agentcfg: give plugin:zz");
   git(a, "push", "-q");
 
-  writeFileSync(join(b, "agentcfg.toml"), `${give("mcp:yy")}\n[[rule]]\ngive = ["mcp:xx"]\nto = "everywhere"\n`);
-  const res = await commitAndPush(b, "agentcfg: give mcp:xx", ["agentcfg.toml"]);
+  writeFileSync(join(b, "agentcfg.toml"), give("yy", "xx"));
+  const res = await commitAndPush(b, "agentcfg: give plugin:xx", ["agentcfg.toml"]);
   expect(res.pushed).toBe(true);
   const remoteText = git(bare, "show", "main:agentcfg.toml");
-  expect(remoteText).toContain("mcp:yy");
-  expect(remoteText).toContain("mcp:xx");
+  expect(remoteText).toContain("yy = {}");
+  expect(remoteText).toContain("xx = {}");
 }, 30_000);

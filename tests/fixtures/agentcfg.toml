@@ -1,61 +1,48 @@
-# 1 · Definitions
-[skills]                               # only skills with non-default settings
-datamining-claude-code-binary = { invocation = "manual" }
-squash-commits = { lifecycle = "retired", since = "2026-11-01" }
+# 1 · Groups
+[groups]
+agent-repos = ["github.com/acme/billing-worker",
+               "github.com/acme/acme-flow",
+               "github.com/acme/ledger"]
+
+# 2 · Entries: an omitted axis means every agent or every scope
+[skills]
+pr                 = {}
+humanizer          = {}
+committing-changes = {}
+rpr                = {}
+clear-writing      = {}
+trace-debug        = { repos = ["github.com/acme/billing-worker"] }
+find-traces        = { repos = ["agent-repos"] }
+bug-report         = { repos = ["agent-repos"] }
+datamining-claude-code-binary = { invocation = "manual", agents = [] }
+squash-commits     = { lifecycle = "retired", since = "2026-11-01" }
 
 [mcp.discord]
 command = "{home}/.local/bin/node"
 args    = ["{home}/code/discord-mcp/index.js"]
 env     = ["DISCORD_TOKEN"]            # names only
 skills  = ["discord-search"]
+agents  = ["pi"]
+repos   = ["github.com/friend/side-project"]
 
 [mcp.atlas]
 url       = "https://atlas.acme.com/mcp"
-sensitive = true                       # can't be given to repos = "*"
+sensitive = true                       # can't reach every repo
+repos     = ["github.com/acme/*"]
 
-[bundles]
-core        = ["pr", "humanizer", "committing-changes", "rpr", "clear-writing"]
-agent-debug = ["trace-debug", "find-traces", "bug-report"]
+[mcp.exa]
+url   = "https://mcp.exa.ai/mcp"
+repos = ["github.com/friend/side-project"]
+
+[mcp.context7]
+url   = "https://mcp.context7.com/mcp"
+repos = ["github.com/friend/side-project"]
 
 [agents.claude]
 connectors = "off"                     # claude.ai connectors
 [agents.opencode]                      # example of a user-added agent
 extends = "generic"
 mcp     = { file = "opencode.json", format = "opencode" }
-
-# 2 · Targets
-[targets]
-everywhere  = { repos = "*" }
-acme = { repos = "github.com/acme/*" }
-agent-repos = { repos = ["github.com/acme/billing-worker",
-                         "github.com/acme/acme-flow",
-                         "github.com/acme/ledger"] }
-billing      = { repos = "github.com/acme/billing-worker" }
-side-project = { repos = "github.com/friend/side-project" }
-pi-only     = { agents = ["pi"] }
-
-# 3 · Rules (verb + items + target)
-[[rule]]
-give = ["bundle:core"]
-to   = "everywhere"
-[[rule]]
-give = ["bundle:agent-debug"]
-to   = "agent-repos"
-[[rule]]
-give = ["mcp:atlas"]
-to   = "acme"
-[[rule]]
-give = ["mcp:discord", "mcp:exa", "mcp:context7"]
-to   = "side-project"
-[[rule]]
-only = ["mcp:discord"]
-to   = "pi-only"
-[[rule]]
-only = ["skill:trace-debug"]
-to   = "billing"
-[[rule]]
-use_plugin = ["skill:gh-stack"]
-to         = "side-project"
 
 [exports]
 side-project = { pr = "mirror", humanizer = "mirror", committing-changes = "mirror" }

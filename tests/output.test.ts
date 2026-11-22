@@ -36,9 +36,9 @@ const readOnly = (what: string, p: Partial<Result>) =>
 
 const cases: Record<string, Result> = {
   Applied: make("applied", {
-    changed: [give("Gave skill:discord-search to Pi in side-project")],
+    changed: [{ ...give("Gave skill:discord-search to Pi in side-project"), entry: { before: null, after: 'discord-search = { agents = ["pi"], repos = ["side-project"] }' } }],
     effect: [fx("skill:discord-search", "pi", REPO, "config", "absent", "enabled")],
-    unchanged: [unchanged("Claude and Codex. Neither is a target of this rule.", "not_targeted")],
+    unchanged: [unchanged("Claude and Codex. Neither is a target of this edit.", "not_targeted")],
   }),
   "Applied, restart needed": make("applied", {
     changed: [give("Disabled mcp:discord for Codex in side-project")],
@@ -60,12 +60,6 @@ const cases: Record<string, Result> = {
     unchanged: [unchanged("agentcfg.toml and harness files. This change needs --yes.")],
     needsYou: [needs("Review these 2 effects.", "confirmation_required")],
     next: ["agentcfg sync --yes"],
-  }),
-  "Refused by a rule": make("refused", {
-    effect: [fx("mcp:discord", "claude", REPO, "policy", "denied", "denied")],
-    unchanged: [unchanged("agentcfg.toml:42 denies mcp:discord for this target.", "rule_denied")],
-    needsYou: [needs("Change that deny rule if you want to allow it.")],
-    next: ["Update agentcfg.toml:42, then retry."],
   }),
   "Refused by an external entry": make("refused", {
     effect: [fx("skill:org-skills:gh-stack", "claude", REPO, "external", "org-enabled", "org-enabled")],
@@ -93,9 +87,9 @@ const cases: Record<string, Result> = {
     next: ["Edit the library copy to update this skill."],
   }),
   "Harness addition captured": make("applied", {
-    changed: [give("Captured Pi’s addition of mcp:discord as a give rule in agentcfg.toml")],
+    changed: [give("Defined mcp:discord in agentcfg.toml from Pi’s config, reaching pi in github.com/friend/side-project")],
     effect: [fx("mcp:discord", "pi", REPO, "policy", "unselected", "given")],
-    unchanged: [unchanged("The existing Pi server config. It already matches the new rule.")],
+    unchanged: [unchanged("The existing Pi server config. It already matches the new entry.")],
   }),
   "Harness removal kept on this device": make("applied", {
     effect: [fx("mcp:discord", "pi", REPO, "config", "enabled", "removed here")],
@@ -140,8 +134,8 @@ const cases: Record<string, Result> = {
     next: ["agentcfg sync"],
   }),
   Explain: readOnly("Explain", {
-    effect: [fx("mcp:discord", "claude", REPO, "policy", "denied", "denied", "unchanged")],
-    unchanged: [unchanged("agentcfg.toml:42 denies this target. That deny takes precedence over the give at agentcfg.toml:17.")],
+    effect: [fx("mcp:discord", "claude", REPO, "policy", "off", "off", "unchanged")],
+    unchanged: [unchanged("agentcfg.toml:42 (mcp.discord reaches pi in side-project), so mcp:discord is off for Claude in side-project.")],
   }),
   "Matrix headers": readOnly("Matrix", {
     effectView: "table",
@@ -180,7 +174,6 @@ const cases: Record<string, Result> = {
   "Needs you, nested git clone": make("no_change", { unchanged: [unchanged("The skill folder is its own git clone and was left in place.", "intake_nested_repo")], needsYou: [needs("Remove /skills/pr/.git yourself if you want to adopt /skills/pr.", "intake_nested_repo")] }),
   "Needs you, skill missing": make("no_change", { unchanged: [unchanged("agentcfg.toml names skill:pr, which the library does not have. Write stages were skipped.", "skill_missing")], needsYou: [needs("Pull or restore the missing skill, then sync again.", "skill_missing")] }),
   "Refused, credential in arguments": make("no_change", { unchanged: [unchanged("The MCP definition contains a credential in its arguments. The value is hidden.", "capture_secret_inline")], needsYou: [needs("Move the credential into an environment variable and reference its name in env.", "capture_secret_inline")] }),
-  "Status, blocked bundle grant": make("no_change", { unchanged: [unchanged("agentcfg.toml:8 gives skill:pr through bundle:core, but an only rule holds it off for Pi in this repo.", "blocked_grant")] }),
   "Status, checkout gone": make("no_change", { unchanged: [unchanged("The checkout /repo is gone; agentcfg forgot its local ownership.", "checkout_gone")] }),
   "Plan, skill adoption": make("planned", { unchanged: [unchanged("agentcfg would adopt skill:pr into the library and give it to everywhere.", "planned_adoption")] }),
   "Export patch ready": make("no_change", { unchanged: [unchanged("The patch below brings skill:pr in side-project up to the library master.", "export_patch")] }),
@@ -197,7 +190,7 @@ const expected = (title: string) => (fixtures[title] ?? "").replaceAll("{NAME}",
 describe("renderText", () => {
   it("has a case for every filled example in the catalog", () => {
     expect(Object.keys(cases).sort()).toEqual(Object.keys(fixtures).sort());
-    expect(Object.keys(fixtures)).toHaveLength(43);
+    expect(Object.keys(fixtures)).toHaveLength(41);
   });
 
   it.each(Object.keys(cases))("matches the catalog example: %s", (title) => {

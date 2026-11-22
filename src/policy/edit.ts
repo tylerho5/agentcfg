@@ -1,11 +1,11 @@
-import { createHash } from "node:crypto";
 import { parse as parseToml, stringify } from "smol-toml";
-import { VERBS, parseItemId, type McpDef, type Rule, type SkillSettings, type SourceFields, type Target } from "./types.js";
+import { deny, give, only, reachFields, sameReach, type Target } from "./reach.js";
+import { REACH_KEYS, parseItemId, type McpDef, type Policy, type Reach, type SkillSettings, type SourceFields, type Verb } from "./types.js";
 
 const EXTERNAL_COMMENT = /^#\s*4\s*·\s*External/;
 
 const FAMILY_RANK: Record<string, number> = {
-  skills: 1, mcp: 1.1, bundles: 1.2, sources: 1.25, agents: 1.3, targets: 2, rule: 3, exports: 3.5, external: 4,
+  groups: 0.5, skills: 1, mcp: 1.1, sources: 1.25, plugins: 1.27, agents: 1.3, exports: 3.5, external: 4,
 };
 
 interface Block {
@@ -119,41 +119,13 @@ function render(v: Value): string {
   return scalar(v);
 }
 
-function canonicalTarget(to: string | Target): unknown {
-  if (typeof to === "string") return ["name", to];
-  const repos = to.repos === undefined ? undefined : [...(Array.isArray(to.repos) ? to.repos : [to.repos])].sort();
-  const agents = to.agents === undefined ? undefined : [...to.agents].sort();
-  return ["inline", repos ?? null, agents ?? null];
-}
+// on = [...] puts one rectangle per line.
+const renderOn = (rects: Value[], indent: string) => `[\n${rects.map((r) => `${indent}  ${render(r)},`).join("\n")}\n${indent}]`;
 
-const canonical = (r: Rule) => JSON.stringify([r.verb, [...r.items].sort(), canonicalTarget(r.to)]);
-
-export function ruleId(rule: Rule): string {
-  return `r-${createHash("sha1").update(canonical(rule)).digest("hex").slice(0, 8)}`;
-}
-
-interface RuleBlock {
-  block: Block;
-  rule: Rule | undefined;
-}
-
-function readRules(lines: string[], blocks: Block[]): RuleBlock[] {
-  return blocks.filter((b) => b.array && b.family === "rule").map((block) => {
-    try {
-      const raw = parseToml(lines.slice(block.header + 1, block.end).join("\n")) as Record<string, unknown>;
-      const verb = VERBS.find((v) => raw[v] !== undefined);
-      const items = verb && raw[verb];
-      const to = raw.to;
-      if (!verb || !Array.isArray(items) || !(typeof to === "string" || (typeof to === "object" && to !== null))) {
-        return { block, rule: undefined };
-      }
-      const rule: Rule = { verb, items: items as string[], to: to as string | Target };
-      if (typeof raw.id === "string") rule.id = raw.id;
-      return { block, rule };
-    } catch {
-      return { block, rule: undefined };
-    }
-  });
+function renderInline(v: Record<string, Value | undefined>): string {
+  const parts = Object.entries(v).filter(([, x]) => x !== undefined)
+    .map(([k, x]) => `${bareKey(k)} = ${k === "on" && Array.isArray(x) && x.length ? renderOn(x, "") : render(x!)}`);
+  return parts.length ? `{ ${parts.join(", ")} }` : "{}";
 }
 
 class Doc {
@@ -166,7 +138,7 @@ class Doc {
   }
 
   get text() { return this.lines.join("\n"); }
-  mk(...ls: string[]) { return ls.map((l) => l + this.cr); }
+  mk(...ls: string[]) { return ls.flatMap((l) => l.split("\n")).map((l) => l + this.cr); }
   blocks() { return scanBlocks(this.lines); }
   splice(at: number, remove: number, ...ls: string[]) { this.lines.splice(at, remove, ...this.mk(...ls)); }
 
@@ -207,10 +179,11 @@ class Doc {
       return;
     }
     const entries = scanEntries(this.lines, block);
-    this.setKey(block, entries, key, value);
+    this.setKey(block, entries, key, value, true);
   }
 
-  setKey(block: Block, entries: Entry[], key: string, value: string) {
+  // inOrder: a new key goes before the first greater key when the entries are already sorted, so a sorted table stays sorted.
+  setKey(block: Block, entries: Entry[], key: string, value: string, inOrder = false) {
     const existing = entries.find((e) => e.key === key);
     if (existing) {
       const first = this.lines[existing.start]!;
@@ -224,60 +197,104 @@ class Doc {
     const ref = entries[entries.length - 1];
     const col = ref ? /^\s*(?:"[^"]*"|'[^']*'|[A-Za-z0-9_.-]+)\s*(?==)/.exec(this.lines[ref.start]!)![0].length : 0;
     const k = bareKey(key);
-    const at = block.contentEnd + 1;
+    const sorted = entries.every((e, i) => i === 0 || entries[i - 1]!.key <= e.key);
+    const next = inOrder && sorted ? entries.find((e) => e.key > key) : undefined;
+    const at = next ? commentRunStart(this.lines, next.start) : block.contentEnd + 1;
     this.splice(at, 0, `${k.length < col ? k.padEnd(col) : `${k} `}= ${value}`);
+  }
+
+  removeKey(block: Block, key: string) {
+    const e = scanEntries(this.lines, block).find((x) => x.key === key);
+    if (e) this.lines.splice(e.start, e.end - e.start + 1);
   }
 
   removeLines(start: number, end: number) {
     this.lines.splice(start, end - start + 1);
     if (start > 0 && this.lines[start - 1]!.trim() === "" && this.lines[start]?.trim() === "") this.lines.splice(start, 1);
   }
-}
 
-export function addRule(text: string, rule: Rule): { text: string; id: string } {
-  const doc = new Doc(text);
-  const wanted = canonical(rule);
-  const found = readRules(doc.lines, doc.blocks());
-  for (const { rule: r } of found) {
-    if (r && canonical(r) === wanted) return { text, id: r.id ?? ruleId(r) };
+  // The value of one inline entry, as parsed TOML.
+  inlineValue(e: Entry): Record<string, Value> | undefined {
+    try {
+      const doc = parseToml(this.lines.slice(e.start, e.end + 1).map((l) => lex(l).code).join("\n")) as Record<string, unknown>;
+      const v = Object.values(doc)[0];
+      return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, Value>) : undefined;
+    } catch {
+      return undefined;
+    }
   }
-  const id = rule.id ?? ruleId(rule);
-  if (found.some(({ rule: r }) => r?.id === id)) throw new Error(`rule id "${id}" is already used by a different rule`);
-  const to = typeof rule.to === "string" ? scalar(rule.to) : render({ repos: rule.to.repos, agents: rule.to.agents });
-  doc.insertTable(
-    3,
-    ["[[rule]]", `id = ${scalar(id)}`, `${rule.verb} = ${render(rule.items)}`, `to = ${to}`],
-    (b) => b.array && b.family === "rule",
-  );
-  return { text: doc.text, id };
 }
 
-export function removeRule(text: string, id: string): string {
+const TABLE_OF = { skill: "skills", plugin: "plugins", mcp: "mcp", source: "sources" } as const;
+
+// Writes an item's reach onto its entry and leaves every other key as it is. null removes the entry, which leaves the
+// item unmanaged. A new skill or plugin entry is created; an MCP server or source must already be defined.
+export function setReach(text: string, item: string, reach: Reach | null): string {
+  const parsed = parseItemId(item);
+  if (!parsed) throw new Error(`bad item id "${item}"; use skill:, mcp:, source: or plugin:`);
+  const family = TABLE_OF[parsed.kind];
+  const fields = reach ? reachFields(reach) : null;
   const doc = new Doc(text);
-  const hit = readRules(doc.lines, doc.blocks()).find(({ rule }) => rule && (rule.id === id || ruleId(rule) === id));
-  if (!hit) throw new Error(`no rule with id "${id}"`);
-  doc.removeLines(hit.block.header, hit.block.contentEnd);
+  if (parsed.kind === "mcp" && !reach) return removeMcp(text, parsed.name);
+  if (parsed.kind === "source" && !reach) return writeSource(text, parsed.name, null);
+  const block = doc.tableBlock(family, parsed.name);
+  if (block && !fields) {
+    doc.removeLines(block.header, block.contentEnd);
+    return doc.text;
+  }
+  if (block) {
+    for (const k of REACH_KEYS) {
+      const v = fields![k];
+      if (v === undefined) doc.removeKey(doc.tableBlock(family, parsed.name)!, k);
+      else {
+        const b = doc.tableBlock(family, parsed.name)!;
+        doc.setKey(b, scanEntries(doc.lines, b), k, k === "on" && Array.isArray(v) && v.length ? renderOn(v, "") : render(v));
+      }
+    }
+    return doc.text;
+  }
+  const table = doc.tableBlock(family);
+  const entry = table && scanEntries(doc.lines, table).find((e) => e.key === parsed.name);
+  if (!fields) {
+    if (entry) doc.removeLines(entry.start, entry.end);
+    return doc.text;
+  }
+  if (!entry && (parsed.kind === "mcp" || parsed.kind === "source")) throw new Error(`${item} is not defined; add [${family}.${bareKey(parsed.name)}] first`);
+  const current = entry ? doc.inlineValue(entry) ?? {} : {};
+  const rest = Object.fromEntries(Object.entries(current).filter(([k]) => !(REACH_KEYS as readonly string[]).includes(k)));
+  doc.upsertEntry(family, parsed.name, renderInline({ ...rest, ...fields }));
   return doc.text;
 }
 
-export function upsertTarget(text: string, name: string, target: Target): string {
+export function setGroup(text: string, name: string, repos: string[] | null): string {
   const doc = new Doc(text);
-  doc.upsertEntry("targets", name, render({ repos: target.repos, agents: target.agents }));
+  if (repos) {
+    doc.upsertEntry("groups", name, render(repos));
+    return doc.text;
+  }
+  const table = doc.tableBlock("groups");
+  const entry = table && scanEntries(doc.lines, table).find((e) => e.key === name);
+  if (entry) doc.removeLines(entry.start, entry.end);
   return doc.text;
 }
 
-export function defineItem(text: string, id: string, def: SkillSettings | string[] | McpDef): string {
+export function defineItem(text: string, id: string, def: SkillSettings | McpDef): string {
   const parsed = parseItemId(id);
-  if (!parsed) throw new Error(`bad item id "${id}"; use skill:, mcp: or bundle:`);
-  if (parsed.kind === "source") throw new Error("a source is defined with writeSource");
+  if (!parsed || (parsed.kind !== "skill" && parsed.kind !== "mcp")) throw new Error(`bad item id "${id}"; use skill: or mcp:`);
   const doc = new Doc(text);
-  if (parsed.kind === "skill") doc.upsertEntry("skills", parsed.name, render(def as Value));
-  else if (parsed.kind === "bundle") {
-    if (!Array.isArray(def)) throw new Error("a bundle definition is an array of skill names");
-    doc.upsertEntry("bundles", parsed.name, render(def));
-  } else defineMcp(doc, parsed.name, def as McpDef);
+  if (parsed.kind === "mcp") {
+    defineMcp(doc, parsed.name, def as McpDef);
+    return doc.text;
+  }
+  const table = doc.tableBlock("skills");
+  const entry = table && scanEntries(doc.lines, table).find((e) => e.key === parsed.name);
+  const current = entry ? doc.inlineValue(entry) ?? {} : {};
+  const reach = Object.fromEntries(Object.entries(current).filter(([k]) => (REACH_KEYS as readonly string[]).includes(k)));
+  doc.upsertEntry("skills", parsed.name, renderInline({ ...(def as Record<string, Value>), ...reach }));
   return doc.text;
 }
+
+const keepKey = (k: string) => (REACH_KEYS as readonly string[]).includes(k);
 
 function defineMcp(doc: Doc, name: string, def: McpDef) {
   const { native, ...rest } = def;
@@ -297,7 +314,7 @@ function defineMcp(doc: Doc, name: string, def: McpDef) {
   }
   const keep = new Set(want.map(([k]) => k));
   for (const e of scanEntries(doc.lines, block).reverse()) {
-    if (!keep.has(e.key)) doc.lines.splice(e.start, e.end - e.start + 1);
+    if (!keep.has(e.key) && !keepKey(e.key)) doc.lines.splice(e.start, e.end - e.start + 1);
   }
   const fresh = () => doc.blocks().find((b) => !b.array && b.family === "mcp" && b.sub === name)!;
   for (const [k, v] of want) doc.setKey(fresh(), scanEntries(doc.lines, fresh()), k, render(v));
@@ -339,11 +356,12 @@ export function setMcpIgnore(text: string, agent: string, names: string[], dropE
   return doc.text;
 }
 
-const SOURCE_KEYS = ["repo", "ref", "follow", "pin", "skills_path", "pick", "modes", "native", "adopt"] as const;
+const SOURCE_KEYS = ["repo", "ref", "follow", "pin", "skills_path", "pick", "exclude", "modes", "native", "adopt"] as const;
 
 function sourceEntries(def: SourceFields): [string, Value][] {
   const value: Record<(typeof SOURCE_KEYS)[number], Value | undefined> = {
     repo: def.repo, ref: def.ref, follow: def.follow ? true : undefined, pin: def.pin, skills_path: def.skillsPath, pick: def.pick,
+    exclude: def.exclude.length ? def.exclude : undefined,
     modes: Object.keys(def.modes).length ? def.modes : undefined,
     native: Object.keys(def.native).length ? def.native : undefined,
     adopt: def.adopt ? true : undefined,
@@ -351,6 +369,7 @@ function sourceEntries(def: SourceFields): [string, Value][] {
   return SOURCE_KEYS.flatMap((k) => (value[k] === undefined ? [] : [[k, value[k]] as [string, Value]]));
 }
 
+// Writes a source's fields; its reach keys stay as they are, and a new source starts with none, which reaches everywhere.
 export function writeSource(text: string, alias: string, def: SourceFields | null): string {
   const doc = new Doc(text);
   const block = doc.tableBlock("sources", alias);
@@ -371,30 +390,9 @@ export function writeSource(text: string, alias: string, def: SourceFields | nul
   }
   const keep = new Set(want.map(([k]) => k));
   for (const e of scanEntries(doc.lines, block).reverse()) {
-    if (!keep.has(e.key)) doc.lines.splice(e.start, e.end - e.start + 1);
+    if (!keep.has(e.key) && !keepKey(e.key)) doc.lines.splice(e.start, e.end - e.start + 1);
   }
   for (const [k, v] of want) doc.setKey(find(), scanEntries(doc.lines, find()), k, render(v));
-  return doc.text;
-}
-
-export function dropItem(text: string, item: string): string {
-  const doc = new Doc(text);
-  for (;;) {
-    const hit = readRules(doc.lines, doc.blocks()).find(({ rule }) => rule?.items.includes(item));
-    if (!hit?.rule) return doc.text;
-    const left = hit.rule.items.filter((i) => i !== item);
-    if (left.length === 0) doc.removeLines(hit.block.header, hit.block.contentEnd);
-    else doc.setKey(hit.block, scanEntries(doc.lines, hit.block), hit.rule.verb, render(left));
-  }
-}
-
-export function dropRuleItems(text: string, id: string, items: string[]): string {
-  const doc = new Doc(text);
-  const hit = readRules(doc.lines, doc.blocks()).find(({ rule }) => rule && (rule.id === id || ruleId(rule) === id));
-  if (!hit?.rule) throw new Error(`no rule with id "${id}"`);
-  const left = hit.rule.items.filter((i) => !items.includes(i));
-  if (left.length === 0) doc.removeLines(hit.block.header, hit.block.contentEnd);
-  else doc.setKey(hit.block, scanEntries(doc.lines, hit.block), hit.rule.verb, render(left));
   return doc.text;
 }
 
@@ -414,4 +412,30 @@ export function stripExternal(text: string): string {
   if (comment() >= 0) doc.removeLines(comment(), comment());
   while (doc.lines.length > 1 && doc.lines.at(-1)!.trim() === "" && doc.lines.at(-2)!.trim() === "") doc.lines.pop();
   return doc.text;
+}
+
+const VERB_OPS = { give, deny, only } as const;
+
+// Applies give, deny or only to an item's entry as written, returning the new text and the policy with that reach.
+export function editReach(text: string, policy: Policy, item: string, verb: Verb, target: Target): { text: string; policy: Policy } {
+  const next = VERB_OPS[verb](policy.reach[item], target, policy.groups);
+  if (sameReach(next, policy.reach[item])) return { text, policy };
+  return { text: setReach(text, item, next), policy: { ...policy, reach: { ...policy.reach, [item]: next } } };
+}
+
+// The entry as written: an inline entry's own lines, or a table's header and its reach keys. null when there is none.
+export function entrySource(text: string, item: string): string | null {
+  const parsed = parseItemId(item);
+  if (!parsed) return null;
+  const family = TABLE_OF[parsed.kind];
+  const doc = new Doc(text);
+  const clean = (ls: string[]) => ls.map((l) => l.replace(/\r$/, "")).join("\n").trim();
+  const block = doc.tableBlock(family, parsed.name);
+  if (block) {
+    const keys = scanEntries(doc.lines, block).filter((e) => keepKey(e.key));
+    return [clean([doc.lines[block.header]!]), ...keys.map((e) => clean(doc.lines.slice(e.start, e.end + 1)))].join(" ");
+  }
+  const table = doc.tableBlock(family);
+  const entry = table && scanEntries(doc.lines, table).find((e) => e.key === parsed.name);
+  return entry ? clean(doc.lines.slice(entry.start, entry.end + 1)) : null;
 }

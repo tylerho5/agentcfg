@@ -4,6 +4,8 @@ export interface Change {
   operation: string;
   item: string;
   summary: string;
+  // the policy entry as written before and after the edit; null where there is none
+  entry?: { before: string | null; after: string | null };
 }
 
 export interface Effect {
@@ -89,6 +91,14 @@ function effectLines(r: Result): string[] {
   return r.effect.map(effectLine);
 }
 
+const indent = (label: string, text: string | null) => {
+  const [first, ...rest] = (text ?? "(no entry)").split("\n");
+  return [`  ${label} ${first}`, ...rest.map((l) => `          ${l}`)];
+};
+
+const entryLines = (r: Result) =>
+  r.changed.flatMap((c) => (c.entry ? [...indent("before:", c.entry.before), ...indent("after: ", c.entry.after)] : []));
+
 export function renderText(r: Result): string {
   const changed = r.changedText ?? orNothing(r.changed.map((c) => sentence(c.summary)));
   const unchanged = r.unchanged.length
@@ -96,6 +106,7 @@ export function renderText(r: Result): string {
     : "Nothing else was in scope.";
   return [
     `Changed: ${changed}`,
+    ...(r.changedText ? [] : entryLines(r)),
     ...effectLines(r),
     `Unchanged: ${unchanged}`,
     `Needs you: ${orNothing([...new Set(r.needsYou.map((n) => n.action))])}`,

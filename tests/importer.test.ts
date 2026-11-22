@@ -120,16 +120,17 @@ describe("importMachine", () => {
     ]);
   });
 
-  it("atlas entries become one definition + give → acme", async () => {
+  it("atlas entries become one definition reaching acme", async () => {
     fixture();
     const r = await importMachine(device(), { state: loadState() });
     const { policy } = parsePolicy(r.policyText, SKILLS);
     expect(policy.mcp.atlas).toEqual({ url: ATLAS });
-    expect(policy.targets.acme).toEqual({ repos: "github.com/acme/*" });
-    expect(policy.rules.filter((x) => x.items.includes("mcp:atlas")).map((x) => [x.verb, x.to])).toEqual([["give", "acme"]]);
-    expect(policy.rules.filter((x) => x.verb !== "give")).toEqual([]);
-    expect(policy.rules.filter((x) => x.items.includes("mcp:exa")).map((x) => [x.items, x.to])).toEqual([[["mcp:exa", "skill:rpr"], { agents: ["claude"] }]]);
-    expect(policy.rules.filter((x) => x.items.includes("skill:discord-search")).map((x) => x.to)).toEqual([{ repos: "github.com/friend/side-project", agents: ["pi"] }]);
+    const rect = (item: string) => policy.reach[item]?.rects;
+    const all = { kind: "all", written: "omitted" };
+    expect(rect("mcp:atlas")).toEqual([{ agents: all, repos: { kind: "list", items: ["github.com/acme/*"] } }]);
+    expect(rect("mcp:exa")).toEqual([{ agents: { kind: "list", items: ["claude"] }, repos: all }]);
+    expect(rect("skill:rpr")).toEqual([{ agents: { kind: "list", items: ["claude"] }, repos: all }]);
+    expect(rect("skill:discord-search")).toEqual([{ agents: { kind: "list", items: ["pi"] }, repos: { kind: "list", items: ["github.com/friend/side-project"] } }]);
     for (const n of CM) {
       for (const loc of [`claude:local:${cm(n)}`, `json:${join(cm(n), ".pi/mcp-adapter.json")}`, `codex:${join(cm(n), ".codex/config.toml")}`]) {
         expect(Object.keys(ownedAt(r.state, loc))).toEqual(["atlas"]);

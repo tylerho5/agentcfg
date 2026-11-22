@@ -15,11 +15,9 @@ afterEach(() => fx?.restore());
 type Row = { item: string; agent: string; scope: string; layer: string; before: string; after: string; state: string };
 type Json = { effect: Row[]; needs_you: { reason_code: string; agent?: string; scope?: string }[] };
 
-const EVERYWHERE = BASE_POLICY
-  .replace('[[rule]]\ngive = ["mcp:discord"]\nto   = "side-project"', '[[rule]]\ngive = ["mcp:discord"]\nto   = "everywhere"')
-  .replace('\n[[rule]]\nonly = ["mcp:discord"]\nto   = "pi-only"\n', '\n');
+const EVERYWHERE = BASE_POLICY.replace('agents  = ["pi"]\nrepos   = ["side-project"]\n', "");
 
-const PENDING = `${EVERYWHERE}\n[mcp.alpha]\ncommand = "alpha"\n\n[mcp.beta]\ncommand = "beta"\n\n[[rule]]\ngive = ["mcp:beta"]\nto   = "everywhere"\n`;
+const PENDING = `${EVERYWHERE}\n[mcp.alpha]\ncommand = "alpha"\nagents  = []\n\n[mcp.beta]\ncommand = "beta"\n`;
 
 const journal = () => {
   const file = join(fx.home, ".config", "agentcfg", "journal.jsonl");
@@ -70,7 +68,7 @@ describe("A14: a command reports the config its render applied, once", () => {
     writeFileSync(join(fx.home, ".pi/agent/mcp-adapter.json"), JSON.stringify({ mcpServers: { discord: { command: "python" } } }));
     const seen = journal().length;
 
-    const r = await cmd("revoke", "mcp:discord", "--agent", "pi", "--yes", "--json");
+    const r = await cmd("give", "mcp:discord", "--agent", "pi", "--yes", "--json");
     const out = JSON.parse(r.stdout) as Json;
     const row = out.effect.find((e) => e.item === "mcp:discord" && e.agent === "pi" && e.layer === "config");
 
@@ -97,8 +95,8 @@ describe("A14: a run that returned before the check does not claim a clean resul
   type SyncJson = { status: string; unchanged: { reason_code: string }[]; needs_you: { reason_code: string }[] };
 
   it("stops claiming every checked config matches when the policy did not parse", async () => {
-    // An unknown target fails the parse, so no link, override or MCP check ran.
-    fx = setupCli(`${BASE_POLICY}\n[[rule]]\ngive = ["skill:pr"]\nto   = "nowhere"\n`);
+    // A bare repo name that is not a [groups] key fails the parse, so no link, override or MCP check ran.
+    fx = setupCli(BASE_POLICY.replace("pr  = {}", 'pr  = { repos = ["nowhere"] }'));
     const r = await cmd("sync", "--json");
     const out = JSON.parse(r.stdout) as SyncJson;
 

@@ -53,9 +53,9 @@ async function source(alias: string, files: Record<string, string>, extra = "", 
   return `[sources.${alias}]\nrepo = ${JSON.stringify(up.url)}\npin = "${pin}"\nskills_path = "skills"\n${modes}${extra}\n`;
 }
 
-const give = (...items: string[]) => `[[rule]]\ngive = ${JSON.stringify(items)}\nto = "everywhere"\n`;
-const deny = (...items: string[]) => `[[rule]]\ndeny = ${JSON.stringify(items)}\nto = "everywhere"\n`;
-const TARGETS = `[targets]\neverywhere = { repos = "*" }\n`;
+const skills = (...names: string[]) => `[skills]\n${names.map((n) => `${n} = {}\n`).join("")}`;
+// A source table with no reach keys reaches everywhere; agents = [] turns it off.
+const turnOff = (text: string, alias: string) => text.replace(`[sources.${alias}]\n`, `[sources.${alias}]\nagents = []\n`);
 
 async function sync(text: string) {
   const { policy, errors } = parsePolicyAt(lib, text);
@@ -84,7 +84,7 @@ const treeOf = (alias: string, text: string) => {
 
 describe("flat source links", () => {
   it("links a flat skill into the pinned tree", async () => {
-    const text = (await source("matt", SKILLS)) + TARGETS + give("source:matt");
+    const text = (await source("matt", SKILLS));
     const { plan } = await sync(text);
     const link = join(home, ".claude/skills/grilling");
     expect(realpathSync(link)).toBe(realpathSync(join(treeOf("matt", text), "skills/cat/grilling")));
@@ -93,30 +93,30 @@ describe("flat source links", () => {
   });
 
   it("resolves relative paths against the source tree", async () => {
-    const text = (await source("matt", SKILLS)) + TARGETS + give("source:matt");
+    const text = (await source("matt", SKILLS));
     await sync(text);
     const link = join(home, ".claude/skills/grilling");
     expect(readFileSync(link + "/../../../agents/x.md", "utf8")).toBe(readFileSync(join(treeOf("matt", text), "agents/x.md"), "utf8"));
   });
 
   it("links only picked skills", async () => {
-    const text = (await source("matt", SKILLS, `pick = ["grilling"]\n`)) + TARGETS + give("source:matt");
+    const text = (await source("matt", SKILLS, `pick = ["grilling"]\n`));
     await sync(text);
     expect(existsSync(join(home, ".claude/skills/grilling"))).toBe(true);
     expect(existsSync(join(home, ".claude/skills/sibling"))).toBe(false);
   });
 
   it("turns every skill off when the source is denied", async () => {
-    const text = (await source("matt", SKILLS)) + TARGETS + give("source:matt");
+    const text = (await source("matt", SKILLS));
     await sync(text);
     expect(linksUnder(home).length).toBeGreaterThan(0);
-    const { plan } = await sync(text + deny("source:matt"));
+    const { plan } = await sync(turnOff(text, "matt"));
     expect(plan.actions.filter((a) => a.kind === "unlink").length).toBeGreaterThan(0);
     expect(linksUnder(home)).toEqual([]);
   });
 
   it("gives native agents no flat link", async () => {
-    const text = (await source("matt", SKILLS, `modes = { claude = "native", pi = "native", codex = "flat" }\n`)) + TARGETS + give("source:matt");
+    const text = (await source("matt", SKILLS, `modes = { claude = "native", pi = "native", codex = "flat" }\n`));
     await sync(text);
     expect(linksUnder(home)).toEqual([".codex/skills/grilling", ".codex/skills/sibling"]);
   });
@@ -125,11 +125,11 @@ describe("flat source links", () => {
     const clashes = {
       "library and source": async () => {
         library(["grilling"]);
-        return { text: (await source("matt", SKILLS)) + TARGETS + give("source:matt", "skill:grilling"), off: "source:matt", names: ["the library", "source:matt"] };
+        return { text: (await source("matt", SKILLS)) + skills("grilling"), off: "matt", names: ["the library", "source:matt"] };
       },
       "two sources": async () => {
-        const text = (await source("matt", SKILLS)) + (await source("other", { "skills/grilling/SKILL.md": "---\nname: grilling\n---\nother\n" })) + TARGETS + give("source:matt", "source:other");
-        return { text, off: "source:matt", names: ["source:matt", "source:other"] };
+        const text = (await source("matt", SKILLS)) + (await source("other", { "skills/grilling/SKILL.md": "---\nname: grilling\n---\nother\n" }));
+        return { text, off: "matt", names: ["source:matt", "source:other"] };
       },
     };
     it.each(Object.entries(clashes))("%s links neither copy and the other links once one is denied", async (_n, setup) => {
@@ -140,28 +140,28 @@ describe("flat source links", () => {
       expect(clash).toHaveLength(1);
       for (const name of names) expect(clash[0]!.action).toContain(name);
 
-      const after = await sync(text + deny(off));
+      const after = await sync(turnOff(text, off));
       expect(after.needsYou.filter((n) => n.reason_code === "skill_clash")).toEqual([]);
-      expect(planUserOverrides(parsePolicyAt(lib, text + deny(off)).policy, loadState())).toEqual([]);
+      expect(planUserOverrides(parsePolicyAt(lib, turnOff(text, off)).policy, loadState())).toEqual([]);
       expect(linksUnder(home)).toContain(".claude/skills/grilling");
     });
   });
 
   it("a source: grant never exposes an ungranted library folder of the same name", async () => {
     library(["grilling"]);
-    const text = (await source("matt", SKILLS)) + TARGETS + give("source:matt");
+    const text = (await source("matt", SKILLS));
     const on = await sync(text);
     expect(on.needsYou.filter((n) => n.reason_code === "skill_clash")).toEqual([]);
     expect(realpathSync(join(home, ".claude/skills/grilling"))).toBe(realpathSync(join(treeOf("matt", text), "skills/cat/grilling")));
 
-    const off = await sync(text + deny("source:matt"));
+    const off = await sync(turnOff(text, "matt"));
     expect(off.needsYou.filter((n) => n.reason_code === "skill_clash")).toEqual([]);
     expect(linksUnder(home).filter((p) => p.endsWith("/grilling"))).toEqual([]);
   });
 
   it.each([
-    ["tree not fetched", async () => (await source("matt", SKILLS, "", false)) + TARGETS + give("source:matt", "skill:keep"), "source_unavailable"],
-    ["pick names a missing skill", async () => (await source("matt", SKILLS, `pick = ["grilling", "nope"]\n`)) + TARGETS + give("source:matt", "skill:keep"), "source_pick_missing"],
+    ["tree not fetched", async () => (await source("matt", SKILLS, "", false)) + skills("keep"), "source_unavailable"],
+    ["pick names a missing skill", async () => (await source("matt", SKILLS, `pick = ["grilling", "nope"]\n`)) + skills("keep"), "source_pick_missing"],
   ])("%s is reported and library skills still link", async (_n, build, code) => {
     library(["keep"]);
     const { needsYou } = await sync(await build());
@@ -173,7 +173,7 @@ describe("flat source links", () => {
     ["duplicate names", { ...SKILLS, "skills/x/dup/SKILL.md": "a", "skills/y/dup/SKILL.md": "b" }, "source_skill_duplicate"],
     ["unsafe name", { ...SKILLS, "skills/bad name/SKILL.md": "a" }, "source_skill_unsafe"],
   ])("%s is reported and the rest of the source renders", async (_n, files, code) => {
-    const { needsYou } = await sync((await source("matt", files)) + TARGETS + give("source:matt"));
+    const { needsYou } = await sync((await source("matt", files)));
     expect(needsYou.filter((n) => n.reason_code === code)).toHaveLength(1);
     expect(existsSync(join(home, ".claude/skills/grilling"))).toBe(true);
   });

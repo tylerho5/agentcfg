@@ -32,7 +32,7 @@ afterEach(() => {
 });
 
 const device = (): Device => ({ device: "t", repo: join(home, "lib"), searchRoots: [join(home, "code")], linkKind: "symlink" });
-const BASE = `[targets]\neverywhere = { repos = "*" }\n`;
+const BASE = "# policy\n";
 const ID = "github.com/o/r";
 
 function checkout(): string {
@@ -56,10 +56,7 @@ describe("C8 Claude project .mcp.json is a capture surface", () => {
     expect(out.conflicts).toEqual([]);
     const p = parsePolicy(out.text, []).policy;
     expect(p.mcp.notion).toEqual({ command: "npx", args: ["-y", "@notion/mcp"] });
-    expect(out.changes.map((c) => c.summary)).toEqual([
-      expect.stringMatching(/Defined mcp:notion/),
-      expect.stringMatching(/give rule/),
-    ]);
+    expect(out.changes.map((c) => c.summary)).toEqual([expect.stringMatching(/^Defined mcp:notion .*, reaching every agent in /)]);
     for (const agent of ["claude", "pi", "codex"]) expect(visible(p, "mcp:notion", agent, ID)).toBe(true);
     expect(visible(p, "mcp:notion", "pi", "github.com/o/other")).toBe(false);
   });

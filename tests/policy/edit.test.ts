@@ -1,14 +1,15 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { addRule, defineItem, dropItem, removeMcp, removeRule, ruleId, setMcpIgnore, stripExternal, upsertTarget, writeSource } from "../../src/policy/edit.js";
+import { defineItem, removeMcp, setGroup, setMcpIgnore, setReach, stripExternal, writeSource } from "../../src/policy/edit.js";
 import { parsePolicy } from "../../src/policy/parse.js";
-import type { Rule, SourceFields } from "../../src/policy/types.js";
+import { deny, give, only, type Target } from "../../src/policy/reach.js";
+import type { SourceFields } from "../../src/policy/types.js";
 
 const contract = readFileSync(new URL("../fixtures/agentcfg.toml", import.meta.url), "utf8");
 const library = [
   "pr", "humanizer", "committing-changes", "rpr", "clear-writing",
   "trace-debug", "find-traces", "bug-report",
-  "datamining-claude-code-binary", "squash-commits", "discord-search", "gh-stack", "newskill",
+  "datamining-claude-code-binary", "squash-commits", "discord-search", "gh-stack", "newskill", "x", "cpu",
 ];
 const parse = (text: string) => parsePolicy(text, library);
 
@@ -29,130 +30,135 @@ function insertion(before: string, after: string): string {
   return after.slice(p, after.length - s);
 }
 
-const rule: Rule = { verb: "give", items: ["skill:newskill"], to: "billing" };
+const OPS = { give, deny, only };
+type Step = [keyof typeof OPS, Partial<Target>];
 
-describe("addRule", () => {
-  it("adding a rule leaves every other byte unchanged", () => {
-    const { text, id } = addRule(contract, rule);
-    edited(contract, () => text);
-    const added = insertion(contract, text);
-    expect(added).toContain('give = ["skill:newskill"]');
-    expect(added).toContain(`id = "${id}"`);
-    expect(text.indexOf(added)).toBeGreaterThan(contract.indexOf('use_plugin = ["skill:gh-stack"]'));
-    expect(text.indexOf(added)).toBeLessThan(text.indexOf("[exports]"));
-    const reparsed = parse(text).policy.rules;
-    expect(reparsed).toHaveLength(8);
-    expect(reparsed[7]).toMatchObject({ id, verb: "give", items: ["skill:newskill"], to: "billing" });
-    expect(id).toBe(ruleId(rule));
+// Runs give, deny and only the way the commands do: compute the new reach, then write it onto the entry.
+const run = (text: string, item: string, steps: Step[]) =>
+  steps.reduce((acc, [verb, t]) => {
+    const p = parse(acc).policy;
+    return edited(acc, () => setReach(acc, item, OPS[verb](p.reach[item], { agents: t.agents ?? null, repos: t.repos ?? null }, p.groups)));
+  }, text);
+
+const API = "github.com/me/api";
+const WEB = "github.com/me/web";
+
+describe("give, deny and only edit the entry in place", () => {
+  it.each<[string, string, Step[], string]>([
+    ["give everywhere from no entry", "", [["give", {}]], "[skills]\nx = {}\n"],
+    ["give to two agents", "", [["give", { agents: ["claude", "pi"] }]], '[skills]\nx = { agents = ["claude", "pi"] }\n'],
+    ["a list stays a list when it grows", '[skills]\nx = { agents = ["claude", "pi"] }\n', [["give", { agents: ["codex"] }]], '[skills]\nx = { agents = ["claude", "pi", "codex"] }\n'],
+    ["a list stays a list when it shrinks", '[skills]\nx = { agents = ["codex", "pi"] }\n', [["deny", { agents: ["pi"] }]], '[skills]\nx = { agents = ["codex"] }\n'],
+    ["a deny on every agent writes except", "[skills]\nx = {}\n", [["deny", { agents: ["claude"] }]], '[skills]\nx = { agents = { except = ["claude"] } }\n'],
+    ["an except shrinks when given back", '[skills]\nx = { agents = { except = ["claude", "pi"] } }\n', [["give", { agents: ["pi"] }]], '[skills]\nx = { agents = { except = ["claude"] } }\n'],
+    [
+      "a repo deny adds an except axis beside the agents",
+      '[skills]\nx = { agents = { except = ["claude"] } }\n', [["deny", { repos: [API] }]],
+      `[skills]\nx = { agents = { except = ["claude"] }, repos = { except = ["${API}"] } }\n`,
+    ],
+    ["only narrows to the target", "[skills]\nx = {}\n", [["only", { agents: ["claude"] }]], '[skills]\nx = { agents = ["claude"] }\n'],
+    ["only intersects a list", '[skills]\nx = { agents = ["claude", "pi"] }\n', [["only", { agents: ["pi", "codex"] }]], '[skills]\nx = { agents = ["pi"] }\n'],
+    ["a deny of everything leaves agents empty", '[skills]\nx = { agents = ["claude"] }\n', [["deny", {}]], "[skills]\nx = { agents = [] }\n"],
+    ["give after an empty list fills it", "[skills]\nx = { agents = [] }\n", [["give", { agents: ["pi"] }]], '[skills]\nx = { agents = ["pi"] }\n'],
+    ["give that is already held writes nothing", '[skills]\nx = { agents = ["pi"] }\n', [["give", { agents: ["pi"], repos: [API] }]], '[skills]\nx = { agents = ["pi"] }\n'],
+    ["metadata keys stay", '[skills]\ncpu = { invocation = "manual" }\n', [], '[skills]\ncpu = { invocation = "manual" }\n'],
+    ["give into an empty entry reaches only the target", "[skills]\nx = { agents = [] }\n", [["give", { agents: ["pi"], repos: [API] }]], `[skills]\nx = { agents = ["pi"], repos = ["${API}"] }\n`],
+  ])("%s", (_n, before, steps, after) => {
+    expect(run(before, "skill:x", steps)).toBe(after);
   });
 
-  it("re-adding an identical rule is a no-op", () => {
-    const first = addRule(contract, rule);
-    const again = addRule(first.text, { ...rule, items: [...rule.items] });
-    expect(again).toEqual(first);
-    const existing = addRule(contract, { verb: "give", items: ["bundle:core"], to: "everywhere" });
-    expect(existing.text).toBe(contract);
-    expect(existing.id).toBe(ruleId({ verb: "give", items: ["bundle:core"], to: "everywhere" }));
+  it("puts a new entry in key order when the table is sorted, and at the end when it is not", () => {
+    expect(run("[plugins]\nw = {}\ny = {}\n", "plugin:x", [["give", {}]])).toBe("[plugins]\nw = {}\nx = {}\ny = {}\n");
+    expect(run("[plugins]\ny = {}\nw = {}\n", "plugin:x", [["give", {}]])).toBe("[plugins]\ny = {}\nw = {}\nx = {}\n");
   });
 
-  it("writes an inline target and inserts before external when no rules exist", () => {
-    const noRules = contract.slice(0, contract.indexOf("# 3 ")) + contract.slice(contract.indexOf("# 4 "));
-    const inline: Rule = { verb: "deny", items: ["mcp:exa"], to: { agents: ["claude"], repos: "github.com/friend/side-project" } };
-    const { text } = addRule(edited(noRules, () => noRules), inline);
-    edited(noRules, () => text);
-    expect(text.indexOf("[[rule]]")).toBeLessThan(text.indexOf("# 4 "));
-    expect(parse(text).policy.rules[0]).toMatchObject({ verb: "deny", to: inline.to });
+  it("keeps an entry's other keys", () => {
+    expect(run('[skills]\ncpu = { invocation = "manual" }\n', "skill:cpu", [["only", { agents: ["claude"] }]]))
+      .toBe('[skills]\ncpu = { invocation = "manual", agents = ["claude"] }\n');
   });
 
-  it("emits no bare LF when inserting into a CRLF file", () => {
-    const spaced = contract.replace("[[rule]]\nuse_plugin", "\n[[rule]]\nuse_plugin").replace(/\n/g, "\r\n");
-    const { text } = addRule(spaced, rule);
-    expect(text).toContain("\r\n\r\n[[rule]]\r\nid");
-    expect(text.replace(/\r\n/g, "")).not.toContain("\n");
-    const ext = stripExternal(contract.replace(/\n/g, "\r\n"));
-    expect(ext.replace(/\r\n/g, "")).not.toContain("\n");
-    expect(parse(text).errors).toEqual([]);
+  it("adds to on when one rectangle cannot hold the reach", () => {
+    const text = run(`[skills]\nx = { agents = ["claude"], repos = ["user"] }\n`, "skill:x", [["give", { agents: ["pi"], repos: [API] }]]);
+    expect(text).toBe(`[skills]\nx = { on = [\n  { agents = ["claude"], repos = ["user"] },\n  { agents = ["pi"], repos = ["${API}"] },\n] }\n`);
   });
 
-  it("derives the same id regardless of item order and key order", () => {
-    const a = ruleId({ verb: "give", items: ["skill:pr", "skill:rpr"], to: { repos: "x", agents: ["pi"] } });
-    const b = ruleId({ verb: "give", items: ["skill:rpr", "skill:pr"], to: { agents: ["pi"], repos: ["x"] } });
-    expect(a).toBe(b);
-    expect(a).toMatch(/^r-[0-9a-f]{8}$/);
+  it("splits into two rectangles when a deny cuts one agent in one repo", () => {
+    const text = run("[skills]\nx = {}\n", "skill:x", [["deny", { agents: ["claude"], repos: [API] }]]);
+    expect(text).toBe(`[skills]\nx = { on = [\n  { agents = { except = ["claude"] } },\n  { agents = ["claude"], repos = { except = ["${API}"] } },\n] }\n`);
+    const p = parse(text).policy;
+    expect(give(p.reach["skill:x"], { agents: ["claude"], repos: [WEB] }, p.groups)).toEqual(p.reach["skill:x"]);
+  });
+
+  it("writes reach keys onto an MCP table and a source table, and keeps their fields", () => {
+    const mcp = run(contract, "mcp:atlas", [["give", { repos: [API] }]]);
+    expect(insertion(contract, mcp)).toBe(`, "${API}"`);
+    const sha = "a".repeat(40);
+    const src = `[sources.s]\nrepo = "https://github.com/o/r"\npin = "${sha}"\n`;
+    expect(run(src, "source:s", [["deny", {}]])).toBe(`${src}agents = []\n`);
+  });
+
+  it("writes on into an MCP table one rectangle per line", () => {
+    const text = run('[mcp.m]\nurl = "https://m.test/mcp"\nagents = ["claude"]\nrepos = ["user"]\n', "mcp:m", [["give", { agents: ["pi"], repos: [API] }]]);
+    expect(text).toBe(`[mcp.m]\nurl = "https://m.test/mcp"\non  = [\n  { agents = ["claude"], repos = ["user"] },\n  { agents = ["pi"], repos = ["${API}"] },\n]\n`);
+  });
+
+  it("quotes a plugin key with a marketplace", () => {
+    expect(setReach("", "plugin:foo@m1", give(undefined, { agents: ["claude"], repos: null }))).toBe('[plugins]\n"foo@m1" = { agents = ["claude"] }\n');
+  });
+
+  it("null removes the entry, which leaves the item unmanaged", () => {
+    expect(setReach('[skills]\nx = { agents = ["pi"] }\npr = {}\n', "skill:x", null)).toBe("[skills]\npr = {}\n");
+    expect(setReach('[mcp.m]\nurl = "https://m.test/mcp"\n', "mcp:m", null)).toBe("");
+  });
+
+  it("refuses reach for an MCP server with no definition", () => {
+    expect(() => setReach("", "mcp:nope", give(undefined, { agents: null, repos: null }))).toThrow(/not defined/);
+  });
+
+  it("emits no bare LF when editing a CRLF file", () => {
+    const text = '[skills]\r\npr = {}\r\n';
+    const out = setReach(text, "skill:x", give(undefined, { agents: ["claude"], repos: [API] }));
+    expect(out.replace(/\r\n/g, "")).not.toContain("\n");
   });
 });
 
-describe("removeRule", () => {
-  it("removing a rule by id", () => {
-    const { text, id } = addRule(contract, rule);
-    expect(edited(text, () => removeRule(text, id))).toBe(contract);
-  });
-
-  it("matches a derived id on a rule without an explicit id and leaves the rest alone", () => {
-    const id = ruleId({ verb: "only", items: ["mcp:discord"], to: "pi-only" });
-    const after = edited(contract, () => removeRule(contract, id));
-    expect(after).toBe(contract.replace('[[rule]]\nonly = ["mcp:discord"]\nto   = "pi-only"\n', ""));
-    expect(parse(after).policy.rules).toHaveLength(6);
-  });
-
-  it("throws on an unknown id", () => {
-    expect(() => removeRule(contract, "r-00000000")).toThrow(/r-00000000/);
-  });
-});
-
-describe("upsertTarget", () => {
-  it("appends a new target to [targets] and replaces an existing one in place", () => {
-    const added = edited(contract, () => upsertTarget(contract, "ledger", { repos: "github.com/acme/ledger" }));
-    expect(insertion(contract, added)).toBe('ledger      = { repos = "github.com/acme/ledger" }\n');
-    expect(added.indexOf("ledger      =")).toBeLessThan(added.indexOf("# 3 "));
-
-    const replaced = edited(contract, () => upsertTarget(contract, "agent-repos", { repos: ["github.com/a/b"], agents: ["pi"] }));
-    expect(replaced).toContain('agent-repos = { repos = ["github.com/a/b"], agents = ["pi"] }\n');
-    expect(replaced).not.toContain("billing-worker\",\n");
-    expect(replaced).toContain('billing      = { repos = "github.com/acme/billing-worker" }');
-    expect(parse(replaced).policy.targets["agent-repos"]).toEqual({ repos: ["github.com/a/b"], agents: ["pi"] });
-  });
-
-  it("keeps a trailing comment and creates [targets] in position when absent", () => {
-    const withComment = contract.replace('pi-only     = { agents = ["pi"] }', 'pi-only     = { agents = ["pi"] }  # keep');
-    expect(upsertTarget(withComment, "pi-only", { agents: ["pi", "codex"] })).toContain('{ agents = ["pi", "codex"] }  # keep');
-    const none = contract.replace(/# 2 · Targets[\s\S]*?\n\n/, "").replace(/\[\[rule\]\][\s\S]*?\n\n\[exports\]/, "[exports]");
-    const text = upsertTarget(none, "x", { repos: "*" });
-    expect(text.indexOf("[targets]")).toBeGreaterThan(text.indexOf("[agents.opencode]"));
-    expect(text.indexOf("[targets]")).toBeLessThan(text.indexOf("[exports]"));
-    expect(parse(text).policy.targets["x"]).toEqual({ repos: "*" });
+describe("setGroup", () => {
+  it("adds, replaces and removes a group", () => {
+    const added = setGroup("", "apps", [API]);
+    expect(added).toBe(`[groups]\napps = ["${API}"]\n`);
+    expect(setGroup(added, "apps", [WEB])).toBe(`[groups]\napps = ["${WEB}"]\n`);
+    expect(setGroup(added, "apps", null)).toBe("[groups]\n");
   });
 });
 
 describe("defineItem", () => {
   it("adds a skill entry and replaces an existing one in place", () => {
     const added = edited(contract, () => defineItem(contract, "skill:newskill", { invocation: "manual" }));
-    expect(insertion(contract, added)).toBe('newskill       = { invocation = "manual" }\n');
+    expect(insertion(contract, added)).toBe('newskill           = { invocation = "manual" }\n');
     const changed = edited(contract, () => defineItem(contract, "skill:squash-commits", { lifecycle: "retired", since: "2027-01-01" }));
     expect(parse(changed).policy.skills["squash-commits"]).toEqual({ lifecycle: "retired", since: "2027-01-01" });
   });
 
-  it("adds and replaces a bundle", () => {
-    const added = edited(contract, () => defineItem(contract, "bundle:extra", ["pr", "rpr"]));
-    expect(insertion(contract, added)).toBe('extra       = ["pr", "rpr"]\n');
-    const changed = edited(contract, () => defineItem(contract, "bundle:core", ["pr"]));
-    expect(parse(changed).policy.bundles["core"]).toEqual(["pr"]);
+  it("keeps a skill's reach keys when its settings change", () => {
+    const text = '[skills]\nx = { agents = ["pi"] }\n';
+    expect(defineItem(text, "skill:x", { invocation: "manual" })).toBe('[skills]\nx = { invocation = "manual", agents = ["pi"] }\n');
   });
 
-  it("adds an mcp table after the last mcp table and rewrites one keeping comments on kept keys", () => {
+  it("adds an mcp table after the last mcp table and rewrites one keeping comments and reach keys", () => {
     const added = edited(contract, () => defineItem(contract, "mcp:notion", { url: "https://mcp.notion.com/mcp" }));
     expect(added.replace('\n[mcp.notion]\nurl = "https://mcp.notion.com/mcp"\n', "")).toBe(contract);
-    expect(added.indexOf("[mcp.notion]")).toBeLessThan(added.indexOf("[bundles]"));
-    expect(added.indexOf("[mcp.notion]")).toBeGreaterThan(added.indexOf("[mcp.atlas]"));
+    expect(added.indexOf("[mcp.notion]")).toBeGreaterThan(added.indexOf("[mcp.context7]"));
+    expect(added.indexOf("[mcp.notion]")).toBeLessThan(added.indexOf("[agents.claude]"));
 
     const changed = edited(contract, () =>
       defineItem(contract, "mcp:discord", { command: "node", args: ["x.js"], env: ["DISCORD_TOKEN"] }));
     expect(changed).toContain('env     = ["DISCORD_TOKEN"]            # names only');
+    expect(changed).toContain('agents  = ["pi"]');
     expect(parse(changed).policy.mcp["discord"]).toEqual({ command: "node", args: ["x.js"], env: ["DISCORD_TOKEN"] });
   });
 
-  it("creates a missing section in numbered position", () => {
-    const bare = '# 1 · Definitions\n[mcp.a]\nurl = "https://a.test"\n\n# 2 · Targets\n[targets]\nx = { repos = "*" }\n';
+  it("creates a missing section in position", () => {
+    const bare = '[mcp.a]\nurl = "https://a.test"\n';
     const text = edited(bare, () => defineItem(bare, "skill:newskill", {}));
     expect(text.indexOf("[skills]")).toBeLessThan(text.indexOf("[mcp.a]"));
     expect(parse(text).policy.skills["newskill"]).toEqual({});
@@ -161,14 +167,13 @@ describe("defineItem", () => {
 
 describe("stripExternal", () => {
   const head = contract.slice(0, contract.indexOf("# 4 "));
-  const rule = '[[rule]]\ngive = ["bundle:core"]\nto   = "billing"\n';
+  const extra = "[exports]\nother = { pr = \"mirror\" }\n";
 
   it.each([
     ["the trailing section", contract, head.replace(/\n+$/, "\n")],
-    ["a section with a rule below it", `${contract}\n${rule}`, `${head}${rule}`],
-    ["a block below a hand-written table", `${head}${rule}\n[external."plugin:z"]\nagents = ["pi"]\nprovides = []\n`, `${head}${rule}`],
+    ["a block below a hand-written table", `${head}${extra}\n[external."plugin:z"]\nagents = ["pi"]\nprovides = []\n`, `${head}${extra}`],
   ])("removes %s and is idempotent", (_n, before, after) => {
-    const once = edited(before, () => stripExternal(before));
+    const once = stripExternal(before);
     expect(once).toBe(after);
     expect(stripExternal(once)).toBe(once);
   });
@@ -182,7 +187,7 @@ describe("writeSource", () => {
   const sha = (c: string) => c.repeat(40);
   const def: SourceFields = {
     repo: "https://github.com/obra/superpowers", ref: "main", follow: false, pin: sha("a"), skillsPath: "skills",
-    modes: { claude: "native", codex: "flat" }, native: { claude: "superpowers@claude-plugins-official" }, adopt: false,
+    modes: { claude: "native", codex: "flat" }, native: { claude: "superpowers@claude-plugins-official" }, adopt: false, exclude: [],
   };
   const blockOf = (text: string) => /\[sources\.matt\][^[]*/.exec(text)?.[0] ?? "";
   const outside = (text: string) => text.replace(/\[sources\.matt\][^[]*/, "");
@@ -206,22 +211,15 @@ describe("writeSource", () => {
     expect(blockOf(pinned)).toContain(sha("b"));
   });
 
-  it("places [sources] after [bundles] and before [targets]", () => {
-    expect(added.indexOf("[sources.matt]")).toBeGreaterThan(added.indexOf("[bundles]"));
-    expect(added.indexOf("[sources.matt]")).toBeLessThan(added.indexOf("[targets]"));
+  it("keeps a source's reach keys when its fields change", () => {
+    const flat = { ...def, modes: { codex: "flat" as const } };
+    const text = `${writeSource("", "matt", flat)}agents = ["codex"]\n`;
+    expect(writeSource(text, "matt", { ...flat, exclude: ["x"] })).toContain('agents = ["codex"]');
   });
-});
 
-describe("dropItem", () => {
-  const base = '[targets]\nall = { repos = "*" }\n\n[[rule]]\nid = "keep"\ngive = ["source:x", "skill:pr"]\nto = "all"\n\n[[rule]]\nid = "gone"\ngive = ["source:x"]\nto = "all"\n';
-  const sources = '[sources.x]\nrepo = "https://github.com/o/r"\npin = "' + "a".repeat(40) + '"\n\n';
-
-  it("removes the item from a multi-item rule and deletes a rule left empty", () => {
-    const text = dropItem(sources + base, "source:x");
-    const { policy, errors } = parsePolicy(text, ["pr"]);
-    expect(errors).toEqual([]);
-    expect(policy.rules).toEqual([{ id: "keep", verb: "give", items: ["skill:pr"], to: "all" }]);
-    expect(text).not.toContain("gone");
+  it("places [sources] after [mcp] and before [agents]", () => {
+    expect(added.indexOf("[sources.matt]")).toBeGreaterThan(added.indexOf("[mcp.context7]"));
+    expect(added.indexOf("[sources.matt]")).toBeLessThan(added.indexOf("[agents.claude]"));
   });
 });
 

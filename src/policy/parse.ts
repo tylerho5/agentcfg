@@ -1,27 +1,17 @@
 import { parse as parseToml } from "smol-toml";
 import { builtinAgents } from "../agents/registry.js";
 import { POLICY_FILE } from "../name.js";
+import { everyScope, everywhere, reachesAgent } from "./reach.js";
 import {
-  BUILTIN_AGENT_IDS, MCP_COMMON_KEYS, NATIVE_AGENTS, PolicyError, VERBS, emptyPolicy, parseItemId,
-  type AgentDef, type External, type McpDef, type OAuthDef, type Policy, type Rule, type SkillSettings, type SourceDef, type SourceMode,
-  type Target, type Verb,
+  BUILTIN_AGENT_IDS, MCP_COMMON_KEYS, NATIVE_AGENTS, PolicyError, REACH_KEYS, USER_SCOPE, emptyPolicy,
+  type AgentDef, type Axis, type McpDef, type OAuthDef, type Policy, type Reach, type Rect, type SkillSettings, type SourceDef,
+  type SourceMode,
 } from "./types.js";
 
 type Table = Record<string, unknown>;
 
 const isTable = (v: unknown): v is Table => typeof v === "object" && v !== null && !Array.isArray(v);
 
-// A2: the external plugin entry that provides a plugin skill, by plain or qualified id.
-export function pluginProvider(external: Record<string, Readonly<External>>, item: string): string | null {
-  const parsed = parseItemId(item);
-  if (parsed?.kind !== "skill") return null;
-  for (const [id, entry] of Object.entries(external)) {
-    if (!id.startsWith("plugin:")) continue;
-    const plugin = id.slice("plugin:".length);
-    if (entry.provides.includes(item) || entry.provides.includes(`skill:${plugin}:${parsed.name}`)) return id;
-  }
-  return null;
-}
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
 type Kind = "string" | "boolean" | "strings";
 const KIND_TEXT: Record<Kind, string> = { string: "a string", boolean: "a boolean", strings: "an array of strings" };
@@ -179,6 +169,7 @@ function readSource(
     err(loc, "skills_path must be a relative path inside the repo");
   }
   const pick = field(v, "pick", "strings", loc, err);
+  const exclude = field(v, "exclude", "strings", loc, err) ?? [];
   const adopt = field(v, "adopt", "boolean", loc, err) ?? false;
 
   const knownAgents = new Set([...BUILTIN_AGENT_IDS.filter((a) => a !== "generic"), ...Object.keys(policy.agents)]);
@@ -208,7 +199,7 @@ function readSource(
   if (bad) return undefined;
 
   const def: SourceDef = {
-    repo: repo!, ref, follow, pin: pin!, skillsPath, modes, native, adopt,
+    repo: repo!, ref, follow, pin: pin!, skillsPath, modes, native, adopt, exclude,
     skills: alias in sourceSkills ? sourceSkills[alias]! : pick ?? null,
   };
   if (pick !== undefined) def.pick = pick;
@@ -221,7 +212,7 @@ const pluginToggleAgents = (): ReadonlySet<string> =>
 
 export function parsePolicy(
   text: string, libraryNames: string[], sourceSkills: Record<string, string[] | null> = {},
-  external: Record<string, Readonly<External>> = {}, pluginToggles: ReadonlySet<string> = pluginToggleAgents(),
+  pluginToggles: ReadonlySet<string> = pluginToggleAgents(),
 ): { policy: Policy; errors: PolicyError[] } {
   const policy = emptyPolicy();
   const errors: PolicyError[] = [];
@@ -245,14 +236,37 @@ export function parsePolicy(
     return v;
   };
 
+  for (const key of ["rule", "targets", "bundles"]) {
+    if (doc[key] === undefined) continue;
+    const what = key === "rule" ? "[[rule]] tables are" : `[${key}] is`;
+    err(key === "rule" ? "[[rule]]" : `[${key}]`, `${what} not part of the policy; give each item one entry with agents and repos keys`);
+  }
+
+  for (const [name, v] of Object.entries(tableOf("groups"))) {
+    const loc = `groups.${name}`;
+    if (!isStrings(v)) { err(loc, "expected an array of repo patterns"); continue; }
+    const bare = v.find(bareName);
+    if (bare !== undefined) { err(loc, `${bare} is not a repo pattern; a group holds full identities such as github.com/owner/name, or globs`); continue; }
+    policy.groups[name] = v;
+  }
+
   for (const [name, v] of Object.entries(tableOf("skills"))) {
-    if (!isTable(v)) { err(`skills.${name}`, "expected an inline table"); continue; }
+    const loc = `skills.${name}`;
+    if (!isTable(v)) { err(loc, "expected an inline table"); continue; }
     const s: SkillSettings = {};
     for (const k of ["invocation", "lifecycle", "since"] as const) {
-      const x = field(v, k, "string", `skills.${name}`, err);
+      const x = field(v, k, "string", loc, err);
       if (x !== undefined) s[k] = x;
     }
     policy.skills[name] = s;
+    if (s.lifecycle === "retired") {
+      const keys = REACH_KEYS.filter((k) => v[k] !== undefined);
+      if (keys.length) err(loc, `a retired skill takes no ${keys.join(" or ")}; remove ${keys.length === 1 ? "it" : "them"} or bring the skill back`);
+      policy.reach[`skill:${name}`] = everywhere();
+      continue;
+    }
+    const reach = readReach(v, loc, policy.groups, err);
+    if (reach) policy.reach[`skill:${name}`] = reach;
   }
 
   for (const [name, v] of Object.entries(tableOf("mcp"))) {
@@ -284,12 +298,26 @@ export function parsePolicy(
     }
     if (inlineCredential(d)) err(loc, "contains a credential value; reference it through an env var name instead");
     policy.mcp[name] = d;
+    const reach = readReach(v, loc, policy.groups, err);
+    if (!reach) continue;
+    if (sensitive && reach.rects.some((r) => !(r.agents.kind === "list" && !r.agents.items.length) && wideRepos(r.repos))) {
+      err(loc, `sensitive server mcp:${name} cannot reach every repo; list its repos, or use an in = [...] form`);
+      continue;
+    }
+    policy.reach[`mcp:${name}`] = reach;
   }
 
-  for (const [name, v] of Object.entries(tableOf("bundles"))) {
-    if (!isStrings(v)) { err(`bundles.${name}`, "expected an array of skill names"); continue; }
-    policy.bundles[name] = v;
-    for (const s of v) if (!library.has(s)) err(`bundles.${name}`, `unknown skill "${s}"`);
+  const plugins = tableOf("plugins");
+  for (const [name, v] of Object.entries(plugins)) {
+    const loc = `plugins.${name}`;
+    if (!isTable(v)) { err(loc, "expected an inline table"); continue; }
+    const at = name.lastIndexOf("@");
+    if (at > 0 && name.slice(0, at) in plugins) {
+      err(loc, `plugin ${name.slice(0, at)} is named both plain and with its marketplace; keep one entry`);
+      continue;
+    }
+    const reach = readReach(v, loc, policy.groups, err);
+    if (reach) policy.reach[`plugin:${name}`] = reach;
   }
 
   for (const [name, v] of Object.entries(tableOf("agents"))) {
@@ -323,11 +351,6 @@ export function parsePolicy(
     for (const a of Object.keys(d.native ?? {})) if (!agentIds.has(a)) err(`mcp.${name}.native`, `unknown agent "${a}"`);
   }
 
-  for (const [name, v] of Object.entries(tableOf("targets"))) {
-    const t = readTarget(v, `targets.${name}`, err);
-    if (t) policy.targets[name] = t;
-  }
-
   for (const [name, v] of Object.entries(tableOf("exports"))) {
     if (!isTable(v) || !Object.values(v).every((x) => typeof x === "string")) {
       err(`exports.${name}`, "expected a table of skill = mode");
@@ -338,18 +361,75 @@ export function parsePolicy(
 
   for (const [alias, v] of Object.entries(tableOf("sources"))) {
     const def = readSource(alias, v, policy, sourceSkills, err);
-    if (def) policy.sources[alias] = def;
+    if (!def) continue;
+    const loc = `sources.${alias}`;
+    const reach = readReach(v as Table, loc, policy.groups, err);
+    if (!reach || !checkNative(alias, def, reach, pluginToggles, loc, err)) continue;
+    const stray = def.skills === null ? [] : def.exclude.filter((s) => !def.skills!.includes(s));
+    if (stray.length) { err(loc, `exclude names ${stray.join(", ")}, which source:${alias} does not provide`); continue; }
+    policy.sources[alias] = def;
+    policy.reach[`source:${alias}`] = reach;
   }
 
-  const seenIds = new Set<string>();
-  const rules = doc.rule;
-  if (rules !== undefined && !Array.isArray(rules)) err("rule", "[[rule]] must be an array of tables");
-  (Array.isArray(rules) ? rules : []).forEach((raw, i) => {
-    const rule = readRule(raw, i, policy, library, external, pluginToggles, seenIds, err);
-    if (rule) policy.rules.push(rule);
-  });
+  const sourceKnown = (name: string) => Object.values(policy.sources).some((d) => d.skills === null || d.skills.includes(name));
+  for (const [name, s] of Object.entries(policy.skills)) {
+    if (s.lifecycle === "retired" || name.includes(":") || library.has(name) || sourceKnown(name)) continue;
+    err(`skills.${name}`, `unknown skill ${name}; it is not in the library or any source`);
+  }
 
   return { policy, errors };
+}
+
+const bareName = (t: string) => t !== USER_SCOPE && !t.includes("/") && !t.includes("*");
+
+// Every repo, or every repo but some: the reach a sensitive server may not have.
+const wideRepos = (a: Axis) => {
+  const star = (xs: string[] | null) => xs === null || xs.some((t) => t.trim() === "*");
+  return a.kind === "all" || (a.kind === "except" ? star(a.in) : star(a.items) && a.items.length > 0);
+};
+
+function readAxis(v: unknown, loc: string, key: "agents" | "repos", err: (l: string, m: string) => void): Axis | undefined {
+  if (v === undefined) return { kind: "all", written: "omitted" };
+  if (v === "all") return { kind: "all", written: "all" };
+  if (isStrings(v)) return { kind: "list", items: v };
+  if (isTable(v) && Object.keys(v).every((k) => k === "in" || k === "except") && (v.in !== undefined || v.except !== undefined)) {
+    const except = v.except ?? [];
+    if ((v.in === undefined || isStrings(v.in)) && isStrings(except)) return { kind: "except", in: v.in === undefined ? null : v.in, except };
+  }
+  err(loc, `${key} must be "all", an array, or a table of in and except arrays`);
+  return undefined;
+}
+
+function readRect(t: Table, loc: string, groups: Record<string, string[]>, err: (l: string, m: string) => void): Rect | undefined {
+  const agents = readAxis(t.agents, loc, "agents", err);
+  const repos = readAxis(t.repos, loc, "repos", err);
+  if (!agents || !repos) return undefined;
+  const tokens = repos.kind === "list" ? repos.items : repos.kind === "except" ? [...(repos.in ?? []), ...repos.except] : [];
+  const bare = tokens.find((x) => bareName(x) && !groups[x]);
+  if (bare !== undefined) {
+    err(loc, `repos names "${bare}", which is neither a repo identity such as github.com/owner/${bare} nor a key in [groups]`);
+    return undefined;
+  }
+  return { agents, repos };
+}
+
+// An entry's reach: its own agents and repos keys, or a union of rectangles under on.
+export function readReach(v: Table, loc: string, groups: Record<string, string[]>, err: (l: string, m: string) => void): Reach | undefined {
+  if (v.on === undefined) {
+    const r = readRect(v, loc, groups, err);
+    return r && { on: false, rects: [r] };
+  }
+  if (v.agents !== undefined || v.repos !== undefined) { err(loc, "use on, or agents and repos, not both"); return undefined; }
+  if (!Array.isArray(v.on) || !v.on.every(isTable)) { err(loc, "on must be an array of tables with agents and repos"); return undefined; }
+  const rects: Rect[] = [];
+  for (const [i, t] of (v.on as Table[]).entries()) {
+    const extra = Object.keys(t).find((k) => k !== "agents" && k !== "repos");
+    if (extra !== undefined) { err(`${loc}.on[${i}]`, `unknown key ${extra}; a rectangle has agents and repos`); return undefined; }
+    const r = readRect(t, `${loc}.on[${i}]`, groups, err);
+    if (!r) return undefined;
+    rects.push(r);
+  }
+  return { on: true, rects };
 }
 
 function readNative(v: unknown, loc: string, err: (l: string, m: string) => void): McpDef["native"] {
@@ -391,120 +471,22 @@ function readOAuth(v: unknown, loc: string, err: (l: string, m: string) => void)
   return o;
 }
 
-function readTarget(v: unknown, loc: string, err: (l: string, m: string) => void): Target | undefined {
-  if (!isTable(v)) { err(loc, "expected a table with repos and/or agents"); return undefined; }
-  const t: Target = {};
-  if (v.repos !== undefined) {
-    if (typeof v.repos === "string" || isStrings(v.repos)) t.repos = v.repos;
-    else err(loc, "repos must be a string or an array of strings");
-  }
-  if (v.agents !== undefined) {
-    if (isStrings(v.agents)) t.agents = v.agents;
-    else err(loc, "agents must be an array of strings");
-  }
-  return t;
-}
-
-function readRule(
-  raw: unknown, index: number, policy: Policy, library: Set<string>, external: Record<string, Readonly<External>>,
-  pluginToggles: ReadonlySet<string>, seenIds: Set<string>, err: (l: string, m: string) => void,
-): Rule | undefined {
-  if (!isTable(raw)) { err(`rule ${index + 1}`, "expected a table"); return undefined; }
-  const id = typeof raw.id === "string" ? raw.id : undefined;
-  const loc = `rule ${index + 1}${id ? ` (${id})` : ""}`;
-  if (raw.id !== undefined && id === undefined) { err(loc, "id must be a string"); return undefined; }
-  if (id !== undefined && seenIds.has(id)) { err(loc, `duplicate rule id "${id}"`); return undefined; }
-
-  const verbs = VERBS.filter((v) => raw[v] !== undefined);
-  if (verbs.length !== 1) { err(loc, `needs exactly one of ${VERBS.join(", ")}`); return undefined; }
-  const verb: Verb = verbs[0]!;
-  const items = raw[verb];
-  if (!isStrings(items)) { err(loc, `${verb} must be an array of item ids`); return undefined; }
-
-  const sources = Object.values(policy.sources);
-  const sourceKnown = (name: string) => sources.some((d) => d.skills === null || d.skills.includes(name));
-
-  let ok = true;
-  for (const item of items) {
-    const parsed = parseItemId(item);
-    if (!parsed) { err(loc, `bad item id "${item}"; use skill:, mcp:, bundle:, source: or plugin:`); ok = false; continue; }
-    if (parsed.kind === "skill" && !parsed.name.includes(":") && !library.has(parsed.name) && !sourceKnown(parsed.name)) {
-      // A2: a use_plugin skill may live only in an external plugin; the plugin provides it.
-      if (!(verb === "use_plugin" && pluginProvider(external, item))) {
-        err(loc, `unknown skill ${item}`);
-        ok = false;
-      }
-    }
-    if (parsed.kind === "bundle" && !(parsed.name in policy.bundles)) {
-      err(loc, `unknown bundle ${item}`);
-      ok = false;
-    }
-    if (parsed.kind === "source" && !(parsed.name in policy.sources)) {
-      err(loc, `unknown source ${item}`);
-      ok = false;
-    }
-  }
-
-  let to: string | Target;
-  let target: Target | undefined;
-  if (typeof raw.to === "string") {
-    to = raw.to;
-    target = policy.targets[to];
-    if (!target) { err(loc, `unknown target "${to}"`); return undefined; }
-  } else {
-    target = readTarget(raw.to, loc, err);
-    if (!target) return undefined;
-    to = target;
-  }
-
-  if (ok) ok = checkNativeRule(verb, items, target, policy, pluginToggles, loc, err);
-
-  if (verb === "give" && (target.repos === undefined || target.repos === "*" || (Array.isArray(target.repos) && target.repos.includes("*")))) {
-    for (const item of items) {
-      const parsed = parseItemId(item);
-      if (parsed?.kind === "mcp" && policy.mcp[parsed.name]?.sensitive) {
-        err(loc, `sensitive server ${item} cannot be given to repos = "*"`);
-        ok = false;
-      }
-    }
-  }
-
-  if (!ok) return undefined;
-  const rule: Rule = { verb, items, to };
-  if (id !== undefined) {
-    rule.id = id;
-    seenIds.add(id);
-  }
-  return rule;
-}
-
-const wholeRepos = (t: Target) =>
-  t.repos === undefined || t.repos === "*" || (Array.isArray(t.repos) && t.repos.includes("*"));
-
-// A native source is delivered by the agent's own install: no per-skill rule can reach it, and a repo-scoped rule
-// for the whole source needs the agent's plugin toggle.
-function checkNativeRule(
-  verb: Verb, items: string[], target: Target, policy: Policy, pluginToggles: ReadonlySet<string>, loc: string,
-  err: (l: string, m: string) => void,
+// A native source is delivered by the agent's own install: its skills cannot be excluded one by one, and a reach
+// that narrows it by repo needs the agent's plugin toggle.
+function checkNative(
+  alias: string, def: SourceDef, reach: Reach, pluginToggles: ReadonlySet<string>, loc: string, err: (l: string, m: string) => void,
 ): boolean {
-  const defaults = BUILTIN_AGENT_IDS.filter((a) => a !== "generic");
-  let ok = true;
-  for (const item of items) {
-    const parsed = parseItemId(item);
-    const defs = parsed?.kind === "source" ? [policy.sources[parsed.name]]
-      : parsed?.kind === "skill" && verb === "deny" ? Object.values(policy.sources).filter((d) => d.skills?.includes(parsed.name))
-      : [];
-    for (const def of defs) {
-      if (!def || (parsed?.kind === "source" && wholeRepos(target))) continue;
-      const agents = target.agents ?? [...new Set([...Object.keys(def.modes), ...defaults])];
-      const agent = agents.find((a) => def.modes[a] === "native" && !(parsed?.kind === "source" && pluginToggles.has(a)));
-      if (!agent) continue;
-      err(loc, `${item} is delivered natively in ${agent}, so this rule cannot narrow it; switch ${agent} to flat mode for per-repo or per-skill control`);
-      ok = false;
-      break;
-    }
+  const natives = Object.keys(def.modes).filter((a) => def.modes[a] === "native");
+  if (def.exclude.length && natives.length) {
+    err(loc, `source:${alias} is delivered natively in ${natives[0]}, so exclude cannot narrow it; switch ${natives[0]} to flat mode for per-skill control`);
+    return false;
   }
-  return ok;
+  const narrowed = natives.find((a) => !pluginToggles.has(a) && reachesAgent(reach, a) && !everyScope(reach, a));
+  if (narrowed) {
+    err(loc, `source:${alias} is delivered natively in ${narrowed}, so its reach cannot narrow it by repo; switch ${narrowed} to flat mode for per-repo control`);
+    return false;
+  }
+  return true;
 }
 
 function checkPaths(v: unknown, loc: string, err: (l: string, m: string) => void): void {

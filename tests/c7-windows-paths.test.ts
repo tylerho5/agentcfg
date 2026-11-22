@@ -54,8 +54,8 @@ describe("C7 Windows --repo paths", () => {
   it.each([
     ["win32", "C:\\Users\\Tyler Ho\\code\\app"],
     ["darwin", "/Users/t/code/app"],
-  ] as const)("resolves a %s checkout path to its origin and folder name", async (platform, path) => {
-    const ws = { policy: { targets: {} }, repos: [], platform, cwd: "/" } as unknown as Workspace;
-    expect(await resolveRepo(ws, path, { register: true })).toEqual({ identity: "github.com/acme/app", register: { name: "app", repos: "github.com/acme/app" } });
+  ] as const)("resolves a %s checkout path to its origin", async (platform, path) => {
+    const ws = { policy: { groups: {} }, repos: [], platform, cwd: "/" } as unknown as Workspace;
+    expect(await resolveRepo(ws, path)).toEqual({ identity: "github.com/acme/app" });
   });
 });

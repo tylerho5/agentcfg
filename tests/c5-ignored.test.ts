@@ -25,7 +25,7 @@ afterEach(() => {
   }
 });
 
-const POLICY = `[targets]\neverywhere = { repos = "*" }\n[[rule]]\ngive = ["skill:tool"]\nto = "everywhere"\n`;
+const POLICY = "[skills]\ntool = {}\n";
 const SEED = { "tool/SKILL.md": "---\nname: tool\ndescription: t\n---\n", "tool/run.py": "print(1)\n" };
 
 const DROPPINGS = [

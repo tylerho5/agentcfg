@@ -11,102 +11,96 @@ const library = [
 const parse = (text: string, lib = library) => parsePolicy(text, lib);
 
 describe("parsePolicy", () => {
-  it("parses the spec contract example", () => {
+  it("parses the spec contract example into one reach per entry", () => {
     const { policy, errors } = parse(contract);
     expect(errors).toEqual([]);
-    expect(policy.rules).toHaveLength(7);
-    expect(policy.rules[0]).toMatchObject({ verb: "give", items: ["bundle:core"], to: "everywhere" });
-    expect(policy.rules[6]).toMatchObject({ verb: "use_plugin", items: ["skill:gh-stack"], to: "side-project" });
-    expect(policy.targets["agent-repos"]?.repos).toHaveLength(3);
-    expect(policy.targets["pi-only"]).toEqual({ agents: ["pi"] });
+    expect(policy.groups["agent-repos"]).toHaveLength(3);
+    expect(policy.reach["skill:pr"]).toEqual({ on: false, rects: [{ agents: { kind: "all", written: "omitted" }, repos: { kind: "all", written: "omitted" } }] });
+    expect(policy.reach["skill:find-traces"]?.rects[0]?.repos).toEqual({ kind: "list", items: ["agent-repos"] });
+    expect(policy.reach["mcp:discord"]?.rects[0]).toEqual({ agents: { kind: "list", items: ["pi"] }, repos: { kind: "list", items: ["github.com/friend/side-project"] } });
     expect(policy.mcp["atlas"]).toMatchObject({ sensitive: true });
-    expect(policy.mcp["discord"]).toMatchObject({ env: ["DISCORD_TOKEN"], skills: ["discord-search"] });
+    expect(policy.mcp["discord"]).toEqual({
+      command: "{home}/.local/bin/node", args: ["{home}/code/discord-mcp/index.js"], env: ["DISCORD_TOKEN"], skills: ["discord-search"],
+    });
     expect(policy.skills["squash-commits"]).toEqual({ lifecycle: "retired", since: "2026-11-01" });
-    expect(policy.bundles["core"]).toHaveLength(5);
+    expect(policy.skills["datamining-claude-code-binary"]).toEqual({ invocation: "manual" });
     expect(policy.exports["side-project"]).toMatchObject({ pr: "mirror" });
     expect(policy.agents["claude"]).toMatchObject({ connectors: "off" });
   });
 
-  it("keeps an explicit rule id and accepts an inline target", () => {
-    const { policy, errors } = parse(`
-[[rule]]
-id = "r1"
-deny = ["mcp:exa"]
-to = { agents = ["claude"], repos = "github.com/friend/side-project" }
+  it.each([
+    ["omitted", "{}", { kind: "all", written: "omitted" }],
+    ["all", '{ agents = "all" }', { kind: "all", written: "all" }],
+    ["a list", '{ agents = ["codex", "pi"] }', { kind: "list", items: ["codex", "pi"] }],
+    ["except", '{ agents = { except = ["claude"] } }', { kind: "except", in: null, except: ["claude"] }],
+    ["in and except", '{ agents = { in = ["codex", "pi"], except = ["pi"] } }', { kind: "except", in: ["codex", "pi"], except: ["pi"] }],
+  ])("an axis written as %s parses to its form", (_n, entry, axis) => {
+    const { policy, errors } = parse(`[skills]\npr = ${entry}\n`);
+    expect(errors).toEqual([]);
+    expect(policy.reach["skill:pr"]?.rects[0]?.agents).toEqual(axis);
+  });
+
+  it("on lists rectangles as a union", () => {
+    const { policy, errors } = parse(`[groups]
+apps = ["github.com/acme/web"]
+[skills]
+pr = { on = [
+  { agents = ["claude"], repos = ["github.com/acme/*"] },
+  { agents = ["codex", "pi"], repos = ["apps", "user"] },
+] }
 `);
     expect(errors).toEqual([]);
-    expect(policy.rules[0]).toMatchObject({
-      id: "r1", verb: "deny", to: { agents: ["claude"], repos: "github.com/friend/side-project" },
+    expect(policy.reach["skill:pr"]).toEqual({
+      on: true,
+      rects: [
+        { agents: { kind: "list", items: ["claude"] }, repos: { kind: "list", items: ["github.com/acme/*"] } },
+        { agents: { kind: "list", items: ["codex", "pi"] }, repos: { kind: "list", items: ["apps", "user"] } },
+      ],
     });
   });
 
-  it("unknown skill in a rule is an error naming the rule", () => {
-    const { errors } = parse(`
-[targets]
-all = { repos = "*" }
-[[rule]]
-give = ["skill:pr"]
-to = "all"
-[[rule]]
-id = "oops"
-give = ["skill:nope"]
-to = "all"
-`);
+  it("an item with no entry has no reach", () => {
+    expect(parse("[skills]\npr = {}\n").policy.reach["skill:rpr"]).toBeUndefined();
+  });
+
+  it.each([
+    ["[[rule]]", '[[rule]]\ngive = ["skill:pr"]\nto = { repos = "*" }\n', "[[rule]]", "not part of the policy"],
+    ["[targets]", '[targets]\neverywhere = { repos = "*" }\n', "[targets]", "not part of the policy"],
+    ["[bundles]", '[bundles]\ncore = ["pr"]\n', "[bundles]", "not part of the policy"],
+    ["reach on a retired skill", '[skills]\npr = { lifecycle = "retired", agents = ["pi"] }\n', "skills.pr", "retired skill takes no agents"],
+    ["a plugin named both ways", '[plugins]\nfoo = {}\n"foo@m1" = { agents = ["claude"] }\n', "plugins.foo@m1", "both plain and with its marketplace"],
+    ["a sensitive server on all", '[mcp.atlas]\nurl = "https://m.example.com/mcp"\nsensitive = true\n', "mcp.atlas", "sensitive server"],
+    ["a sensitive server on except", '[mcp.atlas]\nurl = "https://m.example.com/mcp"\nsensitive = true\nrepos = { except = ["github.com/o/x"] }\n', "mcp.atlas", "sensitive server"],
+    ["a sensitive server on a star", '[mcp.atlas]\nurl = "https://m.example.com/mcp"\nsensitive = true\nrepos = ["*"]\n', "mcp.atlas", "sensitive server"],
+    ["a bare repo name", '[skills]\npr = { repos = ["api"] }\n', "skills.pr", '"api", which is neither'],
+    ["a bare name in on", '[skills]\npr = { on = [{ repos = ["api"] }] }\n', "skills.pr.on[0]", '"api", which is neither'],
+    ["a bare name in a group", '[groups]\napps = ["api"]\n', "groups.apps", "not a repo pattern"],
+    ["on beside agents", '[skills]\npr = { agents = ["pi"], on = [{}] }\n', "skills.pr", "not both"],
+    ["a bad axis", '[skills]\npr = { agents = { only = ["pi"] } }\n', "skills.pr", "agents must be"],
+    ["an unknown skill", "[skills]\nnope = {}\n", "skills.nope", "unknown skill nope"],
+  ])("rejects %s and names its key", (_n, text, location, fragment) => {
+    const { errors } = parse(text);
     expect(errors).toHaveLength(1);
-    expect(errors[0]?.location).toBe("rule 2 (oops)");
-    expect(errors[0]?.message).toContain("skill:nope");
+    expect(errors[0]?.location).toBe(location);
+    expect(errors[0]?.message).toContain(fragment);
   });
 
-  it("checks only unqualified skills, and only defined bundles", () => {
-    const { errors } = parse(`
-[[rule]]
-give = ["skill:org-skills:query-db", "mcp:undefined-server"]
-to = { repos = "*" }
-[[rule]]
-give = ["bundle:missing"]
-to = { repos = "*" }
-`);
-    expect(errors.map((e) => e.location)).toEqual(["rule 2"]);
-    expect(errors[0]?.message).toContain("bundle:missing");
+  it("a sensitive server may reach a glob minus exceptions", () => {
+    const text = '[mcp.atlas]\nurl = "https://m.example.com/mcp"\nsensitive = true\nrepos = { in = ["github.com/o/*"], except = ["github.com/o/x"] }\n';
+    expect(parse(text).errors).toEqual([]);
   });
 
-  it("unknown target name and unknown bundle member are errors", () => {
-    const { errors } = parse(`
-[bundles]
-b = ["ghost"]
-[[rule]]
-give = ["skill:pr"]
-to = "nowhere"
-`);
-    expect(errors.map((e) => e.location).sort()).toEqual(["bundles.b", "rule 1"]);
+  it("a sensitive server that reaches no agent needs no repo list", () => {
+    expect(parse('[mcp.atlas]\nurl = "https://m.example.com/mcp"\nsensitive = true\nagents = []\n').errors).toEqual([]);
   });
 
-  it("sensitive server given to repos=\"*\" is an error", () => {
-    const base = `
-[mcp.atlas]
-url = "https://m.example.com/mcp"
-sensitive = true
-[targets]
-everywhere = { repos = "*" }
-agentsonly = { agents = ["pi"] }
-scoped = { repos = "github.com/o/*" }
-`;
-    const bad = (to: string) => parse(`${base}[[rule]]\ngive = ["mcp:atlas"]\nto = ${to}\n`).errors;
-    for (const to of ['"everywhere"', '"agentsonly"', '{ repos = "*" }']) {
-      const errors = bad(to);
-      expect(errors, to).toHaveLength(1);
-      expect(errors[0]?.location).toBe("rule 1");
-      expect(errors[0]?.message).toContain("mcp:atlas");
-    }
-    expect(bad('"scoped"')).toEqual([]);
-  });
 
   it.each([
     ["mcp command", '[mcp.a]\ncommand = "/Users/x/bin/node"'],
     ["mcp arg", '[mcp.a]\ncommand = "node"\nargs = ["C:/Users/x/i.js"]'],
     ["windows backslash", '[mcp.a]\ncommand = "C:\\\\Users\\\\x\\\\node.exe"'],
     ["tilde", '[mcp.a]\ncommand = "~/bin/node"'],
-    ["target repo", '[targets]\nt = { repos = "/Users/x/code/r" }'],
+    ["group repo", '[groups]\nt = ["/Users/x/code/r"]'],
     ["flag value", '[mcp.a]\ncommand = "srv"\nargs = ["--config=/opt/x/c.json"]'],
     ["key=value arg", '[mcp.a]\ncommand = "srv"\nargs = ["root=C:/Users/x"]'],
   ])("absolute path in any value is an error: %s", (_n, text) => {
@@ -181,44 +175,10 @@ scoped = { repos = "github.com/o/*" }
     expect(errors[0]?.message).toMatch(message);
   });
 
-  it("duplicate explicit rule ids are an error", () => {
-    const { policy, errors } = parse(`
-[[rule]]
-id = "a"
-give = ["skill:pr"]
-to = { repos = "*" }
-[[rule]]
-id = "a"
-deny = ["skill:pr"]
-to = { agents = ["pi"] }
-`);
-    expect(errors.map((e) => e.location)).toEqual(["rule 2 (a)"]);
-    expect(policy.rules).toHaveLength(1);
-  });
-
-  it("a rule that fails validation does not reserve its id", () => {
-    const { policy, errors } = parse(`
-[[rule]]
-id = "a"
-give = ["skill:nope"]
-to = { repos = "*" }
-[[rule]]
-id = "a"
-give = ["skill:pr"]
-to = { repos = "*" }
-[[rule]]
-id = 5
-give = ["skill:pr"]
-to = { repos = "*" }
-`);
-    expect(errors.map((e) => e.location)).toEqual(["rule 1 (a)", "rule 3"]);
-    expect(policy.rules.map((r) => r.id)).toEqual(["a"]);
-  });
-
   it("invalid TOML yields one error and an empty policy", () => {
     const { policy, errors } = parse("[mcp.a\n");
     expect(errors).toHaveLength(1);
-    expect(policy.rules).toEqual([]);
+    expect(policy.reach).toEqual({});
   });
 
   describe("sources", () => {
@@ -254,7 +214,6 @@ skills_path = "skills"
 pick = ["grilling"]
 modes = { claude = "flat", pi = "flat", codex = "flat" }
 `;
-    const targets = '[targets]\neverywhere = { repos = "*" }\n';
 
     it("parses the design's three sources", () => {
       const { policy, errors } = parse(design);
@@ -263,7 +222,7 @@ modes = { claude = "flat", pi = "flat", codex = "flat" }
         repo: superpowers.repo, ref: "main", follow: false, pin: sha("0"), skillsPath: "skills",
         modes: { claude: "native", pi: "native", codex: "flat" },
         native: { claude: "superpowers@claude-plugins-official", pi: "git:github.com/obra/superpowers" },
-        adopt: false, skills: null,
+        adopt: false, exclude: [], skills: null,
       });
       expect(policy.sources["matt"]?.ref).toBe("main");
       expect(policy.sources["matt"]?.skills).toEqual(["grilling"]);
@@ -272,6 +231,13 @@ modes = { claude = "flat", pi = "flat", codex = "flat" }
     it("sourceSkills argument wins over pick", () => {
       const { policy } = parsePolicy(design, [], { matt: ["grilling"], superpowers: ["brainstorming", "tdd"] });
       expect(policy.sources["superpowers"]?.skills).toEqual(["brainstorming", "tdd"]);
+    });
+
+    it("a source entry carries its reach and an exclude list", () => {
+      const { policy, errors } = parsePolicy(block("a", { exclude: '["x"]', agents: '["codex"]' }), [], { a: ["x", "y"] });
+      expect(errors).toEqual([]);
+      expect(policy.sources["a"]?.exclude).toEqual(["x"]);
+      expect(policy.reach["source:a"]?.rects[0]?.agents).toEqual({ kind: "list", items: ["codex"] });
     });
 
     it.each([
@@ -283,16 +249,8 @@ modes = { claude = "flat", pi = "flat", codex = "flat" }
       ["skills_path", block("a", { skills_path: '"../x"' }), "sources.a", "skills_path"],
       ["flat or native", block("a", { modes: '{ claude = "both" }' }), "sources.a", "flat or native"],
       ["native", block("a", { modes: '{ generic = "native" }' }), "sources.a", "native"],
-      [
-        "unknown source",
-        `${targets}[[rule]]\ngive = ["source:nope"]\nto = "everywhere"\n`,
-        "rule 1", "unknown source",
-      ],
-      [
-        "flat mode",
-        `${block("superpowers", { modes: '{ claude = "native" }', pick: '["brainstorming"]' })}${targets}[[rule]]\ndeny = ["skill:brainstorming"]\nto = "everywhere"\n`,
-        "rule 1", "flat mode",
-      ],
+      ["exclude on a native source", block("a", { modes: '{ claude = "native" }', pick: '["x"]', exclude: '["x"]' }), "sources.a", "flat mode"],
+      ["exclude of a skill it lacks", block("a", { pick: '["x"]', exclude: '["y"]' }), "sources.a", "does not provide"],
     ])("refuses: %s", (_n, text, location, fragment) => {
       const { errors } = parse(text);
       expect(errors).toHaveLength(1);
@@ -310,29 +268,28 @@ modes = { claude = "flat", pi = "flat", codex = "flat" }
       ["the registry", undefined, 0],
       ["claude has a plugin toggle", new Set(["claude"]), 0],
       ["claude has none", new Set<string>(), 1],
-    ])("a repo-scoped rule on a native source, %s", (_n, toggles, count) => {
-      const text = `${block("superpowers", { modes: '{ claude = "native" }' })}[[rule]]\ndeny = ["source:superpowers"]\nto = { agents = ["claude"], repos = "github.com/a/b" }\n`;
-      const { errors } = parsePolicy(text, library, {}, {}, toggles);
+    ])("a repo-scoped reach on a native source, %s", (_n, toggles, count) => {
+      const text = block("superpowers", { modes: '{ claude = "native" }', agents: '["claude"]', repos: '["github.com/a/b"]' });
+      const { errors } = parsePolicy(text, library, {}, toggles);
       expect(errors).toHaveLength(count);
       if (count) expect(errors[0]?.message).toContain("flat mode");
     });
 
-    it("accepts plugin items, unqualified and qualified", () => {
-      const text = '[[rule]]\ndeny = ["plugin:cm-skills", "plugin:foo@m1"]\nto = { agents = ["codex"], repos = "github.com/a/b" }\n';
-      const { policy, errors } = parse(text);
+    it("a native source off everywhere needs no plugin toggle", () => {
+      const text = block("superpowers", { modes: '{ claude = "native" }', agents: "[]" });
+      expect(parsePolicy(text, library, {}, new Set()).errors).toEqual([]);
+    });
+
+    it("accepts plugin entries, plain and qualified", () => {
+      const { policy, errors } = parse('[plugins]\ncm-skills = { agents = ["codex"] }\n"foo@m1" = {}\n');
       expect(errors).toEqual([]);
-      expect(policy.rules[0]?.items).toEqual(["plugin:cm-skills", "plugin:foo@m1"]);
+      expect(Object.keys(policy.reach).sort()).toEqual(["plugin:cm-skills", "plugin:foo@m1"]);
     });
 
-    it("deny of one native-source skill for a flat agent parses", () => {
-      const text = `${block("superpowers", { modes: '{ claude = "native" }', pick: '["brainstorming"]' })}[[rule]]\ndeny = ["skill:brainstorming"]\nto = { agents = ["codex"] }\n`;
-      expect(parse(text).errors).toEqual([]);
-    });
-
-    it("unknown skill is accepted while a source tree is unknown", () => {
-      const rule = '[[rule]]\ngive = ["skill:ghost"]\nto = { repos = "*" }\n';
-      expect(parse(`${block("a")}${rule}`).errors).toEqual([]);
-      const known = parsePolicy(`${block("a")}${rule}`, [], { a: ["real"] });
+    it("a skill entry is accepted while a source tree is unknown", () => {
+      const skill = "[skills]\nghost = {}\n";
+      expect(parse(`${block("a")}${skill}`).errors).toEqual([]);
+      const known = parsePolicy(`${block("a")}${skill}`, [], { a: ["real"] });
       expect(known.errors).toHaveLength(1);
       expect(known.errors[0]?.message).toContain("unknown skill");
     });

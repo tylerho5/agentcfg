@@ -3,13 +3,13 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, r
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { configDir, listLibrary } from "./device.js";
-import { externalUnion, readInventories } from "./inventory.js";
 import { failure, GitError, runGit, type GitOptions, type GitResult } from "./git.js";
 import { mergeExclude } from "./gitexclude.js";
 import { NAME, POLICY_FILE } from "./name.js";
-import { addRule, defineItem, removeRule, ruleId, setExport, upsertTarget, writeSource } from "./policy/edit.js";
+import { defineItem, setExport, setGroup, setReach, writeSource } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
-import type { External, McpDef, Policy, Rule, SkillSettings, SourceFields, Target } from "./policy/types.js";
+import { sameReach } from "./policy/reach.js";
+import type { McpDef, Policy, Reach, SkillSettings, SourceFields } from "./policy/types.js";
 import { sourceSkillNames, type PinMove } from "./sources/catalog.js";
 import { redactUrl } from "./redact.js";
 
@@ -157,13 +157,10 @@ async function rebaseOwnCommits(repo: string, ref: string): Promise<boolean> {
 
 // R41/R45: agentcfg's own commits replay their policy edits on the remote file instead of parking the device.
 type ReplayOp =
-  | { kind: "rule"; rule: Rule }
-  | { kind: "unrule"; id: string }
-  | { kind: "rule_items"; rule: Rule; added: string[]; removed: string[]; matchGroup: boolean; oldId: string }
-  | { kind: "target"; name: string; target: Target }
+  | { kind: "reach"; item: string; was: Reach | null; reach: Reach | null }
+  | { kind: "group"; name: string; was: string[] | null; repos: string[] | null }
   | { kind: "mcp"; name: string; def: McpDef }
   | { kind: "skill"; name: string; def: SkillSettings }
-  | { kind: "bundle"; name: string; items: string[] }
   | { kind: "export"; repo: string; skills: Record<string, string> }
   | { kind: "source"; alias: string; def: SourceFields | null }
   | { kind: "source_fields"; alias: string; set: Partial<SourceFields>; def: SourceFields }
@@ -172,72 +169,28 @@ type ReplayOp =
 const sortKeys = (v: unknown): unknown =>
   Array.isArray(v) ? v.map(sortKeys) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, sortKeys((v as Record<string, unknown>)[k])])) : v;
 const canon = (v: unknown) => JSON.stringify(sortKeys(v));
-const ruleKey = (r: Rule) => canon({ verb: r.verb, items: [...r.items].sort(), to: r.to });
-
-const ruleGroup = (r: Rule) => canon({ verb: r.verb, to: r.to });
 
 function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayOp[] {
   const ops: ReplayOp[] = [];
-  const idOf = (r: Rule) => r.id ?? ruleId(r);
-  const beforeIds = new Map(before.rules.map((r) => [idOf(r), r]));
-  const matched = new Set<string>();
-  const itemOps = (old: Rule, r: Rule, id: string) =>
-    ops.push({ kind: "rule_items", rule: { ...r, id }, added: r.items.filter((i) => !old.items.includes(i)), removed: old.items.filter((i) => !r.items.includes(i)), matchGroup: !old.id, oldId: idOf(old) });
-  for (const r of after.rules) {
-    const id = idOf(r);
-    const old = beforeIds.get(id);
-    if (!old) continue;
-    matched.add(id);
-    if (ruleKey(old) === ruleKey(r)) continue;
-    if (old.verb !== r.verb || canon(old.to) !== canon(r.to)) throw new Error("cannot replay a changed rule target");
-    itemOps(old, r, id);
-  }
-  // A rule with no explicit id is addressed by a content-derived id, so editing its items changes
-  // its id and reads as a removal plus an addition. A revoke does exactly that: it removes the rule
-  // and re-adds the remainder with a fresh explicit id (src/commands/items.ts). Pair the two when the
-  // verb and target leave no other candidate, so the edit composes with the remote's items instead
-  // of replacing the rule. A rule that carries an explicit id is matched by it and never paired.
-  const unpairedBefore = before.rules.filter((r) => !matched.has(idOf(r)));
-  const unpairedAfter = after.rules.filter((r) => !matched.has(idOf(r)));
-  const paired = new Set<Rule>();
-  for (const old of unpairedBefore) {
-    if (old.id) continue;
-    const group = ruleGroup(old);
-    const olds = unpairedBefore.filter((r) => !r.id && ruleGroup(r) === group);
-    const news = unpairedAfter.filter((r) => ruleGroup(r) === group);
-    if (olds.length !== 1 || news.length !== 1) continue;
-    paired.add(old).add(news[0]!);
-    itemOps(old, news[0]!, idOf(news[0]!));
-  }
-  for (const r of unpairedAfter) if (!paired.has(r)) ops.push({ kind: "rule", rule: r });
-  for (const r of unpairedBefore) {
-    if (paired.has(r)) continue;
-    if (r.id) ops.push({ kind: "unrule", id: r.id });
-    else itemOps(r, { ...r, items: [] }, idOf(r));
-  }
-  for (const [name, target] of Object.entries(after.targets)) {
-    if (canon(before.targets[name]) !== canon(target)) ops.push({ kind: "target", name, target });
-  }
   for (const [name, def] of Object.entries(after.mcp)) {
     if (canon(before.mcp[name]) !== canon(def)) ops.push({ kind: "mcp", name, def });
   }
   for (const [name, def] of Object.entries(after.skills)) {
     if (canon(before.skills[name]) !== canon(def)) ops.push({ kind: "skill", name, def });
   }
-  for (const [name, items] of Object.entries(after.bundles)) {
-    if (canon(before.bundles[name]) !== canon(items)) ops.push({ kind: "bundle", name, items });
-  }
   const fields = (d: Policy["sources"][string] | undefined): SourceFields | null => {
     if (!d) return null;
     const { skills: _skills, ...rest } = d;
     return rest;
   };
+  const wholeSource = new Set<string>();
   for (const alias of new Set([...Object.keys(before.sources), ...Object.keys(after.sources)])) {
     const was = fields(before.sources[alias]);
     const now = fields(after.sources[alias]);
     if (canon(was) === canon(now)) continue;
     if (!was || !now) {
       ops.push({ kind: "source", alias, def: now });
+      if (!now) wholeSource.add(`source:${alias}`);
       continue;
     }
     const changed = (Object.keys({ ...was, ...now }) as (keyof SourceFields)[]).filter((k) => canon(was[k]) !== canon(now[k]));
@@ -248,6 +201,16 @@ function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayO
     const keys = [...changed.filter((k) => k !== "pin" && k !== "follow"), ...(deliberate ? (["pin", "follow"] as const) : [])];
     if (keys.length) ops.push({ kind: "source_fields", alias, set: Object.fromEntries(keys.map((k) => [k, now[k]])), def: now });
   }
+  for (const name of new Set([...Object.keys(before.groups), ...Object.keys(after.groups)])) {
+    const was = before.groups[name] ?? null;
+    const repos = after.groups[name] ?? null;
+    if (canon(was) !== canon(repos)) ops.push({ kind: "group", name, was, repos });
+  }
+  for (const item of [...new Set([...Object.keys(before.reach), ...Object.keys(after.reach)])].sort()) {
+    const was = before.reach[item] ?? null;
+    const reach = after.reach[item] ?? null;
+    if (!wholeSource.has(item) && !sameReach(was ?? undefined, reach ?? undefined)) ops.push({ kind: "reach", item, was, reach });
+  }
   for (const [repo, skills] of Object.entries(after.exports)) {
     const was = before.exports[repo] ?? {};
     const changed = Object.fromEntries(Object.entries(skills).filter(([k, v]) => was[k] !== v));
@@ -256,10 +219,10 @@ function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayO
   return ops;
 }
 
-function applyOp(
-  text: string, op: ReplayOp, library: string[], external: Record<string, Readonly<External>>, ruleAliases: Map<string, string>, kept: FollowMove[],
-): string {
-  const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t), external);
+// An entry both sides changed since the merge base cannot be composed, so the replay stops and the device reports the conflict.
+// start is the remote policy before this commit's ops, so an entry a definition op just created still reads as new.
+function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], kept: FollowMove[]): string {
+  const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t));
   const sourceAt = (alias: string): SourceFields | undefined => {
     const def = parse(text).policy.sources[alias];
     if (!def) return undefined;
@@ -267,31 +230,20 @@ function applyOp(
     return rest;
   };
   switch (op.kind) {
-    case "rule": return addRule(text, op.rule).text;
-    case "unrule": {
-      const id = ruleAliases.get(op.id) ?? op.id;
-      return parse(text).policy.rules.some((r) => (r.id ?? ruleId(r)) === id) ? removeRule(text, id) : text;
+    case "reach": {
+      const current = start.reach[op.item];
+      if (sameReach(current, op.reach ?? undefined)) return text;
+      if (!sameReach(current, op.was ?? undefined)) throw new Error(`cannot replay ${op.item}: the remote changed its entry too`);
+      return setReach(text, op.item, op.reach);
     }
-    case "rule_items": {
-      const rules = parse(text).policy.rules;
-      const idOf = (r: Rule) => r.id ?? ruleId(r);
-      const same = rules.filter((r) => r.verb === op.rule.verb && canon(r.to) === canon(op.rule.to));
-      const id = ruleAliases.get(op.rule.id!) ?? op.rule.id;
-      const current = rules.find((r) => idOf(r) === id) ?? (op.matchGroup ? rules.find((r) => idOf(r) === op.oldId) : undefined) ?? (op.matchGroup && same.length === 1 ? same[0] : undefined);
-      // Several rules with this verb and target leave no way to tell which one the edit belongs to.
-      // Refusing parks the device with a reported conflict instead of dropping the revocation.
-      if (!current && op.matchGroup && same.length > 1) throw new Error(`cannot place an item edit: ${same.length} rules share its verb and target`);
-      if (!current && !op.added.length) return text;
-      const items = [...new Set([...current?.items.filter((i) => !op.removed.includes(i)) ?? [], ...op.added])];
-      const base = current ? removeRule(text, idOf(current)) : text;
-      const resultId = current?.id ?? op.rule.id!;
-      if (op.matchGroup && items.length) ruleAliases.set(op.rule.id!, resultId);
-      return items.length ? addRule(base, { ...op.rule, id: resultId, items }).text : base;
+    case "group": {
+      const current = start.groups[op.name] ?? null;
+      if (canon(current) === canon(op.repos)) return text;
+      if (canon(current) !== canon(op.was)) throw new Error(`cannot replay group ${op.name}: the remote changed it too`);
+      return setGroup(text, op.name, op.repos);
     }
-    case "target": return upsertTarget(text, op.name, op.target);
     case "mcp": return defineItem(text, `mcp:${op.name}`, op.def);
     case "skill": return defineItem(text, `skill:${op.name}`, op.def);
-    case "bundle": return defineItem(text, `bundle:${op.name}`, op.items);
     case "export": return setExport(text, op.repo, op.skills);
     case "source": return writeSource(text, op.alias, op.def);
     case "source_fields": {
@@ -317,7 +269,7 @@ const show = async (repo: string, spec: string): Promise<string | null> => {
 const changedIn = async (repo: string, range: string): Promise<string[]> =>
   (await must(repo, ["diff", "--name-only", "-z", "--no-renames", range])).stdout.split("\0").filter(Boolean);
 
-// Skill folders present at ref, so a rule naming a skill only the remote has still parses.
+// Skill folders present at ref, so an entry naming a skill only the remote has still parses.
 async function libraryAt(repo: string, ref: string): Promise<string[]> {
   const files = (await must(repo, ["ls-tree", "-r", "--name-only", ref])).stdout.split("\n").filter((p) => p.endsWith("/SKILL.md"));
   const names = files.map((p) => {
@@ -365,17 +317,15 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
   if (remoteText === null) return false;
 
   const library = [...new Set([...listLibrary(repo).keys(), ...(await libraryAt(repo, ref))])];
-  const external = externalUnion(readInventories(repo));
   let text = remoteText;
-  const ruleAliases = new Map<string, string>();
   const kept: FollowMove[] = [];
   for (const { sha: c, moves } of commits) {
     const before = (await show(repo, `${c}^:${POLICY_FILE}`)) ?? "# policy\n";
     const after = await show(repo, `${c}:${POLICY_FILE}`);
     if (after === null) return false;
-    const pa = parsePolicy(after, library, sourceSkillNames(after), external);
+    const pa = parsePolicy(after, library, sourceSkillNames(after));
     if (pa.errors.length) return false;
-    const pb = parsePolicy(before, library, sourceSkillNames(before), external);
+    const pb = parsePolicy(before, library, sourceSkillNames(before));
     if (pb.errors.length) continue;
     let ops: ReplayOp[];
     try {
@@ -383,13 +333,14 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
     } catch {
       return false;
     }
+    const start = parsePolicy(text, library, sourceSkillNames(text)).policy;
     for (const op of ops) {
       try {
-        text = applyOp(text, op, library, external, ruleAliases, kept);
+        text = applyOp(text, op, start, library, kept);
       } catch {
         return false;
       }
-      if (parsePolicy(text, library, sourceSkillNames(text), external).errors.length) return false;
+      if (parsePolicy(text, library, sourceSkillNames(text)).errors.length) return false;
     }
   }
 

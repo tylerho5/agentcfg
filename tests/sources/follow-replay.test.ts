@@ -28,14 +28,12 @@ afterEach(() => {
 
 const grilling = (body: string) => ({ "skills/cat/grilling/SKILL.md": `---\nname: grilling\n---\n${body}\n` });
 const MODES = `pick = ["grilling"]\nmodes = { claude = "flat", codex = "flat", pi = "flat" }\n`;
-const RULES = `\n[[rule]]\ngive = ["source:matt"]\nto = "everywhere"\n`;
 // "apart" keeps follow and pin far enough apart that git merges edits to each line without a conflict.
 const policy = (repo: string, pin: string, layout: "adjacent" | "apart" | "unfollowed" = "adjacent") =>
-  `[targets]\neverywhere = { repos = "*" }\n\n[sources.matt]\n` +
+  "[sources.matt]\n" +
   (layout === "apart"
     ? `follow = true\nrepo = ${JSON.stringify(repo)}\nref = "main"\nskills_path = "skills"\n${MODES}pin = "${pin}"\n`
-    : `repo = ${JSON.stringify(repo)}\n${layout === "adjacent" ? "follow = true\n" : ""}pin = "${pin}"\n${MODES}`) +
-  RULES;
+    : `repo = ${JSON.stringify(repo)}\n${layout === "adjacent" ? "follow = true\n" : ""}pin = "${pin}"\n${MODES}`);
 // device() writes the clone path raw into TOML, which a Windows path's backslashes break.
 const dev = (name: string, bare: string) => {
   const d = device(root, name, bare);
@@ -90,7 +88,7 @@ describe("a followed source when two devices race", { timeout: 60_000 }, () => {
     const wantPin = want.pin === "head" ? head : rolledBack;
     expect(sharedSource(bare)).toMatchObject({ pin: wantPin, follow: want.follow });
     const shared = parsePolicy(git(bare, "show", "main:agentcfg.toml"), ["beta"]).policy;
-    expect(shared.rules.some((x) => x.verb === "give" && x.items.includes("skill:beta"))).toBe(want.beta);
+    expect("skill:beta" in shared.reach).toBe(want.beta);
     expect(servedPin(b)).toContain(join("pins", wantPin));
   });
 

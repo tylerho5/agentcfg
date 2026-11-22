@@ -40,7 +40,7 @@ describe("install places the bundled skill before the services start", () => {
     writeFileSync(join(f.home, ".config", "agentcfg", "sync.lock"), JSON.stringify({ pid: 999999, host: "x", at: Date.now(), owner: "x" }));
     const r = await ensureBundledSkill(clone, readFileSync(join(clone, "agentcfg.toml"), "utf8"), {});
     expect(r.changed.map((c) => c.operation)).toContain("adopt");
-    expect(r.text).toContain("skill:managing-agent-config");
+    expect(r.text).toContain("managing-agent-config = {}");
     expect(existsSync(join(clone, "managing-agent-config/SKILL.md"))).toBe(true);
   }, 30_000);
 });
