@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { defineItem, removeMcp, setGroup, setMcpIgnore, setReach, stripExternal, writeSource } from "../../src/policy/edit.js";
+import { defineItem, fmtPolicy, removeMcp, setGroup, setMcpIgnore, setReach, stripExternal, writeSource } from "../../src/policy/edit.js";
 import { parsePolicy } from "../../src/policy/parse.js";
 import { deny, give, only, type Target } from "../../src/policy/reach.js";
 import type { SourceFields } from "../../src/policy/types.js";
@@ -128,6 +128,49 @@ describe("setGroup", () => {
     expect(added).toBe(`[groups]\napps = ["${API}"]\n`);
     expect(setGroup(added, "apps", [WEB])).toBe(`[groups]\napps = ["${WEB}"]\n`);
     expect(setGroup(added, "apps", null)).toBe("[groups]\n");
+  });
+});
+
+describe("fmtPolicy", () => {
+  const messy = `[mcp.m]
+url = "https://m.test/mcp"
+agents = ["pi", "pi"]
+
+[skills]
+rpr = {}
+# keep me with pr
+pr = { on = [{ agents = [] }, { agents = ["claude"] }] }
+
+[groups]
+apps = ["${API}"]
+`;
+  const tidy = `[groups]
+apps = ["${API}"]
+
+[skills]
+# keep me with pr
+pr = { on = [
+  { agents = ["claude"] },
+] }
+rpr = {}
+
+[mcp.m]
+url = "https://m.test/mcp"
+agents = ["pi"]
+`;
+
+  it("sorts tables and entries, drops empty rectangles and duplicate members", () => {
+    expect(edited(messy, () => fmtPolicy(messy))).toBe(tidy);
+  });
+
+  it("is idempotent and leaves a tidy file as it is", () => {
+    expect(fmtPolicy(tidy)).toBe(tidy);
+    expect(fmtPolicy(contract)).toBe(fmtPolicy(fmtPolicy(contract)));
+  });
+
+  it("keeps a native sub-table after its server", () => {
+    const text = '[mcp.chrome-devtools-mcp]\nurl = "https://a.test"\n\n[mcp.chrome-devtools]\nurl = "https://b.test"\n\n[mcp.chrome-devtools.native.pi]\ndirectTools = "search"\n';
+    expect(fmtPolicy(text)).toBe('[mcp.chrome-devtools]\nurl = "https://b.test"\n\n[mcp.chrome-devtools.native.pi]\ndirectTools = "search"\n\n[mcp.chrome-devtools-mcp]\nurl = "https://a.test"\n');
   });
 });
 

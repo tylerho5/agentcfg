@@ -258,4 +258,13 @@ export function reachFields(reach: Reach): Record<(typeof REACH_KEYS)[number], V
   return { agents: r.agents, repos: r.repos, on: undefined };
 }
 
+// fmt: drop empty rectangles from on and duplicate list members.
+export function tidyReach(reach: Reach): Reach {
+  const dedupe = (xs: string[]) => [...new Set(xs)];
+  const axis = (a: Axis): Axis =>
+    a.kind === "list" ? { kind: "list", items: dedupe(a.items) } : a.kind === "except" ? { kind: "except", in: a.in && dedupe(a.in), except: dedupe(a.except) } : a;
+  const rects = reach.rects.map((r) => ({ agents: axis(r.agents), repos: axis(r.repos) }));
+  return reach.on ? { on: true, rects: rects.filter((r) => !rectEmpty(r)) } : { on: false, rects };
+}
+
 export const sameReach = (a: Reach | undefined, b: Reach | undefined) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);

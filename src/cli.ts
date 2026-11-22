@@ -7,6 +7,7 @@ import { failed } from "./commands/change.js";
 import type { Invocation } from "./commands/common.js";
 import { importCommand } from "./commands/import.js";
 import { ignoreCommand } from "./commands/ignore.js";
+import { fmtCommand } from "./commands/fmt.js";
 import { groupCommand, reachCommand, revoke } from "./commands/items.js";
 import { explainCommand, exportPatchCommand, formatEvents, logCommand, matrixCommand, statusCommand, syncCommand } from "./commands/query.js";
 import { loginCommand, restoreCommand } from "./commands/login.js";
@@ -69,6 +70,7 @@ const COMMANDS: CommandSpec[] = [
   { name: "only", args: "<item>", options: TARGET, description: "Narrow an item's entry to the named agents and scopes", handler: verb("only") },
   { name: "deny", args: "<item>", options: TARGET, description: "Take agents in a scope out of an item's entry", handler: verb("deny") },
   { name: "revoke", args: "<item>", description: "Remove an item's entry, which leaves the item unmanaged", handler: (inv, [item]) => revoke(inv, item!) },
+  { name: "fmt", description: "Sort the policy's tables and entries and drop empty rectangles", handler: (inv) => fmtCommand(inv) },
   ...(["ignore", "unignore"] as const).map((mode): CommandSpec => ({
     name: mode, args: "<item>", options: [["--agent <id>", "An agent; repeat for more", "list"]],
     description: mode === "ignore" ? "Leave an MCP server to the agent: capture skips it and render stops owning it" : "Take an MCP server off an agent's ignore list",

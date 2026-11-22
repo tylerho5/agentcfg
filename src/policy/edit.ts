@@ -1,5 +1,6 @@
 import { parse as parseToml, stringify } from "smol-toml";
-import { deny, give, only, reachFields, sameReach, type Target } from "./reach.js";
+import { readReach } from "./parse.js";
+import { deny, give, only, reachFields, sameReach, tidyReach, type Target } from "./reach.js";
 import { REACH_KEYS, parseItemId, type McpDef, type Policy, type Reach, type SkillSettings, type SourceFields, type Verb } from "./types.js";
 
 const EXTERNAL_COMMENT = /^#\s*4\s*·\s*External/;
@@ -7,6 +8,9 @@ const EXTERNAL_COMMENT = /^#\s*4\s*·\s*External/;
 const FAMILY_RANK: Record<string, number> = {
   groups: 0.5, skills: 1, mcp: 1.1, sources: 1.25, plugins: 1.27, agents: 1.3, exports: 3.5, external: 4,
 };
+
+// Tables whose keys are entries, one per line, which fmt sorts.
+const ENTRY_TABLES = new Set(["groups", "skills", "plugins", "exports"]);
 
 interface Block {
   family: string;
@@ -412,6 +416,74 @@ export function stripExternal(text: string): string {
   if (comment() >= 0) doc.removeLines(comment(), comment());
   while (doc.lines.length > 1 && doc.lines.at(-1)!.trim() === "" && doc.lines.at(-2)!.trim() === "") doc.lines.pop();
   return doc.text;
+}
+
+const compareKeys = (a: string[], b: string[]) => {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i]! < b[i]! ? -1 : 1;
+  return a.length - b.length;
+};
+
+const trimBlank = (ls: string[]) => {
+  const out = [...ls];
+  while (out.length && out[out.length - 1]!.trim() === "") out.pop();
+  return out;
+};
+
+// Sorts tables by family then name, with a table's leading comments moving with it.
+function sortTables(doc: Doc) {
+  const blocks = doc.blocks();
+  if (!blocks.length || blocks.some((b) => b.array)) return;
+  const rank = (b: Block) => FAMILY_RANK[b.family] ?? 2;
+  const chunks = blocks.map((b) => ({ b, start: commentRunStart(doc.lines, b.header), key: [b.family, ...(b.sub ? splitKeyPath(b.sub) : [])] }));
+  const sorted = [...chunks].sort((x, y) => rank(x.b) - rank(y.b) || compareKeys(x.key, y.key));
+  if (sorted.every((c, i) => c === chunks[i])) return;
+  const body = new Map(chunks.map((c, i) => [c, trimBlank(doc.lines.slice(c.start, i + 1 < chunks.length ? chunks[i + 1]!.start : doc.lines.length))]));
+  const blank = doc.mk("")[0]!;
+  const out = doc.lines.slice(0, chunks[0]!.start);
+  sorted.forEach((c, i) => out.push(...body.get(c)!, ...(i + 1 < sorted.length ? [blank] : [])));
+  doc.lines = [...out, ...(doc.lines[doc.lines.length - 1] === "" ? [""] : [])];
+}
+
+function sortEntries(doc: Doc) {
+  for (const block of doc.blocks().filter((b) => !b.array && !b.sub && ENTRY_TABLES.has(b.family))) {
+    const entries = scanEntries(doc.lines, block);
+    if (entries.length < 2) continue;
+    const sorted = [...entries].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    if (sorted.every((e, i) => e === entries[i])) continue;
+    const starts = entries.map((e) => commentRunStart(doc.lines, e.start));
+    const first = starts[0]!;
+    const last = entries[entries.length - 1]!.end;
+    const piece = new Map(entries.map((e, i) => [e, doc.lines.slice(starts[i]!, e.end + 1).filter((l) => l.trim() !== "")]));
+    doc.lines.splice(first, last - first + 1, ...sorted.flatMap((e) => piece.get(e)!));
+  }
+}
+
+// fmt: sorts tables and entries, drops empty rectangles and duplicate list members, and changes nothing else.
+export function fmtPolicy(text: string): string {
+  let doc: Record<string, unknown>;
+  try {
+    doc = parseToml(text) as Record<string, unknown>;
+  } catch {
+    return text;
+  }
+  const table = (k: string) => (doc[k] && typeof doc[k] === "object" ? (doc[k] as Record<string, unknown>) : {});
+  const groups = Object.fromEntries(Object.entries(table("groups")).filter(([, v]) => Array.isArray(v))) as Record<string, string[]>;
+  let out = text;
+  for (const [family, kind] of [["skills", "skill"], ["mcp", "mcp"], ["sources", "source"], ["plugins", "plugin"]] as const) {
+    for (const [key, v] of Object.entries(table(family))) {
+      if (!v || typeof v !== "object" || Array.isArray(v)) continue;
+      const entry = v as Record<string, unknown>;
+      if (!REACH_KEYS.some((k) => entry[k] !== undefined)) continue;
+      const reach = readReach(entry, key, groups, () => undefined);
+      if (!reach) continue;
+      const tidy = tidyReach(reach);
+      if (!sameReach(tidy, reach)) out = setReach(out, `${kind}:${key}`, tidy);
+    }
+  }
+  const d = new Doc(out);
+  sortEntries(d);
+  sortTables(d);
+  return d.text;
 }
 
 const VERB_OPS = { give, deny, only } as const;
