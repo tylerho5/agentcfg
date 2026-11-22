@@ -1,20 +1,30 @@
 export const BUILTIN_AGENT_IDS = ["claude", "pi", "codex", "antigravity", "generic"] as const;
 
-export type ItemKind = "skill" | "mcp" | "bundle" | "source" | "plugin";
-export type Verb = "give" | "only" | "deny" | "use_plugin";
-export const VERBS: readonly Verb[] = ["give", "only", "deny", "use_plugin"];
+export type ItemKind = "skill" | "mcp" | "source" | "plugin";
 
-export interface Target {
-  repos?: "*" | string | string[];
-  agents?: string[];
+// The edits a command makes to an entry's reach.
+export type Verb = "give" | "only" | "deny";
+
+// One axis of a rectangle, as written: omitted or "all", a list, or { in?, except }. in null means every member.
+export type Axis =
+  | { kind: "all"; written: "omitted" | "all" }
+  | { kind: "list"; items: string[] }
+  | { kind: "except"; in: string[] | null; except: string[] };
+
+// Agents crossed with scopes. A scope token is a repo pattern, a [groups] name, or "user".
+export interface Rect {
+  agents: Axis;
+  repos: Axis;
 }
 
-export interface Rule {
-  id?: string;
-  verb: Verb;
-  items: string[];
-  to: string | Target;
+// on: written as on = [...]; otherwise rects holds exactly one rectangle, written as the entry's own keys.
+export interface Reach {
+  on: boolean;
+  rects: Rect[];
 }
+
+export const USER_SCOPE = "user";
+export const REACH_KEYS = ["agents", "repos", "on"] as const;
 
 // client_secret names a credential in the device store, like an env name; it never holds the value.
 export interface OAuthDef {
@@ -75,6 +85,8 @@ export interface SourceDef {
   modes: Record<string, SourceMode>;
   native: Record<string, string>;
   adopt: boolean;
+  // skills of the source left out of its reach
+  exclude: string[];
   skills: string[] | null;
 }
 
@@ -83,11 +95,11 @@ export type SourceFields = Omit<SourceDef, "skills">;
 export interface Policy {
   skills: Record<string, SkillSettings>;
   mcp: Record<string, McpDef>;
-  bundles: Record<string, string[]>;
   sources: Record<string, SourceDef>;
   agents: Record<string, AgentDef>;
-  targets: Record<string, Target>;
-  rules: Rule[];
+  groups: Record<string, string[]>;
+  // one per entry, by item id; an item with no reach is unmanaged
+  reach: Record<string, Reach>;
   exports: Record<string, Record<string, string>>;
 }
 
@@ -99,10 +111,10 @@ export class PolicyError extends Error {
 }
 
 export const emptyPolicy = (): Policy => ({
-  skills: {}, mcp: {}, bundles: {}, sources: {}, agents: {}, targets: {}, rules: [], exports: {},
+  skills: {}, mcp: {}, sources: {}, agents: {}, groups: {}, reach: {}, exports: {},
 });
 
 export function parseItemId(id: string): { kind: ItemKind; name: string } | undefined {
-  const m = /^(skill|mcp|bundle|source|plugin):(.+)$/.exec(id);
+  const m = /^(skill|mcp|source|plugin):(.+)$/.exec(id);
   return m ? { kind: m[1] as ItemKind, name: m[2]! } : undefined;
 }

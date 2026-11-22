@@ -9,7 +9,7 @@ import { runGit } from "./git.js";
 import type { DeviceInventory, PluginEntry } from "./inventory.js";
 import { NAME } from "./name.js";
 import { agentLabel } from "./output.js";
-import type { External, Rule, Target, Verb } from "./policy/types.js";
+import type { External, Verb } from "./policy/types.js";
 
 export type ExternalEntries = Record<string, External>;
 
@@ -40,11 +40,11 @@ interface ControlSpec {
 
 export const CONTROLS = {
   plugin: {
-    text: "none", allows: ["use_plugin"], sourceKind: "org plugin", ownerAction: "Ask the org administrator to change the plugin policy",
+    text: "none", allows: [], sourceKind: "org plugin", ownerAction: "Ask the org administrator to change the plugin policy",
     state: "org-enabled", next: `Change the org policy, then run ${NAME} sync`,
   },
   userPlugin: {
-    text: "none", allows: ["use_plugin"], sourceKind: "plugin installed outside agentcfg", ownerAction: "Turn the plugin off where it is installed",
+    text: "none", allows: [], sourceKind: "plugin installed outside agentcfg", ownerAction: "Turn the plugin off where it is installed",
     state: "installed", next: `Turn it off, then run ${NAME} sync and retry`,
   },
   connector: {
@@ -107,21 +107,27 @@ export interface Refusal {
   next: string;
 }
 
+// What an edit or an entry asks of its items: give within its agents, or restrict them (deny, only).
+export interface Ask {
+  verb: Verb;
+  items: string[];
+}
+
 // An entry no target agent sees cannot conflict, except with only, which acts outside its target.
 export function checkControl(
-  rule: Rule, entries: Record<string, Readonly<External>>, owned: ReadonlySet<string> = new Set(), target?: Target,
+  ask: Ask, entries: Record<string, Readonly<External>>, owned: ReadonlySet<string> = new Set(), target?: { agents?: string[] | null },
 ): Refusal | null {
-  const agents = rule.verb !== "only" && target?.agents?.length ? target.agents : null;
-  for (const item of rule.items) {
+  const agents = ask.verb !== "only" && target?.agents?.length ? target.agents : null;
+  for (const item of ask.items) {
     if (owned.has(item)) continue;
     for (const key of Object.keys(entries).sort()) {
       const e = entries[key]!;
       const spec = specFor(key, e);
-      if (!spec || !serves(key, e, item, rule.verb)) continue;
+      if (!spec || !serves(key, e, item, ask.verb)) continue;
       if (agents && !e.agents.some((a) => agents.includes(a))) continue;
-      if (spec.allows.includes(rule.verb) && (rule.verb !== "use_plugin" || key.startsWith("plugin:"))) continue;
+      if (spec.allows.includes(ask.verb)) continue;
       return {
-        reason_code: "external_read_only", entry: key, owner: e.owner ?? "", item, verb: rule.verb,
+        reason_code: "external_read_only", entry: key, owner: e.owner ?? "", item, verb: ask.verb,
         source_kind: spec.sourceKind, owner_action: ownerAction(key, e, spec), state: spec.state, next: spec.next,
       };
     }

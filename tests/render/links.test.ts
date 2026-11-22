@@ -74,8 +74,8 @@ function symlinksUnder(dir: string, out: Record<string, string> = {}): Record<st
   return out;
 }
 
-const everywhere = (skills: string[]) =>
-  `[targets]\neverywhere = { repos = "*" }\n` + skills.map((s) => `[[rule]]\ngive = ["skill:${s}"]\nto = "everywhere"\n`).join("");
+const everywhere = (skills: string[]) => (skills.length ? `[skills]\n${skills.map((s) => `${s} = {}\n`).join("")}` : "");
+const inAlpha = (skill: string, agents = "") => `[skills]\n${skill} = { ${agents}repos = ["github.com/o/alpha"] }\n`;
 
 describe("skill links", () => {
   it("one link per folder family; .claude/skills and .agents/skills both", async () => {
@@ -91,7 +91,7 @@ describe("skill links", () => {
   it("releases an owned link that the repo starts tracking instead of deleting it", async () => {
     library(["pr"]);
     const repo = checkout("code/alpha", "git@github.com:o/alpha.git");
-    const text = `[[rule]]\ngive = ["skill:pr"]\nto = { repos = "github.com/o/alpha" }\n`;
+    const text = inAlpha("pr");
     await sync(text);
     const link = join(repo, ".agents/skills/pr");
     const claudeLink = join(repo, ".claude/skills/pr");
@@ -100,7 +100,7 @@ describe("skill links", () => {
     git(repo, "commit", "-q", "-m", "track the skill links");
 
     const state = loadState();
-    const plan = await planLinks(policyOf(`[targets]\n`), device(), "all", state);
+    const plan = await planLinks(policyOf(""), device(), "all", state);
     expect(plan.release.sort()).toEqual([link, claudeLink].sort());
     expect(plan.unchanged.map((u) => u.reason_code)).toEqual(["tracked_path", "tracked_path"]);
     const result = await applyLinks(plan.actions, state);
@@ -114,7 +114,7 @@ describe("skill links", () => {
   it("does not recreate a deleted path after git takes ownership", async () => {
     library(["pr"]);
     const repo = checkout("code/alpha", "git@github.com:o/alpha.git");
-    const text = `[[rule]]\ngive = ["skill:pr"]\nto = { repos = "github.com/o/alpha" }\n`;
+    const text = inAlpha("pr");
     const link = join(repo, ".agents/skills/pr");
     await sync(text);
     git(repo, "add", "-f", ".agents/skills/pr");
@@ -128,12 +128,11 @@ describe("skill links", () => {
   it("removes a shared checkout link on partial sync when a reader is denied", async () => {
     library(["pr"]);
     const repo = checkout("code/alpha", "git@github.com:o/alpha.git");
-    const text = `[[rule]]\ngive = ["skill:pr"]\nto = { repos = "github.com/o/alpha" }\n`;
+    const text = inAlpha("pr");
     const link = join(repo, ".agents/skills/pr");
     await sync(text);
     expect(existsSync(link)).toBe(true);
-    const deny = `[[rule]]\ndeny = ["skill:pr"]\nto = { agents = ["pi"], repos = "github.com/o/alpha" }\n`;
-    const { needsYou } = await sync(text + deny, repo);
+    const { needsYou } = await sync(inAlpha("pr", `agents = { except = ["pi"] }, `), repo);
     expect(existsSync(link)).toBe(false);
     expect(needsYou.some((n) => n.reason_code === "no_agent_root")).toBe(true);
   });
@@ -144,7 +143,7 @@ describe("skill links", () => {
     mkdirSync(join(repo, ".agents/skills"), { recursive: true });
     mkdirSync(join(repo, ".claude"));
     symlinkSync("../.agents/skills", join(repo, ".claude/skills"));
-    const { plan, result } = await sync(`[[rule]]\ngive = ["skill:a"]\nto = { repos = "github.com/o/alpha" }\n`);
+    const { plan, result } = await sync(inAlpha("a"));
     expect(result.changed).toHaveLength(1);
     expect(plan.actions.filter((a) => a.kind === "link").map((a) => a.agents)).toEqual([["antigravity", "claude", "codex", "pi"]]);
     expect(readlinkSync(join(repo, ".agents/skills/a"))).toBe(join(lib, "a"));
@@ -199,7 +198,7 @@ describe("skill links", () => {
     write(join(repo, ".agents/skills/a/SKILL.md"), "team copy");
     git(repo, "add", ".");
     git(repo, "commit", "-q", "-m", "team");
-    const { unchanged } = await sync(`[[rule]]\ngive = ["skill:a"]\nto = { repos = "github.com/o/alpha" }\n`);
+    const { unchanged } = await sync(inAlpha("a"));
     expect(readFileSync(join(repo, ".agents/skills/a/SKILL.md"), "utf8")).toBe("team copy");
     expect(lstatSync(join(repo, ".claude/skills/a")).isSymbolicLink()).toBe(true);
     expect(unchanged.map((u) => u.reason_code)).toEqual(["tracked_path"]);
@@ -210,7 +209,7 @@ describe("skill links", () => {
     const repo = checkout("code/alpha", "git@github.com:o/alpha.git");
     mkdirSync(join(repo, ".claude"));
     symlinkSync("../missing", join(repo, ".claude/skills"));
-    const { result, needsYou } = await sync(`[[rule]]\ngive = ["skill:a"]\nto = { repos = "github.com/o/alpha" }\n`);
+    const { result, needsYou } = await sync(inAlpha("a"));
     const made = join(repo, ".agents/skills/a");
     expect(result.changed).toHaveLength(1);
     expect(needsYou.map((n) => n.reason_code)).toEqual(["link_failed"]);
@@ -222,7 +221,7 @@ describe("skill links", () => {
   it("a failing tracked check holds the checkout's links instead of writing or removing them", async () => {
     library(["a"]);
     const repo = checkout("code/alpha", "git@github.com:o/alpha.git");
-    const text = `[[rule]]\ngive = ["skill:a"]\nto = { repos = "github.com/o/alpha" }\n`;
+    const text = inAlpha("a");
     await sync(text);
     rmSync(join(repo, ".agents/skills/a"));
     writeFileSync(join(repo, ".git/index"), "not an index");
@@ -248,7 +247,7 @@ describe("skill links", () => {
     const master = `---\nname: m\n${front}---\nbody\n`;
     write(join(lib, "m", "SKILL.md"), master);
     if (yaml) write(join(lib, "m", "agents/openai.yaml"), yaml);
-    const { needsYou } = await sync(`[skills]\nm = { invocation = "manual" }\n` + everywhere(["m"]));
+    const { needsYou } = await sync(`[skills]\nm = { invocation = "manual" }\n`);
     expect(needsYou.filter((n) => n.reason_code === "manual_marker_missing").map((n) => n.agent).sort()).toEqual(agents);
     expect(readFileSync(join(lib, "m", "SKILL.md"), "utf8")).toBe(master);
   });
@@ -260,27 +259,12 @@ describe("skill links", () => {
     git(alpha, "worktree", "add", "-q", "-b", "side", side);
     const beta = checkout("code/nested/beta", "https://github.com/O/beta");
     checkout("code/node_modules/gamma", "git@github.com:o/alpha.git");
-    const text = `[targets]
-everywhere = { repos = "*" }
-alpha = { repos = "github.com/o/alpha" }
-beta-claude-pi = { repos = "github.com/o/beta", agents = ["claude", "pi"] }
-beta-codex = { repos = "github.com/o/beta", agents = ["codex"] }
-pi-everywhere = { repos = "*", agents = ["pi"] }
-[[rule]]
-give = ["skill:pr"]
-to = "everywhere"
-[[rule]]
-give = ["skill:a"]
-to = "alpha"
-[[rule]]
-give = ["skill:p"]
-to = "pi-everywhere"
-[[rule]]
-give = ["skill:b"]
-to = "beta-claude-pi"
-[[rule]]
-give = ["skill:c"]
-to = "beta-codex"
+    const text = `[skills]
+pr = {}
+a  = { repos = ["github.com/o/alpha"] }
+p  = { agents = ["pi"] }
+b  = { agents = ["claude", "pi"], repos = ["github.com/o/beta"] }
+c  = { agents = ["codex"], repos = ["github.com/o/beta"] }
 `;
     const first = await sync(text);
     const L = (n: string) => join(lib, n);
@@ -312,7 +296,7 @@ describe("a skill an enabled plugin delivers", () => {
     `enabled = true\nskills = ${JSON.stringify(skills)}\nmcp = []\n${extra || 'scope = "user"\nprojects = []\n'}`;
   const inventory = (...plugins: string[]) => write(join(lib, "devices/t.toml"), plugins.join("\n"));
 
-  it("is not linked for that agent, and the plugin is named with a rule that would bring the link back", async () => {
+  it("is not linked for that agent, and the plugin is named with the deny that would bring the link back", async () => {
     library(["brainstorming"]);
     inventory(plugin("codex", "sp@mk", ["brainstorming"]));
     const { unchanged } = await sync(everywhere(["brainstorming"]));
@@ -332,7 +316,7 @@ describe("a skill an enabled plugin delivers", () => {
     const x = checkout("code/x", "git@github.com:o/x.git");
     const y = checkout("code/y", "git@github.com:o/y.git");
     write(join(home, ".codex/config.toml"), `[projects.${JSON.stringify(x)}]\ntrust_level = "trusted"\n`);
-    await sync(everywhere(["brainstorming"]) + `[[rule]]\ndeny = ["plugin:sp"]\nto = { agents = ["codex"], repos = "github.com/o/x" }\n`);
+    await sync(everywhere(["brainstorming"]) + `[plugins]\nsp = { repos = { except = ["github.com/o/x"] } }\n`);
     expect(readlinkSync(join(x, ".agents/skills/brainstorming"))).toBe(join(lib, "brainstorming"));
     expect(existsSync(join(y, ".agents/skills/brainstorming"))).toBe(false);
     expect(existsSync(join(home, ".agents/skills/brainstorming"))).toBe(false);

@@ -7,7 +7,7 @@ import { mergeExclude } from "../gitexclude.js";
 import { trackedStatus } from "../fsedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
-import { effective, explain, expandItems, sourceMode, sourcesOf } from "../policy/resolve.js";
+import { effective, explain, sourceMode, sourceReaches, sourcesOf } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
 import { sourceCatalog } from "../sources/catalog.js";
 import { saveState, type State } from "../state.js";
@@ -179,14 +179,7 @@ export async function planLinks(
   };
   const catalog = sourceCatalog(policy);
   const { inventory } = plugins;
-  // A deny of source:x also names x's skills, which would hide a same-named copy from another provider.
-  // Names are therefore judged with source expansion left out of deny rules; providers settle the rest.
-  const nameRules: Policy = Object.keys(policy.sources).length === 0 ? policy : {
-    ...policy,
-    sources: Object.fromEntries(Object.entries(policy.sources).map(([k, d]) => [k, { ...d, skills: [] }])),
-    rules: policy.rules.map((r) => (r.verb === "deny" ? r : { ...r, items: expandItems(policy, r.items) })),
-  };
-  // The library copy counts only when skill:<n> or a bundle grants it; a source: rule never grants library folders.
+  // The library copy counts only when the skill's own entry reaches the cell; a source never grants library folders.
   const libraryRules: Policy = Object.keys(policy.sources).length === 0 ? policy : {
     ...policy,
     sources: Object.fromEntries(Object.entries(policy.sources).map(([k, d]) => [k, { ...d, skills: [] }])),
@@ -199,7 +192,7 @@ export async function planLinks(
     if (!out) {
       const native = (s: string) => sourcesOf(policy, s).some((x) => sourceMode(policy, x, a) === "native");
       out = [...new Set([...effective(policy, a, repo).skills, ...known])]
-        .filter((s) => !native(s) && explain(nameRules, `skill:${s}`, a, repo).visible).sort();
+        .filter((s) => !native(s) && explain(policy, `skill:${s}`, a, repo).visible).sort();
       namesAt.set(key, out);
     }
     return out;
@@ -234,7 +227,7 @@ export async function planLinks(
     if (lib && explain(libraryRules, `skill:${skill}`, a, repo).visible) out.push({ id: "library", label: "the library", target: lib });
     for (const [x, c] of Object.entries(catalog)) {
       const dir = c.skills.get(skill);
-      if (dir && sourceMode(policy, x, a) === "flat" && explain(policy, `source:${x}`, a, repo).visible) {
+      if (dir && sourceMode(policy, x, a) === "flat" && sourceReaches(policy, x, skill, a, repo)) {
         out.push({ id: `source:${x}`, label: `source:${x}`, target: realish(dir) });
       }
     }
@@ -319,7 +312,7 @@ export async function planLinks(
     if (hidden.size && !registry[a]!.skillRoots.project.length) {
       plan.needsYou.push({
         reason_code: "cannot_enforce", agent: a,
-        action: `${a} has no per-checkout skill folder, so it cannot hide ${[...hidden].sort().join(", ")} in the repo the rules exclude. Remove the deny rule or link the skills there by hand.`,
+        action: `${a} has no per-checkout skill folder, so it cannot hide ${[...hidden].sort().join(", ")} in the repo their entries exclude. Give that repo back in the entries or link the skills there by hand.`,
       });
       continue;
     }
@@ -408,7 +401,7 @@ export async function planLinks(
               reason_code: "no_agent_root", agent: b, scope: scopeId,
               action: `${skill} is visible to ${b} but not to every agent reading ${root.path}, and ${b} has no folder of its own there`
                 + (lever && leverBlock[b] ? `; ${NAME} links it at user scope only when it can turn it off in ${expandHome(lever.user)}, which ${leverBlock[b]}` : "")
-                + ". Change the rules so they agree.",
+                + ". Change the entries so they agree.",
             });
           }
         }
@@ -464,8 +457,8 @@ export async function planLinks(
           reason: `${p} is tracked by git; ${NAME} released it and never writes tracked paths`,
         });
       }
-      // A path agentcfg gave up on stays visible to whatever agent reads its folder. While the item's rules
-      // exclude it there, that is an enforcement gap the user has to settle, not silence.
+      // A path agentcfg gave up on stays visible to whatever agent reads its folder. While the item's entry
+      // excludes it there, that is an enforcement gap the user has to settle, not silence.
       for (const p of released) {
         if (!tracked) {
           held.add(p);
@@ -482,7 +475,7 @@ export async function planLinks(
         if (readers.some((a) => !visibleFor(a, co.identity).includes(skill))) {
           plan.needsYou.push({
             reason_code: "cannot_enforce", scope: scopeId,
-            action: `${p} is tracked by git, so ${NAME} cannot remove it, but the rules exclude skill:${skill} in this checkout. Remove it from the repo or change the rules.`,
+            action: `${p} is tracked by git, so ${NAME} cannot remove it, but its entry excludes skill:${skill} in this checkout. Remove it from the repo or change the entry.`,
           });
         }
       }

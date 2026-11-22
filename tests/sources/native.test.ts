@@ -3,7 +3,8 @@ import { dirname, join } from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import type { Runner } from "../../src/exec.js";
-import { addRule } from "../../src/policy/edit.js";
+import { setReach } from "../../src/policy/edit.js";
+import { give, nowhere } from "../../src/policy/reach.js";
 import { parsePolicy } from "../../src/policy/parse.js";
 import { ensurePinTree, fetchSource, pinTree, sourceRoot } from "../../src/sources/cache.js";
 import { applyNative, planNative } from "../../src/sources/native.js";
@@ -110,11 +111,8 @@ function policyText(url: string, pin: string, modes: Partial<Record<Agent, strin
     ...(extra.native ? [`native = ${inline(extra.native)}`] : []),
     ...(extra.adopt ? ["adopt = true"] : []),
     "",
-    "[targets]",
-    'everywhere = { repos = "*" }',
-    "",
   ].join("\n");
-  return addRule(text, { verb: "give", items: ["source:superpowers"], to: "everywhere" }).text;
+  return text;
 }
 
 const parse = (text: string) => {
@@ -122,8 +120,8 @@ const parse = (text: string) => {
   expect(errors).toEqual([]);
   return policy;
 };
-const off = (text: string) => parse(addRule(text, { verb: "deny", items: ["source:superpowers"], to: "everywhere" }).text);
-const noSource = () => parse('[targets]\neverywhere = { repos = "*" }\n');
+const off = (text: string) => parse(setReach(text, "source:superpowers", nowhere()));
+const noSource = () => parse("");
 
 async function upstream(): Promise<{ up: Upstream; pin: string }> {
   const up = makeUpstream({ ".claude-plugin/plugin.json": '{ "name": "superpowers" }\n', "skills/brainstorming/SKILL.md": "b" });
@@ -203,7 +201,7 @@ it.each(["claude", "codex", "pi"] as const)("%s: a repo-only rule leaves the own
   const text = policyText(up.url, pin, { [agent]: "native" });
   const state = newState();
   await sync(parse(text), state, fakeRunner().run);
-  const repoOnly = addRule(text.slice(0, text.indexOf("[[rule]]")), { verb: "deny", items: ["source:superpowers"], to: { agents: [agent], repos: "github.com/o/app" } }).text;
+  const repoOnly = setReach(text, "source:superpowers", give(undefined, { agents: [agent], repos: ["github.com/o/app"] }));
   expect(planNative(parse(repoOnly), state, ENV).actions).toEqual([]);
 });
 

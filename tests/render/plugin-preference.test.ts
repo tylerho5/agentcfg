@@ -73,7 +73,7 @@ async function render(text: string): Promise<Rendered> {
   return out;
 }
 
-const GIVE = `[targets]\neverywhere = { repos = "*" }\n[[rule]]\ngive = ["skill:executing-plans"]\nto = "everywhere"\n`;
+const GIVE = `[skills]\nexecuting-plans = {}\n`;
 const inventory = (scope: string) => write(join(lib, "devices/t.toml"),
   `[[plugins]]\nagent = "claude"\nid = "org@m"\nname = "org"\nmarketplace = "m"\n${scope}skills = ["executing-plans"]\nmcp = []\n`);
 const overrides = (dir: string) => {
@@ -97,7 +97,7 @@ describe("Claude and a plugin that delivers a library skill", () => {
 
   it("links the personal copy only in a repo that turns off a plugin on at user scope", async () => {
     inventory(`scope = "user"\nprojects = []\nenabled = true\n`);
-    await render(`${GIVE}[[rule]]\ndeny = ["plugin:org"]\nto = { agents = ["claude"], repos = "github.com/o/a" }\n`);
+    await render(`${GIVE}[plugins]\norg = { on = [{ agents = { except = ["claude"] } }, { agents = ["claude"], repos = { except = ["github.com/o/a"] } }] }\n`);
     expect(existsSync(join(home, ".claude/skills/executing-plans"))).toBe(false);
     expect(existsSync(join(a, ".claude/skills/executing-plans"))).toBe(true);
     expect(overrides(a)).toEqual({});

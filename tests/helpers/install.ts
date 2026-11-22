@@ -15,7 +15,7 @@ export function restoreEnv(saved: Record<string, string | undefined>): void {
   }
 }
 
-export const DEFAULT_POLICY = `[targets]\neverywhere = { repos = "*" }\n\n[[rule]]\ngive = ["skill:pr"]\nto   = "everywhere"\n`;
+export const DEFAULT_POLICY = `[skills]\npr = {}\n`;
 
 export interface InstallFixture {
   root: string;

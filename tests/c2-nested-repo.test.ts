@@ -92,7 +92,7 @@ describe("C2 a skill folder that is its own git clone", () => {
     const seed = join(root, "seed");
     git(root, "clone", "-q", bare, seed);
     git(seed, "checkout", "-q", "-B", "main");
-    const policy = `[targets]\neverywhere = { repos = "*" }\n\n[[rule]]\ngive = ["skill:cloned", "skill:pr"]\nto = "everywhere"\n`;
+    const policy = "[skills]\ncloned = {}\npr = {}\n";
     writeFileSync(join(seed, "agentcfg.toml"), policy);
     skillFolder(seed, "pr");
     skillFolder(seed, "cloned");

@@ -51,7 +51,7 @@ describe("A11: sync --dry-run previews the sync and writes nothing", () => {
 
   it("exits 2 for a preview of a change that still needs --yes, and writes nothing", async () => {
     const before = fx.policy();
-    const wide = await cmd("give", "skill:grill-with-docs", "--to", "everywhere", "--dry-run", "--json");
+    const wide = await cmd("give", "skill:grill-with-docs", "--dry-run", "--json");
     expect(wide.code).toBe(2);
     expect((JSON.parse(wide.stdout) as { status: string }).status).toBe("planned");
     expect(fx.policy()).toBe(before);
@@ -93,14 +93,14 @@ describe("A13: export-patch produces the patch status points at", () => {
 });
 
 describe("sync --dry-run previews MCP removals", () => {
-  const grant = '\n[[rule]]\ngive = ["mcp:ctx"]\nto   = "pi-only"\n';
+  const grant = 'agents = ["pi"]\n';
   beforeEach(() => {
-    fx = setupCli(`[mcp.ctx]\ncommand = "npx"\n\n${BASE_POLICY}${grant}`);
+    fx = setupCli(`[mcp.ctx]\ncommand = "npx"\n${grant}\n${BASE_POLICY}`);
   });
 
   it("lists a server the sync would remove", async () => {
     expect((await cmd("sync", "--yes")).code).toBe(0);
-    writeFileSync(join(fx.clone, "agentcfg.toml"), fx.policy().replace(grant, "\n"));
+    writeFileSync(join(fx.clone, "agentcfg.toml"), fx.policy().replace(grant, "agents = []\n"));
     const out = JSON.parse((await cmd("sync", "--dry-run", "--json")).stdout) as { effect: { item: string; agent: string; layer: string; before: string; after: string }[] };
     expect(out.effect).toContainEqual(expect.objectContaining({ item: "mcp:ctx", agent: "pi", layer: "config", before: "enabled", after: "absent" }));
   });

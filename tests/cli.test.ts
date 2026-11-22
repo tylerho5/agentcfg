@@ -11,8 +11,8 @@ import { denyPublickey, git, tempDir } from "./helpers/git.js";
 const cli = new URL("../dist/cli.js", import.meta.url).pathname;
 
 const SPEC_COMMANDS = [
-  "give", "only", "deny", "revoke", "use-plugin", "new", "adopt", "retire", "install",
-  "target", "source", "sync", "status", "explain", "matrix", "log", "install-device",
+  "give", "only", "deny", "revoke", "new", "adopt", "retire", "install",
+  "group", "source", "sync", "status", "explain", "matrix", "log", "install-device",
 ];
 
 describe("cli binary", () => {
@@ -24,34 +24,23 @@ describe("cli binary", () => {
   });
 });
 
-const POLICY = `[mcp.datadog]
+const POLICY = `[groups]
+side-project = ["github.com/friend/side-project"]
+billing      = ["github.com/acme/billing-worker"]
+
+[skills]
+pr  = {}
+to-spec = { repos = ["billing"] }
+
+[mcp.datadog]
 command = "datadog-mcp"
+agents  = ["pi"]
+repos   = ["side-project"]
 
 [mcp.atlas]
 url       = "https://atlas.example.com/mcp"
 sensitive = true
-
-[targets]
-everywhere  = { repos = "*" }
-side-project = { repos = "github.com/friend/side-project" }
-billing      = { repos = "github.com/acme/billing-worker" }
-pi-only     = { agents = ["pi"] }
-
-[[rule]]
-give = ["skill:pr"]
-to   = "everywhere"
-
-[[rule]]
-give = ["skill:to-spec"]
-to   = "billing"
-
-[[rule]]
-give = ["mcp:datadog"]
-to   = "side-project"
-
-[[rule]]
-only = ["mcp:datadog"]
-to   = "pi-only"
+agents    = []
 
 [exports]
 billing = { pr = "mirror" }
@@ -136,15 +125,15 @@ const policyText = () => readFileSync(join(fx.clone, "agentcfg.toml"), "utf8");
 const remotePolicy = () => git(fx.bare, "show", "main:agentcfg.toml");
 
 describe("item commands", () => {
-  it("deny Datadog on Claude is no change and names the rule that already decides it", async () => {
+  it("deny Datadog on Claude is no change and names the entry that already decides it", async () => {
     const r = await cmd("deny", "mcp:datadog", "--agent", "claude");
     expect(r.code).toBe(0);
     expect(r.stdout).toMatch(/^Changed: Nothing\.$/m);
-    expect(r.stdout).toContain("only mcp:datadog to pi-only");
+    expect(r.stdout).toContain("mcp.datadog reaches pi in side-project, so this deny changes nothing");
     expect(policyText()).toBe(POLICY);
   });
 
-  it("refuses a rule against an org plugin with exit 2, naming the [external] entry", async () => {
+  it("refuses an edit against an org plugin with exit 2, naming the [external] entry", async () => {
     const r = await cmd("deny", "skill:org-skills:executing-plans", "--agent", "claude");
     expect(r.code).toBe(2);
     expect(r.stdout).toContain('[external."plugin:org-skills"] in devices/macbook.toml records this org plugin');
@@ -152,7 +141,7 @@ describe("item commands", () => {
   });
 
   it.each([
-    [["deny", "skill:pr", "--agent", "codex", "--yes"], 'deny = ["skill:pr"]'],
+    [["deny", "skill:pr", "--agent", "codex", "--yes"], 'pr  = { agents = { except = ["codex"] } }'],
     [["give", "mcp:datadog", "--repo", "billing-worker"], "acme/billing-worker"],
   ])("%j applies to an item the policy owns although a team repo also commits it", async (argv, written) => {
     const team = `\n[external."repo-skills:github.com/friend/side-project"]\nowner    = "repo team"\nagents   = ["codex", "pi"]\nscope    = "repo:github.com/friend/side-project"\nprovides = ["skill:pr", "mcp:datadog"]\ncontrol  = "personal copy wins a name clash; otherwise none"\n`;
@@ -165,14 +154,14 @@ describe("item commands", () => {
   });
 
   it("a wide give prints a plan, then applies with --yes", async () => {
-    const plan = await cmd("give", "skill:grill-with-docs", "--to", "everywhere");
+    const plan = await cmd("give", "skill:grill-with-docs");
     expect(plan.code).toBe(2);
-    expect(plan.stdout).toContain(`Next: ${NAME} give skill:grill-with-docs --to everywhere --yes\n`);
+    expect(plan.stdout).toContain(`Next: ${NAME} give skill:grill-with-docs --yes\n`);
     expect(policyText()).toBe(POLICY);
 
-    const done = await cmd("give", "skill:grill-with-docs", "--to", "everywhere", "--yes");
+    const done = await cmd("give", "skill:grill-with-docs", "--yes");
     expect(done.code).toBe(0);
-    expect(remotePolicy()).toContain('give = ["skill:grill-with-docs"]');
+    expect(remotePolicy()).toMatch(/^grill-with-docs = \{\}$/m);
     expect(lstatSync(join(fx.home, ".claude/skills/grill-with-docs")).isSymbolicLink()).toBe(true);
   });
 
@@ -194,13 +183,13 @@ describe("item commands", () => {
     expect(json.unchanged[0].reason).toContain("Closest match: billing-worker");
   });
 
-  it("revoke removes the item at exactly that target", async () => {
-    const r = await cmd("revoke", "skill:to-spec", "--to", "billing", "--yes");
+  it("revoke removes the item's entry, which leaves it unmanaged", async () => {
+    const r = await cmd("revoke", "skill:to-spec", "--yes");
     expect(r.code).toBe(0);
-    expect(remotePolicy()).not.toContain("skill:to-spec");
+    expect(remotePolicy()).not.toMatch(/^to-spec\s*=/m);
   });
 
-  it("an only rule plans its removals outside the target", async () => {
+  it("an only edit plans its removals outside the target", async () => {
     const r = await cmd("only", "skill:pr", "--repo", "billing-worker", "--json");
     expect(r.code).toBe(2);
     const json = JSON.parse(r.stdout);
@@ -212,19 +201,19 @@ describe("item commands", () => {
   it("a command that cannot commit is committed by the next command once git identity is set", async () => {
     git(fx.clone, "config", "--unset", "user.name");
     git(fx.clone, "config", "--unset", "user.email");
-    const first = await cmd("give", "skill:grill-with-docs", "--to", "billing", "--json");
+    const first = await cmd("give", "skill:grill-with-docs", "--repo", "billing", "--json");
     expect(first.code).toBe(1);
     expect(JSON.parse(first.stdout).needs_you.map((n: { reason_code: string }) => n.reason_code)).toContain("uncommitted_sync_edits");
     git(fx.clone, "config", "user.name", "t");
     git(fx.clone, "config", "user.email", "t@example.com");
-    const next = await cmd("give", "skill:grill-with-docs", "--to", "side-project");
+    const next = await cmd("give", "skill:grill-with-docs", "--repo", "side-project");
     expect(next.code).toBe(0);
-    expect(remotePolicy()).toMatch(/give = \["skill:grill-with-docs"\]\nto = "billing"[\s\S]*to = "side-project"/);
+    expect(remotePolicy()).toContain('grill-with-docs = { repos = ["billing", "side-project"] }');
   });
 
   it("an offline push keeps the local commit and notes it as pending", async () => {
     git(fx.clone, "remote", "set-url", "origin", "http://127.0.0.1:9/x.git");
-    const r = await cmd("give", "skill:grill-with-docs", "--to", "billing", "--json");
+    const r = await cmd("give", "skill:grill-with-docs", "--repo", "billing", "--json");
     const json = JSON.parse(r.stdout);
     expect(r.code).toBe(0);
     expect(json.pushed).toBe(false);
@@ -234,7 +223,7 @@ describe("item commands", () => {
 
   it("a denied ssh key on fetch and push is one push_auth under Needs you, not pending", async () => {
     denyPublickey(fx.home, fx.clone);
-    const r = await cmd("give", "skill:grill-with-docs", "--to", "billing", "--json");
+    const r = await cmd("give", "skill:grill-with-docs", "--repo", "billing", "--json");
     const json = JSON.parse(r.stdout);
     expect(r.code).toBe(1);
     expect(json.needs_you.map((n: { reason_code: string }) => n.reason_code)).toEqual(["push_auth"]);
@@ -245,7 +234,7 @@ describe("item commands", () => {
     const hook = join(fx.bare, "hooks", "pre-receive");
     writeFileSync(hook, "#!/bin/sh\nexit 1\n");
     chmodSync(hook, 0o755);
-    const r = await cmd("give", "skill:grill-with-docs", "--to", "billing", "--json");
+    const r = await cmd("give", "skill:grill-with-docs", "--repo", "billing", "--json");
     const json = JSON.parse(r.stdout);
     expect(r.code).toBe(1);
     expect(json.pushed).toBe(false);
@@ -255,10 +244,10 @@ describe("item commands", () => {
     expect(json.unchanged.map((u: { reason_code: string }) => u.reason_code)).not.toContain("push_pending");
   });
 
-  it("target edit changes only the given fields", async () => {
-    const r = await cmd("target", "edit", "billing", "--agents", "claude");
-    expect(r.code).toBe(0);
-    expect(remotePolicy()).toContain('billing      = { repos = "github.com/acme/billing-worker", agents = ["claude"] }');
+  it("group edit replaces the group's repos", async () => {
+    const r = await cmd("group", "edit", "billing", "--repos", "github.com/acme/billing-worker,github.com/acme/ledger", "--yes");
+    expect(r.code).toBeLessThan(2);
+    expect(remotePolicy()).toContain('billing      = ["github.com/acme/billing-worker", "github.com/acme/ledger"]');
   });
 
   it("reports changes the render sync made on its own", async () => {
@@ -266,7 +255,7 @@ describe("item commands", () => {
     skill(dir, "mcp-builder");
     const old = new Date("2026-10-01T00:00:00Z");
     for (const p of [join(dir, "mcp-builder/SKILL.md"), join(dir, "mcp-builder")]) utimesSync(p, old, old);
-    const r = await cmd("give", "skill:grill-with-docs", "--to", "billing", "--json");
+    const r = await cmd("give", "skill:grill-with-docs", "--repo", "billing", "--json");
     expect(JSON.parse(r.stdout).changed.map((c: { operation: string }) => c.operation)).toContain("adopt");
   });
 
@@ -275,6 +264,19 @@ describe("item commands", () => {
     expect(r.code).toBe(0);
     expect(policyText()).toBe(POLICY);
     expect(existsSync(join(fx.home, "code/billing-worker/.claude/skills/grill-with-docs"))).toBe(false);
+  });
+});
+
+describe("an entry edit prints the entry before and after", () => {
+  it.each([
+    ["give", ["give", "skill:to-spec", "--repo", "side-project"], 'to-spec = { repos = ["billing"] }', 'to-spec = { repos = ["billing", "side-project"] }'],
+    ["deny", ["deny", "skill:pr", "--agent", "codex"], "pr  = {}", 'pr  = { agents = { except = ["codex"] } }'],
+    ["only", ["only", "skill:to-spec", "--agent", "claude"], 'to-spec = { repos = ["billing"] }', 'to-spec = { agents = ["claude"], repos = ["billing"] }'],
+    ["revoke", ["revoke", "skill:to-spec"], 'to-spec = { repos = ["billing"] }', "(no entry)"],
+  ])("%s", async (_verb, argv, before, after) => {
+    const r = await cmd(...argv, "--yes");
+    expect(r.code).toBeLessThan(2);
+    expect(r.stdout.split("\n").slice(1, 3)).toEqual([`  before: ${before}`, `  after:  ${after}`]);
   });
 });
 
@@ -290,10 +292,10 @@ describe("import", () => {
 
 describe("skill commands", () => {
   it("new creates the skill in the library and gives it", async () => {
-    const r = await cmd("new", "release-checklist", "--to", "billing");
+    const r = await cmd("new", "release-checklist", "--repo", "billing");
     expect(r.code).toBe(0);
     expect(git(fx.bare, "ls-tree", "-r", "--name-only", "main")).toContain("release-checklist/SKILL.md");
-    expect(remotePolicy()).toContain('give = ["skill:release-checklist"]');
+    expect(remotePolicy()).toContain('release-checklist = { repos = ["billing"] }');
     expect((await cmd("new", "release-checklist")).code).toBe(2);
   });
 
@@ -318,7 +320,8 @@ type Shape = (RegExp | { many: RegExp })[];
 const many = (s: string) => ({ many: L(s) });
 
 const TEMPLATES: Record<string, Shape> = {
-  applied: [L(String.raw`Changed: Gave skill:grill-with-docs to billing\.`), many(EFFECT), L(String.raw`Unchanged: .+\.`), L(String.raw`Needs you: Nothing\.`), L(String.raw`Next: Nothing\.`)],
+  applied: [
+    L(String.raw`Changed: Gave skill:grill-with-docs to billing\.`), L("  before: (no entry)"), L(String.raw`  after:  grill-with-docs = \{ repos = \["billing"\] \}`), many(EFFECT), L(String.raw`Unchanged: .+\.`), L(String.raw`Needs you: Nothing\.`), L(String.raw`Next: Nothing\.`)],
   noChange: [L(String.raw`Changed: Nothing\.`), many(EFFECT), L(String.raw`Unchanged: .+\.`), L(String.raw`Needs you: Nothing\.`), L(String.raw`Next: Nothing\.`)],
   plan: [
     L(String.raw`Changed: Nothing\. This is a plan\.`), many(String.raw`Effect: \S+ \| \S+ x \S+ \| [a-z]+, planned \| .+ -> .+\.`),
@@ -397,12 +400,12 @@ function matchShape(text: string, shape: Shape) {
 }
 
 const CASES: [string, string, string[], (() => void | Promise<void>)?][] = [
-  ["give one repo", "applied", ["give", "skill:grill-with-docs", "--to", "billing"]],
+  ["give one repo", "applied", ["give", "skill:grill-with-docs", "--repo", "billing"]],
   ["deny already off", "noChange", ["deny", "mcp:datadog", "--agent", "claude"]],
-  ["wide give", "plan", ["give", "skill:grill-with-docs", "--to", "everywhere"]],
+  ["wide give", "plan", ["give", "skill:grill-with-docs"]],
   ["org plugin", "refusedExternal", ["deny", "skill:org-skills:executing-plans", "--agent", "claude"]],
-  ["sensitive everywhere", "refusedSensitive", ["give", "mcp:atlas", "--to", "everywhere"]],
-  ["unknown item", "unknownItem", ["give", "skill:grlil-with-docs", "--to", "billing"]],
+  ["sensitive everywhere", "refusedSensitive", ["give", "mcp:atlas"]],
+  ["unknown item", "unknownItem", ["give", "skill:grlil-with-docs", "--repo", "billing"]],
   ["unknown agent", "unknownAgent", ["give", "skill:pr", "--agent", "cluade"]],
   ["unknown repo", "unknownRepo", ["give", "skill:pr", "--repo", "github.com/acme/billing-wroker"]],
   ["explain", "explain", ["explain", "mcp:datadog", "--agent", "claude", "--repo", "side-project"]],
@@ -417,18 +420,15 @@ const CASES: [string, string, string[], (() => void | Promise<void>)?][] = [
   ["status", "status", ["status"]],
 ];
 
-// A server an earlier capture took from Codex and the policy still gives everywhere, denied for Claude and Pi.
+// A server an earlier capture took from Codex, whose entry leaves out Claude, Pi and Antigravity.
 const NATIVE_CU = `[mcp_servers.computer-use]\ncommand = "npx"\nargs = ["-y", "computer-use"]\n`;
-const cuRule = (verb: string, to: string) => `[[rule]]\n${verb} = ["mcp:computer-use"]\nto   = ${to}\n\n`;
-const withCU = (rules: string[]) => POLICY
-  .replace("[targets]", `[mcp.computer-use]\ncommand = "npx"\nargs = ["-y", "computer-use"]\n\n[targets]`)
-  .replace("[exports]", rules.join("") + "[exports]");
-const CAPTURED_CU = withCU([cuRule("give", `"everywhere"`), cuRule("deny", `{ agents = ["claude"] }`), cuRule("deny", `{ agents = ["pi"] }`), cuRule("deny", `{ agents = ["antigravity"] }`)]);
+const withCU = (agents: string) => POLICY.replace("[exports]", `[mcp.computer-use]\ncommand = "npx"\nargs = ["-y", "computer-use"]\nagents = ${agents}\n\n[exports]`);
+const CAPTURED_CU = withCU(`{ except = ["claude", "pi", "antigravity"] }`);
 const CODEX_IGNORES_CU = `\n[agents.codex.mcp]\nignore = ["computer-use"]\n`;
 const codexConfig = () => join(fx.home, ".codex/config.toml");
 
 describe("ignore", () => {
-  it("plans to release a captured server and drop its unused definition and rules, then keeps Codex's entry", async () => {
+  it("plans to release a captured server and drop its unused entry, then keeps Codex's own", async () => {
     writeFileSync(join(fx.clone, "agentcfg.toml"), CAPTURED_CU);
     git(fx.clone, "commit", "-qam", "captured");
     git(fx.clone, "push", "-q");
@@ -446,10 +446,6 @@ describe("ignore", () => {
       "Effect: mcp:computer-use | Codex x everywhere | policy, planned | captured -> ignored.",
       "Effect: mcp:computer-use | Codex x user | config, planned | owned -> released.",
       "Effect: mcp:computer-use | all x everywhere | policy, planned | defined -> removed.",
-      "Effect: mcp:computer-use | all x everywhere | policy, planned | give -> removed.",
-      "Effect: mcp:computer-use | Claude x everywhere | policy, planned | deny -> removed.",
-      "Effect: mcp:computer-use | Pi x everywhere | policy, planned | deny -> removed.",
-      "Effect: mcp:computer-use | Antigravity x everywhere | policy, planned | deny -> removed.",
     ]);
     expect(policyText()).toBe(before);
 
@@ -467,18 +463,12 @@ describe("ignore", () => {
       "Effect: None.",
       "Unchanged: mcp:computer-use is already on Codex’s ignore list. Nothing was written.",
     ]],
-    ["a definition and rules no other agent sees", CAPTURED_CU, 2, [
+    ["an entry no other agent sees", CAPTURED_CU, 2, [
       "Effect: mcp:computer-use | all x everywhere | policy, planned | defined -> removed.",
-      "Effect: mcp:computer-use | all x everywhere | policy, planned | give -> removed.",
-      "Effect: mcp:computer-use | Claude x everywhere | policy, planned | deny -> removed.",
-      "Effect: mcp:computer-use | Pi x everywhere | policy, planned | deny -> removed.",
-      "Effect: mcp:computer-use | Antigravity x everywhere | policy, planned | deny -> removed.",
     ]],
-    ["a definition Pi still uses and a rule only Codex sees",
-      withCU([cuRule("give", `"everywhere"`), cuRule("deny", `{ agents = ["claude", "antigravity"] }`), cuRule("give", `{ agents = ["codex"] }`)]), 1, [
-        "[mcp.computer-use] and its rules in agentcfg.toml. Pi still uses mcp:computer-use",
-        "reaches only agents that ignore mcp:computer-use; run agentcfg revoke --id",
-      ]],
+    ["an entry Pi still uses", withCU(`{ except = ["claude", "antigravity"] }`), 0, [
+      "[mcp.computer-use] in agentcfg.toml. Pi still uses mcp:computer-use",
+    ]],
   ] as const)("checks leftovers for a name already on the ignore list: %s", async (_name, policy, code, lines) => {
     writeFileSync(join(fx.clone, "agentcfg.toml"), policy + CODEX_IGNORES_CU);
     git(fx.clone, "commit", "-qam", "ignored by hand");

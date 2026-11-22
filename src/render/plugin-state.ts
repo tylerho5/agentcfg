@@ -12,12 +12,12 @@ import { PLUGIN_KEY, pluginValue, readOwned, readWrote } from "./overrides.js";
 
 export type CellState = "on" | "off" | null;
 
-// A source cell no rule decides is left as the agent has it, like an unmanaged plugin.
+// A source cell no entry decides is left as the agent has it, like an unmanaged plugin.
 export function cellAt(policy: Policy, item: string, agent: string, repo: string | null): CellState {
   const e = explain(policy, item, agent, repo);
   if (e.visible) return "on";
   if (parseItemId(item)?.kind === "plugin") return e.observed ? null : "off";
-  return e.decidedBy.length ? "off" : null;
+  return e.entry ? "off" : null;
 }
 
 // Per agent, the plugin ids that are on, each with whether the entry that turns it on sits in a git-tracked file.

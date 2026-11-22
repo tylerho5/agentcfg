@@ -48,7 +48,7 @@ function skill(root: string, name: string, front = "", when = ago(60)) {
 }
 
 const userRoot = () => join(home, ".claude/skills");
-const POLICY = `[targets]\neverywhere = { repos = "*" }\n`;
+const POLICY = "# policy\n";
 
 function candidateOf(c: IntakeCandidate[], name: string) {
   const hit = c.find((x) => x.name === name);
@@ -154,16 +154,16 @@ describe("adopt", () => {
     expect(lstatSync(dir).isSymbolicLink()).toBe(true);
     expect(readlinkSync(dir)).toBe(join(lib, "release"));
     expect(loadState().links[dir]).toBe(join(lib, "release"));
-    expect(out.text).toContain(`give = ["skill:release"]`);
+    expect(out.text).toContain("release = {}");
     expect(readFileSync(join(lib, "agentcfg.toml"), "utf8")).toBe(out.text);
     expect(parsePolicy(out.text, ["release"]).errors).toEqual([]);
     expect(out.changed.map((x) => x.operation)).toEqual(["adopt", "give"]);
   });
 
-  it("adds the everywhere target when missing", async () => {
+  it("adds an entry that reaches every agent everywhere", async () => {
     const c = candidateOf((skill(userRoot(), "x"), await scan()), "x");
     const out = await run(c, "");
-    expect(parsePolicy(out.text, ["x"]).policy.targets.everywhere).toEqual({ repos: "*" });
+    expect(out.text).toBe("[skills]\nx = {}\n");
   });
 
   it.each([
@@ -208,7 +208,7 @@ describe("adopt", () => {
     expect(existsSync(dir)).toBe(false);
     expect(loadState().links[dir]).toBeUndefined();
     expect(out.needsYou[0]!.action).toContain(dir);
-    expect(out.text).toContain(`skill:keep`);
+    expect(out.text).toContain("keep = {}");
   });
 
   it("moves the folder back when the policy cannot be written", async () => {
@@ -341,7 +341,7 @@ describe("adopt", () => {
     expect(out.needsYou[0]).toMatchObject({ reason_code: "source_cleanup_incomplete" });
     expect(out.needsYou[0]!.action).toContain(dir);
     expect(existsSync(join(lib, "leftover/SKILL.md"))).toBe(true);
-    expect(out.text).toContain("skill:leftover");
+    expect(out.text).toContain("leftover = {}");
   });
 
   it("refuses with no move when the state file is corrupt", async () => {

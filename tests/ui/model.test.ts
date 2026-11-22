@@ -5,7 +5,6 @@ import { loadRegistry } from "../../src/agents/registry.js";
 import type { Workspace } from "../../src/commands/common.js";
 import { checkoutAt, type Checkout } from "../../src/device.js";
 import type { PluginEntry } from "../../src/inventory.js";
-import { ruleId } from "../../src/policy/edit.js";
 import { parsePolicy } from "../../src/policy/parse.js";
 import { grid, projects, toggle, USER_SCOPE, type Project, type Row } from "../../src/ui/model.js";
 import { git, tempDir } from "../helpers/git.js";
@@ -51,14 +50,15 @@ function workspace(text: string, inventory: Record<string, PluginEntry[]> = {}, 
 }
 
 const states = (rows: Row[]) => Object.fromEntries(rows.map((r) => [r.item, Object.fromEntries(Object.entries(r.cells).map(([a, c]) => [a, c.state]))]));
-const rule = (verb: string, items: string[], to: string) => `[[rule]]\n${verb} = ${JSON.stringify(items)}\nto = ${to}\n`;
+const skills = (entries: string) => `[skills]\n${entries}\n`;
+const plugins = (entries: string) => `[plugins]\n${entries}\n`;
 
-it("lists user scope first, then targets and seen checkouts by name", () => {
+it("lists user scope first, then groups and seen checkouts by name", () => {
   write(join(home, ".config/agentcfg/owned.json"), JSON.stringify({ keys: {
     "seen:github.com/o/app": JSON.stringify({ path: "/code/app", lastSeen: "2026-11-01T00:00:00.000Z" }),
     "seen:github.com/o/website": JSON.stringify({ path: "/code/site", lastSeen: "2026-11-01T00:00:00.000Z" }),
   } }));
-  const ws = workspace(`[targets]\nweb = { repos = "github.com/o/website" }\n`);
+  const ws = workspace(`[groups]\nweb = ["github.com/o/website"]\n`);
   expect(projects(ws)).toEqual([
     USER_SCOPE,
     { name: "app", identity: "github.com/o/app", path: "/code/app" },
@@ -66,8 +66,8 @@ it("lists user scope first, then targets and seen checkouts by name", () => {
   ]);
 });
 
-it("user scope: marks plugin-delivered skills, observed plugins and rule-decided cells", async () => {
-  const ws = workspace(rule("give", ["skill:alpha"], `{ repos = "*" }`) + rule("deny", ["plugin:sp"], `{ agents = ["codex"] }`), {
+it("user scope: marks plugin-delivered skills, observed plugins and entry-decided cells", async () => {
+  const ws = workspace(skills("alpha = {}") + plugins('sp = { agents = { except = ["codex"] } }'), {
     mac: [entry("claude", "sp@m", { skills: ["brainstorming"] }), entry("codex", "sp@m"), entry("claude", "loose@m"), entry("codex", "loose@m", { enabled: false })],
     linux: [entry("pi", "npm:loose", { name: "loose" })],
   });
@@ -77,7 +77,7 @@ it("user scope: marks plugin-delivered skills, observed plugins and rule-decided
   ]);
   expect(states(rows)).toEqual({
     "plugin:loose": { claude: "observed", codex: "unset", pi: "unset" },
-    "plugin:sp": { claude: "observed", codex: "off", pi: "n/a" },
+    "plugin:sp": { claude: "on", codex: "off", pi: "n/a" },
     "skill:alpha": { claude: "on", codex: "on", pi: "on" },
     "skill:brainstorming": { claude: "plugin", codex: "unset", pi: "unset" },
   });
@@ -107,43 +107,29 @@ it("repo scope: a tracked project file, Pi's off-only lever and another device m
   expect(other.flatMap((r) => Object.values(r.cells).map((c) => c.readOnly?.reason))).toEqual(other.flatMap(() => Array(3).fill("view-only: another device")));
 });
 
-const ROW = `{ repos = "github.com/o/app" }`;
 const ALL = ["claude", "codex", "pi"];
-const ONE = rule("give", ["skill:alpha"], `{ repos = "github.com/o/app", agents = ["claude"] }`);
+const APP_ID = "github.com/o/app";
 
 it.each([
-  { name: "revokes by id the one rule that sets the cell", text: ONE, project: APP, item: "skill:alpha", agents: ["claude"],
-    want: (id: string) => ({ command: "revoke", item: "skill:alpha", agents: ["claude"], repo: "github.com/o/app", id, argv: ["revoke", "--id", id] }) },
-  { name: "revokes one item of a rule that names several", text: rule("give", ["skill:alpha", "skill:beta"], `{ agents = ["claude"] }`), project: USER_SCOPE, item: "skill:alpha", agents: ["claude"],
-    want: () => ({ command: "revoke", item: "skill:alpha", agents: ["claude"], argv: ["revoke", "skill:alpha", "--agent", "claude"] }) },
   { name: "gives an unset cell with --agent and --repo", text: "", project: APP, item: "skill:alpha", agents: ["claude"],
-    want: () => ({ command: "give", item: "skill:alpha", agents: ["claude"], repo: "github.com/o/app", argv: ["give", "skill:alpha", "--agent", "claude", "--repo", "github.com/o/app"] }) },
+    want: { command: "give", item: "skill:alpha", agents: ["claude"], repo: APP_ID, argv: ["give", "skill:alpha", "--agent", "claude", "--repo", APP_ID] } },
   { name: "denies an observed-on plugin at user scope without --repo", text: "", project: USER_SCOPE, item: "plugin:loose", agents: ["claude"],
-    want: () => ({ command: "deny", item: "plugin:loose", agents: ["claude"], argv: ["deny", "plugin:loose", "--agent", "claude"] }) },
-  { name: "sends --repo '*' for an all-agents toggle at user scope", text: "", project: USER_SCOPE, item: "skill:alpha", agents: ALL,
-    want: () => ({ command: "give", item: "skill:alpha", repo: "*", argv: ["give", "skill:alpha", "--repo", "*"] }) },
+    want: { command: "deny", item: "plugin:loose", agents: ["claude"], argv: ["deny", "plugin:loose", "--agent", "claude"] } },
+  { name: "sends no --repo for an all-agents toggle at user scope", text: "", project: USER_SCOPE, item: "skill:alpha", agents: ALL,
+    want: { command: "give", item: "skill:alpha", argv: ["give", "skill:alpha"] } },
   { name: "leaves agents without the plugin out of a row toggle", text: "", project: APP, item: "plugin:loose", agents: ALL,
-    want: () => ({ command: "deny", item: "plugin:loose", agents: ["claude"], repo: "github.com/o/app", argv: ["deny", "plugin:loose", "--agent", "claude", "--repo", "github.com/o/app"] }) },
+    want: { command: "deny", item: "plugin:loose", agents: ["claude"], repo: APP_ID, argv: ["deny", "plugin:loose", "--agent", "claude", "--repo", APP_ID] } },
   { name: "omits --agent for an all-agents toggle", text: "", project: APP, item: "skill:alpha", agents: ["pi", "claude", "codex"],
-    want: () => ({ command: "give", item: "skill:alpha", repo: "github.com/o/app", argv: ["give", "skill:alpha", "--repo", "github.com/o/app"] }) },
-  { name: "denies when revoking the matching rule would leave the cell on", text: ONE + rule("give", ["skill:alpha"], `{ repos = "*" }`), project: APP, item: "skill:alpha", agents: ["claude"],
-    want: () => ({ command: "deny", item: "skill:alpha", agents: ["claude"], repo: "github.com/o/app", argv: ["deny", "skill:alpha", "--agent", "claude", "--repo", "github.com/o/app"] }) },
-  { name: "refuses a cell a broader deny blocks", text: rule("deny", ["skill:alpha"], `{ agents = ["claude"] }`), project: APP, item: "skill:alpha", agents: ["claude"],
-    want: () => ({ refused: true, reason: "blocked by agentcfg.toml:1 (deny skill:alpha to Claude everywhere); change it there" }) },
-  { name: "refuses a cell an only excludes", text: rule("give", ["skill:alpha"], `{ repos = "*" }`) + rule("only", ["skill:alpha"], `{ agents = ["codex"] }`), project: APP, item: "skill:alpha", agents: ["claude"],
-    want: () => ({ refused: true, reason: "blocked by agentcfg.toml:4 (only skill:alpha to Codex everywhere); change it there" }) },
+    want: { command: "give", item: "skill:alpha", repo: APP_ID, argv: ["give", "skill:alpha", "--repo", APP_ID] } },
+  { name: "denies an on cell", text: skills("alpha = {}"), project: APP, item: "skill:alpha", agents: ["claude"],
+    want: { command: "deny", item: "skill:alpha", agents: ["claude"], repo: APP_ID, argv: ["deny", "skill:alpha", "--agent", "claude", "--repo", APP_ID] } },
+  { name: "gives a cell its entry leaves out", text: skills('alpha = { agents = { except = ["claude"] } }'), project: APP, item: "skill:alpha", agents: ["claude"],
+    want: { command: "give", item: "skill:alpha", agents: ["claude"], repo: APP_ID, argv: ["give", "skill:alpha", "--agent", "claude", "--repo", APP_ID] } },
   { name: "refuses any read-only cell", text: "", project: USER_SCOPE, item: "skill:brainstorming", agents: ["claude"],
-    want: () => ({ refused: true, reason: "delivered by plugin:loose" }) },
-  { name: "denies a row for all agents in the project", text: rule("give", ["skill:alpha"], `{ repos = "*" }`), project: APP, item: "skill:alpha", agents: ALL,
-    want: () => ({ command: "deny", item: "skill:alpha", repo: "github.com/o/app", argv: ["deny", "skill:alpha", "--repo", "github.com/o/app"] }) },
-  { name: "revokes the row deny with a second row toggle", text: rule("deny", ["skill:alpha"], ROW), project: APP, item: "skill:alpha", agents: ALL,
-    want: (id: string) => ({ command: "revoke", item: "skill:alpha", repo: "github.com/o/app", id, argv: ["revoke", "--id", id] }) },
-  { name: "points a cell under a row deny at the row toggle", text: rule("deny", ["skill:alpha"], ROW), project: APP, item: "skill:alpha", agents: ["claude"],
-    want: () => ({ refused: true, reason: "set for more agents by agentcfg.toml:1 (deny skill:alpha to github.com/o/app); use the row toggle ([a])" }) },
-  { name: "refuses a row toggle that revoking one rule cannot turn on", text: rule("deny", ["skill:alpha"], ROW) + rule("deny", ["skill:alpha"], `{ repos = "github.com/o/app", agents = ["claude"] }`), project: APP, item: "skill:alpha", agents: ALL,
-    want: () => ({ refused: true, reason: "blocked by agentcfg.toml:1 (deny skill:alpha to github.com/o/app) and agentcfg.toml:4 (deny skill:alpha to Claude in github.com/o/app); change it there" }) },
+    want: { refused: true, reason: "delivered by plugin:loose" } },
+  { name: "refuses a retired skill", text: skills('alpha = { lifecycle = "retired" }'), project: APP, item: "skill:alpha", agents: ["claude"],
+    want: { refused: true, reason: "retired" } },
 ])("toggle $name", async ({ text, project, item, agents, want }) => {
   const ws = workspace(text, { mac: [entry("claude", "loose@m", { skills: ["brainstorming"] })] });
-  const first = ws.policy.rules[0];
-  expect(await toggle(ws, project, item, agents)).toEqual(want(first ? first.id ?? ruleId(first) : ""));
+  expect(await toggle(ws, project, item, agents)).toEqual(want);
 });

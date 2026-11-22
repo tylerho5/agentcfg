@@ -8,9 +8,10 @@ import { normalizeRemote, repoMatches } from "../identity.js";
 import { externalUnion, nativeSourceOf, readInventories, type DeviceInventory, type PluginEntry } from "../inventory.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type NeedsYou, type Result, type Status, type Unchanged } from "../output.js";
-import { ruleId } from "../policy/edit.js";
-import { expandItems, explain, type Explanation, type RuleRef } from "../policy/resolve.js";
-import { parseItemId, type External, type Policy, type Rule, type Target } from "../policy/types.js";
+import { entrySource } from "../policy/edit.js";
+import type { Target } from "../policy/reach.js";
+import { entryRef, entryText, expandItems, explain, literalRepos, type EntryRef, type Explanation } from "../policy/resolve.js";
+import { USER_SCOPE, parseItemId, type External, type Policy } from "../policy/types.js";
 import { loadState } from "../state.js";
 import { readDevice, seenCheckouts, type SyncDeps } from "../sync.js";
 import { findSecret, secretRefusal } from "./secret.js";
@@ -126,12 +127,12 @@ function knownRepos(policy: Policy, checkouts: Checkout[], seen: [string, string
     if (name) set.add(name);
     byId.set(key, set);
   };
-  const literal = (r: string) => !r.includes("*");
-  for (const [name, t] of Object.entries(policy.targets)) {
-    const repos = t.repos === undefined ? [] : [t.repos].flat().filter(literal);
-    repos.forEach((r) => add(r, repos.length === 1 ? name : undefined));
+  const literal = (r: string) => !r.includes("*") && r.includes("/");
+  for (const [name, repos] of Object.entries(policy.groups)) {
+    const ids = repos.filter(literal);
+    ids.forEach((r) => add(r, ids.length === 1 ? name : undefined));
   }
-  for (const r of policy.rules) if (typeof r.to !== "string" && r.to.repos !== undefined) [r.to.repos].flat().filter(literal).forEach((x) => add(x));
+  for (const r of literalRepos(policy)) add(r);
   for (const c of checkouts) if (c.identity) add(c.identity, basename(c.path));
   for (const [id, path] of seen) add(id, basename(path));
   return [...byId].map(([identity, names]) => ({ identity, names: [...names].sort() })).sort((a, b) => a.identity.localeCompare(b.identity));
@@ -182,46 +183,40 @@ export function scopeLabel(ws: Workspace, scope: string): string {
   return scope.startsWith("repo:") ? repoName(ws, scope.slice(5)) : scope;
 }
 
-export function targetLabel(ws: Workspace, to: string | Target): string {
-  if (typeof to === "string") return to;
-  const agents = to.agents?.length ? listText(to.agents.map(agentLabel)) : "";
-  const repos = to.repos === undefined ? ["*"] : [to.repos].flat();
-  const where = repos.includes("*") ? "everywhere" : listText(repos.map((r) => (r.includes("*") ? r : repoName(ws, normalizeRemote(r)))));
+const scopeText = (ws: Workspace, t: string) =>
+  t === USER_SCOPE ? "user scope" : t.includes("*") || ws.policy.groups[t] ? t : repoName(ws, normalizeRemote(t));
+
+export function targetLabel(ws: Workspace, t: Target): string {
+  const agents = t.agents?.length ? listText(t.agents.map(agentLabel)) : "";
+  const where = t.repos === null ? "everywhere" : listText(t.repos.map((r) => scopeText(ws, r)));
   if (!agents) return where;
   return where === "everywhere" ? `${agents} everywhere` : `${agents} in ${where}`;
 }
 
-export const targetDef = (p: Policy, to: string | Target): Target | undefined => (typeof to === "string" ? p.targets[to] : to);
-
-export function canonicalDef(t: Target): string {
-  const repos = (t.repos === undefined ? ["*"] : [t.repos].flat()).map((r) => (r.includes("*") ? r : normalizeRemote(r).toLowerCase())).sort();
-  return JSON.stringify([repos.includes("*") ? ["*"] : repos, t.agents ? [...t.agents].sort() : null]);
-}
-
-export function ruleLine(ws: { text: string; policy: Policy }, id: string): number | null {
-  const index = ws.policy.rules.findIndex((r) => (r.id ?? ruleId(r)) === id);
-  if (index < 0) return null;
-  let seen = -1;
-  const lines = ws.text.split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    if (/^\s*\[\[\s*rule\s*\]\]/.test(lines[i]!) && ++seen === index) return i + 1;
+// The line an entry starts on: its [table.key] header, or its key line inside [skills] or [plugins].
+export function entryLine(text: string, ref: EntryRef): number | null {
+  const lines = text.split("\n").map((l) => l.trim());
+  const keys = [ref.key, JSON.stringify(ref.key)];
+  const opens = (l: string, head: string) => l.startsWith(head) && /^(#|$)/.test(l.slice(head.length).trim());
+  const hit = lines.findIndex((l) => keys.some((k) => opens(l, `[${ref.table}.${k}]`)));
+  if (hit >= 0) return hit + 1;
+  const table = lines.findIndex((l) => opens(l, `[${ref.table}]`));
+  if (table < 0) return null;
+  for (let i = table + 1; i < lines.length && !lines[i]!.startsWith("["); i++) {
+    if (keys.some((k) => lines[i]!.startsWith(k) && lines[i]!.slice(k.length).trim().startsWith("="))) return i + 1;
   }
   return null;
 }
 
-export function ruleText(ws: Workspace, r: RuleRef | Rule): string {
-  const verb = "verb" in r ? r.verb : "";
-  return `${verb} ${r.items.join(", ")} to ${typeof r.to === "string" ? r.to : targetLabel(ws, r.to)}`;
+// "agentcfg.toml:12 (skills.x reaches every agent except claude everywhere)".
+export function entryLocation(ws: Pick<Workspace, "text" | "policy">, ref: EntryRef): string {
+  const line = entryLine(ws.text, ref);
+  return `${POLICY_FILE}${line ? `:${line}` : ""} (${entryText(ws.policy, ref)})`;
 }
 
-export function ruleLocation(ws: Workspace, r: RuleRef): string {
-  const line = ruleLine(ws, r.id);
-  return line ? `${POLICY_FILE}:${line}` : `${POLICY_FILE} rule ${r.id}`;
-}
+// Before and after text of the entry an edit changed, for the Changed lines.
+export const entryChange = (before: string, after: string, item: string) => ({ before: entrySource(before, item), after: entrySource(after, item) });
 
-export const ruleName = (ws: Workspace, r: RuleRef) => `${ruleLocation(ws, r)} (${ruleText(ws, r)})`;
-
-// Every device's [external] observations, for validation and explain.
 export const externalOf = (ws: Pick<Workspace, "inventory">): Record<string, Readonly<External>> => externalUnion(ws.inventory);
 
 // Whether a needs-you action talks about this item, for pairing failures with their effect row.
@@ -234,9 +229,8 @@ export function resolvedState(e: Explanation): string {
   if (e.retired) return "retired";
   if (e.visible) return "given";
   if (e.observed) return "observed";
-  if (e.decidedBy.some((r) => r.verb === "deny")) return "denied";
-  if (e.decidedBy.some((r) => r.verb === "only")) return "excluded";
-  return "unselected";
+  if (e.excluded) return "excluded";
+  return e.entry ? "off" : "unselected";
 }
 
 type Install = { device: string; p: PluginEntry };
@@ -263,9 +257,8 @@ export function knownItems(ws: Workspace): string[] {
   return [
     ...[...ws.library.keys(), ...Object.keys(p.skills)].map((s) => `skill:${s}`),
     ...Object.keys(p.mcp).map((m) => `mcp:${m}`),
-    ...Object.keys(p.bundles).map((b) => `bundle:${b}`),
     ...Object.entries(p.sources).flatMap(([alias, s]) => [`source:${alias}`, ...(s.skills ?? []).map((n) => `skill:${n}`)]),
-    ...p.rules.flatMap((r) => r.items),
+    ...Object.keys(p.reach),
     ...Object.values(externalOf(ws)).flatMap((e) => e.provides),
     ...pluginItems(ws),
   ];
@@ -336,13 +329,10 @@ export function checkAgents(ws: Workspace, agents: string[]): Result | null {
 
 export interface RepoRef {
   identity: string;
-  register?: { name: string; repos: string };
 }
 
 export interface RepoOpts {
   lenient?: boolean;
-  register?: boolean;
-  taken?: string[];
 }
 
 const URL_FORM = /^[a-z][a-z0-9+.-]*:\/\/|^[^@\s/\\]+@[^:\s/\\]+:/i;
@@ -364,44 +354,25 @@ const repoRefused = (code: string, input: string, why: string, needsText: string
 const ambiguousRepo = (input: string, ids: string[]) =>
   repoRefused("ambiguous_repo", input, `more than one repo is named ${input}: ${listText(ids)}`, "Name the repo by its URL or a path to its checkout", `Use one of ${ids.map((i) => `https://${i}`).join(", ")} and retry`);
 
-const hasTarget = (ws: Pick<Workspace, "policy">, identity: string) =>
-  Object.values(ws.policy.targets).some((t) => t.repos !== undefined && [t.repos].flat().some((r) => !r.includes("*") && normalizeRemote(r).toLowerCase() === identity.toLowerCase()));
-
-// An identity with no target gets one named after its folder, or <owner>-<folder> when another repo has that name.
-function withTarget(ws: Pick<Workspace, "policy">, input: string, identity: string, folder: string, opts: RepoOpts): RepoRef | Result {
-  if (!opts.register || hasTarget(ws, identity)) return { identity };
-  const parts = identity.split("/");
-  const candidates = parts.length > 2 ? [folder, `${parts[parts.length - 2]}-${folder}`] : [folder];
-  const name = candidates.find((n) => !ws.policy.targets[n] && !opts.taken?.includes(n));
-  if (name) return { identity, register: { name, repos: identity } };
-  return repoRefused("ambiguous_repo", input, `targets ${listText(candidates)} already name other repos, so ${identity} has no free target name`,
-    `Add a target for ${identity} with ${NAME} target add <name> --repos ${identity}`, "Add the target, then retry with --to or its name");
-}
-
-const lastSegment = (identity: string) => identity.split("/").pop() ?? identity;
-
-// A --repo value: a wildcard, a path to a checkout, a known name or identity, or a remote URL.
+// A --repo value: user, a [groups] name, a wildcard, a path to a checkout, a known name or identity, or a remote URL.
 export async function resolveRepo(ws: Pick<Workspace, "policy" | "repos" | "cwd" | "platform">, input: string, opts: RepoOpts = {}): Promise<RepoRef | Result> {
-  if (input.includes("*")) return { identity: input };
+  if (input === USER_SCOPE || input.includes("*") || ws.policy.groups[input]) return { identity: input };
   const path = pathInput(ws, input);
   if (path) {
     const co = await checkoutAt(path).catch(() => null);
     if (!co?.worktrees.length) return repoRefused("unknown_repo", input, `${path} is not inside a git checkout`, "Give a path inside a git checkout", "Fix the path and retry");
     if (!co.identity) return repoRefused("unknown_repo", input, `the checkout at ${co.path} has no origin remote, which ${NAME} uses to identify a repo`, "Add an origin remote to the checkout", "Run git remote add origin <url>, then retry");
-    const known = ws.repos.find((r) => r.identity.toLowerCase() === co.identity!.toLowerCase())?.identity ?? co.identity;
-    return withTarget(ws, input, known, (ws.platform === "win32" ? win32 : posix).basename(co.path), opts);
+    return { identity: ws.repos.find((r) => r.identity.toLowerCase() === co.identity!.toLowerCase())?.identity ?? co.identity };
   }
-  const named = [ws.policy.targets[input]?.repos ?? []].flat();
-  if (named.length === 1 && !named[0]!.includes("*")) return { identity: normalizeRemote(named[0]!) };
   const byName = ws.repos.filter((r) => r.names.includes(input));
   if (byName.length > 1) return ambiguousRepo(input, byName.map((r) => r.identity));
-  if (byName.length) return withTarget(ws, input, byName[0]!.identity, input, opts);
+  if (byName.length) return { identity: byName[0]!.identity };
   const id = normalizeRemote(input);
   const byId = ws.repos.find((r) => r.identity.toLowerCase() === id.toLowerCase());
-  if (byId) return withTarget(ws, input, byId.identity, lastSegment(byId.identity), opts);
+  if (byId) return { identity: byId.identity };
   if (URL_FORM.test(input) || (opts.lenient && input.includes("/"))) {
     if (id.split("/").filter(Boolean).length < 2) return repoRefused("unknown_repo", input, "the URL names no repo path", "Give the repo's full URL", "Fix the URL and retry");
-    return withTarget(ws, input, id, lastSegment(id), opts);
+    return { identity: id };
   }
   const pool = input.includes("/") ? ws.repos.map((r) => r.identity) : ws.repos.flatMap((r) => [...r.names, r.identity]);
   return unknown("repo", input, closest(input, pool));
@@ -412,32 +383,37 @@ export interface Scope {
   repo: string | null;
 }
 
+// The scopes a target names, with every known repo standing in for "every repo".
 export function scopesFor(ws: Workspace, targets: Target[]): Scope[] {
   const out = new Map<string, Scope>();
   const add = (s: Scope) => out.set(s.id, s);
-  for (const t of targets) {
-    const repos = t.repos === undefined ? ["*"] : [t.repos].flat();
-    for (const pat of repos) {
-      if (pat === "*") {
-        add({ id: "user", repo: null });
-        ws.repos.forEach((r) => add({ id: `repo:${r.identity}`, repo: r.identity }));
-      } else if (pat.includes("*")) {
-        const hits = ws.repos.filter((r) => repoMatches(pat, r.identity));
-        if (hits.length) hits.forEach((r) => add({ id: `repo:${r.identity}`, repo: r.identity }));
-        else add({ id: `repo:${pat}`, repo: pat });
-      } else {
-        const id = normalizeRemote(pat);
-        add({ id: `repo:${id}`, repo: id });
-      }
+  const user = () => add({ id: "user", repo: null });
+  const token = (pat: string) => {
+    if (pat === USER_SCOPE) user();
+    else if (ws.policy.groups[pat]) ws.policy.groups[pat]!.forEach(token);
+    else if (pat.includes("*")) {
+      const hits = ws.repos.filter((r) => repoMatches(pat, r.identity));
+      if (hits.length) hits.forEach((r) => add({ id: `repo:${r.identity}`, repo: r.identity }));
+      else add({ id: `repo:${pat}`, repo: pat });
+    } else {
+      const id = normalizeRemote(pat);
+      add({ id: `repo:${id}`, repo: id });
     }
+  };
+  for (const t of targets) {
+    if (t.repos !== null) {
+      t.repos.forEach(token);
+      continue;
+    }
+    user();
+    ws.repos.forEach((r) => add({ id: `repo:${r.identity}`, repo: r.identity }));
   }
   return [...out.values()];
 }
 
-export const isWide = (t: Target) => {
-  const repos = t.repos === undefined ? ["*"] : [t.repos].flat();
-  return repos.length > 1 || repos.some((r) => r.includes("*"));
-};
+export const EVERYWHERE: Target = { agents: null, repos: null };
+
+export const isWide = (t: Target) => t.repos === null || t.repos.length > 1 || t.repos.some((r) => r.includes("*"));
 
 export const explainAt = (p: Policy, item: string, agent: string, s: Scope) => explain(p, item, agent, s.repo);
 

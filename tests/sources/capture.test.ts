@@ -6,7 +6,6 @@ import { activeAgents, loadRegistry } from "../../src/agents/registry.js";
 import { checkoutAt } from "../../src/device.js";
 import { discoverExternal } from "../../src/external.js";
 import type { DeviceInventory, PluginEntry } from "../../src/inventory.js";
-import { addRule } from "../../src/policy/edit.js";
 import { parsePolicy } from "../../src/policy/parse.js";
 import { applyOverrides } from "../../src/render/overrides.js";
 import { planPlugins } from "../../src/render/plugins.js";
@@ -67,11 +66,8 @@ const policyText = () => {
     `pin = "${PIN}"`,
     'modes = { claude = "native", codex = "native", pi = "native" }',
     "",
-    "[targets]",
-    'everywhere = { repos = "*" }',
-    "",
   ].join("\n");
-  return addRule(text, { verb: "give", items: ["source:superpowers"], to: "everywhere" }).text;
+  return text;
 };
 
 const parse = (text: string) => {
@@ -87,17 +83,16 @@ const owned = (agent: Agent, enabled = true): State => ({
   keys: { [`native:superpowers:${agent}`]: JSON.stringify({ key: KEY[agent], pin: PIN, enabled }) },
 });
 
-it.each(["claude", "codex", "pi"] as const)("%s: an in-agent switch-off becomes a deny rule", (agent) => {
+it.each(["claude", "codex", "pi"] as const)("%s: an in-agent switch-off takes the agent out of the source's entry", (agent) => {
   OBSERVE[agent]();
   const text = policyText();
   const state = owned(agent);
   const cap = captureNative(text, parse(text), state, ENV);
 
-  const rules = parse(cap.text).rules.filter((r) => r.verb === "deny");
-  expect(rules).toEqual([expect.objectContaining({ items: ["source:superpowers"], to: { agents: [agent] } })]);
+  expect(cap.text).toBe(`${text}agents = { except = ["${agent}"] }\n`);
   expect(cap.changes).toHaveLength(1);
   expect(cap.effects).toEqual([
-    expect.objectContaining({ item: "source:superpowers", agent, layer: "policy", before: "given", after: "denied" }),
+    expect.objectContaining({ item: "source:superpowers", agent, layer: "policy", before: "given", after: "off" }),
   ]);
   const key = state.keys[`native:superpowers:${agent}`];
   if (agent === "pi") expect(key).toBeUndefined();
@@ -207,8 +202,7 @@ const plugin = (agent: PluginEntry["agent"], id: string): PluginEntry => {
   };
 };
 const inventory = (...plugins: PluginEntry[]): DeviceInventory => ({ device: "t", observedAt: "", plugins, external: {} });
-const pluginRule = (verb: string, agents?: string[], repos?: string) =>
-  `[[rule]]\n${verb} = ["plugin:foo"]\nto = { ${[agents && `agents = ${JSON.stringify(agents)}`, repos && `repos = ${JSON.stringify(repos)}`].filter(Boolean).join(", ")} }\n`;
+const pluginEntry = (reach: string) => `[plugins]\nfoo = ${reach}\n`;
 const PI_ON = "npm:foo";
 const PI_OFF = { source: "npm:foo", extensions: [], skills: [], prompts: [], themes: [] };
 const USER: Record<Agent, { id: string; write: (on: boolean) => void }> = {
@@ -222,41 +216,28 @@ const withPrior = (agent: Agent, value: boolean, wrote: boolean): State => ({
 });
 
 it.each([
-  { agent: "claude", rules: pluginRule("give", undefined, "*"), now: false, after: [["give", undefined], ["deny", ["claude"]]] },
-  { agent: "codex", rules: pluginRule("give", ["codex"]), now: false, after: [["deny", ["codex"]]] },
-  { agent: "pi", rules: pluginRule("deny", ["pi"]), now: true, after: [["give", ["pi"]]] },
-  { agent: "claude", rules: pluginRule("give", undefined, "*") + pluginRule("deny", ["claude"]), now: true, after: [["give", undefined]] },
-] as const)("$agent: a managed user-scope plugin turned $now in the agent becomes a rule for that agent", ({ agent, rules, now, after }) => {
+  { agent: "claude", entry: "{}", now: false, after: '{ agents = { except = ["claude"] } }' },
+  { agent: "codex", entry: '{ agents = ["codex"] }', now: false, after: "{ agents = [] }" },
+  { agent: "pi", entry: '{ agents = { except = ["pi"] } }', now: true, after: "{}" },
+  { agent: "claude", entry: '{ agents = ["pi"] }', now: true, after: '{ agents = ["pi", "claude"] }' },
+] as const)("$agent: a managed user-scope plugin turned $now in the agent edits its entry for that agent", ({ agent, entry, now, after }) => {
   const prior = { value: now, wrote: !now };
   USER[agent].write(now);
   const state = withPrior(agent, prior.value, prior.wrote);
-  const cap = captureNative(rules, parse(rules), state, ENV, inventory(plugin(agent, USER[agent].id)));
+  const text = pluginEntry(entry);
+  const cap = captureNative(text, parse(text), state, ENV, inventory(plugin(agent, USER[agent].id)));
 
-  expect(parse(cap.text).rules.map((r) => [r.verb, typeof r.to === "string" ? r.to : r.to.agents])).toEqual(after);
+  expect(cap.text).toBe(pluginEntry(after));
   expect(cap.changes).toEqual([expect.objectContaining({ operation: "capture", item: "plugin:foo" })]);
   expect(cap.effects).toEqual([
-    expect.objectContaining({ item: "plugin:foo", agent, scope: "user", layer: "policy", before: now ? "denied" : "given", after: now ? "given" : "denied" }),
+    expect.objectContaining({ item: "plugin:foo", agent, scope: "user", layer: "policy", before: now ? "off" : "given", after: now ? "given" : "off" }),
   ]);
   expect(JSON.parse(state.keys[`pluginprior:${agent}:${USER[agent].id}`]!)).toEqual(prior);
 });
 
-it.each([
-  { name: "an all-agents deny", rules: pluginRule("give", ["claude"]) + pluginRule("deny", undefined, "*"), line: 4, text: "deny plugin:foo to every agent" },
-  { name: "an only that leaves the agent out", rules: pluginRule("only", ["codex"]), line: 1, text: "only plugin:foo to codex" },
-])("a switch-on that $name still decides writes no rule and goes under Needs you", ({ rules, line, text }) => {
+it("a flip in the agent of a value the entry already matched is captured, not reverted", async () => {
   USER.claude.write(true);
-  const state = withPrior("claude", true, false);
-  const cap = captureNative(rules, parse(rules), state, ENV, inventory(plugin("claude", "foo@m1")));
-  expect(cap.text).toBe(rules);
-  expect(cap.changes).toEqual([]);
-  expect(cap.needsYou).toEqual([expect.objectContaining({ reason_code: "capture_blocked", agent: "claude", scope: "user" })]);
-  expect(cap.needsYou[0]!.action).toContain(`agentcfg.toml:${line} (${text})`);
-  expect(cap.needsYou[0]!.action).toContain("switch it back");
-});
-
-it("a flip in the agent of a value the rule already matched is captured, not reverted", async () => {
-  USER.claude.write(true);
-  const give = pluginRule("give", ["claude"]);
+  const give = pluginEntry('{ agents = ["claude"] }');
   const inv = inventory(plugin("claude", "foo@m1"));
   const render = async (text: string) => {
     const policy = parse(text);
@@ -270,21 +251,21 @@ it("a flip in the agent of a value the rule already matched is captured, not rev
 
   const state = loadState();
   const cap = captureNative(give, parse(give), state, ENV, inv);
-  expect(parse(cap.text).rules.map((r) => [r.verb, typeof r.to === "string" ? r.to : r.to.agents])).toEqual([["deny", ["claude"]]]);
+  expect(cap.text).toBe(pluginEntry("{ agents = [] }"));
   await render(cap.text);
   expect(JSON.parse(readFileSync(claudeSettings(), "utf8"))).toEqual({ enabledPlugins: { "foo@m1": false } });
 });
 
 it.each([
-  { name: "a plugin no rule manages", rules: "", now: false },
-  { name: "a value agentcfg wrote", rules: pluginRule("give", ["claude"]), now: true },
-  { name: "a pending rule change", rules: pluginRule("deny", ["claude"]), now: false },
-])("$name is not captured", ({ rules, now }) => {
+  { name: "a plugin no entry manages", text: "", now: false },
+  { name: "a value agentcfg wrote", text: pluginEntry('{ agents = ["claude"] }'), now: true },
+  { name: "a pending entry change", text: pluginEntry("{ agents = [] }"), now: false },
+])("$name is not captured", ({ text, now }) => {
   USER.claude.write(now);
   const state = withPrior("claude", false, true);
   const before = JSON.stringify(state.keys);
-  const cap = captureNative(rules, parse(rules), state, ENV, inventory(plugin("claude", "foo@m1")));
-  expect(cap.text).toBe(rules);
+  const cap = captureNative(text, parse(text), state, ENV, inventory(plugin("claude", "foo@m1")));
+  expect(cap.text).toBe(text);
   expect(cap.changes).toEqual([]);
   expect(JSON.stringify(state.keys)).toBe(before);
 });
@@ -303,7 +284,7 @@ it.each([
   git(repo, "remote", "add", "origin", "git@github.com:o/app.git");
   git(repo, "commit", "-q", "--allow-empty", "-m", "init");
   putJson(join(home, ".pi/agent/trust.json"), { [join(home, "code")]: true });
-  const rules = pluginRule("deny", [agent], "github.com/o/app");
+  const rules = pluginEntry(`{ agents = ["${agent}"], repos = { except = ["github.com/o/app"] } }`);
   const policy = parse(rules);
   const registry = loadRegistry(policy);
   const agents = activeAgents(policy).filter((a) => registry[a]);

@@ -1,36 +1,35 @@
-import { ruleId } from "./edit.js";
-import { normalizeRemote, repoMatches } from "../identity.js";
-import { BUILTIN_AGENT_IDS, parseItemId } from "./types.js";
-import type { Policy, Rule, SourceMode, Target, Verb } from "./types.js";
+import { normalizeRemote } from "../identity.js";
+import { describeReach, literalScopes, reaches } from "./reach.js";
+import { BUILTIN_AGENT_IDS, USER_SCOPE, parseItemId, type ItemKind, type Policy, type SourceMode } from "./types.js";
 
-export interface RuleRef {
-  id: string;
-  verb: Verb;
-  items: string[];
-  to: string | Target;
+export type EntryTable = "skills" | "mcp" | "sources" | "plugins";
+
+export interface EntryRef {
+  table: EntryTable;
+  key: string;
 }
 
 export interface Explanation {
   visible: boolean;
-  decidedBy: RuleRef[];
-  blockedGrants: RuleRef[];
+  // the entry that decides this cell; null when the item has none, which leaves it unmanaged
+  entry: EntryRef | null;
   retired?: boolean;
-  undefinedMcp?: boolean;
-  // a plugin cell no rule matches: agentcfg leaves the agent's own state alone
+  // an unmanaged plugin: agentcfg leaves the agent's own state alone
   observed?: boolean;
+  // a source skill its source's exclude list leaves out
+  excluded?: boolean;
 }
 
 export interface Effective {
   skills: string[];
   mcp: string[];
-  undefinedMcp: string[];
   sources: string[];
   plugins: { on: string[]; off: string[] };
 }
 
 export interface Cell {
   on: boolean;
-  decidedBy: RuleRef[];
+  entry: EntryRef | null;
 }
 
 export interface Matrix {
@@ -40,10 +39,28 @@ export interface Matrix {
 
 const MATRIX_BUILTIN_AGENTS = BUILTIN_AGENT_IDS.filter((a) => a !== "generic");
 
+const TABLE: Record<ItemKind, EntryTable> = { skill: "skills", mcp: "mcp", source: "sources", plugin: "plugins" };
+
+export function entryRef(item: string): EntryRef | null {
+  const parsed = parseItemId(item);
+  return parsed ? { table: TABLE[parsed.kind], key: parsed.name } : null;
+}
+
+const bareKey = (k: string) => (/^[A-Za-z0-9_-]+$/.test(k) ? k : JSON.stringify(k));
+export const entryName = (e: EntryRef) => `${e.table}.${bareKey(e.key)}`;
+
+const itemOf = (e: EntryRef) => `${Object.entries(TABLE).find(([, t]) => t === e.table)![0]}:${e.key}`;
+
+// "skills.x reaches every agent except claude everywhere".
+export function entryText(p: Policy, e: EntryRef): string {
+  const reach = p.reach[itemOf(e)];
+  return `${entryName(e)} reaches ${reach ? describeReach(reach) : "nothing"}`;
+}
+
+// A source's skills, plus the source itself.
 export function expandItems(p: Policy, items: string[]): string[] {
   const out = items.flatMap((i) => {
     const parsed = parseItemId(i);
-    if (parsed?.kind === "bundle") return (p.bundles[parsed.name] ?? []).map((s) => (parseItemId(s) ? s : `skill:${s}`));
     if (parsed?.kind === "source") return [i, ...(p.sources[parsed.name]?.skills ?? []).map((s) => `skill:${s}`)];
     return [i];
   });
@@ -55,84 +72,62 @@ export const sourceMode = (p: Policy, alias: string, agent: string): SourceMode 
 export const sourcesOf = (p: Policy, skill: string): string[] =>
   Object.keys(p.sources).filter((a) => p.sources[a]!.skills?.includes(skill));
 
-function targetMatches(t: Target | undefined, agent: string, repo: string | null): boolean {
-  if (!t) return false;
-  if (t.agents && !t.agents.includes(agent)) return false;
-  const repos = t.repos === undefined ? ["*"] : typeof t.repos === "string" ? [t.repos] : t.repos;
-  return repos.some((pat) => repoMatches(pat, repo));
-}
-
-const ruleMatches = (p: Policy, r: Rule, agent: string, repo: string | null) =>
-  targetMatches(typeof r.to === "string" ? p.targets[r.to] : r.to, agent, repo);
-
-const refOf = (r: Rule): RuleRef => ({ id: r.id ?? ruleId(r), verb: r.verb, items: r.items, to: r.to });
-const refs = (rules: Rule[]): RuleRef[] => rules.map(refOf).sort((a, b) => a.id.localeCompare(b.id));
+// A source that delivers this skill to the cell: it reaches the cell and does not exclude the skill.
+export const sourceReaches = (p: Policy, alias: string, skill: string, agent: string, repo: string | null): boolean => {
+  const reach = p.reach[`source:${alias}`];
+  return !!reach && !p.sources[alias]!.exclude.includes(skill) && reaches(p.groups, reach, agent, repo);
+};
 
 export function explain(p: Policy, item: string, agent: string, repo: string | null): Explanation {
-  const naming = (verb: Verb) => p.rules.filter((r) => r.verb === verb && expandItems(p, r.items).includes(item));
   const parsed = parseItemId(item);
-
-  const grants = naming("give").filter((r) => ruleMatches(p, r, agent, repo));
-  const onlys = naming("only");
-  const failing = onlys.filter((r) => !ruleMatches(p, r, agent, repo));
-  const denies = naming("deny").filter((r) => ruleMatches(p, r, agent, repo));
-
-  const out: Explanation = { visible: false, decidedBy: [], blockedGrants: [] };
-  if (parsed?.kind === "mcp" && !(parsed.name in p.mcp)) out.undefinedMcp = true;
-
-  if (parsed?.kind === "skill" && p.skills[parsed.name]?.lifecycle === "retired") {
-    out.retired = true;
-    return out;
+  const ref = entryRef(item);
+  const own = p.reach[item];
+  if (parsed?.kind === "skill" && p.skills[parsed.name]?.lifecycle === "retired") return { visible: false, entry: ref, retired: true };
+  if (own && reaches(p.groups, own, agent, repo)) return { visible: true, entry: ref };
+  if (parsed?.kind === "skill") {
+    const via = sourcesOf(p, parsed.name);
+    const on = via.find((a) => sourceReaches(p, a, parsed.name, agent, repo));
+    if (on) return { visible: true, entry: { table: "sources", key: on } };
+    if (!own && via.length) {
+      const alias = via[0]!;
+      return { visible: false, entry: { table: "sources", key: alias }, ...(p.sources[alias]!.exclude.includes(parsed.name) ? { excluded: true } : {}) };
+    }
   }
-
-  if (grants.length > 0 && failing.length === 0 && denies.length === 0) {
-    out.visible = true;
-    out.decidedBy = refs([...grants, ...onlys]);
-  } else {
-    out.decidedBy = refs([...failing, ...denies]);
-    if (out.decidedBy.length > 0) out.blockedGrants = refs(grants);
-    else if (parsed?.kind === "plugin") out.observed = true;
-  }
-  return out;
+  if (own) return { visible: false, entry: ref };
+  return { visible: false, entry: null, ...(parsed?.kind === "plugin" ? { observed: true } : {}) };
 }
 
 export const visible = (p: Policy, item: string, agent: string, repo: string | null): boolean =>
   explain(p, item, agent, repo).visible;
 
 function candidates(p: Policy): string[] {
-  const all = new Set<string>([
-    ...Object.keys(p.skills).map((s) => `skill:${s}`),
-    ...Object.keys(p.mcp).map((m) => `mcp:${m}`),
-    ...p.rules.flatMap((r) => expandItems(p, r.items)),
-  ]);
-  return [...all].filter((i) => parseItemId(i)?.kind !== "bundle").sort();
+  const all = new Set<string>([...Object.keys(p.reach), ...expandItems(p, Object.keys(p.sources).map((s) => `source:${s}`))]);
+  return [...all].sort();
 }
 
 export function effective(p: Policy, agent: string, repo: string | null): Effective {
-  const out: Effective = { skills: [], mcp: [], undefinedMcp: [], sources: [], plugins: { on: [], off: [] } };
+  const out: Effective = { skills: [], mcp: [], sources: [], plugins: { on: [], off: [] } };
   const nativeSkill = (name: string) => sourcesOf(p, name).some((a) => sourceMode(p, a, agent) === "native");
   for (const item of candidates(p)) {
     const parsed = parseItemId(item)!;
+    const e = explain(p, item, agent, repo);
     if (parsed.kind === "source") {
-      if (explain(p, item, agent, repo).visible) out.sources.push(parsed.name);
+      if (e.visible) out.sources.push(parsed.name);
     } else if (parsed.kind === "plugin") {
-      const e = explain(p, item, agent, repo);
       if (!e.observed) (e.visible ? out.plugins.on : out.plugins.off).push(parsed.name);
-    } else if (parsed.kind === "skill" || parsed.kind === "mcp") {
-      const e = explain(p, item, agent, repo);
+    } else {
       if (!e.visible) continue;
       if (parsed.kind === "skill" && nativeSkill(parsed.name)) continue;
       (parsed.kind === "skill" ? out.skills : out.mcp).push(parsed.name);
-      if (e.undefinedMcp) out.undefinedMcp.push(parsed.name);
     }
   }
   return out;
 }
 
-function literalRepos(p: Policy): string[] {
-  const named = Object.values(p.targets).flatMap((t) => (t.repos === undefined ? [] : [t.repos].flat()));
-  const inline = p.rules.flatMap((r) => (typeof r.to === "string" || r.to.repos === undefined ? [] : [r.to.repos].flat()));
-  const literal = [...named, ...inline].filter((r) => !r.includes("*")).map(normalizeRemote);
+// The repo identities the policy names outright, for the matrix columns and the repos a command knows.
+export function literalRepos(p: Policy): string[] {
+  const tokens = [...Object.values(p.reach).flatMap(literalScopes), ...Object.values(p.groups).flat()];
+  const literal = tokens.filter((r) => r !== USER_SCOPE && !r.includes("*") && !p.groups[r] && r.includes("/")).map(normalizeRemote);
   return [...new Set(literal)].sort();
 }
 
@@ -140,14 +135,13 @@ export function matrix(p: Policy, axis: { repo: string | null } | { agent: strin
   const items = candidates(p);
   const cell = (item: string, agent: string, repo: string | null): Cell => {
     const e = explain(p, item, agent, repo);
-    return { on: e.visible, decidedBy: e.decidedBy };
+    return { on: e.visible, entry: e.entry };
   };
   if ("repo" in axis) {
     const columns = [...MATRIX_BUILTIN_AGENTS, ...Object.keys(p.agents).filter((a) => !(MATRIX_BUILTIN_AGENTS as readonly string[]).includes(a) && a !== "generic")];
     return { columns, rows: items.map((item) => ({ item, cells: columns.map((a) => cell(item, a, axis.repo)) })) };
   }
-  const repos = literalRepos(p);
-  const columns = [...repos, "user"];
+  const columns = [...literalRepos(p), "user"];
   return {
     columns,
     rows: items.map((item) => ({ item, cells: columns.map((c) => cell(item, axis.agent, c === "user" ? null : c)) })),
