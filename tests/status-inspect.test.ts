@@ -56,3 +56,17 @@ control  = "none"
     expect(out.effect).toContainEqual(expect.objectContaining({ item: "skill:org-skills:executing-plans", layer: "external" }));
   });
 });
+
+describe("status reports a policy that fmt would change", () => {
+  beforeEach(() => {
+    fx = setupCli("[skills]\nto-spec = {}\npr  = {}\n");
+  });
+
+  it("until fmt sorts it", async () => {
+    const unformatted = async () => json((await cmd("status", "--json")).stdout).unchanged.filter((u) => u.reason_code === "policy_unformatted");
+    expect(await unformatted()).toHaveLength(1);
+    expect((await cmd("fmt", "--yes")).code).toBeLessThan(2);
+    expect(fx.remotePolicy()).toMatch(/^pr  = \{\}\nto-spec = \{\}$/m);
+    expect(await unformatted()).toEqual([]);
+  }, 120_000);
+});

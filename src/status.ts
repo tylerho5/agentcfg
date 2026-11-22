@@ -10,6 +10,7 @@ import { scanIntake } from "./intake.js";
 import { readJournal } from "./journal.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, type Effect, type NeedsYou, type Result, type Unchanged } from "./output.js";
+import { fmtPolicy } from "./policy/edit.js";
 import { everywhere, sameReach } from "./policy/reach.js";
 import { effective, entryName, entryRef, expandItems, explain, sourceMode } from "./policy/resolve.js";
 import { NATIVE_AGENTS, parseItemId, type Policy } from "./policy/types.js";
@@ -308,6 +309,10 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
       reason_code: "external_read_only", agent: "all", scope: "everywhere",
       action: `${where} asks to ${refusal.verb === "give" ? "give" : "limit"} ${refusal.item}, but ${externalLabel(inventory, refusal.entry)} records it as a ${refusal.source_kind}. ${refusal.owner_action}.`,
     });
+  }
+
+  if (fmtPolicy(text) !== text) {
+    out.unchanged.push(note("policy_unformatted", `${POLICY_FILE} is not in fmt order. Run ${NAME} fmt to sort it`));
   }
 
   if (drift.length) {
