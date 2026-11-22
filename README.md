@@ -270,7 +270,7 @@ Memory sync also carries agent instruction files, through two built-in stores th
 | Store | Files | Key |
 |---|---|---|
 | `user-instructions` | Claude: `CLAUDE.md` in `CLAUDE_CONFIG_DIR` (default `~/.claude`). Codex: `AGENTS.md`, `AGENTS.override.md` in `CODEX_HOME` (default `~/.codex`). Pi: `AGENTS.md`, `CLAUDE.md`, `AGENTS.override.md` in `PI_CODING_AGENT_DIR` (default `~/.pi/agent`). Antigravity: `GEMINI.md`, `AGENTS.md` in `~/.gemini` | The agent's name, so a file lands in the right folder when the config dir differs between devices |
-| `project-instructions` | `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md` and `.claude/CLAUDE.md` at the root of each git checkout under `search_roots` | The project's key, as for memory |
+| `project-instructions` | `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude/CLAUDE.md` and `GEMINI.md` at the root of each git checkout under `search_roots` | The project's key, as for memory |
 
 A file syncs only while git does not track it on that device. A tracked file already travels with its repo, so agentcfg neither copies it in nor writes over it. If git cannot answer for a checkout, its files are left alone and `memory sync` reports `memory_tracked_check_failed`. A file that is a symlink (such as `CLAUDE.md -> AGENTS.md`) is skipped.
 
