@@ -36,12 +36,15 @@ const URL_LIKE = /^[a-z][a-z0-9+.-]*:\/\//i;
 // Names that mark a credential. Shared with the repo-URL redaction in `install.ts` so a name the classifier
 // knows is never printed.
 export const CREDENTIAL_WORDS = ["token", "key", "secret", "password", "auth", "credential", "cookie"];
-const SECRET_WORD = new RegExp(CREDENTIAL_WORDS.join("|"), "i");
 const AUTH_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie)$/i;
 
 const opaqueSegment = (seg: string) => seg.length >= 20 && /[A-Za-z]/.test(seg) && /\d/.test(seg);
 
-const credentialName = (name: string) => SECRET_WORD.test(name) || AUTH_HEADER.test(name);
+// A name is credential-marked when one of its words ends in a credential word, so `apiKey`, `x-api-key` and
+// `client_secret` count and `searchKeywords`, `keystore` and `author` do not.
+const CREDENTIAL_WORD_END = new RegExp(`(?:${CREDENTIAL_WORDS.join("|")}|authorization)s?$`, "i");
+const credentialName = (name: string) =>
+  AUTH_HEADER.test(name) || name.split(/[_.\-\s]+|(?<=[a-z0-9])(?=[A-Z])/).some((w) => CREDENTIAL_WORD_END.test(w));
 
 // "name=value" pairs whose name is credential-marked, in a query string or a fragment.
 const credentialParams = (text: string): boolean =>
@@ -94,7 +97,7 @@ const headerCredential = (value: string): boolean => {
 };
 
 const flagCredential = (name: string, value: string | undefined): boolean => {
-  if (SECRET_WORD.test(name) && value !== undefined && value !== "") return true;
+  if (credentialName(name) && value !== undefined && value !== "") return true;
   if (value === undefined) return false;
   if (/^headers?$/i.test(name)) return headerCredential(value) || urlCredential(value) || assignmentCredential(value);
   return urlCredential(value) || assignmentCredential(value);
