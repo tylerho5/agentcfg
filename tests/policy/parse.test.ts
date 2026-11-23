@@ -77,6 +77,10 @@ pr = { on = [
     ["a bare repo name", '[skills]\npr = { repos = ["api"] }\n', "skills.pr", '"api", which is neither'],
     ["a bare name in on", '[skills]\npr = { on = [{ repos = ["api"] }] }\n', "skills.pr.on[0]", '"api", which is neither'],
     ["a bare name in a group", '[groups]\napps = ["api"]\n', "groups.apps", "not a repo pattern"],
+    ["a leading star in repos", '[skills]\npr = { repos = ["*/api"] }\n', "skills.pr", "only a trailing * is supported"],
+    ["a middle star in on", '[skills]\npr = { on = [{ repos = ["github.com/*/api"] }] }\n', "skills.pr.on[0]", '"github.com/*/api"'],
+    ["a star at both ends in except", '[skills]\npr = { repos = { except = ["github.com/initech/*a*"] } }\n', "skills.pr", '"github.com/initech/*a*"'],
+    ["two trailing stars in a group", '[groups]\napps = ["github.com/initech/**"]\n', "groups.apps", "only a trailing * is supported"],
     ["on beside agents", '[skills]\npr = { agents = ["pi"], on = [{}] }\n', "skills.pr", "not both"],
     ["a bad axis", '[skills]\npr = { agents = { only = ["pi"] } }\n', "skills.pr", "agents must be"],
     ["an unknown skill", "[skills]\nnope = {}\n", "skills.nope", "unknown skill nope"],
@@ -85,6 +89,11 @@ pr = { on = [
     expect(errors).toHaveLength(1);
     expect(errors[0]?.location).toBe(location);
     expect(errors[0]?.message).toContain(fragment);
+  });
+
+  it("accepts the bare star and trailing-star globs in repos and groups", () => {
+    const text = '[groups]\ninitech = ["github.com/initech/*"]\n\n[skills]\npr = { repos = ["*"] }\nto-spec = { repos = { in = ["initech"], except = ["github.com/initech/legacy-*"] } }\n';
+    expect(parse(text).errors).toEqual([]);
   });
 
   it("a sensitive server may reach a glob minus exceptions", () => {
