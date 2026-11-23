@@ -26,10 +26,9 @@ afterEach(() => {
 });
 
 const grilling = (body = "a") => ({ "skills/cat/grilling/SKILL.md": `---\nname: grilling\n---\n${body}\n`, "skills/cat/other/SKILL.md": "---\nname: other\n---\n" });
-const GIVE = '\n[[rule]]\ngive = ["source:matt"]\nto = "everywhere"\n';
 
 function flatPolicy(repo: string, pin: string, follow = false) {
-  return `${BASE_POLICY}\n[sources.matt]\nrepo = ${JSON.stringify(repo)}\n${follow ? "follow = true\n" : ""}pin = "${pin}"\npick = ["grilling"]\nmodes = { claude = "flat", codex = "flat", pi = "flat" }\n${GIVE}`;
+  return `${BASE_POLICY}\n[sources.matt]\nrepo = ${JSON.stringify(repo)}\n${follow ? "follow = true\n" : ""}pin = "${pin}"\npick = ["grilling"]\nmodes = { claude = "flat", codex = "flat", pi = "flat" }\n`;
 }
 
 const sync_ = (): Promise<SyncResult> => sync({ scope: "all", quiet: false }, fx.deps);
@@ -144,7 +143,7 @@ describe("sources in sync and status", { timeout: 30_000 }, () => {
 
   it("native render runs through the runner", async () => {
     const sp = makeUpstream({ ".claude-plugin/plugin.json": '{ "name": "superpowers" }\n', "skills/brainstorming/SKILL.md": "---\nname: brainstorming\n---\n" });
-    const policy = `${BASE_POLICY}\n[sources.superpowers]\nrepo = ${JSON.stringify(sp.url)}\npin = "${sp.head()}"\nmodes = { claude = "native" }\n\n[[rule]]\ngive = ["source:superpowers"]\nto = "everywhere"\n`;
+    const policy = `${BASE_POLICY}\n[sources.superpowers]\nrepo = ${JSON.stringify(sp.url)}\npin = "${sp.head()}"\nmodes = { claude = "native" }\n`;
     fx = setupCli(policy);
     const calls: string[] = [];
     const run: Runner = async (cmd, args) => {

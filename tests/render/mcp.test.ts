@@ -75,23 +75,29 @@ const fakeClaude: Runner = async (cmd, args, opts = {}) => {
 
 const device = (): Device => ({ device: "t", repo: join(home, "lib"), searchRoots: [join(home, "code")], linkKind: "symlink" });
 
-const DEFS = `[mcp.discord]
+const OFF = "agents = []";
+const ALL = `agents = "all"`;
+const PI = `agents = ["pi"]`;
+const CODEX = `agents = ["codex"]`;
+const EXTRA = `[mcp.extra]\ncommand = "x"\n${CODEX}\n`;
+const ACME = `repos = ["github.com/acme/*"]`;
+const SIDE = `repos = ["github.com/friend/side-project"]`;
+
+// The three servers with each one's reach keys; a server left out is off.
+const defs = (reach: Partial<Record<"discord" | "atlas" | "ctx", string>> = {}) => `[mcp.discord]
 command = "{home}/.local/bin/node"
 args    = ["{home}/code/discord-mcp/index.js"]
 env     = ["DISCORD_TOKEN"]
+${reach.discord ?? OFF}
 [mcp.atlas]
 url       = "https://atlas.acme.com/mcp"
 sensitive = true
+${reach.atlas ?? OFF}
 [mcp.ctx]
 command = "npx"
 args    = ["-y", "ctx"]
-[targets]
-everywhere  = { repos = "*" }
-acme = { repos = "github.com/acme/*" }
-side-project = { repos = "github.com/friend/side-project" }
-pi-only     = { agents = ["pi"] }
+${reach.ctx ?? OFF}
 `;
-const rule = (verb: string, items: string[], to: string) => `[[rule]]\n${verb} = [${items.map((i) => `"mcp:${i}"`).join(", ")}]\nto = "${to}"\n`;
 
 async function run(text: string, opts: McpApplyOptions = {}) {
   const { policy, errors } = parsePolicy(text, []);
@@ -106,7 +112,7 @@ describe("MCP rendering", () => {
   it("renders Discord for Pi only in side-project", async () => {
     const fbw = repo("side-project", "git@github.com:friend/side-project.git");
     const other = repo("other", "git@github.com:o/other.git");
-    const { needsYou } = await run(DEFS + rule("give", ["discord"], "side-project") + rule("only", ["discord"], "pi-only"));
+    const { needsYou } = await run(defs({ discord: `${PI}\n${SIDE}` }));
     expect(json(join(fbw, ".pi/mcp-adapter.json"))).toEqual({
       mcpServers: {
         discord: { command: `${home}/.local/bin/node`, args: [`${home}/code/discord-mcp/index.js`], env: { DISCORD_TOKEN: "tok-1234-secret" } },
@@ -124,7 +130,7 @@ describe("MCP rendering", () => {
     const b = repo("b", "git@github.com:acme/b.git");
     const wt = join(home, "code/a-wt");
     git(a, "worktree", "add", "-q", "-b", "side", wt);
-    const text = DEFS + rule("give", ["atlas"], "acme");
+    const text = defs({ atlas: ACME });
     const first = await run(text);
     const atlas = { url: "https://atlas.acme.com/mcp" };
     expect(claudeCalls.map((c) => [c.args.slice(0, 5).join(" "), c.cwd]).sort()).toEqual([
@@ -146,7 +152,7 @@ describe("MCP rendering", () => {
   it("a server given everywhere is written once at user scope per agent", async () => {
     repo("a", "https://github.com/acme/a");
     write(codexUser(), 'model = "m"\n');
-    await run(DEFS + rule("give", ["ctx"], "everywhere"));
+    await run(defs({ ctx: ALL }));
     expect(claudeCalls.map((c) => c.args.slice(0, 5).join(" "))).toEqual(["mcp add-json -s user ctx"]);
     expect(json(piUser()).mcpServers).toEqual({ ctx: { command: "npx", args: ["-y", "ctx"] } });
     const text = read(codexUser());
@@ -156,12 +162,12 @@ describe("MCP rendering", () => {
     expect(existsSync(join(home, "code/a/.pi/mcp-adapter.json"))).toBe(false);
   });
 
-  it("removing the rule removes only what agentcfg added", async () => {
+  it("taking a server off removes only what agentcfg added", async () => {
     write(piUser(), `{\n  "mcpServers": {\n    "mine": { "command": "x" }\n  }\n}\n`);
     write(claudeJson(), JSON.stringify({ mcpServers: { mine: { type: "stdio", command: "x" } } }));
-    await run(DEFS + rule("give", ["ctx"], "everywhere"));
+    await run(defs({ ctx: ALL }));
     claudeCalls = [];
-    await run(DEFS);
+    await run(defs());
     expect(claudeCalls.map((c) => c.args.join(" "))).toEqual(["mcp remove -s user ctx"]);
     expect(read(piUser())).toBe(`{\n  "mcpServers": {\n    "mine": { "command": "x" }\n  }\n}\n`);
     expect(json(claudeJson()).mcpServers).toEqual({ mine: { type: "stdio", command: "x" } });
@@ -173,7 +179,7 @@ describe("MCP rendering", () => {
     ["owned server edited by hand", "managed_field_changed", true],
     ["unowned server with the same name", "definition_conflict", false],
   ])("%s is reported and left alone", async (_label, code, ownedFirst) => {
-    const text = DEFS + rule("give", ["ctx"], "everywhere") + rule("only", ["ctx"], "pi-only");
+    const text = defs({ ctx: PI });
     if (ownedFirst) await run(text);
     const edited = `{"mcpServers":{"ctx":{"command":"other"}}}`;
     write(piUser(), edited);
@@ -188,7 +194,7 @@ describe("MCP rendering", () => {
   ])("%s Codex project: file written, needsYou lists untrusted", async (_label, trust, codes) => {
     const a = repo("a", "https://github.com/acme/a");
     if (trust) write(codexUser(), `[projects."${a}"]\ntrust_level = "trusted"\n`);
-    const { needsYou } = await run(DEFS + rule("give", ["atlas"], "acme"));
+    const { needsYou } = await run(defs({ atlas: ACME }));
     expect(parse(read(join(a, ".codex/config.toml")))).toEqual({ mcp_servers: { atlas: { url: "https://atlas.acme.com/mcp" } } });
     expect(needsYou.map((n) => n.reason_code)).toEqual(codes);
     if (codes.length) expect(needsYou[0]!.action).toContain(a);
@@ -199,13 +205,13 @@ describe("MCP rendering", () => {
     write(join(a, ".codex/config.toml"), "x = 1\n");
     git(a, "add", "-A");
     git(a, "commit", "-q", "-m", "x");
-    const { needsYou } = await run(DEFS + rule("give", ["atlas"], "acme") + `[[rule]]\nonly = ["mcp:atlas"]\nto = { agents = ["codex"] }\n`);
+    const { needsYou } = await run(defs({ atlas: `agents = ["codex"]\n${ACME}` }));
     expect(needsYou.map((n) => n.reason_code)).toEqual(["tracked_config"]);
     expect(read(join(a, ".codex/config.toml"))).toBe("x = 1\n");
   });
 
   it("does not report a hide that a hand-edited Codex region blocked", async () => {
-    await run(DEFS + rule("give", ["ctx"], "everywhere"));
+    await run(defs({ ctx: ALL }));
     const file = codexUser();
     const edited = read(file).replace("[mcp_servers.ctx]", "# user note\n[mcp_servers.ctx]");
     write(file, edited);
@@ -217,7 +223,7 @@ describe("MCP rendering", () => {
   });
 
   it("formatting-only differences are unchanged (normalized compare, protects Pi approval hashes)", async () => {
-    const text = DEFS + rule("give", ["discord"], "everywhere");
+    const text = defs({ discord: ALL });
     await run(text);
     const reformatted = `{"mcpServers": {"discord": {"env": {"DISCORD_TOKEN": "tok-1234-secret"},\n"args": ["${home}/code/discord-mcp/index.js"], "command": "${home}/.local/bin/node"}}}`;
     write(piUser(), reformatted);
@@ -240,7 +246,7 @@ describe("MCP rendering", () => {
     const beforeReplace = (path: string) => {
       if (path === codexUser() && n < writes) writeFileSync(path, `model = "a"\nwriter = ${++n}\n`);
     };
-    const { needsYou } = await run(DEFS + rule("give", ["ctx"], "everywhere"), { beforeReplace });
+    const { needsYou } = await run(defs({ ctx: ALL }), { beforeReplace });
     const text = read(codexUser());
     if (outcome === "applied") {
       expect(parse(text)).toMatchObject({ writer: 1, mcp_servers: { ctx: { command: "npx" } } });
@@ -254,7 +260,7 @@ describe("MCP rendering", () => {
 
   it("secret values go only to native local files, never agentcfg.toml or state", async () => {
     const fbw = repo("side-project", "git@github.com:friend/side-project.git");
-    const text = DEFS + rule("give", ["discord"], "side-project");
+    const text = defs({ discord: SIDE });
     const policyFile = join(home, "lib/agentcfg.toml");
     write(policyFile, text);
     await run(read(policyFile));
@@ -268,16 +274,10 @@ describe("MCP rendering", () => {
 
   it("a missing credential still configures the server and asks for the credential", async () => {
     secrets = {};
-    const { needsYou } = await run(DEFS + rule("give", ["discord"], "everywhere") + rule("only", ["discord"], "pi-only"));
+    const { needsYou } = await run(defs({ discord: PI }));
     expect(json(piUser()).mcpServers.discord).toEqual({ command: `${home}/.local/bin/node`, args: [`${home}/code/discord-mcp/index.js`] });
     expect(needsYou).toEqual([expect.objectContaining({ reason_code: "credential_missing" })]);
     expect(needsYou[0]!.action).toContain("DISCORD_TOKEN");
-  });
-
-  it("an undefined server is reported as dependency_missing", async () => {
-    const { needsYou } = await run(DEFS + rule("give", ["exa"], "everywhere"));
-    expect([...new Set(needsYou.map((n) => n.reason_code))]).toEqual(["dependency_missing"]);
-    expect(claudeCalls).toEqual([]);
   });
 
   it('[external] connectors listed as off when connectors="off"', async () => {
@@ -298,7 +298,7 @@ describe("MCP rendering", () => {
   });
 
   it("a server added by hand inside the agentcfg Codex region survives and is reported", async () => {
-    const text = DEFS + rule("give", ["ctx"], "everywhere");
+    const text = defs({ ctx: ALL });
     await run(text);
     const edited = read(codexUser()).replace(/^# agentcfg managed region end/m, '[mcp_servers.foo]\ncommand = "f"\n# agentcfg managed region end');
     write(codexUser(), edited);
@@ -320,8 +320,7 @@ describe("MCP rendering", () => {
     setOwned(state, loc, { ctx: hash });
     saveState(state);
     if (edited) write(codexUser(), (outside = outside.replace("\"ctx\"]", "\"ctx@3\"]")));
-    const extra = `[mcp.extra]\ncommand = "x"\n` + rule("give", ["extra"], "everywhere");
-    const { needsYou } = await run(DEFS + extra + (given ? rule("give", ["ctx"], "everywhere") : "") + `[[rule]]\nonly = ["mcp:ctx", "mcp:extra"]\nto = { agents = ["codex"] }\n`);
+    const { needsYou } = await run(defs({ ctx: given ? CODEX : OFF }) + EXTRA);
     const text = read(codexUser());
     expect(text.startsWith(outside)).toBe(true);
     expect(parse(text.slice(outside.length))).toEqual({ mcp_servers: { extra: { command: "x" } } });
@@ -329,15 +328,14 @@ describe("MCP rendering", () => {
     expect(loadState().hashes[`mcp:${loc}#ctx`]).toBe(hash);
   });
 
-  it("removes an unedited adopted Codex table outside the region once no rule gives it", async () => {
+  it("removes an unedited adopted Codex table outside the region once no entry gives it", async () => {
     const outside = `[mcp_servers.ctx]\ncommand = "npx"\nargs = ["-y", "ctx"]\n`;
     write(codexUser(), outside);
     const loc = mcpLocation("codex", codexUser());
     const state = loadState();
     setOwned(state, loc, { ctx: serverHash((parse(outside) as { mcp_servers: Record<string, Record<string, unknown>> }).mcp_servers.ctx!) });
     saveState(state);
-    const extra = `[mcp.extra]\ncommand = "x"\n` + rule("give", ["extra"], "everywhere");
-    const { needsYou } = await run(DEFS + extra + `[[rule]]\nonly = ["mcp:ctx", "mcp:extra"]\nto = { agents = ["codex"] }\n`);
+    const { needsYou } = await run(defs() + EXTRA);
     expect(parse(read(codexUser()))).toEqual({ mcp_servers: { extra: { command: "x" } } });
     expect(needsYou).toEqual([]);
     expect(loadState().hashes[`mcp:${loc}#ctx`]).toBeUndefined();
@@ -348,7 +346,7 @@ describe("MCP rendering", () => {
     ["Codex", () => codexUser(), `[mcp_servers.discord]\nenv = { DISCORD_TOKEN = "tok-1234-secret"\n`],
   ])("a malformed %s file is reported without echoing its contents", async (_label, file, broken) => {
     write(file(), broken);
-    const { needsYou } = await run(DEFS + rule("give", ["discord"], "everywhere"));
+    const { needsYou } = await run(defs({ discord: ALL }));
     const text = JSON.stringify(needsYou);
     expect(text).toMatch(/not valid (JSON|TOML)/);
     expect(text).not.toContain("tok-1234");
@@ -359,15 +357,15 @@ describe("MCP rendering", () => {
     ["pi", () => piUser(), "pi"],
     ["codex", () => codexUser(), "codex"],
   ])("a credential that cannot be read keeps the working %s entry", async (agentId, fileOf, only) => {
-    const sole = `[[rule]]\nonly = ["mcp:discord"]\nto = { agents = ["${only}"] }\n`;
-    const first = DEFS.replace('args    = ["{home}/code/discord-mcp/index.js"]', 'args    = ["one"]') + rule("give", ["discord"], "everywhere") + sole;
+    const sole = { discord: `agents = ["${only}"]` };
+    const first = defs(sole).replace('args    = ["{home}/code/discord-mcp/index.js"]', 'args    = ["one"]');
     await run(first);
     const before = read(fileOf());
     expect(before).toContain("tok-1234-secret");
 
     secrets = {};
     claudeCalls = [];
-    const changed = DEFS.replace('args    = ["{home}/code/discord-mcp/index.js"]', 'args    = ["two"]') + rule("give", ["discord"], "everywhere") + sole;
+    const changed = defs(sole).replace('args    = ["{home}/code/discord-mcp/index.js"]', 'args    = ["two"]');
     const { needsYou } = await run(changed);
     expect(needsYou.map((n) => n.reason_code)).toEqual(["credential_missing"]);
     expect(read(fileOf())).toBe(before);
@@ -383,14 +381,14 @@ describe("MCP rendering", () => {
     setOwned(state, loc, { atlas: "abc" });
     saveState(state);
     claudeCalls = [];
-    const { needsYou, plan } = await run(DEFS + rule("give", ["ctx"], "everywhere"));
+    const { needsYou, plan } = await run(defs({ ctx: ALL }));
     expect(needsYou).toEqual([]);
     expect(plan.drop).toEqual([loc]);
     expect(claudeCalls.filter((c) => c.cwd !== undefined)).toEqual([]);
     expect(Object.keys(loadState().hashes).filter((k) => k.startsWith(`mcp:${loc}#`))).toEqual([]);
     expect(json(claudeJson()).projects[gone].mcpServers).toEqual({ atlas: { command: "npx" } });
 
-    const again = await run(DEFS + rule("give", ["ctx"], "everywhere"));
+    const again = await run(defs({ ctx: ALL }));
     expect(again.needsYou).toEqual([]);
     expect(again.plan.drop).toEqual([]);
   });
@@ -405,7 +403,7 @@ describe("MCP rendering", () => {
     saveState(state);
     // The user removes it with `codex mcp remove`; the clone is dirty, so the sync holds removals.
     write(codexUser(), "");
-    const { policy, errors } = parsePolicy(DEFS + rule("give", ["ctx", "discord"], "everywhere"), []);
+    const { policy, errors } = parsePolicy(defs({ ctx: ALL, discord: ALL }), []);
     expect(errors).toEqual([]);
     const plan = await planMcp(policy, device(), "all", state, { getSecret: async (n) => secrets[n] ?? null, hold: true });
     await applyMcp(plan.actions, state, { run: fakeClaude, hold: true });
@@ -417,7 +415,7 @@ describe("MCP rendering", () => {
 
   it("a Claude project entry keyed differently keeps owned servers instead of re-adding them", async () => {
     const a = repo("a", "https://github.com/acme/a");
-    const text = DEFS + rule("give", ["atlas"], "acme") + `[[rule]]\nonly = ["mcp:atlas"]\nto = { agents = ["claude"] }\n`;
+    const text = defs({ atlas: `agents = ["claude"]\n${ACME}` });
     await run(text);
     const doc = json(claudeJson());
     doc.projects = { [a.toUpperCase()]: doc.projects[a] };
@@ -426,14 +424,14 @@ describe("MCP rendering", () => {
     const again = await run(text);
     expect(claudeCalls).toEqual([]);
     expect(again.needsYou).toEqual([]);
-    await run(DEFS);
+    await run(defs());
     expect(claudeCalls.map((c) => [c.args.join(" "), c.cwd])).toEqual([["mcp remove -s local atlas", a]]);
   });
 });
 
 describe("a server the agent ignores", () => {
   const ctx = { command: "npx", args: ["-y", "ctx"] };
-  const given = DEFS + rule("give", ["ctx"], "everywhere");
+  const given = defs({ ctx: ALL });
   const adopted = () => {
     write(codexUser(), `[mcp_servers.ctx]\ncommand = "npx"\nargs = ["-y", "ctx"]\n`);
     const state = loadState();
@@ -448,7 +446,7 @@ describe("a server the agent ignores", () => {
     ["Pi entry agentcfg wrote", "pi", () => run(given), "json", piUser, () => json(piUser()).mcpServers.ctx],
   ] as const)("%s is released and kept through a later write", async (_label, agent, seed, kind, file, entry) => {
     await seed();
-    const { needsYou } = await run(`${DEFS}[agents.${agent}.mcp]\nignore = ["ctx"]\n\n${rule("give", ["discord"], "everywhere")}`);
+    const { needsYou } = await run(`${defs({ discord: ALL })}[agents.${agent}.mcp]\nignore = ["ctx"]\n`);
     expect(entry()).toEqual(ctx);
     expect(ownedAt(loadState(), mcpLocation(kind, file())).ctx).toBeUndefined();
     expect(needsYou.filter((n) => n.action.includes("ctx"))).toEqual([]);
@@ -459,7 +457,7 @@ describe("a server the agent ignores", () => {
 describe("a repo-scoped plan started inside a checkout", () => {
   it("does not plan Claude's user scope, so owned user servers are not removed", async () => {
     const dir = repo("app", "https://github.com/acme/app.git");
-    const { policy } = parsePolicy(DEFS + rule("give", ["ctx"], "everywhere"), []);
+    const { policy } = parsePolicy(defs({ ctx: ALL }), []);
     const state = loadState();
     setOwned(state, mcpLocation("claude", null), { ctx: "h" });
     const before = process.cwd();
@@ -474,7 +472,7 @@ describe("a repo-scoped plan started inside a checkout", () => {
 });
 
 describe("entries agentcfg did not write", () => {
-  it("removes the ones the rules turn off and leaves undecided entries, off stubs and tracked files alone", async () => {
+  it("removes the ones the entries turn off and leaves undecided entries, off stubs and tracked files alone", async () => {
     const app = repo("app", "https://github.com/acme/app");
     const team = repo("team", "https://github.com/acme/team");
     const token = { command: "discord-mcp", env: { DISCORD_TOKEN: "tok-inline-123" } };
@@ -485,7 +483,7 @@ describe("entries agentcfg did not write", () => {
     git(team, "add", ".pi/mcp-adapter.json");
     git(team, "commit", "-q", "-m", "team config");
 
-    const { result, needsYou } = await run(DEFS + rule("deny", ["ctx", "atlas", "discord"], "everywhere"));
+    const { result, needsYou } = await run(defs());
 
     expect(json(join(app, ".pi/mcp-adapter.json")).mcpServers).toEqual({ mine: { command: "mine" }, atlas: { disabled: true }, discord: token });
     expect(needsYou.filter((n) => n.reason_code === "cannot_enforce").map((n) => n.action)).toEqual([expect.stringMatching(/mcp:discord with a credential/)]);

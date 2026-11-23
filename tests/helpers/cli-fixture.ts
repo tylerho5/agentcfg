@@ -8,34 +8,23 @@ import { git, tempDir } from "./git.js";
 // A disposable clone, remote and device with a policy the caller can replace.
 export const SKILLS = ["pr", "rpr", "humanizer"];
 
-export const BASE_POLICY = `[mcp.discord]
+export const BASE_POLICY = `[groups]
+side-project = ["github.com/friend/side-project"]
+billing      = ["github.com/acme/billing-worker"]
+
+[skills]
+pr  = {}
+rpr = { repos = ["billing"] }
+
+[mcp.discord]
 command = "discord-mcp"
+agents  = ["pi"]
+repos   = ["side-project"]
 
 [mcp.atlas]
 url       = "https://atlas.example.com/mcp"
 sensitive = true
-
-[targets]
-everywhere  = { repos = "*" }
-side-project = { repos = "github.com/friend/side-project" }
-billing      = { repos = "github.com/acme/billing-worker" }
-pi-only     = { agents = ["pi"] }
-
-[[rule]]
-give = ["skill:pr"]
-to   = "everywhere"
-
-[[rule]]
-give = ["skill:rpr"]
-to   = "billing"
-
-[[rule]]
-give = ["mcp:discord"]
-to   = "side-project"
-
-[[rule]]
-only = ["mcp:discord"]
-to   = "pi-only"
+agents    = []
 
 [exports]
 billing = { pr = "mirror" }

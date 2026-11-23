@@ -86,13 +86,15 @@ const fakeClaude: Runner = async (cmd, args, opts = {}) => {
   return { status: 0, stdout: "", stderr: "" };
 };
 
-const DEFS = `[mcp.ctx]
-command = "npx"
-args    = ["-y", "ctx"]
-[targets]
-everywhere = { repos = "*" }
-a-only     = { repos = "github.com/o/a" }
-`;
+// Entries for mcp:ctx and skill:x; each takes reach keys written inline, and "" reaches everywhere.
+const entries = (ctx: string, x: string) =>
+  `[mcp]\nctx = { command = "npx", args = ["-y", "ctx"]${ctx && `, ${ctx}`} }\n[skills]\nx = {${x && ` ${x} `}}\n`;
+const both = (reach: string) => entries(reach, reach);
+const OFF = "agents = []";
+const IN_A = `repos = ["github.com/o/a"]`;
+const NOT_A = `repos = { except = ["github.com/o/a"] }`;
+// Every agent everywhere, except these agents in github.com/o/a.
+const denyIn = (agents: string[]) => `on = [{ agents = { except = ${JSON.stringify(agents)} } }, { agents = ${JSON.stringify(agents)}, ${NOT_A} }]`;
 
 interface Rendered {
   policy: Policy;
@@ -250,7 +252,7 @@ async function mismatches(policy: Policy, checkouts: Checkout[]) {
 // lever, or an unchanged note about a path agentcfg is not allowed to touch.
 const REPORTED = new Set([
   "tracked_path", "tracked_config", "tracked_check_failed", "tracked_settings", "cannot_enforce", "no_local_lever",
-  "pi_untrusted", "codex_untrusted", "skill_missing", "dependency_missing", "no_agent_root",
+  "pi_untrusted", "codex_untrusted", "skill_missing", "no_agent_root",
   "personal_copy_unreachable", "policy_invalid",
 ]);
 
@@ -287,18 +289,19 @@ function snapshot(roots: string[]): Record<string, string> {
   return out;
 }
 
-const GIVE = `${DEFS}[[rule]]\ngive = ["skill:x", "mcp:ctx"]\nto = "everywhere"\n`;
+const GIVE = both("");
+const DENY_A = both(NOT_A);
 
 describe("resolved visibility matches the native files", () => {
   const scenarios: Record<string, string> = {
     everywhere: GIVE,
-    "deny in a checkout": `${GIVE}[[rule]]\ndeny = ["skill:x", "mcp:ctx"]\nto = "a-only"\n`,
-    "only one checkout": `${GIVE}[[rule]]\nonly = ["skill:x", "mcp:ctx"]\nto = "a-only"\n`,
-    "deny for one agent in a checkout": `${GIVE}[[rule]]\ndeny = ["skill:x", "mcp:ctx"]\nto = { agents = ["pi"], repos = "github.com/o/a" }\n`,
-    "deny for one agent everywhere": `${GIVE}[[rule]]\ndeny = ["skill:x", "mcp:ctx"]\nto = { agents = ["codex"] }\n`,
-    "only one agent": `${GIVE}[[rule]]\nonly = ["skill:x", "mcp:ctx"]\nto = { agents = ["pi"] }\n`,
-    retired: `${DEFS}[skills]\nx = { lifecycle = "retired" }\n[[rule]]\ngive = ["skill:x", "mcp:ctx"]\nto = "everywhere"\n`,
-    manual: `${DEFS}[skills]\nx = { invocation = "manual" }\n[[rule]]\ngive = ["skill:x", "mcp:ctx"]\nto = "everywhere"\n`,
+    "deny in a checkout": DENY_A,
+    "only one checkout": both(IN_A),
+    "deny for one agent in a checkout": both(denyIn(["pi"])),
+    "deny for one agent everywhere": both(`agents = { except = ["codex"] }`),
+    "only one agent": both(`agents = ["pi"]`),
+    retired: entries("", `lifecycle = "retired"`),
+    manual: entries("", `invocation = "manual"`),
   };
   for (const [name, text] of Object.entries(scenarios)) {
     it(name, async () => {
@@ -317,8 +320,7 @@ describe("resolved visibility matches the native files", () => {
     it(`deny ${subset.join("+")} in one checkout`, async () => {
       trust(a);
       trust(b);
-      const agents = subset.map((x) => `"${x}"`).join(", ");
-      const text = `${GIVE}[[rule]]\ndeny = ["skill:x", "mcp:ctx"]\nto = { agents = [${agents}], repos = "github.com/o/a" }\n`;
+      const text = both(denyIn(subset));
       const view = await render(text);
       expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
       expect((await render(text)).changed).toEqual([]);
@@ -342,7 +344,7 @@ describe("resolved visibility matches the native files", () => {
     write(join(a, ".claude/skills/x/SKILL.md"), "---\nname: x\n---\nrepo copy\n");
     git(a, "add", ".agents/skills/x", ".claude/skills/x");
     git(a, "commit", "-q", "-m", "team skill");
-    const view = await render(`${GIVE}[[rule]]\ndeny = ["skill:x", "mcp:ctx"]\nto = "a-only"\n`);
+    const view = await render(DENY_A);
     for (const agent of ["claude", "pi", "codex"]) expect(nativeSkills(agent, a).has("x")).toBe(false);
     expect(nativeSkills("pi", b).has("x")).toBe(true);
     expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
@@ -352,7 +354,7 @@ describe("resolved visibility matches the native files", () => {
     trust(a);
     trust(b);
     git(a, "worktree", "add", "-q", "-b", "wt", join(home, "wt-a"));
-    const text = `${GIVE}[[rule]]\ndeny = ["skill:x", "mcp:ctx"]\nto = "a-only"\n`;
+    const text = DENY_A;
     const view = await render(text);
     expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
   });
@@ -363,7 +365,7 @@ describe("resolved visibility matches the native files", () => {
     await render(GIVE);
     const others = () => snapshot([b]);
     const before = others();
-    const deny = `${GIVE}[[rule]]\ndeny = ["skill:x", "mcp:ctx"]\nto = "a-only"\n`;
+    const deny = DENY_A;
     await render(deny, a);
 
     // User placement is global and a partial sync never demotes or unlinks it (R51).
@@ -389,18 +391,18 @@ describe("resolved visibility matches the native files", () => {
     trust(a);
     trust(b);
     write(join(home, ".pi/agent/trust.json"), JSON.stringify({}));
-    const { needsYou } = await render(`${GIVE}[[rule]]\ndeny = ["skill:x", "mcp:ctx"]\nto = "a-only"\n`);
+    const { needsYou } = await render(DENY_A);
     expect(needsYou.map((n) => n.reason_code)).toContain("pi_untrusted");
   });
 
   it("releases a link the repository starts tracking, and says so", async () => {
     trust(a);
     trust(b);
-    const onlyA = `${DEFS}[[rule]]\ngive = ["skill:x"]\nto = "a-only"\n`;
+    const onlyA = entries(OFF, IN_A);
     await render(onlyA);
     git(a, "add", "-f", ".agents/skills/x");
     git(a, "commit", "-q", "-m", "track the link");
-    const view = await render(`${onlyA}[[rule]]\ndeny = ["skill:x"]\nto = "a-only"\n`);
+    const view = await render(entries(OFF, OFF));
     expect(view.untouched.map((u) => u.reason_code)).toContain("tracked_path");
     expect(existsSync(join(a, ".agents/skills/x"))).toBe(true);
     expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
@@ -413,7 +415,7 @@ describe("resolved visibility matches the native files", () => {
     write(join(a, ".pi/settings.json"), "{}\n");
     git(a, "add", "-f", ".agents/skills/x/SKILL.md", ".pi/settings.json");
     git(a, "commit", "-q", "-m", "tracked settings");
-    const view = await render(`${DEFS}[[rule]]\ngive = ["skill:x"]\nto = "everywhere"\n[[rule]]\ndeny = ["skill:x"]\nto = "a-only"\n`);
+    const view = await render(entries(OFF, NOT_A));
     expect(view.needsYou.map((n) => n.reason_code)).toContain("no_local_lever");
     expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
   });
@@ -421,7 +423,7 @@ describe("resolved visibility matches the native files", () => {
   it("keeps a demoted checkout link when a --here sync runs in that checkout", async () => {
     trust(a);
     trust(b);
-    const text = `${DEFS}[[rule]]\ngive = ["skill:x"]\nto = "everywhere"\n[[rule]]\ndeny = ["skill:x"]\nto = { agents = ["pi"], repos = "github.com/o/a" }\n`;
+    const text = entries(OFF, denyIn(["pi"]));
     await render(text);
     expect(nativeSkills("pi", b).has("x")).toBe(true);
     const view = await render(text, b);
@@ -430,15 +432,15 @@ describe("resolved visibility matches the native files", () => {
     expect(nativeSkills("codex", b).has("x")).toBe(true);
   });
 
-  it("keeps reporting a released tracked copy the rules exclude", async () => {
+  it("keeps reporting a released tracked copy its entry excludes", async () => {
     trust(a);
     trust(b);
-    const onlyA = `${DEFS}[[rule]]\ngive = ["skill:x"]\nto = "a-only"\n`;
+    const onlyA = entries(OFF, IN_A);
     await render(onlyA);
     git(a, "add", "-f", ".agents/skills/x");
     git(a, "commit", "-q", "-m", "track the link");
     await render(onlyA);
-    const view = await render(`${onlyA}[[rule]]\ndeny = ["skill:x"]\nto = "a-only"\n`);
+    const view = await render(entries(OFF, OFF));
     expect(nativeSkills("pi", a).has("x")).toBe(true);
     expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
   });
@@ -446,11 +448,11 @@ describe("resolved visibility matches the native files", () => {
   it("reports a stale hide in a tracked settings file", async () => {
     trust(a);
     trust(b);
-    const deny = `${DEFS}[[rule]]\ngive = ["skill:x"]\nto = "everywhere"\n[[rule]]\ndeny = ["skill:x"]\nto = "a-only"\n`;
+    const deny = entries(OFF, NOT_A);
     await render(deny);
     git(a, "add", "-f", ".claude/settings.local.json");
     git(a, "commit", "-q", "-m", "track the override");
-    const view = await render(`${DEFS}[[rule]]\ngive = ["skill:x"]\nto = "everywhere"\n`);
+    const view = await render(entries(OFF, ""));
     expect(nativeSkills("claude", a).has("x")).toBe(false);
     expect(unreported(view, await mismatches(view.policy, await discoverCheckouts(device())))).toEqual([]);
   });
@@ -458,7 +460,7 @@ describe("resolved visibility matches the native files", () => {
   it("replaces a checkout's own definition of a hidden server with the off stub, each time it comes back", async () => {
     trust(a);
     trust(b);
-    const text = `${DEFS}[[rule]]\ngive = ["mcp:ctx"]\nto = "everywhere"\n[[rule]]\ndeny = ["mcp:ctx"]\nto = "a-only"\n`;
+    const text = entries(NOT_A, OFF);
     for (let i = 0; i < 2; i++) {
       write(join(a, ".pi/mcp-adapter.json"), JSON.stringify({ mcpServers: { ctx: { command: "hand" } } }));
       const view = await render(text);

@@ -1,6 +1,5 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { addRule } from "../../src/policy/edit.js";
 import { ensurePinTree, fetchSource } from "../../src/sources/cache.js";
 import { parsePolicyAt, sourceCatalog, sourceSkillNames } from "../../src/sources/catalog.js";
 import { tempDir } from "../helpers/git.js";
@@ -23,14 +22,14 @@ afterEach(() => {
 });
 
 const FILES = { "skills/grilling/SKILL.md": "g", "skills/cat/tdd/SKILL.md": "t" };
-const policyFor = (url: string, pin: string) =>
-  `[sources.matt]\nrepo = ${JSON.stringify(url)}\npin = "${pin}"\n\n[targets]\neverywhere = { repos = "*" }\n`;
+const policyFor = (url: string, pin: string, extra = "") =>
+  `[sources.matt]\nrepo = ${JSON.stringify(url)}\npin = "${pin}"\n${extra}`;
 
 it("reads source skill names from the pinned tree and null before it exists", async () => {
   const up = makeUpstream(FILES);
   const pin = up.head();
   const lib = tempDir();
-  const text = addRule(policyFor(up.url, pin), { verb: "deny", items: ["skill:tdd"], to: "everywhere" }).text;
+  const text = policyFor(up.url, pin, 'exclude = ["tdd"]\n');
 
   const before = parsePolicyAt(lib, text);
   expect(before.errors).toEqual([]);
@@ -46,6 +45,6 @@ it("reads source skill names from the pinned tree and null before it exists", as
   expect(sourceSkillNames(text)).toEqual({ matt: expect.arrayContaining(["grilling", "tdd"]) });
   expect([...sourceCatalog(after.policy).matt!.skills.keys()].sort()).toEqual(["grilling", "tdd"]);
 
-  const typo = parsePolicyAt(lib, addRule(policyFor(up.url, pin), { verb: "deny", items: ["skill:ghost"], to: "everywhere" }).text);
+  const typo = parsePolicyAt(lib, `${policyFor(up.url, pin)}\n[skills]\nghost = {}\n`);
   expect(typo.errors.map((e) => e.message).join()).toContain("unknown skill");
 });

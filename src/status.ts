@@ -10,7 +10,9 @@ import { scanIntake } from "./intake.js";
 import { readJournal } from "./journal.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, type Effect, type NeedsYou, type Result, type Unchanged } from "./output.js";
-import { effective, expandItems, explain, sourceMode } from "./policy/resolve.js";
+import { fmtPolicy } from "./policy/edit.js";
+import { everywhere, sameReach } from "./policy/reach.js";
+import { effective, entryName, entryRef, expandItems, explain, sourceMode } from "./policy/resolve.js";
 import { NATIVE_AGENTS, parseItemId, type Policy } from "./policy/types.js";
 import { inside, planLinks, type Action } from "./render/links.js";
 import { planExports, type ExportState } from "./render/exports.js";
@@ -109,13 +111,6 @@ const OBSERVED_BEFORE: Record<NativeAction["op"], string> = {
 
 const OBSERVED_AFTER: Record<NativeAction["op"], string> = {
   install: "enabled", adopt: "absent", restore: "enabled", reinstall: "enabled", enable: "enabled", disable: "disabled", remove: "absent",
-};
-
-const ruleLineOf = (text: string, index: number): number | null => {
-  let seen = -1;
-  const lines = text.split("\n");
-  for (let i = 0; i < lines.length; i++) if (/^\s*\[\[\s*rule\s*\]\]/.test(lines[i]!) && ++seen === index) return i + 1;
-  return null;
 };
 
 export async function status(deps: SyncDeps = {}): Promise<Result> {
@@ -300,43 +295,25 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
     }
   }
 
-  // A8: a bundle grant the policy blocks for a target.
-  policy.rules.forEach((r, index) => {
-    const bundles = r.items.filter((i) => ["bundle", "source"].includes(parseItemId(i)?.kind ?? ""));
-    if (!bundles.length) return;
-    const line = ruleLineOf(text, index);
-    const where = line ? `${POLICY_FILE}:${line}` : `rule ${index + 1}`;
-    for (const item of expandItems(policy, bundles)) {
-      for (const agent of agents) {
-        for (const repo of [null, ...checkouts.map((c) => c.identity).filter((x): x is string => !!x)]) {
-          const e = explain(policy, item, agent, repo);
-          for (const grant of e.blockedGrants) {
-            const by = e.decidedBy.map((d) => d.verb).includes("deny") ? "deny" : "only";
-            const scope = repo ? `repo:${repo}` : "user";
-            out.effect.push({ item, agent, scope, layer: "policy", before: "excluded", after: "excluded", state: "unchanged" });
-            out.unchanged.push({ items: [item, `agent:${agent}`], reason_code: "blocked_grant", reason: `${where} gives ${item} through ${grant.items.join(", ")}, but a ${by} rule holds it off for ${agent} in ${scope}` });
-          }
-        }
-      }
-    }
-  });
-
-  // A9: a rule that asks for more than an [external] entry allows.
+  // A9: an entry that asks for more than an [external] entry allows. An entry restricts its item outside its reach.
   const owned = new Set([...[...listLibrary(repo).keys()].map((n) => `skill:${n}`), ...Object.keys(policy.mcp).map((n) => `mcp:${n}`)]);
   const inventory = readInventories(repo);
   const external = externalUnion(inventory);
-  policy.rules.forEach((r, index) => {
-    const target = typeof r.to === "string" ? policy.targets[r.to] : r.to;
-    const refusal = checkControl({ ...r, items: expandItems(policy, r.items) }, external, owned, target);
-    if (!refusal) return;
-    const line = ruleLineOf(text, index);
-    const where = line ? `${POLICY_FILE}:${line}` : `rule ${index + 1}`;
+  for (const [item, reach] of Object.entries(policy.reach).sort(([a], [b]) => a.localeCompare(b))) {
+    const ask = { verb: sameReach(reach, everywhere()) ? "give" as const : "only" as const, items: expandItems(policy, [item]) };
+    const refusal = checkControl(ask, external, owned);
+    if (!refusal) continue;
+    const where = `${POLICY_FILE} ${entryName(entryRef(item)!)}`;
     out.effect.push({ item: refusal.item, agent: "all", scope: "everywhere", layer: "external", before: refusal.state, after: refusal.state, state: "unchanged" });
     out.needsYou.push({
       reason_code: "external_read_only", agent: "all", scope: "everywhere",
-      action: `${where} asks to ${refusal.verb} ${refusal.item}, but ${externalLabel(inventory, refusal.entry)} records it as a ${refusal.source_kind}. ${refusal.owner_action}.`,
+      action: `${where} asks to ${refusal.verb === "give" ? "give" : "limit"} ${refusal.item}, but ${externalLabel(inventory, refusal.entry)} records it as a ${refusal.source_kind}. ${refusal.owner_action}.`,
     });
-  });
+  }
+
+  if (fmtPolicy(text) !== text) {
+    out.unchanged.push(note("policy_unformatted", `${POLICY_FILE} is not in fmt order. Run ${NAME} fmt to sort it`));
+  }
 
   if (drift.length) {
     out.unchanged.push({ items: [], reason_code: "config_drift", reason: `${POLICY_FILE} requires changes that are not rendered: ${drift.slice(0, 3).join("; ")}${drift.length > 3 ? `; +${drift.length - 3} more` : ""}.` });

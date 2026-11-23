@@ -53,7 +53,7 @@ function library(): string {
   const lib = join(home, "skills");
   mkdirSync(join(lib, "pr"), { recursive: true });
   writeFileSync(join(lib, "pr", "SKILL.md"), "---\nname: pr\ndescription: test\n---\n");
-  writeFileSync(join(lib, "agentcfg.toml"), `[targets]\nproj = { repos = "github.com/o/proj" }\n\n[[rule]]\ngive = ["skill:pr"]\nto   = "proj"\n`);
+  writeFileSync(join(lib, "agentcfg.toml"), `[skills]\npr = { repos = ["github.com/o/proj"] }\n`);
   const cfg = join(home, ".config", "agentcfg");
   mkdirSync(cfg, { recursive: true });
   writeFileSync(join(cfg, "device.toml"), `device = "t"\nrepo = ${JSON.stringify(lib)}\nsearch_roots = [${JSON.stringify(join(home, "code"))}]\n`);

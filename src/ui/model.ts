@@ -1,12 +1,11 @@
 import { basename } from "node:path";
 import { checkoutAt, type Checkout } from "../device.js";
-import { canonicalDef, knownItems, listText, ruleName, seenRepos, targetDef, type Workspace } from "../commands/common.js";
+import { knownItems, seenRepos, type Workspace } from "../commands/common.js";
 import { normalizeRemote } from "../identity.js";
 import { installsOf, nativeSourceOf, type DeviceInventory, type PluginEntry } from "../inventory.js";
 import { agentLabel } from "../output.js";
-import { ruleId } from "../policy/edit.js";
-import { expandItems, explain, sourceMode, type RuleRef } from "../policy/resolve.js";
-import { parseItemId, type Policy, type Rule, type Target } from "../policy/types.js";
+import { expandItems, explain, literalRepos, sourceMode } from "../policy/resolve.js";
+import { parseItemId, type Policy } from "../policy/types.js";
 import { cellAt, pluginsAt, pluginSkills, type PluginState } from "../render/plugin-state.js";
 
 export type CellState = "on" | "off" | "unset" | "plugin" | "observed" | "n/a";
@@ -15,14 +14,12 @@ export interface Row { item: string; group: "plugin" | "mcp" | "skill"; cells: R
 // identity null is user scope
 export interface Project { name: string; identity: string | null; path: string | null }
 
-// What the UI runs for a toggle: ruleCommand(inv, command, item, flags) for give and deny, revoke(inv, item, id, flags) for revoke.
+// What the UI runs for a toggle: reachCommand(inv, command, item, flags), which edits the item's entry.
 export interface Invocation {
-  command: "give" | "deny" | "revoke";
+  command: "give" | "deny";
   item: string;
   agents?: string[];
   repo?: string;
-  // revoke removes this one rule; agents and repo then only describe the cell
-  id?: string;
   argv: string[];
 }
 
@@ -42,13 +39,14 @@ export function projects(ws: Workspace): Project[] {
     found.set(k, cur);
     return cur;
   };
-  for (const [name, t] of Object.entries(ws.policy.targets)) {
-    const repos = t.repos === undefined ? [] : [t.repos].flat().filter((r) => !r.includes("*"));
-    for (const r of repos) {
+  for (const [name, repos] of Object.entries(ws.policy.groups)) {
+    const ids = repos.filter((r) => !r.includes("*"));
+    for (const r of ids) {
       const p = add(r);
-      if (repos.length === 1) p.name ??= name;
+      if (ids.length === 1) p.name ??= name;
     }
   }
+  for (const r of literalRepos(ws.policy)) add(r);
   for (const [identity, path] of seenRepos()) add(identity).path = path;
   const out = [...found.values()].map((p) => ({ name: p.name ?? (p.path ? basename(p.path) : lastSegment(p.identity)), identity: p.identity, path: p.path ?? null }));
   return [USER_SCOPE, ...out.sort((a, b) => a.name.localeCompare(b.name) || a.identity.localeCompare(b.identity))];
@@ -109,23 +107,6 @@ function leverReason(ctx: Context, item: string, agent: string, found: PluginEnt
   return null;
 }
 
-const blockers = (ctx: Context, item: string, agents: string[]): RuleRef[] =>
-  [...new Map(agents.flatMap((a) => {
-    const e = explain(ctx.ws.policy, item, a, ctx.repo);
-    return e.visible ? [] : e.decidedBy;
-  }).map((r) => [r.id, r])).values()];
-
-const reposKey = (t: Target) => JSON.stringify((JSON.parse(canonicalDef(t)) as unknown[])[0]);
-
-// A deny or only set wider than this project: the toggle would only stack a rule it cannot outrank, so the rule must change where it is.
-function blocked(ctx: Context, item: string, agent: string): string | null {
-  const own = reposKey(cellTarget(ctx.repo));
-  const wider = blockers(ctx, item, [agent]).filter((r) => reposKey(targetDef(ctx.ws.policy, r.to) ?? {}) !== own);
-  return wider.length ? `blocked by ${listText(wider.map((r) => ruleName(ctx.ws, r)))}; change it there` : null;
-}
-
-const cellTarget = (repo: string | null, agents?: string[]): Target => ({ ...(repo ? { repos: repo } : {}), ...(agents ? { agents } : {}) });
-
 function cell(ctx: Context, item: string, agent: string): Cell {
   const ro = (reason: string | null) => (ctx.viewOnly ? { reason: "view-only: another device" } : reason === null ? null : { reason });
   const p = ctx.ws.policy;
@@ -140,12 +121,12 @@ function cell(ctx: Context, item: string, agent: string): Cell {
     const decided = cellAt(p, item, agent, ctx.repo);
     const state: CellState = decided ?? (live.length ? "observed" : "unset");
     const lever = viaPluginLever(p, item, agent) ? leverReason(ctx, item, agent, found) : null;
-    return { state, readOnly: ro(lever ?? blocked(ctx, item, agent)), tracked: false };
+    return { state, readOnly: ro(lever), tracked: false };
   }
   const by = parsed.kind === "skill" ? pluginSkills(ctx.inventory, agent, ctx.on[agent]).get(parsed.name) : undefined;
   if (by?.length) return { state: "plugin", readOnly: ro(`delivered by ${by.map((b) => b.label).join(", ")}`), tracked: false };
   const e = explain(p, item, agent, ctx.repo);
-  return { state: e.visible ? "on" : e.decidedBy.length ? "off" : "unset", readOnly: ro(blocked(ctx, item, agent)), tracked: false };
+  return { state: e.visible ? "on" : e.entry ? "off" : "unset", readOnly: ro(e.retired ? "retired" : null), tracked: false };
 }
 
 const GROUP = { plugin: "plugin", source: "plugin", mcp: "mcp", skill: "skill" } as const;
@@ -155,7 +136,7 @@ export async function grid(ws: Workspace, project: Project, device: string): Pro
   const ctx = await context(ws, project, device);
   const managed = (item: string) => ws.agents.some((a) => {
     const e = explain(ws.policy, item, a, ctx.repo);
-    return e.visible || e.decidedBy.length > 0;
+    return e.visible || e.entry !== null;
   });
   const known = knownItems(ws);
   const items = new Set(expandItems(ws.policy, known).filter((i) => (parseItemId(i)?.kind ?? "bundle") in GROUP && managed(i)));
@@ -174,24 +155,7 @@ export async function grid(ws: Workspace, project: Project, device: string): Pro
 
 const ON: ReadonlySet<CellState> = new Set(["on", "observed", "plugin"]);
 
-// The one rule that sets this cell, when revoking it moves every agent in the cell the way the toggle asks.
-function revokable(p: Policy, item: string, target: Target, agents: string[], repo: string | null, turnOn: boolean): { rule: Rule; byId: boolean } | null {
-  const want = canonicalDef(target);
-  const here = (r: Rule) => r.items.includes(item) && canonicalDef(targetDef(p, r.to) ?? {}) === want;
-  const hits = p.rules.filter((r) => here(r) && r.verb === (turnOn ? "deny" : "give"));
-  if (hits.length !== 1) return null;
-  const rule = hits[0]!;
-  const byId = rule.items.length === 1;
-  const rules = byId ? p.rules.filter((r) => r !== rule) : p.rules.map((r) => (here(r) ? { ...r, items: r.items.filter((i) => i !== item) } : r));
-  const after = { ...p, rules };
-  const moved = agents.every((a) => {
-    const e = explain(after, item, a, repo);
-    return turnOn ? e.visible || e.decidedBy.length === 0 : !e.visible;
-  });
-  return moved ? { rule, byId } : null;
-}
-
-// A repo the commands do not know yet goes by its checkout path, so the command registers a target for it.
+// A repo the commands do not know yet goes by its checkout path, which the command resolves to its identity.
 export const repoArg = (ws: Workspace, project: Project) =>
   project.identity && project.path && !ws.repos.some((r) => key(r.identity) === key(project.identity!)) ? project.path : project.identity;
 
@@ -204,22 +168,10 @@ export async function toggle(ws: Workspace, project: Project, item: string, agen
   if (locked) return { refused: true, reason: locked.reason };
   const turnOn = !cells.every((c) => ON.has(c.state));
   const all = ws.agents.length === new Set(agents).size && ws.agents.every((a) => agents.includes(a));
-  const target = cellTarget(project.identity, all ? undefined : agents);
-  const repo = repoArg(ws, project) ?? (all ? "*" : null);
+  // User scope stands for every scope, as the user-scope column always has.
+  const repo = repoArg(ws, project);
   const scope = { ...(all ? {} : { agents: [...agents] }), ...(repo ? { repo } : {}) };
   const flags = [...(scope.agents ?? []).flatMap((a) => ["--agent", a]), ...(scope.repo ? ["--repo", scope.repo] : [])];
-  const undo = revokable(ws.policy, item, target, agents, project.identity, turnOn);
-  const stuck = turnOn && !undo ? blockers(ctx, item, agents) : [];
-  if (stuck.length) {
-    const names = (rs: RuleRef[]) => listText(rs.map((r) => ruleName(ws, r)));
-    const wider = stuck.filter((r) => r.verb === "deny" && (targetDef(ws.policy, r.to)?.agents ?? ws.agents).some((a) => !agents.includes(a)));
-    const reason = wider.length && !all ? `set for more agents by ${names(wider)}; use the row toggle ([a])` : `blocked by ${names(stuck)}; change it there`;
-    return { refused: true, reason };
-  }
-  if (undo?.byId) {
-    const id = undo.rule.id ?? ruleId(undo.rule);
-    return { command: "revoke", item, ...scope, id, argv: ["revoke", "--id", id] };
-  }
-  const command = undo ? "revoke" : turnOn ? "give" : "deny";
+  const command = turnOn ? "give" : "deny";
   return { command, item, ...scope, argv: [command, item, ...flags] };
 }

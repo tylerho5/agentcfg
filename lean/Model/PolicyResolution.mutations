@@ -1,122 +1,154 @@
 # Mutations for mutate.py. Each one swaps a piece of PolicyResolution.lean for a plausible
-# bug in the resolver or in a placement strategy. The text after `- ` must occur exactly once
+# bug in entry membership or in a placement strategy. The text after `- ` must occur exactly once
 # in the model; `+ ` lines replace it. mutate.py reports the declarations that fail on each.
 
-# The `onlys` gate blocks only when every only rule fails, i.e. any matching only rule suffices.
-# Caught by #guard (badVisible 3).isEmpty, theorem visible_iff and the vector guard.
-mutation only gate uses any matching only instead of all
-detects (badVisible 3).isEmpty
--   !decide (HasFailingOnly rules item a s)
-+   !decide (HasFailingOnly rules item a s ∧
-+     ¬ ∃ q ∈ rules, q.verb = Verb.only ∧ q.item = item ∧ targetMatches q a s = true)
+# An except list is ignored, so `{ except = [...] }` reaches everything.
+mutation except list ignored
+-     | some xs => xs.any m) && !(ex.any m)
++     | some xs => xs.any m)
 
-# `onlys` filtered by matching before the all-check, so `failing` is always empty.
-# Caught by all_only, any_give and #guard (badVisible 3).isEmpty.
-mutation onlys filtered by matching before the all check
-detects all_only
--   ∃ r ∈ rules, r.verb = Verb.only ∧ r.item = item ∧ targetMatches r a s = false
-+   ∃ r ∈ rules, r.verb = Verb.only ∧ r.item = item ∧ targetMatches r a s = false ∧
-+     targetMatches r a s = true
+# A missing `in` holds nothing instead of every member.
+mutation missing in holds nothing
+-     (match inn with
+-      | none => true
+-      | some xs => xs.any m) && !(ex.any m)
++     (match inn with
++      | none => false
++      | some xs => xs.any m) && !(ex.any m)
 
-# A deny that only applies when no give matches. Caught by theorem visible_iff, #guard
-# (badVisible 3).isEmpty and the reach guard (the search no longer reaches the state it needs).
-mutation deny only applies when no give matches
-detects (badVisible 3).isEmpty
--   decide (HasGive rules item a s) && onlysPass rules item a s && !decide (HasDeny rules item a s)
-+   decide (HasGive rules item a s) && onlysPass rules item a s &&
-+     (!decide (HasDeny rules item a s) || decide (HasGive rules item a s))
+# The glob `*` also holds user scope.
+mutation star holds user scope
+-   | .star, .user => false
++   | .star, .user => true
 
-# Retired skills stay visible. Caught by retired_invisible and by #guard (badVisible 3).isEmpty.
+# A group key holds a scope only when every member does.
+mutation group needs every member
+-   | .group g => (G g).any fun b => baseHolds b s
++   | .group g => (G g).all fun b => baseHolds b s
+
+# A reach holds a cell only when every rectangle does.
+mutation rectangles intersect
+-   rs.any fun r => rectHolds G r a s
++   rs.all fun r => rectHolds G r a s
+
+# The agents axis is ignored.
+mutation agents axis ignored
+-   r.agents.holds (fun t => t == a) && r.repos.holds (fun t => tokHolds G t s)
++   true && r.repos.holds (fun t => tokHolds G t s)
+
+# `nowhere()` keeps every agent.
+mutation nowhere reaches everything
+- def nowhere : Reach := [⟨.list [], .all⟩]
++ def nowhere : Reach := [⟨.all, .all⟩]
+
+# Retired skills stay visible.
 mutation retired skills visible
-detects retired_invisible
--   if p.retired item then false else visible p.rules item a s
-+   visible p.rules item a s
+-   if p.retired i then false else ownHolds p i a s || viaSource p i a s
++   ownHolds p i a s || viaSource p i a s
+
+# A skill with an entry of its own ignores its sources.
+mutation own entry shadows sources
+-   if p.retired i then false else ownHolds p i a s || viaSource p i a s
++   if p.retired i then false else match p.own i with
++     | none => viaSource p i a s
++     | some _ => ownHolds p i a s
+
+# A source's exclude list is ignored.
+mutation exclude ignored
+-   p.sources.any fun src => src.members i && !src.exclude i && reaches p.groups src.reach a s
++   p.sources.any fun src => src.members i && reaches p.groups src.reach a s
+
+# A source delivers skills it does not pick.
+mutation source delivers non-members
+-   p.sources.any fun src => src.members i && !src.exclude i && reaches p.groups src.reach a s
++   p.sources.any fun src => !src.exclude i && reaches p.groups src.reach a s
+
+# A plugin with no entry is turned off instead of left as observed.
+mutation unmanaged plugin turned off
+-   | none => .observed
++   | none => .off
+
+# A managed plugin outside its entry is left as the agent has it instead of turned off.
+mutation managed plugin left alone outside its entry
+-   | some rs => if reaches p.groups rs a s then .on else .off
++   | some rs => if reaches p.groups rs a s then .on else .observed
 
 # Demotion only for an item every checkout hides, so a checkout that hides an item another
-# checkout resolves keeps serving it. Caught by demoted_keeps_user_visible and by
-# #guard (badPlacement 3).isEmpty.
+# checkout resolves keeps serving it.
 mutation demotion hides only items every checkout hides
-detects demoted_keeps_user_visible
 -   fun i => userResolved p a i && !(cs.all fun c => repoResolved p a c i)
 +   fun i => userResolved p a i && !(cs.any fun c => repoResolved p a c i)
 
 # Demotion from one checkout, so an item that checkout hides is dropped from the user placement
-# even where another checkout resolves it. Caught by demoted_keeps_user_visible and by
-# #guard (badPlacement 3).isEmpty.
+# even where another checkout resolves it.
 mutation demotion from a single checkout
-detects demoted_keeps_user_visible
 -   fun i => userResolved p a i && !(cs.all fun c => repoResolved p a c i)
 +   fun i => userResolved p a i && !(repoResolved p a .r0 i)
 
-# Demotion forgets to re-place the checkout copy. Caught by demoted_keeps_user_visible,
-# strategies_agree and by #guard (badPlacement 3).isEmpty.
+# Demotion forgets to re-place the checkout copy.
 mutation demotion forgets the checkout copy
-detects demoted_keeps_user_visible
 -   fun i => placed p a cs i || (repoResolved p a c i && !(placed p a cs i))
 +   fun i => placed p a cs i
 
-# The family root takes the link when one reader sees the item. Caught by shared_root_safe and
-# by #guard badFamily.isEmpty.
+# The family root takes the link when one reader sees the item.
 mutation family root written when one reader sees the item
-detects shared_root_safe
 -   decide (seers rd pl i = rd) ||
 +   !(seers rd pl i).isEmpty ||
 
-# The plugin override is written without a provider, which hides the personal copy and leaves no
-# copy at all. Caught by no_plugin_no_hide and by #guard badPlugin.isEmpty.
-mutation plugin override written without a provider
-detects no_plugin_no_hide
-- def pluginOverrideWritten (hasProvider : Bool) : Bool := hasProvider
-+ def pluginOverrideWritten (_hasProvider : Bool) : Bool := true
-
-# The target's agents list is ignored. Caught by #guard vectors.all (fun v => ...).
-mutation target agents list ignored
-detects (vectors.all)
--   (match r.agents with
--    | none => true
--    | some as => as.contains a) &&
-+   true &&
-
-# A missing repos field stops matching instead of meaning ["*"].
-# Caught by #guard vectors.all (fun v => ...).
-mutation missing repos does not mean every repo
-detects (vectors.all)
--    | none => true
--    | some ps => ps.any fun p => patMatches p s)
-+    | none => false
-+    | some ps => ps.any fun p => patMatches p s)
-
-# A star pattern stops matching user scope. Caught by #guard vectors.all (fun v => ...).
-mutation star pattern misses user scope
-detects (vectors.all)
--   | .star, _ => true
-+   | .star, .user => false
-+   | .star, .repo _ => true
-
-# A group rule expands to nothing, so `source off` leaves every member as it was. Caught by
-# group_off_hides_members, #guard (badGroupOff 3).isEmpty and the group vector guard.
-mutation group rule expands to no members
-detects group_off_hides_members
--   | .group g => allItems.filterMap fun i => if m g i then some ⟨r.verb, i, r.agents, r.repos⟩ else none
-+   | .group _ => []
-
-# A group rule expands to its first member only, so turning a group off leaves later members
-# visible. Caught by group_off_hides_members and #guard (badGroupOff 3).isEmpty.
-mutation off rule targets the first member only
-detects group_off_hides_members
--   | .group g => allItems.filterMap fun i => if m g i then some ⟨r.verb, i, r.agents, r.repos⟩ else none
-+   | .group g => (allItems.filterMap fun i => if m g i then some ⟨r.verb, i, r.agents, r.repos⟩ else none).take 1
-
 # The user's "off" wins over the checkout's "on", so the fallback link stays hidden in the checkout that
-# resolves it. Caught by fallback_keeps_user_visible and #guard (badFallback 3).isEmpty.
+# resolves it.
 mutation user override wins over the checkout's
-detects fallback_keeps_user_visible
 -   fun i => hideLever p a c i || (!checkoutOn p a linked c i && userOff p a linked i)
 +   fun i => hideLever p a c i || userOff p a linked i
 
 # The "on" is written from user scope instead of the checkout's resolution, so no checkout turns the
-# fallback link back on. Caught by fallback_keeps_user_visible and #guard (badFallback 3).isEmpty.
+# fallback link back on.
 mutation checkout on entry follows user scope
-detects fallback_keeps_user_visible
 -   fun i => userOff p a linked i && repoResolved p a c i
 +   fun i => userOff p a linked i && userResolved p a i
+
+# An omitted or "all" axis holds nothing.
+mutation all axis holds nothing
+-   | .all => true
+-   | .list xs => xs.any m
++   | .all => false
++   | .list xs => xs.any m
+
+# The token "user" holds no scope.
+mutation user token holds nothing
+-   | .user, .user => true
++   | .user, .user => false
+
+# Only the first rectangle under `on` counts, so the order of rectangles matters.
+mutation only the first rectangle counts
+-   rs.any fun r => rectHolds G r a s
++   (rs.take 1).any fun r => rectHolds G r a s
+
+# Every skill reads itA's entry.
+mutation entry lookup ignores the item
+-   match p.own i with
+-   | none => false
+-   | some rs => reaches p.groups rs a s
++   match p.own .itA with
++   | none => false
++   | some rs => reaches p.groups rs a s
+
+# A managed plugin is off inside its entry too.
+mutation managed plugin off everywhere
+-   | some rs => if reaches p.groups rs a s then .on else .off
++   | some rs => if reaches p.groups rs a s then .off else .off
+
+# `source off` leaves the source's reach as it was.
+mutation source off keeps its reach
+- def sourceOff (src : Source) : Source := { src with reach := nowhere }
++ def sourceOff (src : Source) : Source := src
+
+# Excluding one skill excludes every skill of the source.
+mutation exclude removes every skill
+-   { src with exclude := fun k => src.exclude k || itemEq k j }
++   { src with exclude := fun _ => true }
+
+# The lever strategy forgets the per-checkout hide.
+mutation lever forgets the hide
+-   fun i => (userResolved p a i || repoResolved p a c i) && !(hideLever p a c i)
++   fun i => userResolved p a i || repoResolved p a c i

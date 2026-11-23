@@ -24,7 +24,7 @@ import { git, tempDir } from "./helpers/git.js";
 
 const SECRET = "PROBE_CRED_4417";
 const okRunner: Runner = async () => ({ status: 0, stdout: "", stderr: "" });
-const BASE = `[targets]\neverywhere = { repos = "*" }\n`;
+const BASE = "# policy\n";
 
 let savedEnv: Record<string, string | undefined>;
 beforeEach(() => {
@@ -376,7 +376,7 @@ describe("the CredentialFlow model agrees with the implementation", () => {
 describe("a TOML syntax error does not print the line it failed on", () => {
   it.each([
     ["an unquoted value", `[mcp.x]\ncommand = ${SECRET}\n`],
-    ["an unterminated array", `[[rule]]\ngive = ["${SECRET}"`],
+    ["an unterminated array", `[mcp.x]\nargs = ["${SECRET}"`],
     ["trailing junk after a string", `[mcp.x]\ncommand = "npx" ${SECRET}\n`],
   ])("with %s", (_label, text) => {
     const { errors } = parsePolicy(text, []);

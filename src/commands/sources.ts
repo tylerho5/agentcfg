@@ -1,7 +1,8 @@
 import { runGit } from "../git.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Effect, type Result } from "../output.js";
-import { addRule, dropItem, removeRule, ruleId, upsertTarget, writeSource } from "../policy/edit.js";
+import { setReach, writeSource } from "../policy/edit.js";
+import { everywhere, holdsTarget, nowhere, sameReach } from "../policy/reach.js";
 import { sourceUrlCredential } from "../policy/parse.js";
 import { NATIVE_AGENTS, type SourceDef, type SourceFields, type SourceMode } from "../policy/types.js";
 import { redactUrl } from "../redact.js";
@@ -9,13 +10,12 @@ import { bareDir, commitsBehind, ensurePinTree, fetchSource, refHead, scanSkills
 import { pluginName } from "../sources/native.js";
 import { noChange, propose } from "./change.js";
 import {
-  canonicalDef, closest, listText, loadWorkspace, note, refused, result, ruleName, targetDef, unknown, usage,
+  EVERYWHERE, closest, listText, loadWorkspace, note, refused, result, unknown, usage,
   type Invocation, type Workspace,
 } from "./common.js";
 
 const GIT_TIMEOUT_MS = 60_000;
 const ALIAS = /^[a-z0-9][a-z0-9-]*$/;
-const EVERYWHERE = { repos: "*" as const };
 const isWorkspace = (w: Workspace | Result): w is Workspace => "policy" in w;
 const fieldsOf = ({ skills: _skills, ...fields }: SourceDef): SourceFields => fields;
 const isResult = (x: Record<string, string> | Result): x is Result => "needsYou" in x;
@@ -148,66 +148,42 @@ export function sourceAdd(inv: Invocation, alias: string, repo: string, f: Sourc
     const unsupported = nativeRefusal(ws, alias, tree, req.modes);
     if (unsupported) return unsupported;
     const def: SourceFields = {
-      repo, ref, follow: f.follow, pin, skillsPath, modes: req.modes, native: req.native, adopt: f.adopt,
+      repo, ref, follow: f.follow, pin, skillsPath, modes: req.modes, native: req.native, adopt: f.adopt, exclude: [],
       ...(f.pick.length ? { pick: f.pick } : {}),
     };
-    const rule = { verb: "give" as const, items: [itemOf(alias)], to: "everywhere" };
+    // A source table with no reach keys reaches every agent everywhere.
     return {
-      op: "source_add", summary: `Added ${itemOf(alias)} at ${pin.slice(0, 7)}${f.follow ? `, following ${ref}` : ""}`, items: [itemOf(alias)], targets: [EVERYWHERE], rule,
-      edit: (text) => {
-        const withSource = writeSource(text, alias, def);
-        return addRule(ws.policy.targets["everywhere"] ? withSource : upsertTarget(withSource, "everywhere", EVERYWHERE), rule).text;
-      },
+      op: "source_add", summary: `Added ${itemOf(alias)} at ${pin.slice(0, 7)}${f.follow ? `, following ${ref}` : ""}`, items: [itemOf(alias)], targets: [EVERYWHERE],
+      ask: { verb: "give", items: [itemOf(alias)] }, edit: (text) => writeSource(text, alias, def),
     };
   });
 }
-
-const refFor = (ws: Workspace, id: string) => {
-  const r = ws.policy.rules.find((x) => (x.id ?? ruleId(x)) === id);
-  return r && { id, verb: r.verb, items: r.items, to: r.to };
-};
 
 export function sourceRemove(inv: Invocation, alias: string): Promise<Result> {
   return propose(inv, (ws) => {
     if (!ws.policy.sources[alias]) return unknownSource(ws, alias);
     const item = itemOf(alias);
     return {
-      op: "source_remove", summary: `Removed ${item}`, items: [item], targets: [EVERYWHERE],
-      edit: (text) => dropItem(writeSource(text, alias, null), item),
+      op: "source_remove", summary: `Removed ${item}`, items: [item], targets: [EVERYWHERE], entry: item,
+      edit: (text) => writeSource(text, alias, null),
     };
   });
 }
 
+// on reaches every agent everywhere, and off writes agents = [].
 export function sourceSwitch(inv: Invocation, alias: string, on: boolean): Promise<Result> {
   return propose(inv, (ws) => {
     if (!ws.policy.sources[alias]) return unknownSource(ws, alias);
     const item = itemOf(alias);
-    const base = { items: [item], targets: [EVERYWHERE], summary: `Turned ${item} ${on ? "on" : "off"}` };
-    if (!on) {
-      const rule = { verb: "deny" as const, items: [item], to: "everywhere" };
-      let id = "";
-      return {
-        ...base, op: "source_off", rule, noOpIfInvisible: true,
-        edit: (text) => {
-          const r = addRule(text, rule);
-          id = r.id;
-          return r.text;
-        },
-        alreadyText: () => {
-          const ref = refFor(ws, id);
-          return `${ref ? `Rule ${ruleName(ws, ref)}` : `Rule ${id}`} already turns ${item} off. Nothing was written`;
-        },
-      };
-    }
-    const wide = canonicalDef(EVERYWHERE);
-    const denies = ws.policy.rules.filter((r) =>
-      r.verb === "deny" && r.items.length === 1 && r.items[0] === item && canonicalDef({ ...targetDef(ws.policy, r.to), agents: undefined }) === wide);
-    if (!denies.length) return noChange(ws, base, `${item} is already on`);
-    return {
-      ...base, op: "source_on",
-      // `source off` prunes the give its deny shadowed, so turning the source back on restores it.
-      edit: (text) => addRule(denies.reduce((acc, r) => removeRule(acc, r.id ?? ruleId(r)), text), { verb: "give", items: [item], to: "everywhere" }).text,
-    };
+    const current = ws.policy.reach[item];
+    const want = on ? everywhere() : nowhere();
+    const base = { items: [item], targets: [EVERYWHERE], summary: on ? `Turned ${item} on for every agent in every repo` : `Turned ${item} off`, entry: item };
+    if (sameReach(current, want)) return noChange(ws, base, `${item} is already ${on ? "on" : "off"}`);
+    const narrow = !holdsTarget(current, EVERYWHERE, ws.policy.groups);
+    const hint = on
+      ? `source on gives ${item} every agent in every repo. To give it fewer, run ${NAME} give ${item} --agent <id> --repo <repo> instead.`
+      : narrow ? `To remove some agents or repos and keep the rest of ${item}'s reach, run ${NAME} deny ${item} --agent <id> --repo <repo> instead.` : undefined;
+    return { ...base, op: on ? "source_on" : "source_off", edit: (text) => setReach(text, item, want), ...(hint ? { hint } : {}) };
   });
 }
 

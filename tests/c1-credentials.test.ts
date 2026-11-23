@@ -34,7 +34,7 @@ const write = (path: string, text: string) => {
 };
 const piUser = () => join(home, ".pi/agent/mcp-adapter.json");
 const device = (): Device => ({ device: "t", repo: join(home, "lib"), searchRoots: [join(home, "code")], linkKind: "symlink" });
-const BASE = `[targets]\neverywhere = { repos = "*" }\n`;
+const BASE = "# policy\n";
 
 const CASES = [
   ["a query token in a positional url", { command: "npx", args: ["-y", "mcp-remote", "https://mcp.example.com/mcp?api_key=TOKEN123"] }, "TOKEN123"],

@@ -7,7 +7,8 @@ import { commandMissing, type Runner } from "../exec.js";
 import { setPath } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type Effect, type NeedsYou } from "../output.js";
-import { expandItems, explain, sourceMode } from "../policy/resolve.js";
+import { reaches, reachesAgent } from "../policy/reach.js";
+import { explain, sourceMode } from "../policy/resolve.js";
 import { NATIVE_AGENTS, type Policy } from "../policy/types.js";
 import type { State } from "../state.js";
 import { pinTree, sourceRoot } from "./cache.js";
@@ -182,13 +183,11 @@ const levers = (env: Env) => {
   >;
 };
 
-// Repo-scoped rules alone leave the user-scope install as it is: the plugin toggle turns it on or off per checkout.
+// A reach that holds the agent only in repos leaves the user-scope install as it is: the plugin toggle turns it on or off per checkout.
 function userUndecided(policy: Policy, alias: string, agent: string, env: Env): boolean {
-  if (!builtinAgents(env)[agent]?.pluginToggle || explain(policy, `source:${alias}`, agent, null).decidedBy.length) return false;
-  return policy.rules.some((r) => {
-    const t = typeof r.to === "string" ? policy.targets[r.to] : r.to;
-    return !!t && (!t.agents || t.agents.includes(agent)) && expandItems(policy, r.items).includes(`source:${alias}`);
-  });
+  const reach = policy.reach[`source:${alias}`];
+  if (!builtinAgents(env)[agent]?.pluginToggle || !reach) return false;
+  return !reaches(policy.groups, reach, agent, null) && reachesAgent(reach, agent);
 }
 
 const aliasesInState = (state: State) =>

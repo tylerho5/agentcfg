@@ -58,8 +58,7 @@ const fakeClaude: Runner = async (_cmd, args, opts = {}) => {
   return { status: 0, stdout: "", stderr: "" };
 };
 
-const policyFor = (name: string, def: McpDef) =>
-  `${defineItem("", `mcp:${name}`, def)}\n[[rule]]\ngive = ["mcp:${name}"]\nto = { repos = "*" }\n`;
+const policyFor = (name: string, def: McpDef) => defineItem("", `mcp:${name}`, def);
 
 async function render(text: string) {
   const { policy, errors } = parsePolicy(text, []);

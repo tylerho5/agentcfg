@@ -26,7 +26,7 @@ function fixture() {
   const seed = join(root, "seed");
   git(root, "clone", "-q", bare, seed);
   git(seed, "checkout", "-q", "-B", "main");
-  writeFileSync(join(seed, "agentcfg.toml"), `[targets]\neverywhere = { repos = "*" }\n\n[[rule]]\ngive = ["skill:pr"]\nto   = "everywhere"\n`);
+  writeFileSync(join(seed, "agentcfg.toml"), "[skills]\npr = {}\n");
   mkdirSync(join(seed, "pr"));
   writeFileSync(join(seed, "pr", "SKILL.md"), "---\nname: pr\ndescription: test\n---\n");
   git(seed, "add", "-A");

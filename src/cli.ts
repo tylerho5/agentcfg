@@ -7,7 +7,8 @@ import { failed } from "./commands/change.js";
 import type { Invocation } from "./commands/common.js";
 import { importCommand } from "./commands/import.js";
 import { ignoreCommand } from "./commands/ignore.js";
-import { revoke, ruleCommand, targetCommand, usePlugin } from "./commands/items.js";
+import { fmtCommand } from "./commands/fmt.js";
+import { groupCommand, reachCommand, revoke } from "./commands/items.js";
 import { explainCommand, exportPatchCommand, formatEvents, logCommand, matrixCommand, statusCommand, syncCommand } from "./commands/query.js";
 import { loginCommand, restoreCommand } from "./commands/login.js";
 import { adoptPath, newSkill, retire } from "./commands/skills.js";
@@ -56,24 +57,20 @@ interface CommandSpec {
 }
 
 const TARGET: CommandSpec["options"] = [
-  ["--to <target>", "A target named in the policy"],
   ["--agent <id>", "An agent; repeat for more", "list"],
-  ["--repo <repo>", "A repo by folder name, target name, URL or checkout path; repeat for more", "list"],
+  ["--repo <repo>", "A repo by folder name, URL or checkout path, a [groups] name, or user; repeat for more", "list"],
 ];
 
-const targets = (o: Opts) => ({ to: o.to as string | undefined, agent: o.agent as string[], repo: o.repo as string[] });
+const targets = (o: Opts) => ({ agent: o.agent as string[], repo: o.repo as string[] });
 
-const verb = (v: "give" | "only" | "deny"): Handler => (inv, [item], o) => ruleCommand(inv, v, item!, targets(o));
+const verb = (v: "give" | "only" | "deny"): Handler => (inv, [item], o) => reachCommand(inv, v, item!, targets(o));
 
 const COMMANDS: CommandSpec[] = [
-  { name: "give", args: "<item>", options: TARGET, description: "Give an item to agents in a scope", handler: verb("give") },
-  { name: "only", args: "<item>", options: TARGET, description: "Limit an item to the named target", handler: verb("only") },
-  { name: "deny", args: "<item>", options: TARGET, description: "Deny an item for the named target", handler: verb("deny") },
-  {
-    name: "revoke", args: "[item]", options: [...TARGET!, ["--id <rule-id>", "Remove one rule by its id"]],
-    description: "Remove an item from the rules at a target", handler: (inv, [item], o) => revoke(inv, item, o.id as string | undefined, targets(o)),
-  },
-  { name: "use-plugin", args: "<item>", options: TARGET, description: "Deprecated: a plugin's copy of a skill wins without a rule", handler: (_inv, [item]) => usePlugin(item!) },
+  { name: "give", args: "<item>", options: TARGET, description: "Widen an item's entry to agents in a scope", handler: verb("give") },
+  { name: "only", args: "<item>", options: TARGET, description: "Narrow an item's entry to the named agents and scopes", handler: verb("only") },
+  { name: "deny", args: "<item>", options: TARGET, description: "Take agents in a scope out of an item's entry", handler: verb("deny") },
+  { name: "revoke", args: "<item>", description: "Remove an item's entry, which leaves the item unmanaged", handler: (inv, [item]) => revoke(inv, item!) },
+  { name: "fmt", description: "Sort the policy's tables and entries and drop empty rectangles", handler: (inv) => fmtCommand(inv) },
   ...(["ignore", "unignore"] as const).map((mode): CommandSpec => ({
     name: mode, args: "<item>", options: [["--agent <id>", "An agent; repeat for more", "list"]],
     description: mode === "ignore" ? "Leave an MCP server to the agent: capture skips it and render stops owning it" : "Take an MCP server off an agent's ignore list",
@@ -84,13 +81,16 @@ const COMMANDS: CommandSpec[] = [
   { name: "retire", args: "<skill>", description: "Retire a skill and remove its managed links", handler: (inv, [name]) => retire(inv, name!) },
   { name: "install", args: "<repo-url>", description: "Set up this device from your skills repo", handler: (inv, [url]) => installDevice({ repoUrl: url!, dryRun: inv.flags.dryRun }, inv.deps) },
   {
-    name: "target",
-    description: "Manage targets",
-    subcommands: (["add", "edit"] as const).map((mode) => ({
-      name: mode, args: "<name>", description: `${mode === "add" ? "Add" : "Edit"} a target`,
-      options: [["--repos <list>", "Comma-separated repos; an empty value clears them", "list"], ["--agents <list>", "Comma-separated agents; an empty value clears them", "list"]],
-      handler: (inv, [name], o) => targetCommand(inv, mode, name!, o.repos as string[], o.agents as string[]),
-    })),
+    name: "group",
+    description: "Manage named repo groups that entries can name in repos",
+    subcommands: [
+      ...(["add", "edit"] as const).map((mode): CommandSpec => ({
+        name: mode, args: "<name>", description: `${mode === "add" ? "Add" : "Edit"} a group`,
+        options: [["--repos <list>", "Comma-separated repos", "list"]],
+        handler: (inv, [name], o) => groupCommand(inv, mode, name!, o.repos as string[]),
+      })),
+      { name: "remove", args: "<name>", description: "Remove a group no entry names", handler: (inv, [name]) => groupCommand(inv, "remove", name!) },
+    ],
   },
   { name: "sync", description: "Pull, adopt, capture, render and push", options: [["--here", "Sync only the current repo"]], handler: (inv, _a, o) => syncCommand(inv, !!o.here) },
   {
@@ -150,7 +150,7 @@ const COMMANDS: CommandSpec[] = [
           pick: o.pick as string[], adopt: !!o.adopt, follow: !!o.follow,
         }),
       },
-      { name: "remove", args: "<alias>", description: "Drop a source and its rules", handler: (inv, [alias]) => sourceRemove(inv, alias!) },
+      { name: "remove", args: "<alias>", description: "Drop a source and its entry", handler: (inv, [alias]) => sourceRemove(inv, alias!) },
       { name: "on", args: "<alias>", description: "Turn a source on for every agent", handler: (inv, [alias]) => sourceSwitch(inv, alias!, true) },
       { name: "off", args: "<alias>", description: "Turn a source off for every agent", handler: (inv, [alias]) => sourceSwitch(inv, alias!, false) },
       {

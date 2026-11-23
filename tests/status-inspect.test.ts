@@ -12,9 +12,7 @@ const json = (text: string) => JSON.parse(text) as Json;
 
 afterEach(() => fx?.restore());
 
-const EVERYWHERE_SERVER = BASE_POLICY
-  .replace('[[rule]]\ngive = ["mcp:discord"]\nto   = "side-project"', '[[rule]]\ngive = ["mcp:discord"]\nto   = "everywhere"')
-  .replace('\n[[rule]]\nonly = ["mcp:discord"]\nto   = "pi-only"\n', '\n');
+const EVERYWHERE_SERVER = BASE_POLICY.replace('agents  = ["pi"]\nrepos   = ["side-project"]\n', "");
 
 describe("A7: status lists what it checked", () => {
   beforeEach(() => {
@@ -34,22 +32,7 @@ describe("A7: status lists what it checked", () => {
   });
 });
 
-describe("A8: status lists a bundle grant a rule blocks", () => {
-  beforeEach(() => {
-    fx = setupCli(`${BASE_POLICY}\n[bundles]\ndebug = ["pr", "humanizer"]\n\n[[rule]]\ngive = ["bundle:debug"]\nto   = "everywhere"\n\n[[rule]]\nonly = ["skill:humanizer"]\nto   = "billing"\n`);
-  });
-
-  it("names the bundle, the blocked skill and the rule that holds it off", async () => {
-    const r = await cmd("status", "--json");
-    const out = json(r.stdout);
-    const blocked = out.unchanged.filter((u) => u.reason_code === "blocked_grant");
-    expect(blocked.length).toBeGreaterThan(0);
-    expect(blocked[0]!.reason).toContain("gives skill:humanizer through bundle:debug");
-    expect(out.effect).toContainEqual(expect.objectContaining({ item: "skill:humanizer", layer: "policy", before: "excluded", after: "excluded" }));
-  });
-});
-
-describe("A9: status reports a rule that exceeds an [external] control", () => {
+describe("A9: status reports an entry that exceeds an [external] control", () => {
   const plugin = `
 [external."plugin:org-skills"]
 owner    = "Acme org, managed settings"
@@ -59,17 +42,31 @@ provides = ["skill:org-skills:gh-stack"]
 control  = "none"
 `;
   beforeEach(() => {
-    fx = setupCli(`${BASE_POLICY}\n[[rule]]\ndeny = ["skill:org-skills:gh-stack"]\nto   = "everywhere"\n`, { "devices/mbp.toml": plugin });
+    fx = setupCli(BASE_POLICY.replace("[skills]\n", '[skills]\n"org-skills:gh-stack" = { agents = [] }\n'), { "devices/mbp.toml": plugin });
   });
 
-  it("names the rule line and the entry instead of reporting every config in sync", async () => {
+  it("names the policy entry and the [external] entry instead of reporting every config in sync", async () => {
     const r = await cmd("status", "--json");
     expect(r.code).toBe(1);
     const out = json(r.stdout);
     const n = out.needs_you.find((x) => x.reason_code === "external_read_only");
     expect(n).toBeDefined();
-    expect(n!.action).toMatch(/agentcfg\.toml:\d+ asks to deny skill:org-skills:gh-stack/);
+    expect(n!.action).toContain('agentcfg.toml skills."org-skills:gh-stack" asks to limit skill:org-skills:gh-stack');
     expect(n!.action).toContain('[external."plugin:org-skills"] in devices/mbp.toml');
     expect(out.effect).toContainEqual(expect.objectContaining({ item: "skill:org-skills:gh-stack", layer: "external" }));
   });
+});
+
+describe("status reports a policy that fmt would change", () => {
+  beforeEach(() => {
+    fx = setupCli("[skills]\nrpr = {}\npr  = {}\n");
+  });
+
+  it("until fmt sorts it", async () => {
+    const unformatted = async () => json((await cmd("status", "--json")).stdout).unchanged.filter((u) => u.reason_code === "policy_unformatted");
+    expect(await unformatted()).toHaveLength(1);
+    expect((await cmd("fmt", "--yes")).code).toBeLessThan(2);
+    expect(fx.remotePolicy()).toMatch(/^pr  = \{\}\nrpr = \{\}$/m);
+    expect(await unformatted()).toEqual([]);
+  }, 120_000);
 });

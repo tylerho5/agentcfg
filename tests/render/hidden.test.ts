@@ -62,21 +62,12 @@ const claudeUser = () => join(home, ".claude.json");
 const piUser = () => join(home, ".pi/agent/mcp-adapter.json");
 const codexUser = () => join(home, ".codex/config.toml");
 
-const POLICY = `[mcp.ctx]
-command = "npx"
-args    = ["-y", "ctx"]
-
-[targets]
-everywhere  = { repos = "*" }
-[[rule]]
-give = ["skill:x", "mcp:ctx"]
-to   = "everywhere"
-`;
-
-const DENY_A = `[[rule]]
-deny = ["skill:x", "mcp:ctx"]
-to   = { repos = "github.com/o/a" }
-`;
+// Entries for skill:x and mcp:ctx, each with its reach keys written inline; "" reaches everywhere.
+const policy = (x = "", ctx = x) =>
+  `[mcp]\nctx = { command = "npx", args = ["-y", "ctx"]${ctx && `, ${ctx}`} }\n[skills]\nx = {${x && ` ${x} `}}\n`;
+const NOT_A = `repos = { except = ["github.com/o/a"] }`;
+const POLICY = policy();
+const DENY_A = policy(NOT_A);
 
 // Codex reads its project config only in trusted projects.
 function trust(dir: string) {
@@ -143,7 +134,7 @@ describe("a repo-scoped deny of an item given at user scope", () => {
   it("hides it in the denied checkout and leaves it visible elsewhere", async () => {
     trust(a);
     trust(b);
-    await render(POLICY + DENY_A);
+    await render(DENY_A);
 
     // Claude skills: a per-checkout override in the denied checkout, none elsewhere.
     expect(json(join(a, ".claude/settings.local.json"))).toEqual({ skillOverrides: { x: "off" } });
@@ -177,7 +168,7 @@ describe("a repo-scoped deny of an item given at user scope", () => {
   it("reports the item's real state in the denied checkout", async () => {
     trust(a);
     trust(b);
-    const { outcomes, needsYou } = await render(POLICY + DENY_A);
+    const { outcomes, needsYou } = await render(DENY_A);
     const of = (item: string, agent: string, dir: string) =>
       outcomes.find((o) => o.item === item && o.agent === agent && o.scope === `repo:${dir === a ? "github.com/o/a" : "github.com/o/b"}`);
     expect(of("skill:x", "claude", a)?.after).toBe("hidden");
@@ -193,16 +184,16 @@ describe("a repo-scoped deny of an item given at user scope", () => {
   it("is idempotent: a second run changes nothing", async () => {
     trust(a);
     trust(b);
-    await render(POLICY + DENY_A);
-    const second = await render(POLICY + DENY_A);
+    await render(DENY_A);
+    const second = await render(DENY_A);
     expect(second.changed).toEqual([]);
     expect(second.needsYou.map((n) => n.reason_code)).toEqual(["cannot_enforce"]);
   });
 
-  it("clears the per-checkout hide when the rule goes away", async () => {
+  it("clears the per-checkout hide when the entry gives the repo back", async () => {
     trust(a);
     trust(b);
-    await render(POLICY + DENY_A);
+    await render(DENY_A);
     expect(json(join(a, ".pi/mcp-adapter.json")).mcpServers).toEqual({ ctx: { disabled: true } });
     await render(POLICY);
     expect(existsSync(join(a, ".pi/mcp-adapter.json"))).toBe(false);
@@ -213,8 +204,7 @@ describe("a repo-scoped deny of an item given at user scope", () => {
   it("hides a demoted family copy from the agent that keeps its user copy", async () => {
     trust(a);
     trust(b);
-    const denyCodex = `[[rule]]\ndeny = ["skill:x"]\nto   = { agents = ["codex"], repos = "github.com/o/a" }\n`;
-    await render(POLICY + denyCodex);
+    await render(policy(`on = [{ agents = { except = ["codex"] } }, { agents = ["codex"], ${NOT_A} }]`, ""));
     // Pi still has the user copy, so its link moves to its own folder and the repo copy is filtered out.
     expect(readlinkSync(join(home, ".pi/agent/skills/x"))).toBe(join(lib, "x"));
     expect(existsSync(join(home, ".agents/skills/x"))).toBe(false);
@@ -229,8 +219,7 @@ describe("a repo-scoped deny of an item given at user scope", () => {
   ])("stops reporting a stale hide of %s once the tracked file no longer holds it", async (item, file, message) => {
     trust(a);
     trust(b);
-    const deny = `[[rule]]\ndeny = ["${item}"]\nto   = { repos = "github.com/o/a" }\n`;
-    await render(POLICY + deny);
+    await render(item === "skill:x" ? policy(NOT_A, "") : policy("", NOT_A));
     git(a, "add", "-f", file);
     git(a, "commit", "-q", "-m", "track the hide");
     expect((await render(POLICY)).needsYou.some((n) => message.test(n.action))).toBe(true);
@@ -246,13 +235,13 @@ describe("a repo-scoped deny of an item given at user scope", () => {
     write(join(a, ".claude/settings.local.json"), "{}\n");
     git(a, "add", "-f", ".claude/settings.local.json");
     git(a, "commit", "-q", "-m", "tracked settings");
-    const { needsYou } = await render(POLICY + DENY_A);
+    const { needsYou } = await render(DENY_A);
     expect(needsYou.map((n) => n.reason_code)).toContain("cannot_enforce");
   });
 });
 
 describe("a Claude-only skill in a checkout whose .claude/skills is the shared .agents/skills", () => {
-  it("links it at Claude's user scope, turned off there and on in that checkout, and clears it all when the rule goes", async () => {
+  it("links it at Claude's user scope, turned off there and on in that checkout, and clears it all when the entry goes", async () => {
     sharedFolder();
     const { needsYou, outcomes } = await render(CLAUDE_ONLY);
     expect(needsYou).toEqual([]);
@@ -263,16 +252,15 @@ describe("a Claude-only skill in a checkout whose .claude/skills is the shared .
     expect(existsSync(join(b, ".claude/settings.local.json"))).toBe(false);
     expect(outcomes.find((o) => o.scope === "repo:github.com/o/a")).toMatchObject({ item: "skill:x", agent: "claude", after: "shown" });
 
-    await render(`[targets]\n`);
+    await render("");
     expect(existsSync(join(home, ".claude/skills/x"))).toBe(false);
     expect(existsSync(join(home, ".claude/settings.json"))).toBe(false);
     expect(existsSync(join(a, ".claude/settings.local.json"))).toBe(false);
   });
 
-  it("switches the checkout's entry to off when a repo deny replaces the rule, and back to on", async () => {
+  it("switches the checkout's override to off when the entry excludes the repo, and back to on", async () => {
     sharedFolder();
-    const denied = `[targets]\neverywhere = { repos = "*" }\n[[rule]]\ngive = ["skill:x"]\nto = "everywhere"\n`
-      + `[[rule]]\ndeny = ["skill:x"]\nto = { repos = "github.com/o/a" }\n`;
+    const denied = `[skills]\nx = { ${NOT_A} }\n`;
     const local = join(a, ".claude/settings.local.json");
 
     await render(CLAUDE_ONLY);
@@ -299,8 +287,7 @@ describe("a Claude-only skill in a checkout whose .claude/skills is the shared .
   });
 });
 
-const CLAUDE_ONLY = `[targets]\neverywhere = { repos = "*" }\n[[rule]]\ngive = ["skill:x"]\nto = "everywhere"\n`
-  + `[[rule]]\nonly = ["skill:x"]\nto = { repos = "github.com/o/a", agents = ["claude"] }\n`;
+const CLAUDE_ONLY = `[skills]\nx = { agents = ["claude"], repos = ["github.com/o/a"] }\n`;
 
 function sharedFolder() {
   mkdirSync(join(a, ".agents/skills"), { recursive: true });

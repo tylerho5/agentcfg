@@ -1,189 +1,227 @@
 import { NAME, POLICY_FILE } from "../name.js";
-import type { Change, Result } from "../output.js";
-import { addRule, removeRule, ruleId, upsertTarget } from "../policy/edit.js";
-import type { RuleRef } from "../policy/resolve.js";
-import type { Rule, Target, Verb } from "../policy/types.js";
-import { propose } from "./change.js";
+import type { Result } from "../output.js";
+import { setGroup, setReach, writeSource } from "../policy/edit.js";
+import { deny, everywhere, give, holdsTarget, nowhere, only, sameReach, type Target } from "../policy/reach.js";
+import { entryName, entryRef, entryText, sourceReaches, sourcesOf } from "../policy/resolve.js";
+import { parseItemId, type Policy, type Reach, type SourceFields, type Verb } from "../policy/types.js";
+import { propose, type Proposal } from "./change.js";
 import {
-  canonicalDef, checkAgents, checkItem, closest, note, refused, resolveRepo, result, ruleName, ruleText, targetDef, targetLabel, unknown, usage,
+  EVERYWHERE, checkAgents, checkItem, closest, explainAt, listText, refused, resolveRepo, scopesFor, targetLabel, unknown, usage,
   type Invocation, type Workspace,
 } from "./common.js";
 
 export interface TargetFlags {
-  to?: string;
   agent?: string[];
   repo?: string[];
 }
 
 interface Resolved {
-  to: string | Target;
   target: Target;
   label: string;
-  register?: { name: string; repos: string }[];
 }
 
-// A command that writes a rule passes register, so a repo with no target gets one in the same edit.
-export async function resolveTarget(ws: Workspace, f: TargetFlags, fallback?: string, register = false): Promise<Resolved | Result> {
-  const inline = (f.agent?.length ?? 0) + (f.repo?.length ?? 0) > 0;
-  if (f.to && inline) return usage("Use --to, or --agent and --repo, not both.");
-  if (f.to) {
-    const t = ws.policy.targets[f.to];
-    if (!t) return unknown("target", f.to, closest(f.to, Object.keys(ws.policy.targets)));
-    return { to: f.to, target: t, label: f.to };
-  }
-  if (!inline) {
-    if (fallback) return { to: fallback, target: ws.policy.targets[fallback] ?? { repos: "*" }, label: fallback };
-    return usage("Name a target with --to, --agent or --repo.");
-  }
+// --agent and --repo name the target; each one left out means every agent or every scope.
+export async function resolveTarget(ws: Workspace, f: TargetFlags): Promise<Resolved | Result> {
   const bad = checkAgents(ws, f.agent ?? []);
   if (bad) return bad;
   const repos: string[] = [];
-  const added: { name: string; repos: string }[] = [];
   for (const r of f.repo ?? []) {
-    const ref = await resolveRepo(ws, r, { register, taken: added.map((a) => a.name) });
+    const ref = await resolveRepo(ws, r);
     if (!("identity" in ref)) return ref;
-    repos.push(ref.identity);
-    if (ref.register && !added.some((a) => a.repos === ref.register!.repos)) added.push(ref.register);
+    if (!repos.includes(ref.identity)) repos.push(ref.identity);
   }
-  const target: Target = {};
-  if (repos.length) target.repos = repos.length === 1 ? repos[0]! : [...new Set(repos)];
-  if (f.agent?.length) target.agents = [...new Set(f.agent)];
-  const registered = added.length ? { register: added } : {};
-  for (const a of added) {
-    const known = ws.repos.find((r) => r.identity === a.repos);
-    if (known) known.names.unshift(a.name);
-    else ws.repos.push({ identity: a.repos, names: [a.name] });
-  }
-  const named = [...Object.entries(ws.policy.targets), ...added.map((a): [string, Target] => [a.name, { repos: a.repos }])]
-    .find(([, t]) => canonicalDef(t) === canonicalDef(target));
-  if (named) return { to: named[0], target: named[1], label: named[0], ...registered };
-  return { to: target, target, label: targetLabel(ws, target), ...registered };
+  const target: Target = { agents: f.agent?.length ? [...new Set(f.agent)] : null, repos: repos.length ? repos : null };
+  return { target, label: targetLabel(ws, target) };
 }
-
-// Writes the targets resolveTarget registered, and reports each under Changed ahead of the rule.
-export const registerEdit = (t: Resolved, text: string) =>
-  (t.register ?? []).reduce((acc, a) => upsertTarget(acc, a.name, { repos: a.repos }), text);
-
-export const registerChanged = (t: Resolved): Change[] =>
-  (t.register ?? []).map((a) => ({ operation: "target_add", item: "", summary: `Added target ${a.name} for ${a.repos}` }));
 
 export const isResolved = (r: Resolved | Result): r is Resolved => "target" in r;
 
-const refOf = (ws: Workspace, id: string): RuleRef | undefined => {
-  const r = ws.policy.rules.find((x) => (x.id ?? ruleId(x)) === id);
-  return r && { id, verb: r.verb, items: r.items, to: r.to };
-};
+const OPS = { give, deny, only } as const;
 
-type RuleVerb = Exclude<Verb, "use_plugin">;
-
-const SUMMARY: Record<RuleVerb, (item: string, target: string) => string> = {
+const SUMMARY: Record<Verb, (item: string, target: string) => string> = {
   give: (i, t) => `Gave ${i} to ${t}`,
   only: (i, t) => `Limited ${i} to ${t}`,
   deny: (i, t) => `Denied ${i} for ${t}`,
 };
 
-export async function usePlugin(item: string): Promise<Result> {
-  return result("no_change", {
-    unchanged: [note("deprecated", `use-plugin is deprecated: a plugin's copy of a skill now wins over ${NAME}'s link without a rule, and use_plugin rules do nothing. Nothing was written. To use ${NAME}'s copy of ${item} instead, deny the plugin that delivers it`)],
+const fieldsOf = ({ skills: _skills, ...fields }: Policy["sources"][string]): SourceFields => fields;
+
+// Flat sources that deliver this skill somewhere in the target. Their skills follow the source's reach.
+function deliveringSources(ws: Workspace, name: string, t: Target): string[] {
+  const agents = t.agents ?? ws.agents;
+  const scopes = scopesFor(ws, [t]);
+  return sourcesOf(ws.policy, name).filter((alias) =>
+    agents.some((a) => ws.policy.sources[alias]!.modes[a] !== "native" && scopes.some((s) => sourceReaches(ws.policy, alias, name, a, s.repo))));
+}
+
+const isEverywhere = (t: Target) => t.agents === null && t.repos === null;
+
+// Deny and only change a source's own skill only through the source's exclude list, which holds everywhere at once.
+function refuseSourceSkill(item: string, alias: string): Result {
+  return refused("source_skill", {
+    effectNote: "None. A source's skills follow the source.",
+    unchanged: `${POLICY_FILE} and harness files. ${item} comes from source:${alias}, and a source's skills follow its reach`,
+    needs: `Change source:${alias}, or deny ${item} everywhere to put it on the source's exclude list`,
+    next: `Run ${NAME} deny ${item}, or edit [sources.${alias}]`,
   });
 }
 
-export function ruleCommand(inv: Invocation, verb: RuleVerb, item: string, f: TargetFlags): Promise<Result> {
-  return propose(inv, async (ws) => {
-    const bad = checkItem(ws, item);
-    if (bad) return bad;
-    const t = await resolveTarget(ws, f, undefined, true);
-    if (!isResolved(t)) return t;
-    const rule: Rule = { verb, items: [item], to: t.to };
-    let id = "";
-    return {
-      op: verb, summary: SUMMARY[verb](item, t.label), items: [item], targets: [t.target], targetAgents: t.target.agents, rule,
-      edit: (text) => {
-        const r = addRule(registerEdit(t, text), rule);
-        id = r.id;
-        return r.text;
-      },
-      alreadyText: () => {
-        const ref = refOf(ws, id);
-        return `${ref ? `Rule ${ruleName(ws, ref)}` : `Rule ${id}`} already says this. Nothing was written`;
-      },
-      noOpIfInvisible: verb === "deny",
-      ...(t.register ? { decorate: (r: Result) => ({ ...r, changed: [...registerChanged(t), ...r.changed] }) } : {}),
-    };
+const setExclude = (ws: Workspace, aliases: string[], name: string, on: boolean) => (text: string) =>
+  aliases.reduce((acc, a) => {
+    const def = fieldsOf(ws.policy.sources[a]!);
+    const exclude = on ? [...new Set([...def.exclude, name])] : def.exclude.filter((x) => x !== name);
+    return writeSource(acc, a, { ...def, exclude });
+  }, text);
+
+// A source skill reaches where its own entry or a source that keeps it reaches. A give everywhere takes the skill off
+// each source's exclude list; a narrower give leaves every exclude list alone and widens only the skill's own entry.
+function giveSourceSkill(
+  ws: Workspace, base: Omit<Proposal, "edit">, item: string, name: string, t: Target, label: string, from: string[], before: Reach | undefined,
+): Proposal {
+  const { groups, sources, reach } = ws.policy;
+  const restore = isEverywhere(t) ? from.filter((a) => sources[a]!.exclude.includes(name)) : [];
+  const keeps = from.filter((a) => restore.includes(a) || !sources[a]!.exclude.includes(name));
+  const covered = holdsTarget(before, t, groups) || keeps.some((a) => holdsTarget(reach[`source:${a}`], t, groups));
+  const own = covered ? before : give(before, t, groups);
+  const parts = [
+    ...(restore.length ? [`Restored ${item} to ${listText(restore.map((a) => `source:${a}`))}`] : []),
+    ...(own && !sameReach(own, before) ? [SUMMARY.give(item, label)] : []),
+  ];
+  return {
+    ...base, entry: own && !sameReach(own, before) ? item : undefined,
+    summary: parts.join("; ") || SUMMARY.give(item, label),
+    edit: (text: string) => {
+      const out = setExclude(ws, restore, name, false)(text);
+      return own && !sameReach(own, before) ? setReach(out, item, own) : out;
+    },
+    alreadyText: () => `${item} already reaches ${label} through its entry or its source, so this give changes nothing. Nothing was written`,
+  };
+}
+
+const isRetired = (ws: Workspace, item: string) => {
+  const parsed = parseItemId(item);
+  return parsed?.kind === "skill" && ws.policy.skills[parsed.name]?.lifecycle === "retired";
+};
+
+const retiredRefusal = (item: string): Result =>
+  refused("item_retired", {
+    effectNote: "None. The skill is retired.",
+    unchanged: `${POLICY_FILE} [skills] retires ${item}. ${NAME} wrote nothing`,
+    needs: "Give the skill a lifecycle that is not retired", next: `Update the [skills] entry in ${POLICY_FILE}, then retry`,
   });
-}
 
-function withoutItem(text: string, r: Rule, item: string): string {
-  let out = removeRule(text, r.id ?? ruleId(r));
-  const rest = r.items.filter((i) => i !== item);
-  if (rest.length) out = addRule(out, { verb: r.verb, items: rest, to: r.to, ...(r.id ? { id: r.id } : {}) }).text;
-  return out;
-}
-
-export function revoke(inv: Invocation, item: string | undefined, id: string | undefined, f: TargetFlags): Promise<Result> {
+export function reachCommand(inv: Invocation, verb: Verb, item: string, f: TargetFlags): Promise<Result> {
   return propose(inv, async (ws) => {
-    if (id) {
-      const r = ws.policy.rules.find((x) => (x.id ?? ruleId(x)) === id);
-      if (!r) return unknown("rule", id, closest(id, ws.policy.rules.map((x) => x.id ?? ruleId(x))), `the rules in ${POLICY_FILE}`);
-      const target = targetDef(ws.policy, r.to) ?? {};
-      return {
-        op: "revoke", summary: `Removed rule ${id} (${ruleText(ws, r)})`, items: r.items, targets: [target], targetAgents: target.agents,
-        edit: (text) => removeRule(text, id),
-      };
-    }
-    if (!item) return usage("Name an item, or a rule with --id.");
     const bad = checkItem(ws, item);
     if (bad) return bad;
     const t = await resolveTarget(ws, f);
     if (!isResolved(t)) return t;
-    const want = canonicalDef(t.target);
-    const hits = ws.policy.rules.filter((r) => r.items.includes(item) && canonicalDef(targetDef(ws.policy, r.to) ?? {}) === want);
+    const parsed = parseItemId(item)!;
+    if (isRetired(ws, item)) return retiredRefusal(item);
+    const before = ws.policy.reach[item];
+    const base = {
+      op: verb, summary: SUMMARY[verb](item, t.label), items: [item], targets: [t.target], targetAgents: t.target.agents ?? undefined,
+      ask: { verb, items: [item] }, noOpIfNoEffect: true, entry: item,
+    };
+    if (parsed.kind === "skill") {
+      const library = ws.library.has(parsed.name);
+      const from = verb === "deny" ? deliveringSources(ws, parsed.name, t.target) : library ? [] : sourcesOf(ws.policy, parsed.name);
+      if (from.length && verb === "give") return giveSourceSkill(ws, base, item, parsed.name, t.target, t.label, from, before);
+      if (from.length) {
+        if (verb === "only" || !isEverywhere(t.target)) return refuseSourceSkill(item, from[0]!);
+        const own = before && deny(before, t.target, ws.policy.groups);
+        return {
+          ...base, entry: undefined,
+          summary: `Excluded ${item} from ${listText(from.map((a) => `source:${a}`))}`,
+          edit: (text: string) => {
+            const out = setExclude(ws, from, parsed.name, true)(text);
+            return own && !sameReach(own, before) ? setReach(out, item, own) : out;
+          },
+        };
+      }
+    }
+    // An unmanaged plugin is on as the agent has it, so denying one cell keeps it on everywhere else.
+    const from = !before && verb === "deny" ? everywhere() : before;
+    const next: Reach = verb === "only" && !from ? give(undefined, t.target) : OPS[verb](from, t.target, ws.policy.groups);
+    if (!before && verb === "deny") {
+      const live = ws.agents.some((a) => scopesFor(ws, [t.target]).some((s) => explainAt(ws.policy, item, a, s).observed));
+      if (!live) return { ...base, edit: (text: string) => text, alreadyText: () => `No entry gives ${item}, so there is nothing to deny. Nothing was written` };
+    }
+    const split = !before?.on && next.on;
     return {
-      op: "revoke", summary: `Revoked ${item} from ${t.label}`, items: [item], targets: [t.target], targetAgents: t.target.agents,
-      edit: (text) => hits.slice().reverse().reduce((acc, r) => withoutItem(acc, r, item), text),
-      alreadyText: () => `No rule names ${item} at ${t.label}. Nothing was written`,
+      ...base,
+      ...(split ? { summary: `${base.summary}; ${entryName(entryRef(item)!)} needs two rectangles, so it now lists them under on` } : {}),
+      edit: (text: string) => (sameReach(next, before) ? text : setReach(text, item, next)),
+      alreadyText: () => `${entryText(ws.policy, entryRef(item)!)}, so this ${verb} changes nothing. Nothing was written`,
+    };
+  });
+}
+
+// Removes the item's entry, which leaves it unmanaged. For an MCP server or a source the entry is its definition.
+export function revoke(inv: Invocation, item: string): Promise<Result> {
+  return propose(inv, async (ws) => {
+    const bad = checkItem(ws, item);
+    if (bad) return bad;
+    if (isRetired(ws, item)) return retiredRefusal(item);
+    const ref = entryRef(item)!;
+    const before = ws.policy.reach[item];
+    const definition = ref.table === "mcp" || ref.table === "sources";
+    // For a skill, agents = [] resolves the same as no entry, so an entry that carries settings keeps them.
+    const settings = ref.table === "skills" ? Object.keys(ws.policy.skills[ref.key] ?? {}) : [];
+    if (settings.length) {
+      const off = nowhere();
+      return {
+        op: "revoke", summary: `Set ${entryName(ref)} to reach no agent, keeping its ${listText(settings)}`, items: [item], targets: [EVERYWHERE],
+        entry: item,
+        edit: (text) => (before && sameReach(off, before) ? text : setReach(text, item, off)),
+        alreadyText: () => `${entryText(ws.policy, ref)}, so this revoke changes nothing. Nothing was written`,
+      };
+    }
+    return {
+      op: "revoke", summary: `Removed ${entryName(ref)}${definition ? ", its definition with it" : ""}`, items: [item], targets: [EVERYWHERE],
+      confirm: definition, entry: item,
+      edit: (text) => (before ? setReach(text, item, null) : text),
+      alreadyText: () => `${item} has no entry in ${POLICY_FILE}. Nothing was written`,
     };
   });
 }
 
 const splitList = (xs: string[] = []) => xs.flatMap((x) => x.split(",")).map((x) => x.trim()).filter(Boolean);
 
-export function targetCommand(inv: Invocation, mode: "add" | "edit", name: string, reposIn: string[] = [], agentsIn: string[] = []): Promise<Result> {
+// A [groups] entry: a named set of repo identities and globs that entries can name in repos.
+export function groupCommand(inv: Invocation, mode: "add" | "edit" | "remove", name: string, reposIn: string[] = []): Promise<Result> {
   return propose(inv, async (ws) => {
-    const existing = ws.policy.targets[name];
+    const existing = ws.policy.groups[name];
     if (mode === "add" && existing) {
-      return refused("target_exists", {
-        effectNote: "None. The target already exists.", unchanged: `Target ${name} already exists in ${POLICY_FILE}`,
-        needs: `Use ${NAME} target edit to change it`, next: `Run ${NAME} target edit ${name}`,
+      return refused("group_exists", {
+        effectNote: "None. The group already exists.", unchanged: `Group ${name} already exists in ${POLICY_FILE}`,
+        needs: `Use ${NAME} group edit to change it`, next: `Run ${NAME} group edit ${name}`,
       });
     }
-    if (mode === "edit" && !existing) return unknown("target", name, closest(name, Object.keys(ws.policy.targets)));
-    const repos = splitList(reposIn);
-    const agents = splitList(agentsIn);
-    if (!reposIn.length && !agentsIn.length) return usage("Give --repos, --agents, or both.");
-    const bad = checkAgents(ws, agents);
-    if (bad) return bad;
-    const ids: string[] = [];
-    for (const r of repos) {
+    if (mode !== "add" && !existing) return unknown("group", name, closest(name, Object.keys(ws.policy.groups)));
+    const users = Object.keys(ws.policy.reach).filter((i) => JSON.stringify(ws.policy.reach[i]).includes(JSON.stringify(name)));
+    if (mode === "remove") {
+      if (users.length) {
+        return refused("group_in_use", {
+          effectNote: "None. Entries still name the group.", unchanged: `${listText(users)} name group ${name}`,
+          needs: "Take the group out of those entries first", next: `Edit those entries, then run ${NAME} group remove ${name}`,
+        });
+      }
+      return { op: "group_remove", summary: `Removed group ${name}`, items: [], targets: [], edit: (text) => setGroup(text, name, null) };
+    }
+    const repos: string[] = [];
+    for (const r of splitList(reposIn)) {
       const ref = await resolveRepo(ws, r, { lenient: true });
       if (!("identity" in ref)) return ref;
-      ids.push(ref.identity);
+      if (ref.identity === "user" || ws.policy.groups[ref.identity]) return usage(`A group holds repos; ${ref.identity} is not one.`);
+      if (!repos.includes(ref.identity)) repos.push(ref.identity);
     }
-    const target: Target = mode === "edit" ? { ...existing } : {};
-    if (reposIn.length) {
-      delete target.repos;
-      if (ids.length) target.repos = ids.length === 1 ? ids[0]! : [...new Set(ids)];
-    }
-    if (agentsIn.length) {
-      delete target.agents;
-      if (agents.length) target.agents = [...new Set(agents)];
-    }
-    const users = ws.policy.rules.filter((r) => r.to === name);
+    if (!repos.length) return usage("Give --repos with at least one repo.");
     return {
-      op: `target_${mode}`, summary: `${mode === "add" ? "Added" : "Changed"} target ${name} to ${targetLabel(ws, target)}`,
-      items: users.flatMap((r) => r.items), targets: users.length ? [existing ?? {}, target] : [],
-      edit: (text) => upsertTarget(text, name, target),
-      alreadyText: () => `Target ${name} already has that definition. Nothing was written`,
+      op: `group_${mode}`, summary: `${mode === "add" ? "Added" : "Changed"} group ${name} to ${listText(repos)}`,
+      items: users, targets: users.length ? [{ agents: null, repos: [...(existing ?? []), ...repos] }] : [],
+      edit: (text) => setGroup(text, name, repos),
+      alreadyText: () => `Group ${name} already has those repos. Nothing was written`,
     };
   });
 }

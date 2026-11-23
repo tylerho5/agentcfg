@@ -13,7 +13,7 @@ afterEach(() => restoreEnv(saved));
 describe("install keeps a sync conflict", () => {
   it("exits 3 when the first sync finds an outstanding definition conflict", async () => {
     const f = installFixture(
-      `[targets]\neverywhere = { repos = "*" }\n\n[mcp.exa]\nurl = "https://exa.example/mcp"\n\n[[rule]]\ngive = ["skill:pr", "mcp:exa"]\nto   = "everywhere"\n`,
+      `[mcp.exa]\nurl = "https://exa.example/mcp"\n\n[skills]\npr = {}\n`,
     );
     mkdirSync(join(f.home, ".pi/agent"), { recursive: true });
     writeFileSync(join(f.home, ".pi/agent/mcp-adapter.json"), `{"mcpServers": {"exa": {"command": "python"}}}\n`);

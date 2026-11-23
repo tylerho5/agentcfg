@@ -8,14 +8,13 @@ import { editFile } from "./fsedit.js";
 import { readOwned } from "./render/overrides.js";
 import { activeAgents, loadRegistry, type Env } from "./agents/registry.js";
 import { discoverCheckouts, listLibrary, type Checkout, type Device } from "./device.js";
-import { externalUnion, readInventories } from "./inventory.js";
-import { normalizeRemote } from "./identity.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, type Change, type Effect, type NeedsYou } from "./output.js";
-import { addRule, defineItem, upsertTarget } from "./policy/edit.js";
+import { defineItem, setReach } from "./policy/edit.js";
+import { describeReach, everywhere, give, sameReach, type Target } from "./policy/reach.js";
 import { isAbsolutePath, inlineCredential, nativeCredential, parsePolicy, urlCredential } from "./policy/parse.js";
-import { explain, visible } from "./policy/resolve.js";
-import { MCP_COMMON_KEYS, type McpDef, type Policy, type Target } from "./policy/types.js";
+import { entryRef, entryText, visible } from "./policy/resolve.js";
+import { MCP_COMMON_KEYS, type McpDef, type Policy } from "./policy/types.js";
 import { trackedPaths } from "./worktrees.js";
 import { getSecret as readSecret, setSecret as storeSecret } from "./secrets.js";
 import type { State } from "./state.js";
@@ -57,7 +56,6 @@ export interface CaptureResult {
 const KNOWN = ["type", "command", "args", "url", "env"];
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const FIELDS = ["command", "args", "url", "env", "oauth", "native"] as const;
-const EVERYWHERE = "everywhere";
 
 type Mapped = { def: McpDef; secrets: [string, string][] } | { code: string; why: string };
 
@@ -177,22 +175,8 @@ function safeValue(d: McpDef, f: (typeof FIELDS)[number], agent: string): string
   }
 }
 
-const sameRepos = (t: Target, repos: string) => {
-  const list = t.repos === undefined ? ["*"] : [t.repos].flat();
-  return list.length === 1 && (repos === "*" ? list[0] === "*" : list[0] !== "*" && normalizeRemote(list[0]!).toLowerCase() === repos.toLowerCase());
-};
-
-// A scoped rule names only the surface's agent: every deny, and a give for an entry that agent has switched off.
-function targetFor(policy: Policy, text: string, s: Surface, scoped: boolean): { text: string; to: string | Target } {
-  if (scoped && s.repo === null) return { text, to: { agents: [s.agent] } };
-  const repos = s.repo ?? "*";
-  const agents = scoped ? [s.agent] : undefined;
-  const named = Object.entries(policy.targets).find(([, t]) =>
-    sameRepos(t, repos) && JSON.stringify(t.agents ?? null) === JSON.stringify(agents ?? null));
-  if (named) return { text, to: named[0] };
-  if (repos === "*" && !policy.targets[EVERYWHERE]) return { text: upsertTarget(text, EVERYWHERE, { repos: "*" }), to: EVERYWHERE };
-  return { text, to: agents ? { repos, agents } : { repos } };
-}
+// A scoped capture names only the surface's agent: a give for an entry that agent has switched off. User scope stands for every scope.
+const targetFor = (s: Surface, scoped: boolean): Target => ({ agents: scoped ? [s.agent] : null, repos: s.repo === null ? null : [s.repo] });
 
 export async function readSurface(s: Surface, needsYou: NeedsYou[]): Promise<{ servers: Servers; raw: string } | null> {
   if (s.base) {
@@ -217,8 +201,7 @@ export async function readSurface(s: Surface, needsYou: NeedsYou[]): Promise<{ s
 export async function capture(device: Device, policyText: string, opts: CaptureOptions): Promise<CaptureResult> {
   const out: CaptureResult = { text: policyText, changes: [], effects: [], conflicts: [], needsYou: [], refused: false };
   const library = opts.libraryNames ?? [...listLibrary(device.repo).keys()];
-  const external = externalUnion(readInventories(device.repo));
-  const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t), external);
+  const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t));
   const first = parse(policyText);
   if (first.errors.length) {
     out.refused = true;
@@ -245,10 +228,10 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
   };
   const addGive = (base: string, item: string, s: Surface, scoped: boolean): string | null => {
     try {
-      const t = targetFor(policy, base, s, scoped);
-      return addRule(t.text, { verb: "give", items: [item], to: t.to }).text;
+      const reach = give(undefined, targetFor(s, scoped));
+      return sameReach(reach, everywhere()) ? base : setReach(base, item, reach);
     } catch (e) {
-      out.needsYou.push({ reason_code: "policy_invalid", agent: s.agent, scope: s.scope, action: `Could not add a give rule for ${item} (${(e as Error).message}); edit ${POLICY_FILE} by hand.` });
+      out.needsYou.push({ reason_code: "policy_invalid", agent: s.agent, scope: s.scope, action: `Could not write the reach of ${item} (${(e as Error).message}); edit ${POLICY_FILE} by hand.` });
       return null;
     }
   };
@@ -278,7 +261,7 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
     const { servers, raw } = read;
     if (s.checkout && s.repo === null) {
       if (Object.keys(servers).some((n) => own[n] !== serverHash(servers[n]!)) || Object.keys(own).some((n) => !(n in servers))) {
-        out.needsYou.push({ reason_code: "capture_no_identity", agent: s.agent, scope: s.scope, action: `${s.checkout.path} has no origin remote, so ${NAME} cannot write a rule for MCP changes in ${s.file}. Add an origin remote or make the change in ${POLICY_FILE}.` });
+        out.needsYou.push({ reason_code: "capture_no_identity", agent: s.agent, scope: s.scope, action: `${s.checkout.path} has no origin remote, so ${NAME} cannot write an entry for MCP changes in ${s.file}. Add an origin remote or make the change in ${POLICY_FILE}.` });
       }
       continue;
     }
@@ -324,18 +307,13 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
 
       let next = text;
       const changes: Change[] = [];
-      if (!pdef) {
-        next = defineItem(next, item, mapped.def);
-        changes.push({ operation: "capture", item, summary: `Defined ${item} in ${POLICY_FILE} from ${label}’s config` });
-      }
-      const e = explain(policy, item, s.agent, s.repo);
-      // A native add must not widen a narrow grant: a matching give or a blocking only/deny keeps it off.
-      const give = !e.visible && e.blockedGrants.length === 0 && e.decidedBy.length === 0;
-      if (give) {
-        const t = addGive(next, item, s, off);
+      // A native add of a server the policy already defines must not widen its entry: the entry keeps it off.
+      const added = !pdef;
+      if (added) {
+        const t = addGive(defineItem(next, item, mapped.def), item, s, off);
         if (t === null) continue;
         next = t;
-        changes.push({ operation: "capture", item, summary: `Captured ${label}’s addition of ${item} as a give rule${off ? ` for ${label} only` : ""} in ${POLICY_FILE}` });
+        changes.push({ operation: "capture", item, summary: `Defined ${item} in ${POLICY_FILE} from ${label}’s config, reaching ${describeReach(give(undefined, targetFor(s, off)))}` });
       }
       const edited = next === text ? policy : check(next, item, s);
       if (!edited) continue;
@@ -358,15 +336,14 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
       policy = edited;
       out.changes.push(...changes);
       const on = visible(policy, item, s.agent, s.repo);
-      if (give) out.effects.push({ item, agent: s.agent, scope: s.scope, layer: "policy", before: "unselected", after: on ? "given" : "blocked", state: "applied" });
+      if (added) out.effects.push({ item, agent: s.agent, scope: s.scope, layer: "policy", before: "unselected", after: on ? "given" : "off", state: "applied" });
       if (!on) {
-        const by = explain(policy, item, s.agent, s.repo).decidedBy.map((r) => r.id).join(", ");
         const then = s.format.fixed?.(raw).includes(name)
-          ? `remove it from ${s.file} by hand, or change that rule to keep it`
-          : `${NAME} will remove it from ${s.file}. Change that rule to keep it`;
+          ? `remove it from ${s.file} by hand, or widen that entry to keep it`
+          : `${NAME} will remove it from ${s.file}. Widen that entry to keep it`;
         out.needsYou.push({
           reason_code: "capture_blocked", agent: s.agent, scope: s.scope,
-          action: `${label} added ${item}, but rule ${by} keeps it off for ${label} in ${s.scope}; ${then}.`,
+          action: `${label} added ${item}, but ${entryText(policy, entryRef(item)!)}, which leaves ${label} out in ${s.scope}; ${then}.`,
         });
       }
       own[name] = hash;

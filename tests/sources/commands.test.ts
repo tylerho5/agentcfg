@@ -15,6 +15,7 @@ afterEach(() => fx?.restore());
 
 const FILES = { "skills/cat/grilling/SKILL.md": "---\nname: grilling\n---\nask\n", "README.md": "readme\n" };
 const pinOf = (sha: string) => new RegExp(`pin\\s*=\\s*"${sha}"`);
+const OFF = /\[sources\.matt\]\n(?:[^\n]*\n)*?agents\s*= \[\]$/m;
 const link = () => join(fx.home, ".claude", "skills", "grilling");
 const sh = (...argv: string[]) => run(argv, fx.deps);
 const json = async (...argv: string[]) => {
@@ -43,7 +44,6 @@ describe("source commands", { timeout: 30_000 }, () => {
     const remote = fx.remotePolicy();
     expect(remote).toContain("[sources.matt]");
     expect(remote).toMatch(pinOf(up.head()));
-    expect(remote).toMatch(/give = \["source:matt"\]/);
     expect(existsSync(link())).toBe(true);
   });
 
@@ -60,30 +60,29 @@ describe("source commands", { timeout: 30_000 }, () => {
     await added();
     expect((await sh("source", "off", "matt", "--yes")).code).toBe(0);
     expect(existsSync(link())).toBe(false);
-    expect(fx.policy()).toContain('deny = ["source:matt"]');
-    expect(fx.policy()).not.toContain('give = ["source:matt"]');
+    expect(fx.policy()).toMatch(OFF);
     const log = await json("log");
     expect(log.out.events.some((e: { subject?: string }) => e.subject?.includes("source:matt"))).toBe(true);
 
     expect((await sh("source", "on", "matt", "--yes")).code).toBe(0);
     expect(existsSync(link())).toBe(true);
-    expect(fx.policy()).not.toContain('deny = ["source:matt"]');
+    expect(fx.policy()).not.toMatch(OFF);
 
     const again = await json("source", "on", "matt");
     expect(again.code).toBe(0);
     expect(again.out.status).toBe("no_change");
   });
 
-  it("on clears an agent-only deny captured from an in-agent switch-off", async () => {
+  it("on clears an agent exclusion captured from an in-agent switch-off", async () => {
     await added();
-    writeRemote(fx, "agentcfg.toml", `${fx.policy()}\n[[rule]]\ndeny = ["source:matt"]\nto   = { agents = ["claude"] }\n`);
+    writeRemote(fx, "agentcfg.toml", fx.policy().replace("[sources.matt]\n", '[sources.matt]\nagents = { except = ["claude"] }\n'));
     expect((await sh("sync", "--yes")).code).toBe(0);
     expect(existsSync(link())).toBe(false);
 
     const on = await json("source", "on", "matt", "--yes");
     expect(on.code).toBe(0);
     expect(on.out.status).not.toBe("no_change");
-    expect(fx.policy()).not.toContain('deny = ["source:matt"]');
+    expect(fx.policy()).not.toContain("except");
     expect(existsSync(link())).toBe(true);
   });
 
@@ -169,7 +168,7 @@ describe("source commands", { timeout: 30_000 }, () => {
     expect(d.out.outside).toEqual([{ path: "README.md", status: "modified" }]);
   });
 
-  it("remove drops the entry, its rules and the link", async () => {
+  it("remove drops the entry and the link", async () => {
     await added();
     expect((await sh("source", "remove", "matt", "--yes")).code).toBe(0);
     expect(fx.policy()).not.toContain("[sources.matt]");
@@ -215,5 +214,75 @@ describe("source commands", { timeout: 30_000 }, () => {
     expect(pick.code).toBe(2);
     expect(JSON.stringify(pick.out)).toContain("source_pick_missing");
     expect(readFileSync(join(fx.clone, "agentcfg.toml"), "utf8")).not.toContain("[sources.other]");
+  });
+});
+
+describe("a source with a narrow reach and its skills", { timeout: 120_000 }, () => {
+  // Exit code 1 only reports items that need the user, such as a folder pi has not trusted yet.
+  const applied = async (...argv: string[]) => expect((await sh(...argv, "--yes")).code).toBeLessThan(2);
+  const withSource = async (keys: string) => {
+    fx = setupCli(BASE_POLICY);
+    await applied("source", "add", "matt", makeUpstream(FILES).url);
+    if (keys) writeRemote(fx, "agentcfg.toml", fx.policy().replace("[sources.matt]\n", `[sources.matt]\n${keys}`));
+  };
+
+  it("give writes the skill's own entry where the source does not reach", async () => {
+    await withSource('agents = ["claude"]\n');
+    await applied("give", "skill:grilling", "--agent", "codex");
+    expect(fx.remotePolicy()).toMatch(/^grilling\s*= \{ agents = \["codex"\] \}$/m);
+    await applied("give", "skill:grilling");
+    expect(fx.remotePolicy()).toMatch(/^grilling\s*= \{\}$/m);
+  });
+
+  it("give everywhere takes the skill off the exclude list and covers the cells the source misses", async () => {
+    await withSource('agents = ["claude"]\nexclude = ["grilling"]\n');
+    await applied("give", "skill:grilling");
+    const remote = fx.remotePolicy();
+    expect(remote).not.toContain("exclude");
+    expect(remote).toMatch(/^grilling\s*= \{\}$/m);
+  });
+
+  it("give everywhere takes the skill off the exclude list of a source that is on", async () => {
+    await withSource('exclude = ["grilling"]\n');
+    await applied("give", "skill:grilling");
+    expect(fx.remotePolicy()).not.toContain("exclude");
+  });
+
+  it("a narrower give leaves the exclude list of a source that is on alone", async () => {
+    await withSource('exclude = ["grilling"]\n');
+    await applied("give", "skill:grilling", "--agent", "claude");
+    const remote = fx.remotePolicy();
+    expect(remote).toContain('exclude = ["grilling"]');
+    expect(remote).toMatch(/^grilling\s*= \{ agents = \["claude"\] \}$/m);
+  });
+
+  it("a narrower give leaves a switched-off source's exclude list alone", async () => {
+    await withSource('agents = ["codex"]\n');
+    const up = makeUpstream(FILES);
+    await applied("source", "add", "team", up.url);
+    writeRemote(fx, "agentcfg.toml", fx.policy().replace("[sources.team]\n", '[sources.team]\nagents = []\nexclude = ["grilling"]\n'));
+    await applied("give", "skill:grilling", "--agent", "claude");
+    const remote = fx.remotePolicy();
+    expect(remote).toMatch(/\[sources\.team\]\r?\nagents = \[\]\r?\nexclude = \["grilling"\]/);
+    expect(remote).toMatch(/^grilling\s*= \{ agents = \["claude"\] \}$/m);
+  });
+
+  it("source off on a narrow source points to deny, and source on says it reaches everywhere", async () => {
+    await withSource('agents = ["claude"]\n');
+    const deny = "agentcfg deny source:matt --agent <id> --repo <repo>";
+    expect((await json("source", "off", "matt")).out.next.join(" ")).toContain(deny);
+    expect((await json("source", "off", "matt", "--yes")).out.next.join(" ")).toContain(deny);
+    const plan = await json("source", "on", "matt");
+    expect(plan.out.next.join(" ")).toContain("source on gives source:matt every agent in every repo");
+    const on = await json("source", "on", "matt", "--yes");
+    expect(on.out.changed[0].summary).toBe("Turned source:matt on for every agent in every repo");
+    expect((await json("source", "off", "matt")).out.next.join(" ")).not.toContain(deny);
+  });
+
+  it("refuses a deny narrower than everywhere", async () => {
+    await withSource("");
+    const r = await json("deny", "skill:grilling", "--agent", "claude", "--yes");
+    expect(r.code).toBe(2);
+    expect(JSON.stringify(r.out)).toContain("source_skill");
   });
 });

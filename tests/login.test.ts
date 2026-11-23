@@ -9,14 +9,7 @@ const POLICY = `${BASE_POLICY}
 [mcp.asana]
 url   = "https://mcp.asana.com/v2/mcp"
 oauth = { client_id = "1219", callback_port = 8080 }
-
-[[rule]]
-give = ["mcp:asana"]
-to   = "everywhere"
-
-[[rule]]
-deny = ["mcp:asana"]
-to   = { agents = ["pi"] }
+agents = { except = ["pi"] }
 `;
 
 function fake(fail: string[] = []) {
@@ -43,7 +36,7 @@ it("signs in each agent the server is given to, with each agent's own command", 
 });
 
 it("runs Pi through its RPC sign-in and reports an agent whose sign-in failed", async () => {
-  fx = setupCli(POLICY.replace(/\[\[rule\]\]\ndeny = \["mcp:asana"\]\nto {3}= \{ agents = \["pi"\] \}\n/, ""));
+  fx = setupCli(POLICY.replace('agents = { except = ["pi"] }\n', ""));
   const { io, calls } = fake(["codex"]);
   const r = await loginCommand(inv(), "mcp:asana", {}, io);
   expect(calls.map((c) => c[0])).toEqual(["claude", "codex", "pi-rpc"]);

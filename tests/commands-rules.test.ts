@@ -6,15 +6,6 @@ import { loadWorkspace, type Workspace } from "../src/commands/common.js";
 import { git } from "./helpers/git.js";
 import { BASE_POLICY, installClaudePlugin, setupCli, writeRemote, type Fixture } from "./helpers/cli-fixture.js";
 
-const PLUGIN = `
-[external."plugin:org-skills"]
-owner    = "Acme org, managed settings"
-agents   = ["claude"]
-scope    = "everywhere"
-provides = ["skill:org-skills:gh-stack", "skill:org-skills:rpr"]
-control  = "none"
-`;
-
 let fx: Fixture;
 
 const cmd = (...argv: string[]) => run(argv, fx.deps);
@@ -29,41 +20,23 @@ function start(policy = BASE_POLICY, files: Record<string, string> = {}) {
 
 afterEach(() => fx?.restore());
 
-describe("A1: a change that resolves nothing is refused or reported as no change", () => {
-  beforeEach(() => start(`${BASE_POLICY}\n[[rule]]\ndeny = ["mcp:discord"]\nto   = "billing"\n`));
+const BAR_OFF_IN_APP = '[plugins]\nbar = { on = [{ agents = { except = ["claude"] } }, { agents = ["claude"], repos = { except = ["github.com/acme/app"] } }] }\n';
 
-  it("names the deny rule and writes nothing", async () => {
-    const head = git(fx.bare, "rev-parse", "main");
-    const r = await cmd("give", "mcp:discord", "--agent", "codex", "--repo", "billing-worker", "--yes", "--json");
-    expect(r.code).toBe(2);
-    const out = json(r.stdout);
-    expect(out.status).toBe("refused");
-    expect(out.needs_you[0]!.reason_code).toBe("rule_denied");
-    expect(out.effect).toContainEqual(expect.objectContaining({ item: "mcp:discord", agent: "codex", layer: "policy", before: "denied", after: "denied" }));
-    expect(out.unchanged[0]!.reason).toMatch(/agentcfg\.toml:\d+ denies mcp:discord for this target/);
-    expect(fx.policy()).not.toContain('give = ["mcp:discord"]\nto   = {');
-    expect(git(fx.bare, "rev-parse", "main")).toBe(head);
-  });
-});
-
-describe("A1: an only rule that excludes the target", () => {
+describe("a give that one rectangle cannot hold", () => {
   beforeEach(() => start(BASE_POLICY));
 
-  it("names the only rule and writes nothing", async () => {
-    const head = git(fx.bare, "rev-parse", "main");
+  it("adds a rectangle under on and says so", async () => {
     const r = await cmd("give", "mcp:discord", "--agent", "codex", "--repo", "billing-worker", "--yes", "--json");
-    expect(r.code).toBe(2);
-    const out = json(r.stdout);
-    expect(out.needs_you[0]!.reason_code).toBe("rule_denied");
-    expect(out.unchanged[0]!.reason).toMatch(/only mcp:discord/);
-    expect(git(fx.bare, "rev-parse", "main")).toBe(head);
+    expect(r.code).toBeLessThan(2);
+    expect(json(r.stdout).changed[0]!.summary).toContain("mcp.discord needs two rectangles, so it now lists them under on");
+    expect(fx.remotePolicy()).toContain('on      = [\n  { agents = ["pi"], repos = ["side-project"] },\n  { agents = ["codex"], repos = ["github.com/acme/billing-worker"] },\n]');
   });
 });
 
 describe("A1: a retired skill", () => {
-  beforeEach(() => start(`${BASE_POLICY}\n[skills]\nrpr = { lifecycle = "retired", since = "2026-11-01" }\n`));
+  beforeEach(() => start(BASE_POLICY.replace('rpr = { repos = ["billing"] }', 'rpr = { lifecycle = "retired", since = "2026-11-01" }')));
 
-  it("is refused without writing a dead rule", async () => {
+  it("is refused without writing", async () => {
     const head = git(fx.bare, "rev-parse", "main");
     const r = await cmd("give", "skill:rpr", "--agent", "claude", "--json");
     expect(r.code).toBe(2);
@@ -74,7 +47,28 @@ describe("A1: a retired skill", () => {
   });
 });
 
-describe("A1: a grant an existing rule already covers", () => {
+describe("revoke on a skill entry with settings", () => {
+  const withSettings = (settings: string) => BASE_POLICY.replace('rpr = { repos = ["billing"] }', `rpr = { ${settings}, repos = ["billing"] }`);
+
+  it("turns the skill off and keeps its settings", async () => {
+    start(withSettings('invocation = "manual", since = "2026-11-01"'));
+    const r = await cmd("revoke", "skill:rpr", "--yes");
+    expect(r.code).toBe(0);
+    expect(fx.remotePolicy()).toMatch(/^rpr = \{ invocation = "manual", since = "2026-11-01", agents = \[\] \}$/m);
+    expect(json((await cmd("revoke", "skill:rpr", "--json")).stdout).status).toBe("no_change");
+  });
+
+  it("is refused for a retired skill", async () => {
+    start(BASE_POLICY.replace('rpr = { repos = ["billing"] }', 'rpr = { lifecycle = "retired", since = "2026-11-01" }'));
+    const head = git(fx.bare, "rev-parse", "main");
+    const r = await cmd("revoke", "skill:rpr", "--yes", "--json");
+    expect(r.code).toBe(2);
+    expect(json(r.stdout).needs_you[0]!.reason_code).toBe("item_retired");
+    expect(git(fx.bare, "rev-parse", "main")).toBe(head);
+  });
+});
+
+describe("A1: a grant an existing entry already covers", () => {
   beforeEach(() => start(BASE_POLICY));
 
   it("is no change, not a redundant write", async () => {
@@ -84,7 +78,7 @@ describe("A1: a grant an existing rule already covers", () => {
     const out = json(r.stdout);
     expect(out.status).toBe("no_change");
     expect(out.unchanged[0]!.reason_code).toBe("already_matches");
-    expect(out.unchanged[0]!.reason).toContain("already keeps skill:pr on");
+    expect(out.unchanged[0]!.reason).toContain("skills.pr reaches every agent everywhere, so this give changes nothing");
     expect(git(fx.bare, "rev-parse", "main")).toBe(head);
   });
 });
@@ -92,33 +86,17 @@ describe("A1: a grant an existing rule already covers", () => {
 describe("A1: commands whose edit changes no selection still write", () => {
   beforeEach(() => start(BASE_POLICY));
 
-  it("adds a target no rule uses yet", async () => {
-    const r = await cmd("target", "add", "chartmetric", "--repos", "github.com/acme/billing-worker");
-    expect(r.code).toBe(0);
-    expect(fx.remotePolicy()).toContain("chartmetric = { repos =");
+  it("adds a group no entry names yet", async () => {
+    const r = await cmd("group", "add", "chartmetric", "--repos", "github.com/acme/billing-worker");
+    expect(r.code).toBeLessThan(2);
+    expect(fx.remotePolicy()).toMatch(/^chartmetric\s+= \["github\.com\/acme\/billing-worker"\]$/m);
   });
 
   it("retires a skill that is not given anywhere", async () => {
-    await cmd("revoke", "skill:rpr", "--to", "billing", "--yes");
+    await cmd("revoke", "skill:rpr", "--yes");
     const r = await cmd("retire", "rpr", "--yes");
     expect(r.code).toBe(0);
     expect(fx.remotePolicy()).toMatch(/rpr = \{ lifecycle = "retired"/);
-  });
-});
-
-describe("use-plugin", () => {
-  it("prints a deprecation and writes nothing", async () => {
-    start(BASE_POLICY, { "devices/mbp.toml": PLUGIN });
-    installClaudePlugin(fx.home, "org-skills@acme", ["gh-stack", "rpr"]);
-    const head = git(fx.bare, "rev-parse", "main");
-    const before = fx.policy();
-    const r = await cmd("use-plugin", "skill:rpr", "--agent", "claude", "--repo", "billing-worker", "--yes", "--json");
-    expect(r.code).toBe(0);
-    const out = json(r.stdout);
-    expect(out.status).toBe("no_change");
-    expect(out.unchanged[0]!.reason).toContain("use-plugin is deprecated");
-    expect(fx.policy()).toBe(before);
-    expect(git(fx.bare, "rev-parse", "main")).toBe(head);
   });
 });
 
@@ -149,8 +127,8 @@ describe("plugin items", () => {
       return;
     }
     expect(r.code).toBe(0);
-    expect(fx.remotePolicy()).toContain(`deny = ["${item}"]`);
-    expect(out.effect).toContainEqual(expect.objectContaining({ item, agent: "claude", layer: "policy", before: "observed", after: "denied" }));
+    expect(fx.remotePolicy()).toContain('{ agents = ["claude"], repos = { except = ["github.com/acme/billing-worker"] } }');
+    expect(out.effect).toContainEqual(expect.objectContaining({ item, agent: "claude", layer: "policy", before: "observed", after: "off" }));
   });
 
   it("a repo deny is written to the repo's checkout and reported as applied", async () => {
@@ -192,19 +170,16 @@ describe("--repo by path or URL", () => {
   const deny = (repo: string) => cmd("deny", "skill:pr", "--agent", "codex", "--repo", repo, "--yes", "--json");
   const commits = (since: string) => git(fx.bare, "rev-list", "--count", `${since}..main`);
 
-  it("registers a target named after the checkout in the same commit as the rule", async () => {
+  it("writes the checkout's repo identity into the entry", async () => {
     const dir = checkout("acme");
     mkdirSync(join(dir, "src"));
     const out = json((await deny(join(dir, "src"))).stdout);
     expect(out.status).toBe("applied");
-    const diff = git(fx.bare, "show", out.commit, "--", "agentcfg.toml");
-    expect(diff).toMatch(/^\+app\s+= \{ repos = "github.com\/acme\/app" \}$/m);
-    expect(diff).toContain('+deny = ["skill:pr"]\n+to = { repos = "github.com/acme/app", agents = ["codex"] }');
-    expect(out.changed.map((c) => c.operation)).toEqual(["target_add", "deny"]);
-    expect(out.changed[0]!.summary).toContain("Added target app");
+    expect(git(fx.bare, "show", out.commit, "--", "agentcfg.toml")).toContain('+  { agents = ["codex"], repos = { except = ["github.com/acme/app"] } },');
+    expect(out.changed.map((c) => c.operation)).toEqual(["deny"]);
   });
 
-  it("writes no target when the rule changes nothing", async () => {
+  it("writes nothing when the edit changes nothing", async () => {
     const head = git(fx.bare, "rev-parse", "main");
     const r = await cmd("deny", "skill:rpr", "--agent", "codex", "--repo", checkout("acme"), "--yes", "--json");
     expect(json(r.stdout).status).toBe("no_change");
@@ -227,7 +202,7 @@ describe("--repo by path or URL", () => {
 
   it.each([[["sync", "--here"]], [["sync"]], [["hook", "sync", "--checkout", "<dir>"]]])("%j in a checkout outside the search roots renders it, records it and lists it by folder name", async (argv) => {
     fx.restore();
-    start(`${BASE_POLICY}\n[[rule]]\ndeny = ["plugin:bar"]\nto = { repos = "github.com/acme/app", agents = ["claude"] }\n`);
+    start(`${BASE_POLICY}\n${BAR_OFF_IN_APP}`);
     installClaudePlugin(fx.home, "bar@m1", []);
     const dir = checkout("acme");
     await run(argv.map((a) => (a === "<dir>" ? dir : a)), { ...fx.deps, cwd: dir });
@@ -243,7 +218,7 @@ describe("--repo by path or URL", () => {
     ["an agent-hook sync whose checkout is the home directory", ["hook", "sync", "--checkout", "<home>"], true],
   ])("%s does not render or record it", async (_n, argv, atHome) => {
     fx.restore();
-    start(`${BASE_POLICY}\n[[rule]]\ndeny = ["plugin:bar"]\nto = { repos = "github.com/acme/app", agents = ["claude"] }\n`);
+    start(`${BASE_POLICY}\n${BAR_OFF_IN_APP}`);
     installClaudePlugin(fx.home, "bar@m1", []);
     const dir = atHome ? fx.home : checkout("acme");
     if (atHome) {
@@ -256,7 +231,7 @@ describe("--repo by path or URL", () => {
     expect(state.keys["seen:github.com/acme/app"]).toBeUndefined();
   });
 
-  const appSkill = `${BASE_POLICY}\n[[rule]]\ngive = ["skill:humanizer"]\nto = { repos = "github.com/acme/app" }\n`;
+  const appSkill = BASE_POLICY.replace("[skills]\n", '[skills]\nhumanizer = { repos = ["github.com/acme/app"] }\n');
   const hooked = (dir: string) => existsSync(join(dir, ".git/hooks/post-checkout"));
 
   it("a full sync keeps the links a session sync placed in a checkout outside the search roots, and neither installs a git hook there", async () => {
@@ -276,7 +251,7 @@ describe("--repo by path or URL", () => {
   const seenAt = (dir: string) =>
     writeFileSync(join(fx.home, ".config/agentcfg/owned.json"), JSON.stringify({ keys: { "seen:github.com/acme/app": JSON.stringify({ path: dir, lastSeen: "2026-11-01T12:00:00.000Z" }) } }));
 
-  it("a command's own sync renders a new repo rule into a recorded checkout", async () => {
+  it("a command's own sync renders a new repo entry into a recorded checkout", async () => {
     const dir = checkout("acme");
     seenAt(dir);
     expect(json((await cmd("give", "skill:humanizer", "--repo", dir, "--yes", "--json")).stdout).status).toBe("applied");
@@ -323,7 +298,7 @@ describe("--repo by path or URL", () => {
 
   it("a dry run plans the recorded checkouts a sync renders, and not a home directory", async () => {
     fx.restore();
-    start(`${appSkill}\n[[rule]]\ngive = ["skill:rpr"]\nto = { repos = "github.com/acme/home" }\n`);
+    start(appSkill.replace('rpr = { repos = ["billing"] }', 'rpr = { repos = ["billing", "github.com/acme/home"] }'));
     const dir = checkout("acme");
     seenAt(dir);
     git(fx.home, "init", "-q", "-b", "main");
@@ -341,10 +316,10 @@ describe("--repo by path or URL", () => {
     expect(ws.repos).toContainEqual({ identity: "github.com/acme/app", names: ["app"] });
   });
 
-  const twoApps = (targets = "") => {
-    if (targets) {
+  const twoApps = (groups = "") => {
+    if (groups) {
       fx.restore();
-      start(BASE_POLICY.replace('pi-only     = { agents = ["pi"] }', `$&\n${targets}`));
+      start(BASE_POLICY.replace("[groups]\n", `[groups]\n${groups}\n`));
     }
     const dirs = { acme: checkout("acme"), other: checkout("other") };
     const seen = (dir: string) => JSON.stringify({ path: dir, lastSeen: "2026-11-01T12:00:00.000Z" });
@@ -353,13 +328,12 @@ describe("--repo by path or URL", () => {
   };
 
   it.each([
-    ["no target has the name", "", () => "app", "ambiguous_repo", "github.com/acme/app and github.com/other/app"],
-    ["a target has the exact name", 'app = { repos = "github.com/acme/app" }', () => "app", null, 'to = { repos = "github.com/acme/app", agents = ["codex"] }'],
-    ["both automatic names are taken", 'app = { repos = "github.com/x/app" }\nother-app = { repos = "github.com/y/app" }', (d: { other: string }) => d.other, "ambiguous_repo", "no free target name"],
-  ])("when two repos share a folder name and %s", async (_n, targets, arg, refusal, text) => {
-    const dirs = twoApps(targets);
+    ["no group has the name", "", "ambiguous_repo", "github.com/acme/app and github.com/other/app"],
+    ["a group has the exact name", 'app = ["github.com/acme/app"]', null, '{ agents = ["codex"], repos = { except = ["app"] } }'],
+  ])("when two repos share a folder name and %s", async (_n, groups, refusal, text) => {
+    twoApps(groups);
     const head = git(fx.bare, "rev-parse", "main");
-    const out = json((await deny(arg(dirs))).stdout);
+    const out = json((await deny("app")).stdout);
     if (refusal) {
       expect(out.needs_you[0]!.reason_code).toBe(refusal);
       expect(out.unchanged[0]!.reason).toContain(text);
@@ -372,23 +346,17 @@ describe("--repo by path or URL", () => {
   it("a URL or path picks one of two repos that share a folder name", async () => {
     const { acme } = twoApps();
     expect(json((await deny("https://github.com/other/app.git")).stdout).status).toBe("applied");
-    expect(fx.remotePolicy()).toMatch(/^app\s+= \{ repos = "github.com\/other\/app" \}$/m);
-    const out = json((await deny(acme)).stdout);
-    expect(out.changed.map((c) => c.summary)).toEqual(["Added target acme-app for github.com/acme/app", "Denied skill:pr for Codex in acme-app"]);
-    expect(fx.remotePolicy()).toMatch(/^acme-app\s+= \{ repos = "github.com\/acme\/app" \}$/m);
+    expect(json((await deny(acme)).stdout).status).toBe("applied");
+    expect(fx.remotePolicy()).toContain('{ agents = ["codex"], repos = { except = ["github.com/other/app", "github.com/acme/app"] } }');
   });
 });
 
-describe("a rule that leaves an older rule deciding nothing", () => {
+describe("a deny that takes the last scope out of an entry", () => {
   beforeEach(() => start(BASE_POLICY));
 
-  it("drops the older rule in the same commit and reports it", async () => {
+  it("keeps the entry, off for every agent", async () => {
     const r = await cmd("deny", "skill:rpr", "--repo", "billing-worker", "--yes", "--json");
-    expect(r.code).toBe(0);
-    const out = json(r.stdout);
-    expect(out.changed).toContainEqual(expect.objectContaining({ operation: "prune", summary: expect.stringMatching(/Dropped skill:rpr from .*give skill:rpr/) }));
-    expect(fx.policy()).toContain('deny = ["skill:rpr"]');
-    expect(fx.policy()).not.toContain('give = ["skill:rpr"]');
-    expect(git(fx.bare, "log", "--format=%s", "main")).toMatch(/Denied skill:rpr.*\. Dropped 1 redundant rule item/);
+    expect(r.code).toBeLessThan(2);
+    expect(fx.remotePolicy()).toContain("rpr = { agents = [] }");
   });
 });

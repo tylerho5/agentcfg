@@ -6,21 +6,20 @@ import { planMcp } from "../render/mcp.js";
 import { planOverrides } from "../render/overrides.js";
 import { pluginStates } from "../render/plugin-state.js";
 import { planPlugins } from "../render/plugins.js";
-import { checkControl } from "../external.js";
 import { externalLabel } from "../inventory.js";
 import { appendJournal, utc } from "../journal.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type NeedsYou, type Result, type Unchanged } from "../output.js";
-import { dropRuleItems, ruleId } from "../policy/edit.js";
-import { redundantRuleItems } from "../policy/prune.js";
+import { checkControl as externalControl, type Ask } from "../external.js";
+import type { Target } from "../policy/reach.js";
 import { visible } from "../policy/resolve.js";
-import { parseItemId, type Policy, type Rule, type Target } from "../policy/types.js";
+import { parseItemId, type Policy } from "../policy/types.js";
 import { classifyRemote, commitAndPush, fetchFailureAction, pull, pushFailureAction, remoteReasonLine, withLock } from "../repo.js";
 import { loadState, saveState } from "../state.js";
 import { commitPendingEdits, commitSkillEditsNow, countRange, git, readDevice, recordOwnEdits, syncLocked, uncommitted } from "../sync.js";
 import {
-  commandLine, explainAt, expandItems, externalOf, invalid, isWide, listText, loadWorkspace, mentionsItem, needs, note, plural, policyPath,
-  refused, reloadOf, repoName, resolvedState, result, ruleLocation, ruleName, ruleText, scopesFor, targetLabel,
+  EVERYWHERE, commandLine, entryChange, entryLocation, explainAt, expandItems, externalOf, invalid, isWide, listText, loadWorkspace, mentionsItem,
+  needs, note, plural, policyPath, refused, reloadOf, repoName, resolvedState, result, scopesFor,
   type Invocation, type Scope, type Workspace,
 } from "./common.js";
 import { findSecret, secretRefusal } from "./secret.js";
@@ -32,11 +31,15 @@ export interface Proposal {
   items: string[];
   targets: Target[];
   targetAgents?: string[];
-  rule?: Rule;
+  // what the edit asks of its items, for the sensitive, secret and external checks
+  ask?: Ask;
+  // the item whose entry the Changed lines show before and after
+  entry?: string;
   edit: (text: string) => string;
   extraEffect?: (state: Effect["state"]) => Effect[];
   alreadyText?: () => string;
-  noOpIfInvisible?: boolean;
+  // writes nothing when no selection changes
+  noOpIfNoEffect?: boolean;
   skipPlan?: boolean;
   // needs --yes even when no selection changes
   confirm?: boolean;
@@ -45,6 +48,8 @@ export interface Proposal {
   beforeWrite?: () => void;
   undo?: () => void;
   decorate?: (r: Result) => Result;
+  // a line the plan and the applied result both add under Next
+  hint?: string;
 }
 
 const isWorkspace = (w: Workspace | Result): w is Workspace => "policy" in w;
@@ -185,7 +190,7 @@ export function noChange(ws: Workspace, p: Pick<Proposal, "items" | "targets" | 
   const at = (item: string, agent: string, scope: Scope) => ({ item, agent, scope, e: explainAt(ws.policy, item, agent, scope) });
   for (const item of items) for (const agent of agents) for (const scope of scopes) {
     const pr = at(item, agent, scope);
-    if (pr.e.visible || pr.e.blockedGrants.length || pr.e.retired) pairs.push(pr);
+    if (pr.e.visible || pr.e.entry || pr.e.retired) pairs.push(pr);
   }
   const fallback = scopes.find((s) => s.id === "user") ?? scopes[0];
   if (!pairs.length && fallback) for (const item of items) for (const agent of agents) pairs.push(at(item, agent, fallback));
@@ -195,64 +200,28 @@ export function noChange(ws: Workspace, p: Pick<Proposal, "items" | "targets" | 
   }));
   let text = reason;
   if (!text) {
-    const decided = pairs.find((x) => x.e.decidedBy.length);
+    const decided = pairs.find((x) => x.e.entry);
     if (decided) {
-      const rule = decided.e.decidedBy.find((r) => r.verb !== "give") ?? decided.e.decidedBy[0]!;
-      const who = [...new Set(pairs.filter((x) => x.e.decidedBy.some((r) => r.id === rule.id)).map((x) => agentLabel(x.agent)))];
-      text = `Rule ${ruleName(ws, rule)} already keeps ${decided.item} ${decided.e.visible ? "on" : "off"} for ${listText(who)}. Nothing was written`;
+      const ref = decided.e.entry!;
+      const who = [...new Set(pairs.filter((x) => x.e.entry?.table === ref.table && x.e.entry.key === ref.key && x.e.visible === decided.e.visible).map((x) => agentLabel(x.agent)))];
+      text = `${entryLocation(ws, ref)} already keeps ${decided.item} ${decided.e.visible ? "on" : "off"} for ${listText(who)}. Nothing was written`;
     } else {
-      text = `No rule gives ${listText(items)} to this target. Nothing was written`;
+      text = `No entry gives ${listText(items)} to this target. Nothing was written`;
     }
   }
   return result("no_change", { effect, unchanged: [note("already_matches", text)] });
 }
 
-// A1: a give or only that resolves nothing writes nothing.
-function noEffect(ws: Workspace, p: Proposal, items: string[], scopes: Scope[]): Result {
-  const agents = p.targetAgents?.length ? p.targetAgents : ws.agents;
-  const pairs = items.flatMap((item) => agents.flatMap((agent) => scopes.map((scope) => ({ item, agent, scope, e: explainAt(ws.policy, item, agent, scope) }))));
-  if (pairs.length && pairs.every((x) => x.e.visible)) return noChange(ws, p);
-  const rows = (state: string, hit: (x: (typeof pairs)[number]) => boolean): Effect[] => compact(
-    pairs.filter(hit).map(({ item, agent, scope }) => ({ item, agent, scope: scope.id, layer: "policy", before: state, after: state, state: "unchanged" as const })),
-  );
-  const blocker = pairs.find((x) => x.e.decidedBy.some((r) => r.verb === "deny" || r.verb === "only"));
-  if (blocker) {
-    const rule = blocker.e.decidedBy.find((r) => r.verb === "deny") ?? blocker.e.decidedBy.find((r) => r.verb === "only")!;
-    const loc = ruleLocation(ws, rule);
-    const denied = rule.verb === "deny";
-    const why = denied
-      ? `${loc} denies ${blocker.item} for this target`
-      : `${loc} (${ruleText(ws, rule)}) excludes this target`;
-    return refused("rule_denied", {
-      effect: rows(denied ? "denied" : "excluded", (x) => x.e.decidedBy.some((r) => r.id === rule.id)),
-      unchanged: why,
-      needs: denied ? "Change that deny rule if you want to allow it" : "Change that only rule if you want to allow it",
-      next: `Update ${loc}, then retry`,
-    });
-  }
-  const retired = pairs.find((x) => x.e.retired);
-  if (retired) {
-    return refused("item_retired", {
-      effect: rows("retired", (x) => x.e.retired === true),
-      unchanged: `${POLICY_FILE} [skills] retires ${retired.item}. ${NAME} wrote nothing`,
-      needs: "Give the skill a lifecycle that is not retired", next: `Update the [skills] entry in ${POLICY_FILE}, then retry`,
-    });
-  }
-  return noChange(ws, p);
-}
-
-function singleRepoScope(t: Target): string {
-  const repos = t.repos === undefined ? ["*"] : [t.repos].flat();
-  return repos.length === 1 && !repos[0]!.includes("*") ? `repo:${repos[0]}` : "everywhere";
-}
+const singleRepoScope = (t: Target | undefined): string =>
+  t?.repos?.length === 1 && !t.repos[0]!.includes("*") ? `repo:${t.repos[0]}` : "everywhere";
 
 function refusals(ws: Workspace, p: Proposal): Result | null {
-  const rule = p.rule;
-  if (!rule) return null;
-  const target = p.targets[0] ?? {};
-  const everywhere = target.repos === undefined || [target.repos].flat().includes("*");
-  if (rule.verb === "give" && everywhere) {
-    for (const item of rule.items) {
+  const ask = p.ask;
+  if (!ask) return null;
+  const target = p.targets[0] ?? EVERYWHERE;
+  const everywhere = target.repos === null || target.repos.includes("*");
+  if (ask.verb === "give" && everywhere) {
+    for (const item of ask.items) {
       const parsed = parseItemId(item);
       if (parsed?.kind !== "mcp" || !ws.policy.mcp[parsed.name]?.sensitive) continue;
       const agents = target.agents?.length ? target.agents : ["all"];
@@ -264,12 +233,12 @@ function refusals(ws: Workspace, p: Proposal): Result | null {
       });
     }
   }
-  const mcpNames = rule.items.map(parseItemId).filter((x) => x?.kind === "mcp").map((x) => x!.name);
+  const mcpNames = ask.items.map(parseItemId).filter((x) => x?.kind === "mcp").map((x) => x!.name);
   const secret = mcpNames.length ? findSecret(ws.text, mcpNames) : null;
   if (secret) return secretRefusal(secret, target.agents?.length ? target.agents : ["all"], singleRepoScope(target));
   const owned = new Set([...[...ws.library.keys()].map((n) => `skill:${n}`), ...Object.keys(ws.policy.mcp).map((n) => `mcp:${n}`)]);
   const external = externalOf(ws);
-  const refusal = checkControl({ ...rule, items: expandItems(ws.policy, rule.items) }, external, owned, target);
+  const refusal = externalControl({ ...ask, items: expandItems(ws.policy, ask.items) }, external, owned, target);
   if (refusal) {
     const entry = external[refusal.entry]!;
     const { state, next } = refusal;
@@ -297,33 +266,33 @@ function needsPlan(ws: Workspace, p: Proposal, after: Policy, items: string[], s
 function otherAgents(ws: Workspace, p: Proposal, effect: Effect[]) {
   const hit = new Set(effect.map((e) => e.agent));
   const rest = ws.agents.filter((a) => !hit.has(a));
-  if (!effect.length) return [note("no_effect", "Every agent selection. No rule resolves differently")];
+  if (!effect.length) return [note("no_effect", "Every agent selection. No entry resolves differently")];
   const out: Unchanged[] = [];
   const ids = (xs: string[]) => xs.map((a) => `agent:${a}`);
   const outside = rest.filter((a) => p.targetAgents?.length && !p.targetAgents.includes(a));
   const matched = rest.filter((a) => !p.targetAgents?.length || p.targetAgents.includes(a));
-  if (outside.length) out.push(note("not_targeted", `${listText(outside.map(agentLabel))}. ${outside.length === 1 ? "It is not" : outside.length === 2 ? "Neither is" : "None is"} a target of this rule`, ids(outside)));
+  if (outside.length) out.push(note("not_targeted", `${listText(outside.map(agentLabel))}. ${outside.length === 1 ? "It is not" : outside.length === 2 ? "Neither is" : "None is"} a target of this edit`, ids(outside)));
   if (matched.length) out.push(note("already_matches", `${listText(matched.map(agentLabel))}. ${matched.length === 1 ? "Its" : "Their"} selection already matched`, ids(matched)));
   return out;
 }
 
-function planned(inv: Invocation, effect: Effect[], needsYes: boolean, pruned: string[] = []): Result {
-  const prunes = pruned.map((t) => note("redundant_rule", `The write will also drop a rule item. ${t}`));
+function planned(inv: Invocation, effect: Effect[], needsYes: boolean, hint?: string): Result {
+  const hints = hint ? [hint] : [];
   if (inv.flags.dryRun) {
     const argv = inv.argv.filter((a) => a !== "--dry-run");
     if (needsYes && !argv.includes("--yes")) argv.push("--yes");
     return result("planned", {
       changedText: "Nothing. This is a dry run.", effect,
-      unchanged: [note("dry_run", `${POLICY_FILE} and harness files. --dry-run writes nothing`), ...prunes], next: [commandLine(argv)],
+      unchanged: [note("dry_run", `${POLICY_FILE} and harness files. --dry-run writes nothing`)], next: [...hints, commandLine(argv)],
       plannedExit: needsYes ? 2 : 0,
     });
   }
   const n = effect.length;
   return result("planned", {
     changedText: "Nothing. This is a plan.", effect,
-    unchanged: [note("confirmation_required", `${POLICY_FILE} and harness files. This change needs --yes`), ...prunes],
+    unchanged: [note("confirmation_required", `${POLICY_FILE} and harness files. This change needs --yes`)],
     needsYou: [needs("confirmation_required", n === 1 ? "Review this effect" : `Review these ${n} effects`)],
-    next: [commandLine([...inv.argv, "--yes"])],
+    next: [...hints, commandLine([...inv.argv, "--yes"])],
   });
 }
 
@@ -343,29 +312,14 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
     return invalid((e as Error).message, POLICY_FILE);
   }
   if (next === ws.text) return noChange(ws, p, p.alreadyText?.());
-  let parsed = parsePolicyAt(ws.repo, next, p.libraryExtra ?? []);
+  const parsed = parsePolicyAt(ws.repo, next, p.libraryExtra ?? []);
   if (parsed.errors.length) return invalid(parsed.errors[0]!.message, parsed.errors[0]!.location);
-  const pruned = redundantRuleItems(parsed.policy, p.rule && (p.rule.id ?? ruleId(p.rule)));
-  if (pruned.length) {
-    const byRule = new Map<string, string[]>();
-    for (const x of pruned) byRule.set(x.id, [...(byRule.get(x.id) ?? []), x.item]);
-    next = [...byRule].reduce((text, [id, items]) => dropRuleItems(text, id, items), next);
-    parsed = parsePolicyAt(ws.repo, next, p.libraryExtra ?? []);
-    if (parsed.errors.length) return invalid(parsed.errors[0]!.message, parsed.errors[0]!.location);
-  }
-  const prunedText = pruned.map((x) => `Dropped ${x.item} from ${ruleName(ws, { id: x.id, verb: x.rule.verb, items: x.rule.items, to: x.rule.to })}; other rules decide every agent and scope it named.`);
   const after = parsed.policy;
   const items = expandItems(after, expandItems(ws.policy, p.items));
-  const onlyInvolved = [ws.policy, after].some((pol) =>
-    pol.rules.some((r) => r.verb === "only" && expandItems(pol, r.items).some((i) => items.includes(i))));
-  const scopes = scopesFor(ws, onlyInvolved ? [...p.targets, { repos: "*" }] : p.targets);
+  // An entry decides its item everywhere, so an edit can move cells outside the target.
+  const scopes = scopesFor(ws, [...p.targets, EVERYWHERE]);
   const pairs = changedPairs(ws, after, items, scopes);
-  // A1 covers the rule verbs that would otherwise write a rule with no effect. Deny keeps its note;
-  // revoke, target, new and retire still write an edit that changes no selection.
-  if (!pairs.length) {
-    if (p.noOpIfInvisible) return noChange(ws, p);
-    if (p.rule && p.rule.verb !== "deny") return noEffect(ws, p, items, scopes);
-  }
+  if (!pairs.length && p.noOpIfNoEffect) return noChange(ws, p);
   const rows = (state: Effect["state"]): Effect[] =>
     compact([...policyRows(pairs, state), ...configRows(pairs, state), ...(p.extraEffect?.(state) ?? [])]);
   const draft = structuredClone(loadState());
@@ -387,7 +341,7 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
     needsYou: cannot, next: [`Fix the items under Needs you, then retry.`],
   });
   const wide = !p.skipPlan && (!!p.confirm || needsPlan(ws, p, after, items, scopes));
-  if (inv.flags.dryRun || (wide && !inv.flags.yes)) return planned(inv, rows("planned"), wide, prunedText);
+  if (inv.flags.dryRun || (wide && !inv.flags.yes)) return planned(inv, rows("planned"), wide, p.hint);
 
   try {
     p.beforeWrite?.();
@@ -398,17 +352,13 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
   }
   const effect = rows("applied");
   let base = result("applied", {
-    changed: [
-      { operation: p.op, item: p.items.join(", "), summary: p.summary },
-      ...pruned.map((x, i) => ({ operation: "prune", item: x.item, summary: prunedText[i]! })),
-    ], effect,
+    changed: [{ operation: p.op, item: p.items.join(", "), summary: p.summary, ...(p.entry ? { entry: entryChange(ws.text, next, p.entry) } : {}) }], effect,
     unchanged: otherAgents(ws, p, effect),
     ...(effect.length ? {} : { effectNote: "None. No agent or scope resolves differently." }),
   });
   if (p.decorate) base = p.decorate(base);
-  const tidy = pruned.length ? `. Dropped ${plural(pruned.length, "redundant rule item")}` : "";
-  const done = await commitAndRender(inv, ws, `${NAME}: ${p.summary}${tidy}`, p.paths ?? [], base);
-  return refineConfig(done, pairs);
+  const done = refineConfig(await commitAndRender(inv, ws, `${NAME}: ${p.summary}`, p.paths ?? [], base), pairs);
+  return p.hint ? { ...done, next: [...done.next, p.hint] } : done;
 }
 
 // A3: config rows come from what the renderers actually wrote. A destination that failed stays unchanged.
