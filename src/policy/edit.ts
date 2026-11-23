@@ -453,7 +453,8 @@ function sortEntries(doc: Doc) {
     const starts = entries.map((e) => commentRunStart(doc.lines, e.start));
     const first = starts[0]!;
     const last = entries[entries.length - 1]!.end;
-    const piece = new Map(entries.map((e, i) => [e, doc.lines.slice(starts[i]!, e.end + 1).filter((l) => l.trim() !== "")]));
+    // A comment run right above an entry moves with it; any other line between two entries stays with the one before.
+    const piece = new Map(entries.map((e, i) => [e, doc.lines.slice(starts[i]!, i + 1 < entries.length ? starts[i + 1]! : e.end + 1).filter((l) => l.trim() !== "")]));
     doc.lines.splice(first, last - first + 1, ...sorted.flatMap((e) => piece.get(e)!));
   }
 }
