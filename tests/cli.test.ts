@@ -423,7 +423,7 @@ const cuRule = (verb: string, to: string) => `[[rule]]\n${verb} = ["mcp:computer
 const withCU = (rules: string[]) => POLICY
   .replace("[targets]", `[mcp.computer-use]\ncommand = "npx"\nargs = ["-y", "computer-use"]\n\n[targets]`)
   .replace("[exports]", rules.join("") + "[exports]");
-const CAPTURED_CU = withCU([cuRule("give", `"everywhere"`), cuRule("deny", `{ agents = ["claude"] }`), cuRule("deny", `{ agents = ["pi"] }`)]);
+const CAPTURED_CU = withCU([cuRule("give", `"everywhere"`), cuRule("deny", `{ agents = ["claude"] }`), cuRule("deny", `{ agents = ["pi"] }`), cuRule("deny", `{ agents = ["antigravity"] }`)]);
 const CODEX_IGNORES_CU = `\n[agents.codex.mcp]\nignore = ["computer-use"]\n`;
 const codexConfig = () => join(fx.home, ".codex/config.toml");
 
@@ -449,6 +449,7 @@ describe("ignore", () => {
       "Effect: mcp:computer-use | all x everywhere | policy, planned | give -> removed.",
       "Effect: mcp:computer-use | Claude x everywhere | policy, planned | deny -> removed.",
       "Effect: mcp:computer-use | Pi x everywhere | policy, planned | deny -> removed.",
+      "Effect: mcp:computer-use | Antigravity x everywhere | policy, planned | deny -> removed.",
     ]);
     expect(policyText()).toBe(before);
 
@@ -471,9 +472,10 @@ describe("ignore", () => {
       "Effect: mcp:computer-use | all x everywhere | policy, planned | give -> removed.",
       "Effect: mcp:computer-use | Claude x everywhere | policy, planned | deny -> removed.",
       "Effect: mcp:computer-use | Pi x everywhere | policy, planned | deny -> removed.",
+      "Effect: mcp:computer-use | Antigravity x everywhere | policy, planned | deny -> removed.",
     ]],
     ["a definition Pi still uses and a rule only Codex sees",
-      withCU([cuRule("give", `"everywhere"`), cuRule("deny", `{ agents = ["claude"] }`), cuRule("give", `{ agents = ["codex"] }`)]), 1, [
+      withCU([cuRule("give", `"everywhere"`), cuRule("deny", `{ agents = ["claude", "antigravity"] }`), cuRule("give", `{ agents = ["codex"] }`)]), 1, [
         "[mcp.computer-use] and its rules in agentcfg.toml. Pi still uses mcp:computer-use",
         "reaches only agents that ignore mcp:computer-use; run agentcfg revoke --id",
       ]],

@@ -1,6 +1,6 @@
 # agentcfg
 
-agentcfg keeps one policy file, `agentcfg.toml`, in a git repo of your skills and writes each coding agent's own skill and MCP server settings from it. It supports Claude Code, Pi and Codex, plus any agent that reads `.agents/skills` and `.mcp.json`. Changes an agent makes on its own are pulled back into the file, and git carries the file between devices.
+agentcfg keeps one policy file, `agentcfg.toml`, in a git repo of your skills and writes each coding agent's own skill and MCP server settings from it. It supports Claude Code, Pi, Codex and the Antigravity CLI (`agy`), plus any agent that reads `.agents/skills` and `.mcp.json`. Changes an agent makes on its own are pulled back into the file, and git carries the file between devices.
 
 ## Install
 
@@ -201,12 +201,12 @@ A cell shows `on`, `off`, `·` (no rule gives it), `(plg)` (a plugin delivers th
 
 A sync pulls the repo, adopts new skill folders, captures native changes, commits and pushes, then renders links and settings for each agent. It runs from four triggers:
 
-- Claude and Codex session hooks and a Pi extension, which start a quiet sync in the background and return at once. The sync also renders the checkout the session started in, even outside `search_roots`, and records it so every later sync renders it too. agentcfg installs no git hook there.
+- Claude, Codex and Antigravity session hooks and a Pi extension, which start a quiet sync in the background and return at once. The sync also renders the checkout the session started in, even outside `search_roots`, and records it so every later sync renders it too. agentcfg installs no git hook there.
 - A `post-checkout` git hook in checkouts under `search_roots`, which puts skills in place for new worktrees.
 - A timer every 20 minutes (launchd on macOS, systemd user timer on Linux, Task Scheduler on Windows).
 - A file watcher that waits for a changed folder to settle.
 
-A lock keeps runs from overlapping. If the pull cannot proceed (dirty, ahead or diverged clone, or offline), the last good state stays and `status` reports why. Hooks print nothing and always exit 0, so a broken sync never stops an agent from starting. A new skill folder in an agent's user skills directory is moved into the library after it has been untouched for 10 minutes.
+A lock keeps runs from overlapping. If the pull cannot proceed (dirty, ahead or diverged clone, or offline), the last good state stays and `status` reports why. Hooks print nothing (the Antigravity hook prints the `{}` reply agy reads) and always exit 0, so a broken sync never stops an agent from starting. A new skill folder in an agent's user skills directory is moved into the library after it has been untouched for 10 minutes.
 
 ## Memory sync
 
@@ -269,8 +269,8 @@ Memory sync also carries agent instruction files, through two built-in stores th
 
 | Store | Files | Key |
 |---|---|---|
-| `user-instructions` | Claude: `CLAUDE.md` in `CLAUDE_CONFIG_DIR` (default `~/.claude`). Codex: `AGENTS.md`, `AGENTS.override.md` in `CODEX_HOME` (default `~/.codex`). Pi: `AGENTS.md`, `CLAUDE.md`, `AGENTS.override.md` in `PI_CODING_AGENT_DIR` (default `~/.pi/agent`) | The agent's name, so a file lands in the right folder when the config dir differs between devices |
-| `project-instructions` | `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md` and `.claude/CLAUDE.md` at the root of each git checkout under `search_roots` | The project's key, as for memory |
+| `user-instructions` | Claude: `CLAUDE.md` in `CLAUDE_CONFIG_DIR` (default `~/.claude`). Codex: `AGENTS.md`, `AGENTS.override.md` in `CODEX_HOME` (default `~/.codex`). Pi: `AGENTS.md`, `CLAUDE.md`, `AGENTS.override.md` in `PI_CODING_AGENT_DIR` (default `~/.pi/agent`). Antigravity: `GEMINI.md`, `AGENTS.md` in `~/.gemini` | The agent's name, so a file lands in the right folder when the config dir differs between devices |
+| `project-instructions` | `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude/CLAUDE.md` and `GEMINI.md` at the root of each git checkout under `search_roots` | The project's key, as for memory |
 
 A file syncs only while git does not track it on that device. A tracked file already travels with its repo, so agentcfg neither copies it in nor writes over it. If git cannot answer for a checkout, its files are left alone and `memory sync` reports `memory_tracked_check_failed`. A file that is a symlink (such as `CLAUDE.md -> AGENTS.md`) is skipped.
 

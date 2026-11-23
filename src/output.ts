@@ -68,7 +68,7 @@ export interface Result {
   rendered?: Rendered;
 }
 
-const AGENT_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", pi: "Pi" };
+const AGENT_LABELS: Record<string, string> = { antigravity: "Antigravity", claude: "Claude", codex: "Codex", pi: "Pi" };
 export const agentLabel = (id: string) => AGENT_LABELS[id] ?? id;
 const sentence = (s: string) => (s.endsWith(".") ? s : `${s}.`);
 const orNothing = (parts: string[]) => (parts.length ? parts.join(" ") : "Nothing.");
