@@ -158,10 +158,6 @@ const shaped = (was: Reach, rects: Rect[]): Reach => {
 export const holdsTarget = (reach: Reach | undefined, t: Target, groups: Groups = {}): boolean =>
   !!reach && reach.rects.some((r) => rectWithin(targetRect(t), r, opsFor(groups)));
 
-// Every cell of the reach is in the target.
-export const withinTarget = (reach: Reach | undefined, t: Target, groups: Groups = {}): boolean =>
-  !!reach && reach.rects.every((r) => rectWithin(r, targetRect(t), opsFor(groups)));
-
 export function give(reach: Reach | undefined, t: Target, groups: Groups = {}): Reach {
   const T = targetRect(t);
   if (!reach) return { on: false, rects: [T] };
