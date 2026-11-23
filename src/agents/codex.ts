@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { parse as parseToml } from "smol-toml";
+import { samePath } from "../memory/keys.js";
 import { NAME } from "../name.js";
 import { FormatError, hashes, parseTomlText, type McpFileCodec, type NativeServer, type Servers } from "./mcpserver.js";
 import { envDir, type AgentDef, type Env } from "./registry.js";
@@ -266,7 +267,7 @@ export const readCodexMcp = (text: string): Servers =>
 export function codexTrusted(configText: string, project: string): boolean {
   try {
     const t = parseToml(configText) as { projects?: Record<string, { trust_level?: unknown }> };
-    return t.projects?.[project]?.trust_level === "trusted";
+    return Object.entries(t.projects ?? {}).some(([key, v]) => samePath(key, project) && v?.trust_level === "trusted");
   } catch {
     return false;
   }

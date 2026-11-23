@@ -1,6 +1,6 @@
 import { parse } from "smol-toml";
 import { describe, expect, it } from "vitest";
-import { codexMcpCodec, codexPartHash, codexRawPartHash, readCodexRegion, repairCodexRegion, replaceCodexPart } from "../../src/agents/codex.js";
+import { codexMcpCodec, codexTrusted, codexPartHash, codexRawPartHash, readCodexRegion, repairCodexRegion, replaceCodexPart } from "../../src/agents/codex.js";
 
 const skills = `[[skills.config]]\npath = "/a b/SKILL.md"\nenabled = false\n`;
 
@@ -102,5 +102,20 @@ describe("codexMcpCodec strip", () => {
   it("refuses a definition it cannot cut out as a table", () => {
     const inline = 'mcp_servers = { sentry = { url = "https://sentry.example.com/mcp" } }\n';
     expect(() => codexMcpCodec.write(inline, { desired: {}, set: [], remove: [], own: {}, strip: ["sentry"] })).toThrow(/cannot remove/);
+  });
+});
+
+describe("codexTrusted", () => {
+  it("matches a Windows project key in another case and with other slashes", () => {
+    const config = "[projects.'c:\\users\\me\\code\\app']\ntrust_level = \"trusted\"\n";
+    expect(codexTrusted(config, "C:\\Users\\Me\\code\\app")).toBe(true);
+    expect(codexTrusted(config, "C:/Users/Me/code/app/")).toBe(true);
+    expect(codexTrusted(config, "C:\\Users\\Me\\code\\other")).toBe(false);
+  });
+
+  it("keeps POSIX project keys case-sensitive", () => {
+    const config = '[projects."/home/me/App"]\ntrust_level = "trusted"\n';
+    expect(codexTrusted(config, "/home/me/App")).toBe(true);
+    expect(codexTrusted(config, "/home/me/app")).toBe(false);
   });
 });
