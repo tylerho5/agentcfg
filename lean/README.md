@@ -60,8 +60,9 @@ npm run verify:formal -- CredentialFlow
 npm run verify:formal -- CredentialFlow --mutations
 ```
 
-Run this once, as the last step on a branch. `npm run typecheck` and `npm test` are separate working checks.
-`npm run verify:formal -- --changed` picks the models whose header names a file changed against `origin/main`.
+Run `npm run verify:formal -- --changed --full` once, as the last step on a branch before the PR is marked ready; it
+picks the models whose header names a file changed since the branch left `origin/main`. Naming a model reruns it
+quickly after a fix. `npm run typecheck` and `npm test` are separate working checks.
 
 The Lean check must report PASS with no `sorry` and no axiom beyond `propext`, `Classical.choice` and
 `Quot.sound`; the mutation run must report every mutation DETECTED and no UNCOVERED property. Changing a
