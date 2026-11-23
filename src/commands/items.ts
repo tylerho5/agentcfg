@@ -1,10 +1,10 @@
 import { NAME, POLICY_FILE } from "../name.js";
 import type { Result } from "../output.js";
 import { setGroup, setReach, writeSource } from "../policy/edit.js";
-import { deny, everywhere, give, only, sameReach, type Target } from "../policy/reach.js";
+import { deny, everywhere, give, holdsTarget, only, sameReach, withinTarget, type Target } from "../policy/reach.js";
 import { entryName, entryRef, entryText, sourceReaches, sourcesOf } from "../policy/resolve.js";
 import { parseItemId, type Policy, type Reach, type SourceFields, type Verb } from "../policy/types.js";
-import { propose } from "./change.js";
+import { propose, type Proposal } from "./change.js";
 import {
   EVERYWHERE, checkAgents, checkItem, closest, explainAt, listText, refused, resolveRepo, scopesFor, targetLabel, unknown, usage,
   type Invocation, type Workspace,
@@ -56,24 +56,59 @@ function deliveringSources(ws: Workspace, name: string, t: Target): string[] {
 
 const isEverywhere = (t: Target) => t.agents === null && t.repos === null;
 
-// A source's own skill changes only through the source's exclude list, which holds everywhere at once.
-function sourceSkillEdit(ws: Workspace, verb: Verb, name: string, t: Target, from: string[]): ((text: string) => string) | Result {
-  const item = `skill:${name}`;
-  const alias = from[0]!;
-  if (verb === "only" || !isEverywhere(t)) {
-    return refused("source_skill", {
-      effectNote: "None. A source's skills follow the source.",
-      unchanged: `${POLICY_FILE} and harness files. ${item} comes from source:${alias}, and a source's skills follow its reach`,
-      needs: `Change source:${alias}, or ${verb === "give" ? "give" : "deny"} ${item} everywhere to ${verb === "give" ? "take it off" : "put it on"} the source's exclude list`,
-      next: `Run ${NAME} ${verb === "give" ? "give" : "deny"} ${item}, or edit [sources.${alias}]`,
-    });
-  }
-  return (text) => from.reduce((acc, a) => {
+// Deny and only change a source's own skill only through the source's exclude list, which holds everywhere at once.
+function refuseSourceSkill(verb: Verb, item: string, alias: string): Result {
+  return refused("source_skill", {
+    effectNote: "None. A source's skills follow the source.",
+    unchanged: `${POLICY_FILE} and harness files. ${item} comes from source:${alias}, and a source's skills follow its reach`,
+    needs: `Change source:${alias}, or ${verb === "give" ? "give" : "deny"} ${item} everywhere to ${verb === "give" ? "take it off" : "put it on"} the source's exclude list`,
+    next: `Run ${NAME} ${verb === "give" ? "give" : "deny"} ${item}, or edit [sources.${alias}]`,
+  });
+}
+
+const setExclude = (ws: Workspace, aliases: string[], name: string, on: boolean) => (text: string) =>
+  aliases.reduce((acc, a) => {
     const def = fieldsOf(ws.policy.sources[a]!);
-    const exclude = verb === "deny" ? [...new Set([...def.exclude, name])] : def.exclude.filter((x) => x !== name);
+    const exclude = on ? [...new Set([...def.exclude, name])] : def.exclude.filter((x) => x !== name);
     return writeSource(acc, a, { ...def, exclude });
   }, text);
+
+// A source skill reaches where its own entry or a source that keeps it reaches. A give takes the skill off the exclude
+// list of each source that reaches only inside the target, then widens the skill's own entry by whatever is left.
+function giveSourceSkill(
+  ws: Workspace, base: Omit<Proposal, "edit">, item: string, name: string, t: Target, label: string, from: string[], before: Reach | undefined,
+): Proposal {
+  const { groups, sources, reach } = ws.policy;
+  const restore = from.filter((a) => sources[a]!.exclude.includes(name) && withinTarget(reach[`source:${a}`], t, groups));
+  const keeps = from.filter((a) => restore.includes(a) || !sources[a]!.exclude.includes(name));
+  const covered = holdsTarget(before, t, groups) || keeps.some((a) => holdsTarget(reach[`source:${a}`], t, groups));
+  const own = covered ? before : give(before, t, groups);
+  const parts = [
+    ...(restore.length ? [`Restored ${item} to ${listText(restore.map((a) => `source:${a}`))}`] : []),
+    ...(own && !sameReach(own, before) ? [SUMMARY.give(item, label)] : []),
+  ];
+  return {
+    ...base, entry: own && !sameReach(own, before) ? item : undefined,
+    summary: parts.join("; ") || SUMMARY.give(item, label),
+    edit: (text: string) => {
+      const out = setExclude(ws, restore, name, false)(text);
+      return own && !sameReach(own, before) ? setReach(out, item, own) : out;
+    },
+    alreadyText: () => `${item} already reaches ${label} through its entry or its source, so this give changes nothing. Nothing was written`,
+  };
 }
+
+const isRetired = (ws: Workspace, item: string) => {
+  const parsed = parseItemId(item);
+  return parsed?.kind === "skill" && ws.policy.skills[parsed.name]?.lifecycle === "retired";
+};
+
+const retiredRefusal = (item: string): Result =>
+  refused("item_retired", {
+    effectNote: "None. The skill is retired.",
+    unchanged: `${POLICY_FILE} [skills] retires ${item}. ${NAME} wrote nothing`,
+    needs: "Give the skill a lifecycle that is not retired", next: `Update the [skills] entry in ${POLICY_FILE}, then retry`,
+  });
 
 export function reachCommand(inv: Invocation, verb: Verb, item: string, f: TargetFlags): Promise<Result> {
   return propose(inv, async (ws) => {
@@ -82,13 +117,7 @@ export function reachCommand(inv: Invocation, verb: Verb, item: string, f: Targe
     const t = await resolveTarget(ws, f);
     if (!isResolved(t)) return t;
     const parsed = parseItemId(item)!;
-    if (parsed.kind === "skill" && ws.policy.skills[parsed.name]?.lifecycle === "retired") {
-      return refused("item_retired", {
-        effectNote: "None. The skill is retired.",
-        unchanged: `${POLICY_FILE} [skills] retires ${item}. ${NAME} wrote nothing`,
-        needs: "Give the skill a lifecycle that is not retired", next: `Update the [skills] entry in ${POLICY_FILE}, then retry`,
-      });
-    }
+    if (isRetired(ws, item)) return retiredRefusal(item);
     const before = ws.policy.reach[item];
     const base = {
       op: verb, summary: SUMMARY[verb](item, t.label), items: [item], targets: [t.target], targetAgents: t.target.agents ?? undefined,
@@ -97,15 +126,15 @@ export function reachCommand(inv: Invocation, verb: Verb, item: string, f: Targe
     if (parsed.kind === "skill") {
       const library = ws.library.has(parsed.name);
       const from = verb === "deny" ? deliveringSources(ws, parsed.name, t.target) : library ? [] : sourcesOf(ws.policy, parsed.name);
+      if (from.length && verb === "give") return giveSourceSkill(ws, base, item, parsed.name, t.target, t.label, from, before);
       if (from.length) {
-        const sourceEdit = sourceSkillEdit(ws, verb, parsed.name, t.target, from);
-        if (typeof sourceEdit !== "function") return sourceEdit;
-        const own = before && verb === "deny" ? deny(before, t.target, ws.policy.groups) : before;
+        if (verb === "only" || !isEverywhere(t.target)) return refuseSourceSkill(verb, item, from[0]!);
+        const own = before && deny(before, t.target, ws.policy.groups);
         return {
           ...base, entry: undefined,
-          summary: `${verb === "deny" ? "Excluded" : "Restored"} ${item} ${verb === "deny" ? "from" : "to"} ${listText(from.map((a) => `source:${a}`))}`,
+          summary: `Excluded ${item} from ${listText(from.map((a) => `source:${a}`))}`,
           edit: (text: string) => {
-            const out = sourceEdit(text);
+            const out = setExclude(ws, from, parsed.name, true)(text);
             return own && !sameReach(own, before) ? setReach(out, item, own) : out;
           },
         };
