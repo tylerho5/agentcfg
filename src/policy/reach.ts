@@ -27,83 +27,124 @@ function scopeCovers(groups: Groups, w: string, t: string): boolean {
   return isGlob(w) ? repoMatches(w, norm(t)) : norm(w) === norm(t);
 }
 
-const agentCovers = (w: string, t: string) => w === t;
+// Whether written scope tokens w and t name some scope in common. Two globs share scopes only when one covers the other.
+function scopeMeets(groups: Groups, w: string, t: string): boolean {
+  if (groups[w]) return groups[w]!.some((x) => scopeMeets(groups, x, t));
+  if (groups[t]) return groups[t]!.some((x) => scopeMeets(groups, w, x));
+  return scopeCovers(groups, w, t) || scopeCovers(groups, t, w);
+}
 
-type Covers = (w: string, t: string) => boolean;
+// How the tokens of one axis relate: covers(w, t) when t is inside w, meets(w, t) when they share a member.
+interface Rel {
+  covers: (w: string, t: string) => boolean;
+  meets: (w: string, t: string) => boolean;
+  members: (t: string) => string[] | undefined;
+}
 
-const coversFor = (groups: Groups, key: "agents" | "repos"): Covers =>
-  key === "agents" ? agentCovers : (w, t) => scopeCovers(groups, w, t);
+const agentRel: Rel = { covers: (w, t) => w === t, meets: (w, t) => w === t, members: () => undefined };
 
-const overlaps = (c: Covers, w: string, t: string) => c(w, t) || c(t, w);
+const scopeRel = (groups: Groups): Rel => ({
+  covers: (w, t) => scopeCovers(groups, w, t),
+  meets: (w, t) => scopeMeets(groups, w, t),
+  members: (t) => groups[t],
+});
 
-function holds(a: Axis, c: Covers, t: string): boolean {
+// Token t is inside axis a.
+function holds(a: Axis, r: Rel, t: string): boolean {
   if (a.kind === "all") return true;
-  if (a.kind === "list") return a.items.some((w) => c(w, t));
-  return (a.in === null || a.in.some((w) => c(w, t))) && !a.except.some((x) => overlaps(c, x, t));
+  if (a.kind === "list") return a.items.some((w) => r.covers(w, t));
+  return (a.in === null || a.in.some((w) => r.covers(w, t))) && !a.except.some((x) => r.meets(x, t));
 }
 
 const isEmpty = (a: Axis) => (a.kind === "list" && a.items.length === 0) || (a.kind === "except" && a.in !== null && a.in.length === 0);
 const isEvery = (a: Axis) => a.kind === "all" || (a.kind === "except" && a.in === null && a.except.length === 0);
 
-// a is a subset of b, judged token by token.
-function within(a: Axis, b: Axis, c: Covers): boolean {
-  if (isEmpty(a) || isEvery(b)) return true;
-  if (a.kind === "all") return false;
-  if (a.kind === "list") return a.items.every((w) => holds(b, c, w));
-  if (a.in !== null) return a.in.every((w) => holds(b, c, w));
-  return b.kind === "except" && b.in === null && b.except.every((x) => a.except.some((y) => c(y, x)));
+// Token t shares some member with axis a.
+function touches(a: Axis, r: Rel, t: string): boolean {
+  if (isEmpty(a)) return false;
+  if (a.kind === "all") return true;
+  if (a.kind === "list") return a.items.some((w) => r.meets(w, t));
+  return (a.in === null || a.in.some((w) => r.meets(w, t))) && !a.except.some((x) => r.covers(x, t));
 }
 
-const same = (a: Axis, b: Axis, c: Covers) => within(a, b, c) && within(b, a, c);
+// a is a subset of b, judged token by token.
+function within(a: Axis, b: Axis, r: Rel): boolean {
+  if (isEmpty(a) || isEvery(b)) return true;
+  if (a.kind === "all") return false;
+  if (a.kind === "list") return a.items.every((w) => holds(b, r, w));
+  if (a.in !== null) return a.in.every((w) => holds(b, r, w));
+  return b.kind === "except" && b.in === null && b.except.every((x) => a.except.some((y) => r.covers(y, x)));
+}
 
-function meets(a: Axis, b: Axis, c: Covers): boolean {
+const same = (a: Axis, b: Axis, r: Rel) => within(a, b, r) && within(b, a, r);
+
+function meets(a: Axis, b: Axis, r: Rel): boolean {
   if (isEmpty(a) || isEmpty(b)) return false;
   if (b.kind !== "list") return true;
-  return b.items.some((t) => a.kind === "all" || (a.kind === "list" ? a.items.some((w) => overlaps(c, w, t)) : (a.in === null || a.in.some((w) => overlaps(c, w, t))) && !a.except.some((x) => c(x, t))));
+  return b.items.some((t) => touches(a, r, t));
 }
 
 const targetAxis = (xs: string[] | null): Axis => (xs === null ? ALL : { kind: "list", items: [...new Set(xs)] });
 const targetRect = (t: Target): Rect => ({ agents: targetAxis(t.agents), repos: targetAxis(t.repos) });
 
-const add = (xs: string[], more: string[], c: Covers) => [...xs, ...more.filter((t, i) => !xs.some((w) => c(w, t)) && more.indexOf(t) === i)];
+const add = (xs: string[], more: string[], r: Rel) =>
+  more.reduce((acc, t) => (acc.some((w) => r.covers(w, t)) ? acc : [...acc, t]), xs);
 
 // a widened by b, kept in a's form; null when a's form cannot hold the result.
-function union(a: Axis, b: Axis, c: Covers): Axis | null {
+function union(a: Axis, b: Axis, r: Rel): Axis | null {
   if (b.kind === "all") return a.kind === "all" ? a : ALL;
   if (a.kind === "all" || b.kind !== "list") return a.kind === "all" ? a : null;
-  if (a.kind === "list") return { kind: "list", items: add(a.items, b.items, c) };
-  if (a.except.some((x) => b.items.some((t) => c(x, t) && !c(t, x)))) return null;
-  const except = a.except.filter((x) => !b.items.some((t) => c(t, x)));
+  if (a.kind === "list") return { kind: "list", items: add(a.items, b.items, r) };
+  const except: string[] = [];
+  for (const x of a.except) {
+    if (b.items.some((t) => r.covers(t, x))) continue;
+    // b reaches into part of x, which one except list cannot say
+    if (b.items.some((t) => r.meets(x, t))) return null;
+    except.push(x);
+  }
   if (a.in === null && !except.length) return ALL;
-  return { kind: "except", in: a.in === null ? null : add(a.in, b.items, c), except };
+  return { kind: "except", in: a.in === null ? null : add(a.in, b.items, r), except };
 }
 
 // a narrowed by removing b, kept in a's form where it can be.
-function minus(a: Axis, b: Axis, c: Covers): Axis {
+function minus(a: Axis, b: Axis, r: Rel): Axis {
   if (b.kind !== "list") return NONE;
-  if (a.kind === "all") return { kind: "except", in: null, except: [...b.items] };
+  if (a.kind === "all") return { kind: "except", in: null, except: add([], b.items, r) };
   if (a.kind === "list") {
-    const kept = a.items.filter((w) => !b.items.some((t) => c(t, w)));
-    const inside = b.items.filter((t) => kept.some((w) => c(w, t) && !c(t, w)));
-    return inside.length ? { kind: "except", in: kept, except: inside } : { kind: "list", items: kept };
+    const kept = a.items.filter((w) => !b.items.some((t) => r.covers(t, w)));
+    const cut = add([], b.items.filter((t) => kept.some((w) => r.meets(w, t))), r);
+    return cut.length ? { kind: "except", in: kept, except: cut } : { kind: "list", items: kept };
   }
-  const keepIn = a.in === null ? null : a.in.filter((w) => !b.items.some((t) => c(t, w)));
-  return { kind: "except", in: keepIn, except: add(a.except, b.items.filter((t) => holds(a, c, t)), c) };
+  const rest: Axis = { kind: "except", in: a.in === null ? null : a.in.filter((w) => !b.items.some((t) => r.covers(t, w))), except: a.except };
+  const cut = b.items.filter((t) => touches(rest, r, t));
+  return { kind: "except", in: rest.in, except: add(a.except.filter((x) => !cut.some((t) => r.covers(t, x))), cut, r) };
 }
 
-function meet(a: Axis, b: Axis, c: Covers): Axis {
+// The tokens that name exactly what w and t share, splitting a group into its members.
+function common(w: string, t: string, r: Rel): string[] {
+  if (r.covers(t, w)) return [w];
+  if (r.covers(w, t)) return [t];
+  const g = r.members(w) ?? [];
+  if (g.length) return g.flatMap((x) => common(x, t, r));
+  return (r.members(t) ?? []).flatMap((x) => common(w, x, r));
+}
+
+function meet(a: Axis, b: Axis, r: Rel): Axis {
   if (b.kind !== "list") return a;
   if (a.kind === "all") return b;
-  const mine = a.kind === "list" ? a.items.filter((w) => b.items.some((t) => c(t, w))) : [];
-  return { kind: "list", items: add(mine, b.items.filter((t) => holds(a, c, t)), c) };
+  const both = (ws: string[]) => add([], ws.flatMap((w) => b.items.flatMap((t) => common(w, t, r))), r);
+  if (a.kind === "list") return { kind: "list", items: both(a.items) };
+  const inside = (a.in === null ? add([], b.items, r) : both(a.in)).filter((t) => !a.except.some((x) => r.covers(x, t)));
+  const except = a.except.filter((x) => inside.some((t) => r.meets(t, x)));
+  return a.in === null && !except.length ? { kind: "list", items: inside } : { kind: "except", in: inside, except };
 }
 
 interface Ops {
-  agents: Covers;
-  repos: Covers;
+  agents: Rel;
+  repos: Rel;
 }
 
-const opsFor = (groups: Groups): Ops => ({ agents: coversFor(groups, "agents"), repos: coversFor(groups, "repos") });
+const opsFor = (groups: Groups): Ops => ({ agents: agentRel, repos: scopeRel(groups) });
 const rectEmpty = (r: Rect) => isEmpty(r.agents) || isEmpty(r.repos);
 const rectWithin = (r: Rect, s: Rect, o: Ops) => rectEmpty(r) || (within(r.agents, s.agents, o.agents) && within(r.repos, s.repos, o.repos));
 const rectMeets = (r: Rect, s: Rect, o: Ops) => meets(r.agents, s.agents, o.agents) && meets(r.repos, s.repos, o.repos);
