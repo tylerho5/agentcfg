@@ -1,0 +1,39 @@
+{"name":"entry-agent-listed","policy":"[skills]\nitA = { agents = [\"a0\"] }\n","item":"skill:itA","agent":"a0","repo":null,"state":"on"}
+{"name":"entry-agent-not-listed","policy":"[skills]\nitA = { agents = [\"a0\"] }\n","item":"skill:itA","agent":"a1","repo":null,"state":"off"}
+{"name":"no-entry","policy":"","item":"skill:itA","agent":"a0","repo":null,"state":"off"}
+{"name":"omitted-repos-user-scope","policy":"[skills]\nitA = { agents = [\"a0\"] }\n","item":"skill:itA","agent":"a0","repo":null,"state":"on"}
+{"name":"omitted-repos-any-repo","policy":"[skills]\nitA = { agents = [\"a1\"] }\n","item":"skill:itA","agent":"a1","repo":"github.com/o/r1","state":"on"}
+{"name":"repo-listed","policy":"[skills]\nitA = { agents = [\"a0\"], repos = [\"github.com/o/r0\"] }\n","item":"skill:itA","agent":"a0","repo":"github.com/o/r0","state":"on"}
+{"name":"repo-not-listed","policy":"[skills]\nitA = { agents = [\"a0\"], repos = [\"github.com/o/r0\"] }\n","item":"skill:itA","agent":"a0","repo":"github.com/o/r1","state":"off"}
+{"name":"repo-list-misses-user-scope","policy":"[skills]\nitA = { agents = [\"a0\"], repos = [\"github.com/o/r0\"] }\n","item":"skill:itA","agent":"a0","repo":null,"state":"off"}
+{"name":"user-token-user-scope","policy":"[skills]\nitA = { repos = [\"user\"] }\n","item":"skill:itA","agent":"a1","repo":null,"state":"on"}
+{"name":"user-token-not-a-repo","policy":"[skills]\nitA = { repos = [\"user\"] }\n","item":"skill:itA","agent":"a1","repo":"github.com/o/r0","state":"off"}
+{"name":"star-every-repo","policy":"[skills]\nitA = { repos = [\"*\"] }\n","item":"skill:itA","agent":"a0","repo":"github.com/o/r1","state":"on"}
+{"name":"star-not-user-scope","policy":"[skills]\nitA = { repos = [\"*\"] }\n","item":"skill:itA","agent":"a0","repo":null,"state":"off"}
+{"name":"except-repo-excluded","policy":"[skills]\nitA = { repos = { except = [\"github.com/o/r0\"] } }\n","item":"skill:itA","agent":"a0","repo":"github.com/o/r0","state":"off"}
+{"name":"except-keeps-user-scope","policy":"[skills]\nitA = { repos = { except = [\"github.com/o/r0\"] } }\n","item":"skill:itA","agent":"a0","repo":null,"state":"on"}
+{"name":"except-agent","policy":"[skills]\nitA = { agents = { except = [\"a1\"] } }\n","item":"skill:itA","agent":"a1","repo":"github.com/o/r0","state":"off"}
+{"name":"in-except","policy":"[skills]\nitA = { repos = { in = [\"*\"], except = [\"github.com/o/r1\"] } }\n","item":"skill:itA","agent":"a0","repo":"github.com/o/r0","state":"on"}
+{"name":"in-except-excluded","policy":"[skills]\nitA = { repos = { in = [\"*\"], except = [\"github.com/o/r1\"] } }\n","item":"skill:itA","agent":"a0","repo":"github.com/o/r1","state":"off"}
+{"name":"group-member","policy":"[groups]\ng0 = [\"user\", \"github.com/o/r1\"]\n[skills]\nitA = { repos = [\"g0\"] }\n","item":"skill:itA","agent":"a0","repo":"github.com/o/r1","state":"on"}
+{"name":"group-user-member","policy":"[groups]\ng0 = [\"user\", \"github.com/o/r1\"]\n[skills]\nitA = { repos = [\"g0\"] }\n","item":"skill:itA","agent":"a0","repo":null,"state":"on"}
+{"name":"group-non-member","policy":"[groups]\ng0 = [\"user\", \"github.com/o/r1\"]\n[skills]\nitA = { repos = [\"g0\"] }\n","item":"skill:itA","agent":"a0","repo":"github.com/o/r0","state":"off"}
+{"name":"on-second-rectangle","policy":"[skills]\nitA = { on = [{ agents = [\"a0\"], repos = [\"user\"] }, { agents = [\"a1\"], repos = [\"github.com/o/r0\"] }] }\n","item":"skill:itA","agent":"a1","repo":"github.com/o/r0","state":"on"}
+{"name":"on-neither-rectangle","policy":"[skills]\nitA = { on = [{ agents = [\"a0\"], repos = [\"user\"] }, { agents = [\"a1\"], repos = [\"github.com/o/r0\"] }] }\n","item":"skill:itA","agent":"a1","repo":null,"state":"off"}
+{"name":"on-empty","policy":"[skills]\nitA = { on = [] }\n","item":"skill:itA","agent":"a0","repo":null,"state":"off"}
+{"name":"retired","policy":"[skills]\nitA = { lifecycle = \"retired\" }\n","item":"skill:itA","agent":"a0","repo":null,"state":"off"}
+{"name":"source-member","policy":"[sources.s0]\nrepo = \"file:///x\"\npin = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\npick = [\"itA\", \"itB\"]\n","item":"skill:itA","agent":"a0","repo":null,"state":"on"}
+{"name":"source-off-hides-member","policy":"[sources.s0]\nrepo = \"file:///x\"\npin = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\npick = [\"itA\", \"itB\"]\nagents = []\n","item":"skill:itA","agent":"a0","repo":null,"state":"off"}
+{"name":"source-off-keeps-own-entry","policy":"[skills]\nitA = { agents = [\"a0\"] }\n[sources.s0]\nrepo = \"file:///x\"\npin = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\npick = [\"itA\", \"itB\"]\nagents = []\n","item":"skill:itA","agent":"a0","repo":null,"state":"on"}
+{"name":"source-or-own-entry","policy":"[skills]\nitA = { agents = [\"a0\"] }\n[sources.s0]\nrepo = \"file:///x\"\npin = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\npick = [\"itA\", \"itB\"]\nagents = [\"a1\"]\n","item":"skill:itA","agent":"a1","repo":"github.com/o/r0","state":"on"}
+{"name":"source-exclude","policy":"[sources.s0]\nrepo = \"file:///x\"\npin = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\npick = [\"itA\", \"itB\"]\nexclude = [\"itA\"]\n","item":"skill:itA","agent":"a0","repo":null,"state":"off"}
+{"name":"source-exclude-sibling","policy":"[sources.s0]\nrepo = \"file:///x\"\npin = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\npick = [\"itA\", \"itB\"]\nexclude = [\"itA\"]\n","item":"skill:itB","agent":"a0","repo":null,"state":"on"}
+{"name":"source-off-leaves-nonmember","policy":"[skills]\nitB = {}\n[sources.s0]\nrepo = \"file:///x\"\npin = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\npick = [\"itA\"]\nagents = []\n","item":"skill:itB","agent":"a0","repo":null,"state":"on"}
+{"name":"plugin-unmanaged","policy":"","item":"plugin:pA","agent":"a0","repo":null,"state":"observed"}
+{"name":"plugin-inside-entry","policy":"[plugins]\npA = { agents = [\"a0\"], repos = [\"github.com/o/r0\"] }\n","item":"plugin:pA","agent":"a0","repo":"github.com/o/r0","state":"on"}
+{"name":"plugin-other-agent","policy":"[plugins]\npA = { agents = [\"a0\"], repos = [\"github.com/o/r0\"] }\n","item":"plugin:pA","agent":"a1","repo":"github.com/o/r0","state":"off"}
+{"name":"plugin-other-repo","policy":"[plugins]\npA = { agents = [\"a0\"], repos = [\"github.com/o/r0\"] }\n","item":"plugin:pA","agent":"a0","repo":"github.com/o/r1","state":"off"}
+{"name":"plugin-user-scope","policy":"[plugins]\npA = { agents = [\"a0\"], repos = [\"github.com/o/r0\"] }\n","item":"plugin:pA","agent":"a0","repo":null,"state":"off"}
+{"name":"plugin-except","policy":"[plugins]\npA = { agents = { except = [\"a1\"] }, repos = { except = [\"github.com/o/r1\"] } }\n","item":"plugin:pA","agent":"a1","repo":"github.com/o/r0","state":"off"}
+{"name":"plugin-nowhere","policy":"[plugins]\npA = { agents = [] }\n","item":"plugin:pA","agent":"a0","repo":null,"state":"off"}
+{"name":"plugin-entry-leaves-other-observed","policy":"[plugins]\npA = { agents = [] }\n","item":"plugin:pB","agent":"a0","repo":null,"state":"observed"}
