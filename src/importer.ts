@@ -9,7 +9,7 @@ import { scanIntake } from "./intake.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, type Change, type NeedsYou } from "./output.js";
 import { defineItem, setExport, setReach } from "./policy/edit.js";
-import { describeReach, give, type Target } from "./policy/reach.js";
+import { describeReach, give, nowhere, type Target } from "./policy/reach.js";
 import { visible } from "./policy/resolve.js";
 import { emptyPolicy, type McpDef, type Reach } from "./policy/types.js";
 import { EXPORT_ROOTS, stampOf } from "./render/exports.js";
@@ -196,11 +196,13 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
     }
   }
 
+  const manual: string[] = [];
   let text = `# Imported by ${NAME} from the skill links and MCP servers on device "${device.device}".\n`;
   for (const [name, dir] of library) {
     const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readText(join(dir, "SKILL.md")))?.[1];
     if (fm === undefined || yamlGet(fm, "disable-model-invocation") !== "true") continue;
     text = defineItem(text, `skill:${name}`, { invocation: "manual" });
+    manual.push(`skill:${name}`);
     plan.push({ operation: "define", item: `skill:${name}`, summary: `Define skill:${name} as manual-only, from its frontmatter` });
   }
   for (const [name, d] of [...defs].sort(([a], [b]) => a.localeCompare(b))) {
@@ -221,6 +223,11 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
     if (!reach) continue;
     text = setReach(text, item, reach);
     plan.push({ operation: "entry", item, summary: `${item} reaches ${describeReach(reach)}` });
+  }
+  // An entry with no reach keys reaches everywhere, so a manual-only skill no agent links here gets an empty list.
+  for (const item of manual.filter((i) => !cov.has(i))) {
+    text = setReach(text, item, nowhere());
+    plan.push({ operation: "entry", item, summary: `${item} reaches no agent; no agent links it on this device` });
   }
 
   const shortNames = identities.map(last);

@@ -145,6 +145,19 @@ describe("importMachine", () => {
     expect(Object.keys(ownedAt(r.state, `claude:local:${initech("ledger")}`))).toEqual(["atlas"]);
   });
 
+  it("a manual-only skill no agent links reaches no agent, and a linked one keeps its links", async () => {
+    fixture();
+    const manual = (name: string) => `---\nname: ${name}\ndisable-model-invocation: true\n---\nBody.\n`;
+    write(join(lib(), "quiet", "SKILL.md"), manual("quiet"));
+    write(join(lib(), "to-spec", "SKILL.md"), manual("to-spec"));
+    const r = await importMachine(device(), { state: loadState() });
+    const { policy, errors } = parsePolicy(r.policyText, [...SKILLS, "quiet"]);
+    expect(errors).toEqual([]);
+    expect(policy.skills.quiet).toEqual({ invocation: "manual" });
+    expect(policy.reach["skill:quiet"]?.rects).toEqual([{ agents: { kind: "list", items: [] }, repos: { kind: "all", written: "omitted" } }]);
+    expect(policy.reach["skill:to-spec"]?.rects).toEqual([{ agents: { kind: "list", items: ["claude"] }, repos: { kind: "all", written: "omitted" } }]);
+  });
+
   it("doc-coauthoring in ~/.claude/skills becomes an intake candidate", async () => {
     fixture();
     const r = await importMachine(device(), { state: loadState() });
