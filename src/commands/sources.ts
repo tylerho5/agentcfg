@@ -2,7 +2,7 @@ import { runGit } from "../git.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Effect, type Result } from "../output.js";
 import { setReach, writeSource } from "../policy/edit.js";
-import { everywhere, nowhere, sameReach } from "../policy/reach.js";
+import { everywhere, holdsTarget, nowhere, sameReach } from "../policy/reach.js";
 import { sourceUrlCredential } from "../policy/parse.js";
 import { NATIVE_AGENTS, type SourceDef, type SourceFields, type SourceMode } from "../policy/types.js";
 import { redactUrl } from "../redact.js";
@@ -175,10 +175,15 @@ export function sourceSwitch(inv: Invocation, alias: string, on: boolean): Promi
   return propose(inv, (ws) => {
     if (!ws.policy.sources[alias]) return unknownSource(ws, alias);
     const item = itemOf(alias);
+    const current = ws.policy.reach[item];
     const want = on ? everywhere() : nowhere();
-    const base = { items: [item], targets: [EVERYWHERE], summary: `Turned ${item} ${on ? "on" : "off"}`, entry: item };
-    if (sameReach(ws.policy.reach[item], want)) return noChange(ws, base, `${item} is already ${on ? "on" : "off"}`);
-    return { ...base, op: on ? "source_on" : "source_off", edit: (text) => setReach(text, item, want) };
+    const base = { items: [item], targets: [EVERYWHERE], summary: on ? `Turned ${item} on for every agent in every repo` : `Turned ${item} off`, entry: item };
+    if (sameReach(current, want)) return noChange(ws, base, `${item} is already ${on ? "on" : "off"}`);
+    const narrow = !holdsTarget(current, EVERYWHERE, ws.policy.groups);
+    const hint = on
+      ? `source on gives ${item} every agent in every repo. To give it fewer, run ${NAME} give ${item} --agent <id> --repo <repo> instead.`
+      : narrow ? `To remove some agents or repos and keep the rest of ${item}'s reach, run ${NAME} deny ${item} --agent <id> --repo <repo> instead.` : undefined;
+    return { ...base, op: on ? "source_on" : "source_off", edit: (text) => setReach(text, item, want), ...(hint ? { hint } : {}) };
   });
 }
 

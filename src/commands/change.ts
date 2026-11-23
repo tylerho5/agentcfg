@@ -48,6 +48,8 @@ export interface Proposal {
   beforeWrite?: () => void;
   undo?: () => void;
   decorate?: (r: Result) => Result;
+  // a line the plan and the applied result both add under Next
+  hint?: string;
 }
 
 const isWorkspace = (w: Workspace | Result): w is Workspace => "policy" in w;
@@ -274,13 +276,14 @@ function otherAgents(ws: Workspace, p: Proposal, effect: Effect[]) {
   return out;
 }
 
-function planned(inv: Invocation, effect: Effect[], needsYes: boolean): Result {
+function planned(inv: Invocation, effect: Effect[], needsYes: boolean, hint?: string): Result {
+  const hints = hint ? [hint] : [];
   if (inv.flags.dryRun) {
     const argv = inv.argv.filter((a) => a !== "--dry-run");
     if (needsYes && !argv.includes("--yes")) argv.push("--yes");
     return result("planned", {
       changedText: "Nothing. This is a dry run.", effect,
-      unchanged: [note("dry_run", `${POLICY_FILE} and harness files. --dry-run writes nothing`)], next: [commandLine(argv)],
+      unchanged: [note("dry_run", `${POLICY_FILE} and harness files. --dry-run writes nothing`)], next: [...hints, commandLine(argv)],
       plannedExit: needsYes ? 2 : 0,
     });
   }
@@ -289,7 +292,7 @@ function planned(inv: Invocation, effect: Effect[], needsYes: boolean): Result {
     changedText: "Nothing. This is a plan.", effect,
     unchanged: [note("confirmation_required", `${POLICY_FILE} and harness files. This change needs --yes`)],
     needsYou: [needs("confirmation_required", n === 1 ? "Review this effect" : `Review these ${n} effects`)],
-    next: [commandLine([...inv.argv, "--yes"])],
+    next: [...hints, commandLine([...inv.argv, "--yes"])],
   });
 }
 
@@ -338,7 +341,7 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
     needsYou: cannot, next: [`Fix the items under Needs you, then retry.`],
   });
   const wide = !p.skipPlan && (!!p.confirm || needsPlan(ws, p, after, items, scopes));
-  if (inv.flags.dryRun || (wide && !inv.flags.yes)) return planned(inv, rows("planned"), wide);
+  if (inv.flags.dryRun || (wide && !inv.flags.yes)) return planned(inv, rows("planned"), wide, p.hint);
 
   try {
     p.beforeWrite?.();
@@ -354,8 +357,8 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
     ...(effect.length ? {} : { effectNote: "None. No agent or scope resolves differently." }),
   });
   if (p.decorate) base = p.decorate(base);
-  const done = await commitAndRender(inv, ws, `${NAME}: ${p.summary}`, p.paths ?? [], base);
-  return refineConfig(done, pairs);
+  const done = refineConfig(await commitAndRender(inv, ws, `${NAME}: ${p.summary}`, p.paths ?? [], base), pairs);
+  return p.hint ? { ...done, next: [...done.next, p.hint] } : done;
 }
 
 // A3: config rows come from what the renderers actually wrote. A destination that failed stays unchanged.
