@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export function tempDir(): string {
-  return realpathSync(mkdtempSync(join(tmpdir(), "agentcfg-git-")));
+  return realpathSync.native(mkdtempSync(join(tmpdir(), "agentcfg-git-")));
 }
 
 export function git(cwd: string, ...args: string[]): string {
