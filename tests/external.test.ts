@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { checkoutAt, type Device } from "../src/device.js";
@@ -104,6 +104,35 @@ describe("discoverExternal", () => {
       control: "personal copy wins a name clash; otherwise none",
     });
     expect(all["repo-mcp:github.com/acme/app"]).toMatchObject({ agents: ["claude"], provides: ["mcp:db"], control: "none" });
+  });
+
+  describe("repo skills behind .claude/skills", () => {
+    const skillsOf = async (setup: (repo: string) => void) => {
+      const repo = initRepo({ origin: "git@github.com:acme/linked.git" });
+      setup(repo);
+      git(repo, "add", ".");
+      git(repo, "commit", "-q", "-m", "skills");
+      const all = await discoverExternal(device, { ...opts, checkouts: [await checkoutAt(repo)] });
+      return all["repo-skills:github.com/acme/linked"]!;
+    };
+
+    it("lists claude when .claude/skills is a tracked symlink to the folder that holds them", async () => {
+      const e = await skillsOf((repo) => {
+        put(join(repo, ".agents/skills/team/SKILL.md"), "x");
+        mkdirSync(join(repo, ".claude"));
+        symlinkSync("../.agents/skills", join(repo, ".claude/skills"));
+      });
+      expect(e.provides).toEqual(["skill:team"]);
+      expect(e.agents).toEqual(["antigravity", "claude", "codex", "pi"]);
+    });
+
+    it("does not list claude for a separate real .claude/skills that holds no committed skill", async () => {
+      const e = await skillsOf((repo) => {
+        put(join(repo, ".agents/skills/team/SKILL.md"), "x");
+        put(join(repo, ".claude/skills/scratch/note.txt"), "x");
+      });
+      expect(e.agents).toEqual(["antigravity", "codex", "pi"]);
+    });
   });
 
   it.each([
