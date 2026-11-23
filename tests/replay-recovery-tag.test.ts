@@ -2,14 +2,15 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { NAME } from "../src/name.js";
-import { addRule } from "../src/policy/edit.js";
+import { setReach } from "../src/policy/edit.js";
+import { give } from "../src/policy/reach.js";
 import { pull } from "../src/repo.js";
 import { git, tempDir } from "./helpers/git.js";
 import { remote } from "./helpers/two-clone.js";
 
 // The replay writes a local recovery tag before it resets the branch and deletes it once the
 // replay has settled (either way). No tag survives, and no commit is left unreachable without one.
-const SEED = '[targets]\neverywhere = { repos = "*" }\n';
+const SEED = "";
 
 function pair(root: string) {
   const bare = remote(root, SEED);
@@ -28,9 +29,9 @@ const backups = (clone: string) => git(clone, "tag", "-l", `${NAME}-replay-backu
 it.each(["replay succeeds", "replay rolls back"])("no recovery tag survives when the %s", async (mode) => {
   const root = tempDir();
   const { a, b } = pair(root);
-  for (const [clone, item] of [[a, "mcp:one"], [b, "mcp:two"]] as const) {
+  for (const [clone, item] of [[a, "plugin:one"], [b, "plugin:two"]] as const) {
     const file = join(clone, "agentcfg.toml");
-    writeFileSync(file, addRule(readFileSync(file, "utf8"), { verb: "deny", items: [item], to: { agents: [`${item}-agent`] } }).text);
+    writeFileSync(file, setReach(readFileSync(file, "utf8"), item, give(undefined, { agents: [`${item.slice(7)}-agent`], repos: null })));
     git(clone, "commit", "-qam", `agentcfg: deny ${item}`);
   }
   git(a, "push", "-q");
@@ -58,9 +59,9 @@ it.each(["replay succeeds", "replay rolls back"])("no recovery tag survives when
 it("a successful replay removes a recovery tag left by an interrupted one", async () => {
   const root = tempDir();
   const { a, b } = pair(root);
-  for (const [clone, item] of [[a, "mcp:one"], [b, "mcp:two"]] as const) {
+  for (const [clone, item] of [[a, "plugin:one"], [b, "plugin:two"]] as const) {
     const file = join(clone, "agentcfg.toml");
-    writeFileSync(file, addRule(readFileSync(file, "utf8"), { verb: "deny", items: [item], to: { agents: [`${item}-agent`] } }).text);
+    writeFileSync(file, setReach(readFileSync(file, "utf8"), item, give(undefined, { agents: [`${item.slice(7)}-agent`], repos: null })));
     git(clone, "commit", "-qam", `agentcfg: deny ${item}`);
   }
   git(a, "push", "-q");

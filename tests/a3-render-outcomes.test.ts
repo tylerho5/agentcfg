@@ -26,7 +26,7 @@ afterEach(() => {
 });
 
 describe("A3 sync exposes per-destination render outcomes", () => {
-  const POLICY = `[mcp.demo]\ncommand = "demo"\n\n[targets]\neverywhere = { repos = "*" }\n\n[[rule]]\ngive = ["mcp:demo"]\nto = "everywhere"\n`;
+  const POLICY = `[mcp.demo]\ncommand = "demo"\n`;
 
   slow("a failed Claude destination is failed with its reason, not an applied config effect", async () => {
     const bare = remote(root, POLICY);

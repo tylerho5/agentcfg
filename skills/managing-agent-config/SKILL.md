@@ -16,9 +16,12 @@ Do not edit `~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`, `~/.codex/
 | "I don't want Datadog on Claude" | `agentcfg deny mcp:datadog --agent claude` |
 | "Give Pi the Datadog server in side-project" | `agentcfg give mcp:datadog --agent pi --repo side-project` |
 | "Datadog is for Pi only" | `agentcfg only mcp:datadog --agent pi` |
-| "Undo the rule that hides pr from Claude" | `agentcfg revoke skill:pr --agent claude` (or `--id <rule-id>`) |
+| "Let Claude have pr again" | `agentcfg give skill:pr --agent claude` |
+| "Stop managing the grill-with-docs skill" | `agentcfg revoke skill:grill-with-docs` (removes its entry; an MCP server's or source's entry is its definition) |
 | "Turn the superpowers plugin off for Codex in payments-api" | `agentcfg deny plugin:superpowers --agent codex --repo payments-api` |
-| "Use agentcfg's executing-plans, not the plugin's" | `agentcfg deny plugin:<plugin> --agent claude` (`use-plugin` is deprecated and does nothing) |
+| "Use agentcfg's executing-plans, not the plugin's" | `agentcfg deny plugin:<plugin> --agent claude` |
+| "Make billing-worker and ledger one group" | `agentcfg group add billing --repos github.com/acme/billing-worker,github.com/acme/ledger` |
+| "Tidy the policy file" | `agentcfg fmt` |
 | "Codex manages node_repl itself, leave it alone" | `agentcfg ignore mcp:node_repl --agent codex` (undo with `unignore`) |
 | "Let me toggle things per project" | `agentcfg ui` (terminal UI; tell the user to run it, since it needs a terminal) |
 | "Make a skill for release checklists" | `agentcfg new release-checklist` |
@@ -34,7 +37,7 @@ Do not edit `~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`, `~/.codex/
 | "Always use the latest caveman" | Check that every device runs an agentcfg build with `--follow` (an older build drops the setting when it rewrites the source), then `agentcfg source update caveman --follow`, show the plan, then rerun with `--yes` (undo with `--no-follow`) |
 | "Use the Codex plugin for Superpowers" | `agentcfg source mode superpowers --mode codex=native`, show the plan, then rerun with `--yes` |
 
-Items are `skill:<name>`, `mcp:<name>`, `plugin:<name>` or `source:<alias>`. A plugin no rule names stays as the agent has it. Use `plugin:<name>@<marketplace>` only when two marketplaces share a name. Pi per-repo rules can only turn a package off, and Codex and Pi need the project trusted for per-repo entries to apply. Scope a rule with `--agent <id>` and `--repo <name, path or URL>` (repeat for more), or `--to <target>` for a target named in the policy.
+Items are `skill:<name>`, `mcp:<name>`, `plugin:<name>` or `source:<alias>`. Each managed item has one entry in `agentcfg.toml` that says where it is on, as `agents` crossed with `repos` (or several such rectangles under `on`); outside its entry it is off. An item with no entry is unmanaged: a plugin with no entry stays as the agent has it. `give`, `only` and `deny` edit the item's entry in place and print it before and after; a widening that one rectangle cannot hold adds a rectangle under `on`. Use `plugin:<name>@<marketplace>` only when two marketplaces share a name. Pi per-repo entries can only turn a package off, and Codex and Pi need the project trusted for per-repo entries to apply. Scope an edit with `--agent <id>` and `--repo <group, user, name, path or URL>` (repeat for more); a flag left out means every agent or every scope.
 
 ## Creating skills
 

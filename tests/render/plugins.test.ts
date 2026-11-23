@@ -62,9 +62,11 @@ const plugin = (agent: PluginEntry["agent"], id: string, over: Partial<PluginEnt
 };
 const inventory = (plugins: PluginEntry[]): DeviceInventory => ({ device: "t", observedAt: "", plugins, external: {} });
 
-const target = (agents: string[], repos?: string) =>
-  `{ agents = [${agents.map((a) => JSON.stringify(a)).join(", ")}]${repos ? `, repos = ${JSON.stringify(repos)}` : ""} }`;
-const rule = (verb: string, item: string, agents: string[], repos?: string) => `[[rule]]\n${verb} = [${JSON.stringify(item)}]\nto = ${target(agents, repos)}\n`;
+const NOT_REPO = `repos = { except = [${JSON.stringify(REPO)}] }`;
+const foo = (reach: string) => `[plugins]\nfoo = { ${reach} }\n`;
+// On everywhere except for this agent, in REPO or, with no repo, everywhere.
+const offFor = (agent: string, repo?: string) =>
+  repo ? `on = [{ agents = { except = ["${agent}"] } }, { agents = ["${agent}"], ${NOT_REPO} }]` : `agents = { except = ["${agent}"] }`;
 
 async function render(text: string, inv: DeviceInventory) {
   const { policy, errors } = parsePolicy(text, [], { superpowers: [] });
@@ -144,7 +146,7 @@ describe.each(LEVERS)("$agent plugin toggle", (lever) => {
   it("a repo deny writes false in each worktree and revoke removes only its own entry", async () => {
     for (const f of files()) lever.hand(f);
     const before = files().map(read);
-    const r = await render(rule("deny", "plugin:foo", [lever.agent], REPO), inv());
+    const r = await render(foo(offFor(lever.agent, REPO)), inv());
     for (const f of files()) expect(lever.inCheckout(f)).toBe(false);
     expect(r.outcomes).toContainEqual(expect.objectContaining({ item: "plugin:foo", agent: lever.agent, scope: `repo:${REPO}`, before: "observed", after: "disabled", state: "applied" }));
     expect(read(join(repo, ".git/info/exclude"))).toContain(`/${lever.checkout}`);
@@ -152,11 +154,11 @@ describe.each(LEVERS)("$agent plugin toggle", (lever) => {
     expect(files().map(read)).toEqual(before);
   });
 
-  it("a user-scope rule records the prior value and revoke restores it only while the value is what it wrote", async () => {
+  it("a user-scope deny records the prior value and revoke restores it only while the value is what it wrote", async () => {
     const user = join(home, lever.user);
     write(user, lever.userText(true));
     const original = read(user);
-    const deny = rule("deny", "plugin:foo", [lever.agent]);
+    const deny = foo(offFor(lever.agent));
     await render(deny, inv());
     expect(lever.inUser()).toBe(false);
     expect(JSON.parse(loadState().keys[`pluginprior:${lever.agent}:${lever.id}`]!)).toMatchObject({ value: true, wrote: false });
@@ -178,7 +180,7 @@ it("a tracked checkout file is refused in its worktree and the other worktree is
   write(tracked, "{}\n");
   git(repo, "add", "-f", ".claude/settings.local.json");
   git(repo, "commit", "-q", "-m", "track");
-  const r = await render(rule("deny", "plugin:foo", ["claude"], REPO), inventory([plugin("claude", "foo@m1")]));
+  const r = await render(foo(offFor("claude", REPO)), inventory([plugin("claude", "foo@m1")]));
   expect(read(tracked)).toBe("{}\n");
   expect(r.needsYou).toContainEqual(expect.objectContaining({ reason_code: "tracked_settings", agent: "claude", scope: `repo:${REPO}` }));
   expect(r.needsYou.find((n) => n.reason_code === "tracked_settings")!.action).toContain(tracked);
@@ -188,7 +190,7 @@ it("a tracked checkout file is refused in its worktree and the other worktree is
 it("a plugin gone from this device clears its checkout entries and does not restore the user value", async () => {
   const user = join(home, ".claude/settings.json");
   write(user, JSON.stringify({ enabledPlugins: { "foo@m1": false } }, null, 2));
-  const text = rule("give", "plugin:foo", ["claude"]) + rule("deny", "plugin:foo", ["claude"], REPO);
+  const text = foo(`agents = ["claude"], ${NOT_REPO}`);
   await render(text, inventory([plugin("claude", "foo@m1")]));
   expect(jsonAt(user).enabledPlugins).toEqual({ "foo@m1": true });
   expect(jsonAt(join(repo, ".claude/settings.local.json")).enabledPlugins).toEqual({ "foo@m1": false });
@@ -203,7 +205,7 @@ it("a plugin gone from this device clears its checkout entries and does not rest
 
 it("a repo deny of a native source turns off the source's own install in that repo only", async () => {
   const text = `[sources.superpowers]\nrepo = "https://example.com/superpowers.git"\npin = "${"a".repeat(40)}"\nmodes = { claude = "native" }\n` +
-    rule("give", "source:superpowers", ["claude"]) + rule("deny", "source:superpowers", ["claude"], REPO);
+    `agents = ["claude"]\n${NOT_REPO}\n`;
   const inv = inventory([
     plugin("claude", "superpowers@agentcfg-superpowers"),
     plugin("claude", "leftover@agentcfg-gone"),
@@ -219,26 +221,26 @@ it("a repo deny of a native source turns off the source's own install in that re
 it.each([
   {
     name: "an agent without a lever",
-    text: `[agents.cursor]\nextends = "generic"\n` + rule("deny", "plugin:foo", ["cursor"], REPO),
+    text: `[agents.cursor]\nextends = "generic"\n` + foo(offFor("cursor", REPO)),
     plugins: [plugin("claude", "foo@m1")],
     need: { reason_code: "cannot_enforce", agent: "cursor" },
   },
   {
     name: "a Pi repo give for a package off at user scope",
-    text: rule("give", "plugin:foo", ["pi"], REPO),
+    text: foo(`agents = ["pi"], repos = [${JSON.stringify(REPO)}]`),
     plugins: [plugin("pi", "npm:foo", { enabled: false })],
     need: { reason_code: "cannot_enforce", agent: "pi", scope: `repo:${REPO}` },
   },
   {
     name: "an untrusted Codex project",
-    text: rule("deny", "plugin:foo", ["codex"], REPO),
+    text: foo(offFor("codex", REPO)),
     plugins: [plugin("codex", "foo@m1")],
     untrusted: true,
     need: { reason_code: "codex_untrusted", agent: "codex", scope: `repo:${REPO}` },
   },
   {
     name: "a name two marketplaces give one agent here",
-    text: rule("deny", "plugin:foo", ["claude"], REPO),
+    text: foo(offFor("claude", REPO)),
     plugins: [plugin("claude", "foo@m1"), plugin("claude", "foo@m2")],
     need: { reason_code: "ambiguous_plugin", agent: "claude" },
   },
@@ -248,12 +250,12 @@ it.each([
   const hit = r.needsYou.find((n) => n.reason_code === need.reason_code);
   expect(hit).toMatchObject(need);
   expect(hit!.action).toMatch(/(^|[\s(,])plugin:foo(?=$|[\s.,;:)])/);
-  if (need.reason_code !== "codex_untrusted") expect(r.outcomes).toEqual([]);
+  if (need.reason_code !== "codex_untrusted") expect(r.outcomes.filter((o) => o.agent === need.agent)).toEqual([]);
   else expect(parseToml(read(join(repo, ".codex/config.toml")))).toMatchObject({ plugins: { "foo@m1": { enabled: false } } });
 });
 
-it("a plugin rule that does not list an agent without a lever is not refused for it", async () => {
-  const text = `[agents.cursor]\nextends = "generic"\n[[rule]]\ndeny = ["plugin:foo"]\nto = { repos = ${JSON.stringify(REPO)} }\n`;
+it("a plugin entry that does not name an agent without a lever is not refused for it", async () => {
+  const text = `[agents.cursor]\nextends = "generic"\n` + foo(NOT_REPO);
   const r = await render(text, inventory([plugin("claude", "foo@m1")]));
   expect(r.needsYou).toEqual([]);
   expect(jsonAt(join(repo, ".claude/settings.local.json"))).toEqual({ enabledPlugins: { "foo@m1": false } });

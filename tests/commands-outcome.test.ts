@@ -7,7 +7,7 @@ import { BASE_POLICY, failingClaude, setupCli, type Fixture } from "./helpers/cl
 let fx: Fixture;
 const cmd = (...argv: string[]) => run(argv, fx.deps);
 type Json = {
-  status: string; effect: { item: string; agent: string; scope: string; layer: string; after: string; state: string }[];
+  status: string; effect: { item: string; agent: string; scope: string; layer: string; before: string; after: string; state: string }[];
   changed: { operation: string; item: string }[];
   unchanged: { items: string[]; reason_code: string }[];
   needs_you: { reason_code: string; action: string; agent?: string; scope?: string }[]; next: string[];
@@ -16,11 +16,9 @@ const json = (text: string) => JSON.parse(text) as Json;
 
 afterEach(() => fx?.restore());
 
-const PLAIN_SERVER = BASE_POLICY
-  .replace('[[rule]]\ngive = ["mcp:datadog"]\nto   = "side-project"', '[[rule]]\ngive = ["mcp:datadog"]\nto   = "everywhere"')
-  .replace('\n[[rule]]\nonly = ["mcp:datadog"]\nto   = "pi-only"\n', '\n');
+const PLAIN_SERVER = BASE_POLICY.replace('agents  = ["pi"]\nrepos   = ["side-project"]\n', "");
 
-const EXA = `${BASE_POLICY}\n[mcp.exa]\ncommand = "exa-mcp"\n`;
+const EXA = `${BASE_POLICY}\n[mcp.exa]\ncommand = "exa-mcp"\nagents  = []\n`;
 
 describe("A3: a failed destination is unchanged, not an applied config effect", () => {
   beforeEach(() => {
@@ -32,7 +30,8 @@ describe("A3: a failed destination is unchanged, not an applied config effect", 
     expect(r.code).toBe(1);
     const out = json(r.stdout);
     const rows = out.effect.filter((e) => e.item === "mcp:exa" && e.layer === "config");
-    expect(rows).toContainEqual(expect.objectContaining({ agent: "claude", before: "absent", after: "absent", state: "unchanged" }));
+    const claude = rows.find((e) => e.agent === "claude");
+    expect(claude).toMatchObject({ state: "unchanged", after: claude?.before });
     expect(rows.some((e) => e.state === "applied" && e.after === "enabled")).toBe(false);
     expect(out.needs_you.map((n) => n.reason_code)).toContain("mcp_failed");
     const journal = (() => { try { return readFileSync(join(fx.home, ".config", "agentcfg", "journal.jsonl"), "utf8"); } catch { return ""; } })();

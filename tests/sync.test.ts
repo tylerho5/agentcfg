@@ -85,7 +85,7 @@ function skillFolder(dir: string, name: string) {
   writeFileSync(join(dir, name, "SKILL.md"), `---\nname: ${name}\ndescription: test\n---\n`);
 }
 
-const DEMO_EVERYWHERE = `[mcp.demo]\ncommand = "demo"\n\n[targets]\neverywhere = { repos = "*" }\n\n[[rule]]\ngive = ["mcp:demo"]\nto = "everywhere"\n`;
+const DEMO_EVERYWHERE = `[mcp.demo]\ncommand = "demo"\n`;
 
 const linkTarget = (p: string) => (lstatSync(p).isSymbolicLink() ? realpathSync(p) : null);
 
@@ -338,7 +338,7 @@ describe("sync", () => {
   });
 
   it("after capturing a removal from the Codex region, a later give still reaches Codex", async () => {
-    const policy = `[mcp.datadog]\ncommand = "datadog-mcp"\n\n[mcp.exa]\ncommand = "exa-mcp"\n\n[targets]\neverywhere = { repos = "*" }\n\n[[rule]]\ngive = ["mcp:datadog", "mcp:exa"]\nto = "everywhere"\n`;
+    const policy = `[mcp.datadog]\ncommand = "datadog-mcp"\n\n[mcp.exa]\ncommand = "exa-mcp"\n`;
     const bare = remote(policy);
     const a = device("a", bare);
     a.use();
@@ -346,9 +346,7 @@ describe("sync", () => {
     const cfg = join(a.home, ".codex/config.toml");
     writeFileSync(cfg, readFileSync(cfg, "utf8").replace(/\[mcp_servers\.exa\]\ncommand = "exa-mcp"\n\n?/, ""));
     await sync({ scope: "all", quiet: false }, a.deps());
-    const next = readFileSync(join(a.clone, "agentcfg.toml"), "utf8")
-      .replace('give = ["mcp:datadog", "mcp:exa"]', 'give = ["mcp:datadog", "mcp:exa", "mcp:ctx"]')
-      .replace("[targets]", '[mcp.ctx]\ncommand = "ctx-mcp"\n\n[targets]');
+    const next = readFileSync(join(a.clone, "agentcfg.toml"), "utf8") + '\n[mcp.ctx]\ncommand = "ctx-mcp"\n';
     writeFileSync(join(a.clone, "agentcfg.toml"), next);
     git(a.clone, "commit", "-qam", "ctx");
     const r = await sync({ scope: "all", quiet: false }, a.deps());
@@ -379,7 +377,7 @@ describe("sync", () => {
   });
 
   it("adopts a native server written with ~/ without rewriting it", async () => {
-    const bare = remote(`[targets]\neverywhere = { repos = "*" }\n`);
+    const bare = remote("");
     const a = device("a", bare);
     a.use();
     const piFile = join(a.home, ".pi/agent/mcp-adapter.json");
@@ -392,7 +390,7 @@ describe("sync", () => {
   });
 
   it("keeps a just-captured server when the policy write fails", async () => {
-    const bare = remote(`[targets]\neverywhere = { repos = "*" }\n`);
+    const bare = remote("");
     const a = device("a", bare);
     a.use();
     const piFile = join(a.home, ".pi/agent/mcp-adapter.json");
@@ -431,7 +429,7 @@ describe("sync", () => {
   });
 
   it.each(["all", "here"] as const)("asks for a Pi approval the first time a project-scope Pi server is written (scope %s)", async (scope) => {
-    const bare = remote(`[mcp.demo]\ncommand = "demo"\n\n[targets]\nr = { repos = "github.com/o/r" }\n\n[[rule]]\ngive = ["mcp:demo"]\nto = "r"\n`);
+    const bare = remote(`[mcp.demo]\ncommand = "demo"\nrepos = ["github.com/o/r"]\n`);
     const code = join(root, "code");
     const a = device("a", bare, [code]);
     const repo = join(code, "r");
@@ -468,7 +466,7 @@ describe("git hooks", () => {
 
 describe("status and log", () => {
   it("status reports pending work with exit 1, then healthy after sync", async () => {
-    const bare = remote(`[targets]\neverywhere = { repos = "*" }\n`);
+    const bare = remote("");
     const a = device("a", bare);
     a.use();
     skillFolder(join(a.home, ".claude/skills"), "mcp-builder");

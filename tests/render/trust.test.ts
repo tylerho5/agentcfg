@@ -49,11 +49,10 @@ const trust = (decisions: Record<string, boolean | null>, settings?: Record<stri
 const device = (): Device => ({ device: "t", repo: lib, searchRoots: [join(home, "code")], linkKind: "symlink" });
 const POLICY = `[mcp.ctx]
 command = "npx"
+repos   = ["github.com/o/app"]
 
-[targets]
-[[rule]]
-give = ["skill:x", "mcp:ctx"]
-to   = { repos = "github.com/o/app" }
+[skills]
+x = { repos = ["github.com/o/app"] }
 `;
 
 async function run() {

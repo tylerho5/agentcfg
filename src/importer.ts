@@ -8,9 +8,10 @@ import { discoverCheckouts, expandHome, listLibrary, type Checkout, type Device 
 import { scanIntake } from "./intake.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, type Change, type NeedsYou } from "./output.js";
-import { addRule, defineItem, setExport, upsertTarget } from "./policy/edit.js";
+import { defineItem, setExport, setReach } from "./policy/edit.js";
+import { describeReach, give, nowhere, type Target } from "./policy/reach.js";
 import { visible } from "./policy/resolve.js";
-import { emptyPolicy, type McpDef, type Target } from "./policy/types.js";
+import { emptyPolicy, type McpDef, type Reach } from "./policy/types.js";
 import { EXPORT_ROOTS, stampOf } from "./render/exports.js";
 import { planLinks, yamlGet } from "./render/links.js";
 import { trackedPaths } from "./worktrees.js";
@@ -39,7 +40,6 @@ type Scope = string | null;
 type Coverage = Map<string, Map<Scope, Set<string>>>;
 interface Spec { repos: "*" | string[]; agents?: string[] }
 
-const EVERYWHERE = "everywhere";
 const key = (xs: string[]) => [...xs].sort().join(",");
 
 function cover(cov: Coverage, item: string, scope: Scope, agents: string[]) {
@@ -51,7 +51,7 @@ function cover(cov: Coverage, item: string, scope: Scope, agents: string[]) {
 }
 
 // Agent-scoped gives that make the item visible where it is found today without blocking later grants.
-export function rulesFor(scopes: Map<Scope, Set<string>>, all: string[]): Spec[] {
+export function rectsFor(scopes: Map<Scope, Set<string>>, all: string[]): Spec[] {
   const user = [...(scopes.get(null) ?? [])].sort();
   const isAll = (xs: string[]) => key(xs) === key(all);
   const out: Spec[] = [];
@@ -134,7 +134,7 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
     for (const wt of co.worktrees) {
       if (co.identity) scanLinks(rootsOf(wt), co.identity);
       else if ([...rootsOf(wt).keys()].some((r) => names(r).some((n) => isLink(join(r, n))))) {
-        needsYou.push({ reason_code: "import_no_identity", scope: `repo:${co.path}`, action: `${co.path} has no origin remote, so ${NAME} cannot write rules for its skill links or MCP servers. Add an origin remote, then import again.` });
+        needsYou.push({ reason_code: "import_no_identity", scope: `repo:${co.path}`, action: `${co.path} has no origin remote, so ${NAME} cannot write entries for its skill links or MCP servers. Add an origin remote, then import again.` });
       }
     }
   }
@@ -196,11 +196,13 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
     }
   }
 
+  const manual: string[] = [];
   let text = `# Imported by ${NAME} from the skill links and MCP servers on device "${device.device}".\n`;
   for (const [name, dir] of library) {
     const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readText(join(dir, "SKILL.md")))?.[1];
     if (fm === undefined || yamlGet(fm, "disable-model-invocation") !== "true") continue;
     text = defineItem(text, `skill:${name}`, { invocation: "manual" });
+    manual.push(`skill:${name}`);
     plan.push({ operation: "define", item: `skill:${name}`, summary: `Define skill:${name} as manual-only, from its frontmatter` });
   }
   for (const [name, d] of [...defs].sort(([a], [b]) => a.localeCompare(b))) {
@@ -208,45 +210,24 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
     plan.push({ operation: "define", item: `mcp:${name}`, summary: `Define mcp:${name} once, from ${d.count} native ${d.count === 1 ? "entry" : "entries"}` });
   }
 
-  const targets = new Map<string, string>();
-  const named = (base: string, t: Target): string => {
-    const want = JSON.stringify(t);
-    let n = base;
-    for (let i = 2; targets.has(n) && targets.get(n) !== want; i++) n = `${base}-${i}`;
-    if (!targets.has(n)) {
-      targets.set(n, want);
-      text = upsertTarget(text, n, t);
-    }
-    return n;
-  };
-  const resolve = (spec: Spec): string | Target => {
-    if (spec.repos === "*") return spec.agents ? { agents: spec.agents } : named(EVERYWHERE, { repos: "*" });
+  const targetOf = (spec: Spec): Target => {
+    if (spec.repos === "*") return { agents: spec.agents ?? null, repos: null };
     const rs = spec.repos;
-    let repos: string | string[] = rs.length === 1 ? rs[0]! : rs;
-    let name = rs.length === 1 ? last(rs[0]!) : undefined;
     const o = owner(rs[0]!);
-    if (rs.length > 1 && rs.every((r) => owner(r) === o) && key(identities.filter((i) => owner(i) === o)) === key(rs)) {
-      repos = `${o}/*`;
-      name = last(o);
-    }
-    if (!spec.agents && name) return named(name, { repos });
-    return spec.agents ? { repos, agents: spec.agents } : { repos };
+    const glob = rs.length > 1 && rs.every((r) => owner(r) === o) && key(identities.filter((i) => owner(i) === o)) === key(rs);
+    return { agents: spec.agents ?? null, repos: glob ? [`${o}/*`] : rs };
   };
 
-  const grouped = new Map<string, { to: string | Target; items: string[] }>();
   for (const item of [...cov.keys()].sort()) {
-    for (const spec of rulesFor(cov.get(item)!, agents)) {
-      const to = resolve(spec);
-      const k = JSON.stringify(to);
-      const g = grouped.get(k) ?? { to, items: [] };
-      g.items.push(item);
-      grouped.set(k, g);
-    }
+    const reach = rectsFor(cov.get(item)!, agents).reduce<Reach | undefined>((acc, spec) => give(acc, targetOf(spec)), undefined);
+    if (!reach) continue;
+    text = setReach(text, item, reach);
+    plan.push({ operation: "entry", item, summary: `${item} reaches ${describeReach(reach)}` });
   }
-  for (const g of grouped.values()) {
-    text = addRule(text, { verb: "give", items: g.items, to: g.to }).text;
-    const where = typeof g.to === "string" ? g.to : [g.to.repos && `repos ${[g.to.repos].flat().join(", ")}`, g.to.agents && `agents ${g.to.agents.join(", ")}`].filter(Boolean).join(" and ");
-    plan.push({ operation: "rule", item: g.items.join(", "), summary: `Give ${g.items.join(", ")} to ${where}` });
+  // An entry with no reach keys reaches everywhere, so a manual-only skill no agent links here gets an empty list.
+  for (const item of manual.filter((i) => !cov.has(i))) {
+    text = setReach(text, item, nowhere());
+    plan.push({ operation: "entry", item, summary: `${item} reaches no agent; no agent links it on this device` });
   }
 
   const shortNames = identities.map(last);
@@ -293,7 +274,7 @@ export async function importMachine(device: Device, opts: ImportOptions = {}): P
   }
   if (ownedLinks) plan.push({ operation: "own", item: "skills", summary: `Take ownership of ${ownedLinks} existing skill ${ownedLinks === 1 ? "link" : "links"}` });
   for (const l of seenLinks.filter((x) => !placed.has(x.path))) {
-    needsYou.push({ reason_code: "link_not_reproduced", action: `${l.path} links to skill:${l.skill}, but the imported rules place it elsewhere; ${NAME} leaves it. Remove it if it is a duplicate.` });
+    needsYou.push({ reason_code: "link_not_reproduced", action: `${l.path} links to skill:${l.skill}, but the imported entries place it elsewhere; ${NAME} leaves it. Remove it if it is a duplicate.` });
   }
 
   for (const co of checkouts) {

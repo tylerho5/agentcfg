@@ -5,6 +5,7 @@ import { capture, toDef, type CaptureOptions } from "../src/capture.js";
 import type { Device } from "../src/device.js";
 import type { Runner } from "../src/exec.js";
 import { parsePolicy } from "../src/policy/parse.js";
+import { everywhere } from "../src/policy/reach.js";
 import { visible } from "../src/policy/resolve.js";
 import { applyMcp, planMcp } from "../src/render/mcp.js";
 import { loadState, saveState, stateFile } from "../src/state.js";
@@ -88,25 +89,21 @@ async function run(text: string, opts: Partial<CaptureOptions> = {}) {
 const BASE = `[mcp.ctx]
 command = "npx"
 args = ["-y", "ctx"]
-
-[targets]
-everywhere = { repos = "*" }
-side-project = { repos = "${DECK}" }
-pi-only = { agents = ["pi"] }
 `;
-const rule = (verb: string, items: string[], to: string) => `\n[[rule]]\n${verb} = [${items.map((i) => `"mcp:${i}"`).join(", ")}]\nto = "${to}"\n`;
+// The same server, defined and off for every agent.
+const CTX_OFF = `${BASE}agents = []\n`;
+const EXA = `[mcp.exa]\nurl = "https://mcp.exa.ai/mcp"\nrepos = ["${DECK}"]\n`;
 const AGENTS = ["claude", "pi", "codex"];
 
 describe("capture", () => {
   it("pi mcp add notion (user) → define + give → everywhere", async () => {
     write(piUser(), `{"mcpServers": {"notion": {"command": "npx", "args": ["-y", "@notionhq/notion-mcp-server"]}}}`);
-    const out = await run(BASE);
+    const out = await run(CTX_OFF);
     expect(out.text).toContain(`[mcp.notion]\ncommand = "npx"\nargs = ["-y", "@notionhq/notion-mcp-server"]`);
-    expect(out.policy.rules).toContainEqual(expect.objectContaining({ verb: "give", items: ["mcp:notion"], to: "everywhere" }));
+    expect(out.policy.reach["mcp:notion"]).toEqual(everywhere());
     for (const a of AGENTS) expect(visible(out.policy, "mcp:notion", a, null)).toBe(true);
     expect(out.changes.map((c) => [c.operation, c.summary])).toEqual([
-      ["capture", "Defined mcp:notion in agentcfg.toml from Pi’s config"],
-      ["capture", "Captured Pi’s addition of mcp:notion as a give rule in agentcfg.toml"],
+      ["capture", "Defined mcp:notion in agentcfg.toml from Pi’s config, reaching every agent everywhere"],
     ]);
     expect(out.effects).toEqual([
       { item: "mcp:notion", agent: "pi", scope: "user", layer: "policy", before: "unselected", after: "given", state: "applied" },
@@ -124,7 +121,7 @@ describe("capture", () => {
 
   it("claude mcp remove exa in side-project stays in that checkout on this device", async () => {
     const deck = repo("side-project", "git@github.com:friend/side-project.git");
-    const text = `[mcp.exa]\nurl = "https://mcp.exa.ai/mcp"\n` + BASE + rule("give", ["exa"], "side-project");
+    const text = EXA + BASE;
     await render(text);
     const doc = JSON.parse(read(claudeJson()));
     delete doc.projects[deck].mcpServers.exa;
@@ -141,7 +138,7 @@ describe("capture", () => {
 
   it("a checkout this run does not discover keeps the entries agentcfg wrote there", async () => {
     const deck = repo("side-project", "git@github.com:friend/side-project.git");
-    const text = `[mcp.exa]\nurl = "https://mcp.exa.ai/mcp"\n` + BASE + rule("give", ["exa"], "side-project");
+    const text = EXA + BASE;
     await render(text);
     const before = JSON.parse(read(claudeJson())).projects[deck].mcpServers;
     expect(Object.keys(before)).toEqual(["exa"]);
@@ -153,11 +150,11 @@ describe("capture", () => {
     ["no stored credential", null, ["capture_blocked"]],
     ["the same stored credential", "tok-9", ["capture_blocked"]],
     ["a different stored credential", "tok-1", ["secret_conflict", "capture_blocked"]],
-  ])("add respects an existing only rule (Datadog added via Claude stays Pi-only), %s", async (_label, have, codes) => {
+  ])("add respects an existing entry (Datadog added via Claude stays Pi-only), %s", async (_label, have, codes) => {
     if (have) secrets.DATADOG_TOKEN = have;
     const deck = repo("side-project", "git@github.com:friend/side-project.git");
-    const text = `[mcp.datadog]\ncommand = "{home}/.local/bin/node"\nargs = ["{home}/code/datadog-mcp/index.js"]\nenv = ["DATADOG_TOKEN"]\n` +
-      BASE + rule("give", ["datadog", "exa"], "side-project") + rule("only", ["datadog"], "pi-only");
+    const text = `[mcp.datadog]\ncommand = "{home}/.local/bin/node"\nargs = ["{home}/code/datadog-mcp/index.js"]\nenv = ["DATADOG_TOKEN"]\nagents = ["pi"]\nrepos = ["${DECK}"]\n` +
+      EXA + CTX_OFF;
     write(claudeJson(), JSON.stringify({ projects: { [deck]: { mcpServers: { datadog: {
       type: "stdio", command: `${home}/.local/bin/node`, args: [`${home}/code/datadog-mcp/index.js`], env: { DATADOG_TOKEN: "tok-9" },
     } } } } }));
@@ -175,7 +172,7 @@ describe("capture", () => {
     ["unowned entry, different definition", "definition_conflict", false],
     ["owned entry edited by hand", "managed_field_changed", true],
   ])("%s → conflict, policy version kept", async (_label, code, owned) => {
-    const text = BASE + rule("give", ["ctx"], "everywhere") + rule("only", ["ctx"], "pi-only");
+    const text = `${BASE}agents = ["pi"]\n`;
     if (owned) await render(text);
     write(piUser(), `{"mcpServers": {"ctx": {"command": "node", "args": ["-y", "ctx"]}}}`);
     const stateBefore = JSON.stringify(loadState().hashes);
@@ -241,14 +238,11 @@ describe("capture", () => {
     expect(toDef({ command: "srv", args: ["--root=/h/x/y", "/c"] }, "/h")).toMatchObject({ def: { args: ["--root={home}/x/y", "/c"] } });
   });
 
-  it.each([
-    ["an existing named target with exactly that identity", "side-project", "git@github.com:friend/side-project.git", "side-project"],
-    ["no matching named target", "other", "git@github.com:o/other.git", { repos: "github.com/o/other" }],
-  ])("a repo-scope add gives to %s", async (_label, name, remote, to) => {
-    const dir = repo(name, remote);
+  it("a repo-scope add reaches that repo by its full identity", async () => {
+    const dir = repo("other", "git@github.com:o/other.git");
     write(join(dir, ".pi/mcp-adapter.json"), `{"mcpServers": {"notion": {"command": "npx"}}}`);
     const out = await run(BASE);
-    expect(out.policy.rules).toEqual([expect.objectContaining({ verb: "give", items: ["mcp:notion"], to })]);
+    expect(out.policy.reach["mcp:notion"]).toEqual({ on: false, rects: [{ agents: { kind: "all", written: "omitted" }, repos: { kind: "list", items: ["github.com/o/other"] } }] });
   });
 
   const dropJson = (f: string) => {
@@ -262,7 +256,7 @@ describe("capture", () => {
     ["pi", piUser, dropJson],
   ] as const)("a %s removal stays on this device and a re-add brings it back", async (agent, file, drop) => {
     mkdirSync(join(home, ".codex"), { recursive: true });
-    const text = BASE + rule("give", ["ctx"], "everywhere");
+    const text = BASE;
     await render(text);
     const entry = read(file());
     drop(file());
@@ -280,11 +274,11 @@ describe("capture", () => {
   });
 
   it("a later deny ends a removal record, so giving the server again brings it back", async () => {
-    const text = BASE + rule("give", ["ctx"], "everywhere");
+    const text = BASE;
     await render(text);
     write(piUser(), `{"mcpServers": {}}`);
     await run(text);
-    await run(text + rule("deny", ["ctx"], "pi-only"));
+    await run(`${text}agents = { except = ["pi"] }\n`);
     await render(text);
     expect(JSON.parse(read(piUser())).mcpServers.ctx).toEqual({ command: "npx", args: ["-y", "ctx"] });
   });
@@ -296,13 +290,13 @@ describe("capture", () => {
     setRemoved(state, loc, ["exa"]);
     saveState(state);
     const after = loadState();
-    await planMcp(parsePolicy(BASE + rule("give", ["ctx"], "everywhere"), []).policy, device(), "all", after, { getSecret: async () => null });
+    await planMcp(parsePolicy(BASE, []).policy, device(), "all", after, { getSecret: async () => null });
     expect([ownedAt(after, loc), removedAt(after, loc)]).toEqual([{}, []]);
   });
 
   it("entries agentcfg rendered itself are ignored, formatting-only edits included", async () => {
     const deck = repo("side-project", "git@github.com:friend/side-project.git");
-    const text = BASE + rule("give", ["ctx"], "everywhere") + `[mcp.exa]\nurl = "https://mcp.exa.ai/mcp"\n` + rule("give", ["exa"], "side-project");
+    const text = `${BASE}\n${EXA}`;
     await render(text);
     write(piUser(), `{"mcpServers":{"ctx":{"args":["-y","ctx"],\n "command":"npx"}}}`);
     expect(existsSync(join(deck, ".pi/mcp-adapter.json"))).toBe(true);
@@ -327,15 +321,15 @@ describe("capture", () => {
     ["outside", `model = "m"\n\n[mcp_servers.notion]\ncommand = "npx"\nargs = ["-y", "notion"]\n`],
     ["inside", null],
   ])("codex mcp add %s the agentcfg region is adopted in place; render keeps one copy and can still write", async (_label, initial) => {
-    const text = BASE + rule("give", ["ctx"], "everywhere");
+    const text = BASE;
     if (initial) write(codexUser(), initial);
     else {
       await render(text);
       write(codexUser(), read(codexUser()).replace(/^# agentcfg managed region end/m, '\n[mcp_servers.notion]\ncommand = "npx"\nargs = ["-y", "notion"]\n# agentcfg managed region end'));
     }
     const out = await run(initial ? BASE : text);
-    expect(out.changes.map((c) => c.summary)).toContain("Captured Codex’s addition of mcp:notion as a give rule in agentcfg.toml");
-    const more = `${out.text}\n[mcp.extra]\ncommand = "x"\n${rule("give", ["extra"], "everywhere")}`;
+    expect(out.changes.map((c) => c.summary)).toContain("Defined mcp:notion in agentcfg.toml from Codex’s config, reaching every agent everywhere");
+    const more = `${out.text}\n[mcp.extra]\ncommand = "x"\n`;
     expect(await render(more)).toEqual([]);
     const after = read(codexUser());
     expect(after.match(/\[mcp_servers\.notion\]/g)).toHaveLength(1);
@@ -344,7 +338,7 @@ describe("capture", () => {
   });
 
   it.each([["LF", "\n"], ["CRLF", "\r\n"]])("plugin tables codex adds inside the region move above it (%s)", async (_label, eol) => {
-    const text = BASE + rule("give", ["ctx"], "everywhere");
+    const text = BASE;
     await render(text);
     const written = read(codexUser()).replace(/\r?\n/g, eol);
     const tables = `[marketplaces.x]\nsource = "a/b"\n\n[plugins."y@x"]\nenabled = true\n`.replace(/\n/g, eol);
@@ -357,29 +351,12 @@ describe("capture", () => {
     expect(await render(text)).toEqual([]);
   });
 
-  it("an add whose rule would not parse is skipped and its credentials are not stored", async () => {
-    const text = `[mcp.atlas]\nurl = "https://atlas.example/mcp"\nenv = ["ATLAS_KEY"]\nsensitive = true\n` + BASE;
-    write(piUser(), JSON.stringify({ mcpServers: { atlas: { url: "https://atlas.example/mcp", env: { ATLAS_KEY: "k-1" } } } }));
-    const out = await run(text);
-    expect([out.text, out.changes, secrets]).toEqual([text, [], {}]);
-    expect(out.needsYou.map((n) => n.reason_code)).toEqual(["policy_invalid"]);
-    expect(out.needsYou[0]!.action).toContain("sensitive");
-  });
-
   it("refuses the whole capture when the policy does not parse", async () => {
     write(piUser(), `{"mcpServers": {"notion": {"command": "npx"}}}`);
-    const bad = `${BASE}\n[[rule]]\ngive = ["mcp:notion"]\nto = "nowhere"\n`;
+    const bad = `${BASE}\n[mcp.notion]\ncommand = "npx"\nrepos = ["nowhere"]\n`;
     const state = loadState();
     const out = await capture(device(), bad, { state, setSecret: async () => {} });
     expect([out.text, out.changes, out.refused]).toEqual([bad, [], true]);
     expect(out.needsYou.map((n) => n.reason_code)).toEqual(["policy_invalid"]);
-  });
-
-  it("accepts a use_plugin rule for a skill only a device's plugin provides", async () => {
-    write(join(home, "lib/devices/workstation.toml"), `[external."plugin:org-skills"]\nagents = ["claude"]\nprovides = ["skill:org-skills:executing-plans"]\n`);
-    const text = `${BASE}\n[[rule]]\nuse_plugin = ["skill:executing-plans"]\nto = { repos = "*" }\n`;
-    const out = await capture(device(), text, { state: loadState(), setSecret: async () => {} });
-    expect(out.refused).toBe(false);
-    expect(out.needsYou).toEqual([]);
   });
 });

@@ -248,7 +248,7 @@ export async function planOverrides(
         continue;
       }
       if (tracked.size) {
-        // An entry agentcfg wrote stays in a tracked file until someone edits that file, so a rule that no
+        // An entry agentcfg wrote stays in a tracked file until someone edits that file, so an entry that no
         // longer wants it is an enforcement gap, not a change the next sync can make.
         // Entries already gone from the file are not a gap; the stored record of them is dropped.
         const owned = readOwned(state, w.file, w.key);
@@ -260,10 +260,10 @@ export async function planOverrides(
           plan.needsYou.push({
             reason_code: w.hide.size || stale.length ? "cannot_enforce" : w.tracked, scope: scopeId,
             action: stale.length
-              ? `${w.file} is tracked by git, so ${NAME} cannot clear ${names} there. ${names} stays as it is in this repo until the file stops being tracked or the rules change.`
+              ? `${w.file} is tracked by git, so ${NAME} cannot clear ${names} there. ${names} stays as it is in this repo until the file stops being tracked or the policy changes.`
               : w.tracked === "no_local_lever"
                 ? `${w.file} is tracked by git, so Pi has no local way to hide the repo copy of ${names}. ${NAME} does not edit tracked files; remove the repo copy through repo review.`
-                : `${w.file} is tracked by git, so ${NAME} cannot hide ${names} in this repo. ${names} stays visible there until the file stops being tracked or the rules change.`,
+                : `${w.file} is tracked by git, so ${NAME} cannot hide ${names} in this repo. ${names} stays visible there until the file stops being tracked or the policy changes.`,
           });
         }
         if (stale.length && entries.length) {
@@ -480,7 +480,7 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
           if (edit.hand.length) {
             out.needsYou.push({
               reason_code: "hand_edited",
-              action: `${a.file} no longer has ${edit.hand.join(", ")} as ${NAME} wrote it; ${NAME} left it. Restore the entry or drop the rule, then sync again.`,
+              action: `${a.file} no longer has ${edit.hand.join(", ")} as ${NAME} wrote it; ${NAME} left it. Restore the entry or change the policy, then sync again.`,
             });
           }
         } catch (e) {
@@ -719,7 +719,7 @@ async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideR
   if (hand.length) {
     out.needsYou.push({
       reason_code: "hand_edited", agent: a.agent, scope: a.scope,
-      action: `${a.file} already sets ${hand.map((w) => w.item).join(", ")} by hand, so ${NAME} left it. Remove that entry or change the rules, then sync again.`,
+      action: `${a.file} already sets ${hand.map((w) => w.item).join(", ")} by hand, so ${NAME} left it. Remove that entry or change the policy, then sync again.`,
     });
   }
 }

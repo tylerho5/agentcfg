@@ -120,16 +120,17 @@ describe("importMachine", () => {
     ]);
   });
 
-  it("atlas entries become one definition + give → acme", async () => {
+  it("atlas entries become one definition reaching acme", async () => {
     fixture();
     const r = await importMachine(device(), { state: loadState() });
     const { policy } = parsePolicy(r.policyText, SKILLS);
     expect(policy.mcp.atlas).toEqual({ url: ATLAS });
-    expect(policy.targets.acme).toEqual({ repos: "github.com/acme/*" });
-    expect(policy.rules.filter((x) => x.items.includes("mcp:atlas")).map((x) => [x.verb, x.to])).toEqual([["give", "acme"]]);
-    expect(policy.rules.filter((x) => x.verb !== "give")).toEqual([]);
-    expect(policy.rules.filter((x) => x.items.includes("mcp:exa")).map((x) => [x.items, x.to])).toEqual([[["mcp:exa", "skill:to-spec"], { agents: ["claude"] }]]);
-    expect(policy.rules.filter((x) => x.items.includes("skill:datadog-search")).map((x) => x.to)).toEqual([{ repos: "github.com/friend/side-project", agents: ["pi"] }]);
+    const rect = (item: string) => policy.reach[item]?.rects;
+    const all = { kind: "all", written: "omitted" };
+    expect(rect("mcp:atlas")).toEqual([{ agents: all, repos: { kind: "list", items: ["github.com/acme/*"] } }]);
+    expect(rect("mcp:exa")).toEqual([{ agents: { kind: "list", items: ["claude"] }, repos: all }]);
+    expect(rect("skill:to-spec")).toEqual([{ agents: { kind: "list", items: ["claude"] }, repos: all }]);
+    expect(rect("skill:datadog-search")).toEqual([{ agents: { kind: "list", items: ["pi"] }, repos: { kind: "list", items: ["github.com/friend/side-project"] } }]);
     for (const n of INITECH) {
       for (const loc of [`claude:local:${initech(n)}`, `json:${join(initech(n), ".pi/mcp-adapter.json")}`, `codex:${join(initech(n), ".codex/config.toml")}`]) {
         expect(Object.keys(ownedAt(r.state, loc))).toEqual(["atlas"]);
@@ -142,6 +143,19 @@ describe("importMachine", () => {
     expect(r.secrets).toEqual([["EXA_API_KEY", "secret-value"]]);
     expect(r.needsYou).toContainEqual(expect.objectContaining({ reason_code: "mcp_duplicate_removed", scope: "repo:github.com/acme/ledger" }));
     expect(Object.keys(ownedAt(r.state, `claude:local:${initech("ledger")}`))).toEqual(["atlas"]);
+  });
+
+  it("a manual-only skill no agent links reaches no agent, and a linked one keeps its links", async () => {
+    fixture();
+    const manual = (name: string) => `---\nname: ${name}\ndisable-model-invocation: true\n---\nBody.\n`;
+    write(join(lib(), "quiet", "SKILL.md"), manual("quiet"));
+    write(join(lib(), "to-spec", "SKILL.md"), manual("to-spec"));
+    const r = await importMachine(device(), { state: loadState() });
+    const { policy, errors } = parsePolicy(r.policyText, [...SKILLS, "quiet"]);
+    expect(errors).toEqual([]);
+    expect(policy.skills.quiet).toEqual({ invocation: "manual" });
+    expect(policy.reach["skill:quiet"]?.rects).toEqual([{ agents: { kind: "list", items: [] }, repos: { kind: "all", written: "omitted" } }]);
+    expect(policy.reach["skill:to-spec"]?.rects).toEqual([{ agents: { kind: "list", items: ["claude"] }, repos: { kind: "all", written: "omitted" } }]);
   });
 
   it("doc-coauthoring in ~/.claude/skills becomes an intake candidate", async () => {

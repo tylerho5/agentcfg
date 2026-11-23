@@ -17,33 +17,46 @@ To install from a checkout, run `npm run package` and install the tarball it wri
 `agentcfg.toml` sits in the repo root. Skills are folders in the same repo. A trimmed example:
 
 ```toml
+[groups]
+acme = ["github.com/acme/*"]
+
+[skills]
+pr          = {}
+grill-with-docs   = { agents = ["claude", "pi"] }
+webapp-testing = { agents = { except = ["claude"] }, repos = { except = ["github.com/me/api"] } }
+requesting-code-review = { on = [
+  { agents = ["claude"], repos = ["acme"] },
+  { agents = ["codex", "pi"], repos = ["user"] },
+] }
+old-notes   = { lifecycle = "retired", since = "2026-11-12" }
+
 [mcp.datadog]
 command = "{home}/.local/bin/node"
 args    = ["{home}/code/datadog-mcp/index.js"]
 env     = ["DATADOG_TOKEN"]            # names only; values stay in the device's credential store
+agents  = ["pi"]
+repos   = ["github.com/friend/side-project"]
 
-[bundles]
-core = ["pr", "grill-with-docs", "code-review-checks"]
-
-[targets]
-everywhere  = { repos = "*" }
-side-project = { repos = "github.com/friend/side-project" }
-pi-only     = { agents = ["pi"] }
-
-[[rule]]
-give = ["bundle:core"]
-to   = "everywhere"
-
-[[rule]]
-give = ["mcp:datadog"]
-to   = "side-project"
-
-[[rule]]
-only = ["mcp:datadog"]
-to   = "pi-only"
+[plugins]
+superpowers = { agents = ["claude"] }
 ```
 
-An agent sees an item in a repo when any `give` matches, every `only` matches and no `deny` matches. Rule order does not matter. Every command that writes the policy also drops rule items that no longer decide anything: a `give` that a `deny` covers, a `deny` inside a wider `deny`, or the older of two grants for the same agents and repos. A `deny` that no `give` reaches stays, since it keeps capture from adopting the item. The dropped items are listed under Changed and in the commit message. Items are `skill:<name>`, `mcp:<name>`, `bundle:<name>`, `plugin:<name>` or `source:<alias>`. Repos are identified by their `origin` remote. Each device's sync records what it observes (installed plugins, org plugins, connectors and team-committed skills) in `devices/<device>.toml` in the skills repo, read-only.
+Each item agentcfg manages has one entry, and the entry says where the item is on: in `[skills]`, `[mcp.<name>]`, `[sources.<alias>]` or `[plugins]`. An item with no entry is unmanaged, and agentcfg leaves it as the agent has it. A managed item is off everywhere its entry does not reach.
+
+An entry's reach is its agents crossed with its scopes. Each of `agents` and `repos` takes one of these forms:
+
+| Form | Meaning |
+|---|---|
+| omitted, or `"all"` | every agent, or every scope |
+| `["codex", "pi"]` | only these |
+| `{ except = ["claude"] }` | all but these |
+| `{ in = ["github.com/acme/*"], except = ["github.com/acme/legacy"] }` | a glob minus exceptions |
+
+A scope is a repo or the token `"user"`, which is user scope. `"all"` and the `except` forms include user scope, so `repos = ["user"]` means user scope only and `repos = { except = ["user"] }` means every repo but not user scope. A repo is its `origin` remote identity (`github.com/owner/name`) or a glob over identities. A glob has a single `*` at its end (`github.com/acme/*`), or is the bare `*`; the parser rejects any other placement. A bare name works only if it is a key in `[groups]`, a table of named repo sets. An entry whose reach is not one rectangle lists rectangles under `on`, and the item is on where any of them reaches. A new agent is included in every `"all"` and `except` entry and in no list entry.
+
+The parser rejects a `[[rule]]`, `[targets]` or `[bundles]` table, reach keys on a retired skill, a plugin named both plain and with `@marketplace`, a `sensitive` server that reaches every repo (`"all"`, omitted `repos`, or an `except` form), and a bare repo name that is not a `[groups]` key.
+
+Items are `skill:<name>`, `mcp:<name>`, `plugin:<name>` or `source:<alias>`. Each device's sync records what it observes (installed plugins, org plugins, connectors and team-committed skills) in `devices/<device>.toml` in the skills repo, read-only.
 
 ### MCP servers
 
@@ -82,11 +95,11 @@ A captured native key that the fields above do not cover lands in this table. A 
 
 Capture does not take a server whose command is an absolute path outside the home folder, starts with `./` or `../`, or needs a native `cwd`; those only run on one device or inside one agent, so you define them by hand. A server the agent has switched off (`enabled = false` in Codex, `"disabled": true` in Pi) is given to that agent only.
 
-A server entry agentcfg did not write is removed when the rules turn that server off for every agent that reads the file, in an untracked user or project config of a discovered checkout. A Codex table outside the agentcfg region goes with its subtables, as does an adopted one that no rule gives any more. agentcfg keeps an off stub (`"disabled": true`, or a Codex `enabled = false` entry), a tracked file, an entry it cannot read as a definition, and an entry holding a credential; the last two are reported under Needs you. Nothing is removed in a sync whose capture did not run.
+A server entry agentcfg did not write is removed when the policy turns that server off for every agent that reads the file, in an untracked user or project config of a discovered checkout. A Codex table outside the agentcfg region goes with its subtables, as does an adopted one that no entry gives any more. agentcfg keeps an off stub (`"disabled": true`, or a Codex `enabled = false` entry), a tracked file, an entry it cannot read as a definition, and an entry holding a credential; the last two are reported under Needs you. Nothing is removed in a sync whose capture did not run.
 
-A server removed inside an agent stays removed on that device only: agentcfg leaves it off for that agent there, reports it once under Needs you (`removed_locally`), and changes neither `agentcfg.toml` nor any other device. `agentcfg restore <server> [--agent <id>]` brings it back, as does adding it back in the agent; a later rule that stops giving the server also ends the record. To turn a server off everywhere, use `agentcfg deny`. Logins survive agentcfg's own rewrites: each agent keys a stored login by the server's name and URL, so only a change to those signs an agent out.
+A server removed inside an agent stays removed on that device only: agentcfg leaves it off for that agent there, reports it once under Needs you (`removed_locally`), and changes neither `agentcfg.toml` nor any other device. `agentcfg restore <server> [--agent <id>]` brings it back, as does adding it back in the agent; a later edit that takes the server off for that agent also ends the record. To turn a server off everywhere, use `agentcfg deny`. Logins survive agentcfg's own rewrites: each agent keys a stored login by the server's name and URL, so only a change to those signs an agent out.
 
-Claude Code has no per-repo switch for a user-scope server. When a rule excludes a server in one repo, agentcfg keeps Claude's user entry, so repos it has not discovered keep the server, and reports `cannot_enforce` for that repo. Codex and Pi turn the server off in that repo.
+Claude Code has no per-repo switch for a user-scope server. When an entry excludes a server in one repo, agentcfg keeps Claude's user entry, so repos it has not discovered keep the server, and reports `cannot_enforce` for that repo. Codex and Pi turn the server off in that repo.
 
 A server the agent manages itself goes on that agent's ignore list. `agentcfg ignore mcp:node_repl --agent codex` adds it, and `agentcfg unignore mcp:node_repl --agent codex` takes it off:
 
@@ -95,29 +108,29 @@ A server the agent manages itself goes on that agent's ignore list. `agentcfg ig
 ignore = ["node_repl", "computer-use"]
 ```
 
-Capture skips an ignored server for that agent, and render neither writes nor removes it there. If an earlier capture took the server into the policy, each device gives up ownership of the agent's entry at its next sync and leaves the entry in place; a copy inside the agentcfg region of a Codex config is moved out of the region. When no other agent sees the server in any repo, `ignore` also removes its `[mcp.<name>]` definition and every rule that names it. A plan lists these effects, and the command needs `--yes` when it releases an entry or removes policy.
+Capture skips an ignored server for that agent, and render neither writes nor removes it there. If an earlier capture took the server into the policy, each device gives up ownership of the agent's entry at its next sync and leaves the entry in place; a copy inside the agentcfg region of a Codex config is moved out of the region. When no other agent sees the server in any repo, `ignore` also removes its `[mcp.<name>]` entry. A plan lists these effects, and the command needs `--yes` when it releases an entry or removes policy.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `give <item>` | Give an item to agents in a scope |
-| `only <item>` | Limit an item to the named target |
-| `deny <item>` | Deny an item for the named target |
-| `revoke [item]` | Remove an item from the rules at a target, or one rule by `--id` |
-| `use-plugin <item>` | Deprecated; prints a notice and writes nothing |
+| `give <item>` | Widen an item's entry to the named agents and scopes |
+| `only <item>` | Narrow an item's entry to the named agents and scopes |
+| `deny <item>` | Take the named agents and scopes out of an item's entry |
+| `revoke <item>` | Remove an item's entry, which leaves the item unmanaged; for an MCP server or a source this removes its definition |
+| `fmt` | Sort the policy's tables and entries, and drop empty rectangles and duplicate list members |
 | `ignore <item> --agent <id>` | Leave an MCP server to the agent: capture skips it and agentcfg stops owning its entry |
 | `unignore <item> --agent <id>` | Take an MCP server off an agent's ignore list |
 | `new <skill>` | Create a skill in the library |
 | `adopt <path>` | Adopt a skill folder into the library |
 | `retire <skill>` | Retire a skill and remove its managed links |
 | `source add <alias> <repo>` | Pin an upstream repo as a source (`--ref`, `--path`, `--mode`, `--native`, `--pick`, `--adopt`, `--follow`) |
-| `source remove <alias>` | Drop a source and its rules |
+| `source remove <alias>` | Drop a source and its entry |
 | `source on\|off <alias>` | Turn a source on or off for every agent |
 | `source mode <alias>` | Change how agents take a source (`--mode`, `--native`, `--adopt`) |
 | `source update <alias>` | Move the pin to the branch head, or to `--to <sha>`; `--follow` keeps it at the head on every sync, `--no-follow` stops that |
 | `source diff <alias>` | Show what changed upstream since the pin |
-| `target add\|edit <name>` | Add or edit a target (`--repos`, `--agents`) |
+| `group add\|edit\|remove <name>` | Add, change or remove a named repo group (`--repos`) |
 | `sync [--here]` | Pull, adopt, capture, render and push |
 | `login <server>` | Sign an MCP server in for each agent it is given to (`--agent`, `--no-browser`) |
 | `restore <server>` | Bring back an MCP server an agent removed on this device (`--agent`) |
@@ -131,7 +144,16 @@ Capture skips an ignored server for that agent, and render neither writes nor re
 | `ui` | Browse projects and toggle items per agent in a terminal UI |
 | `watch` | Watch agent config and skill folders and sync on change |
 
-Commands that change policy take `--agent <id>`, `--repo <repo>` and `--to <target>` to set the scope. `--repo` takes a target or folder name, a path to a checkout (absolute, or starting with `./`, `../` or `~`), or a remote URL. A rule scoped to a repo no target names adds a target for it (named after the checkout's folder) in the same commit. Every command except `ui` and `watch` accepts `--json`, `--dry-run` and `--yes`. A change that touches more than one repo, removes an item from every agent, or involves a `sensitive` server prints a plan and needs `--yes`.
+`give`, `only` and `deny` take `--agent <id>` and `--repo <repo>`, each repeatable; a flag left out means every agent or every scope. `--repo` takes a `[groups]` name, `user`, a folder name, a path to a checkout (absolute, or starting with `./`, `../` or `~`), or a remote URL, and writes a group name or the full repo identity into the entry. Each edit reads the item's entry, makes the smallest change that gives the new reach, and prints the entry before and after:
+
+```
+$ agentcfg deny skill:webapp-testing --repo api
+Changed: Denied skill:webapp-testing for api.
+  before: webapp-testing = { agents = { except = ["claude"] } }
+  after:  webapp-testing = { agents = { except = ["claude"] }, repos = { except = ["github.com/me/api"] } }
+```
+
+An edit keeps the form the entry already has, so it never rewrites `["codex", "pi"]` as `{ except = ["claude"] }`. When one rectangle cannot hold the new reach, it adds a rectangle under `on` and says so. A `deny` of a plugin no entry names starts from every agent everywhere, so the plugin stays on outside the target. `sync` accepts any valid policy, and `status` reports a file that `fmt` would change. Every command except `ui` and `watch` accepts `--json`, `--dry-run` and `--yes`. A change that touches more than one repo, removes an item from every agent, or involves a `sensitive` server prints a plan and needs `--yes`.
 
 ## Sources
 
@@ -148,9 +170,9 @@ pick        = ["grilling"]            # optional: take only these skills
 modes       = { claude = "flat", codex = "flat", pi = "flat" }
 ```
 
-`agentcfg source add matt <repo> --pick grilling` writes the table, pinned to the head of `ref`, and a rule that gives `source:matt` to everywhere. The source works like a bundle: `source:matt` stands for its skills, so `deny skill:<name>` hides one skill of a flat source.
+`agentcfg source add matt <repo> --pick grilling` writes the table, pinned to the head of `ref`, with no reach keys, so it reaches every agent everywhere. The table takes the same `agents`, `repos` and `on` keys as any entry. `source:matt` stands for its skills, which follow the source's reach. `exclude = ["<name>"]` leaves one skill of a flat source out, and `deny skill:<name>` with no `--agent` or `--repo` writes it there.
 
-Each agent takes a source in one of two modes. In `flat` mode agentcfg links each skill folder from the pinned tree into the agent's skill folders, as it does for library skills; hooks, subagent definitions, commands and MCP servers in the source are not delivered. In `native` mode agentcfg installs the source through the agent's own plugin (Claude Code, Codex) or package (Pi) entry, from a local marketplace named `agentcfg-<alias>` that points at the pinned tree, so hooks keep working. `--native <agent>=<id>` records the agent's own id for the source (for example `superpowers@claude-plugins-official`), and `--adopt` lets agentcfg replace an existing install of that id; `source remove` puts the original back. `source mode <alias>` changes these later: `--mode codex=native --native codex=<id> --adopt` moves Codex to native without touching the other agents. If two providers give one skill name to an agent (two sources, or a source and the library), agentcfg links neither and lists both under Needs you. A plugin that is on for an agent, at user scope or in a checkout, also counts as a provider. When a plugin and an agentcfg link would give an agent the same skill, agentcfg skips its link there (`duplicate_skipped` under Unchanged, with the `deny plugin:<name>` rule that would bring the link back); when two plugins give the same skill, it lists them under Needs you (`duplicate_plugins`). Existing `use_plugin` rules do nothing.
+Each agent takes a source in one of two modes. In `flat` mode agentcfg links each skill folder from the pinned tree into the agent's skill folders, as it does for library skills; hooks, subagent definitions, commands and MCP servers in the source are not delivered. In `native` mode agentcfg installs the source through the agent's own plugin (Claude Code, Codex) or package (Pi) entry, from a local marketplace named `agentcfg-<alias>` that points at the pinned tree, so hooks keep working. `--native <agent>=<id>` records the agent's own id for the source (for example `superpowers@claude-plugins-official`), and `--adopt` lets agentcfg replace an existing install of that id; `source remove` puts the original back. `source mode <alias>` changes these later: `--mode codex=native --native codex=<id> --adopt` moves Codex to native without touching the other agents. If two providers give one skill name to an agent (two sources, or a source and the library), agentcfg links neither and lists both under Needs you. A plugin that is on for an agent, at user scope or in a checkout, also counts as a provider. When a plugin and an agentcfg link would give an agent the same skill, agentcfg skips its link there (`duplicate_skipped` under Unchanged, with the `deny plugin:<name>` command that would bring the link back); when two plugins give the same skill, it lists them under Needs you (`duplicate_plugins`).
 
 Sync fetches each source. It leaves the pin alone unless the source has `follow = true`, so an upstream push reaches no agent until you update. `status` lists a source that is behind. `source diff <alias>` prints the upstream commits since the pin, then the changes grouped by skill folder; changes outside `skills_path` are listed without patches. It runs through `$PAGER` on a terminal, and `--json` gives the same data. `source update <alias>` moves the pin (`--to <sha>` rolls back), commits, pushes and re-renders.
 
@@ -160,7 +182,7 @@ The sync commit names each pin move it made in an `Agentcfg-Follow: <alias> <fro
 
 Upgrade agentcfg on every device before you turn follow on. A build without follow support leaves the key out when it rewrites a source table (`source mode`, `source update`, or a replayed sync), and that turns follow off for every device. When a newer build pulls a commit that dropped `follow` and also changed the source's other settings, it lists the source under Needs you as `source_follow_dropped`; upgrade the old device, then run `source update <alias> --follow`.
 
-`source off <alias>` adds a `deny source:<alias>` rule for everywhere, which drops the `give` it covers, and `source on <alias>` removes the deny and gives the source to everywhere again, so the switch travels through git like any other change and shows in `agentcfg log`. Turning a native source off inside the agent is captured the same way.
+`source off <alias>` sets the source's reach to `agents = []`, and `source on <alias>` removes its reach keys, which reaches every agent everywhere again, so the switch travels through git like any other change and shows in `agentcfg log`. Turning a source off inside an agent is captured as an edit of the source's entry.
 
 ## Plugins
 
@@ -170,17 +192,17 @@ Claude plugins, Codex plugins and Pi packages are items named `plugin:<name>`, w
 agentcfg deny plugin:superpowers --agent codex --repo payments-api
 ```
 
-A plugin that no rule names is left as the agent has it and shows as `observed`. A rule changes a plugin only in the agent and scope it matches, so the example above writes that repo's checkouts for Codex and nothing else. Per-repo rules write an untracked project file: `.claude/settings.local.json` for Claude, `.codex/config.toml` for Codex, `.pi/settings.json` for Pi. Pi per-repo entries can only turn a package off. Codex and Pi load project entries only for a project you have trusted, so until then agentcfg reports `codex_untrusted` or `pi_untrusted` and the plugin stays as it is.
+A plugin with no entry is left as the agent has it and shows as `observed`. A plugin with an entry is on where the entry reaches and off everywhere else. The example above writes `superpowers = { on = [...] }`, on everywhere except for Codex in that repo, and turns the plugin off in that repo's checkouts for Codex. Per-repo reach writes an untracked project file: `.claude/settings.local.json` for Claude, `.codex/config.toml` for Codex, `.pi/settings.json` for Pi. Pi per-repo entries can only turn a package off. Codex and Pi load project entries only for a project you have trusted, so until then agentcfg reports `codex_untrusted` or `pi_untrusted` and the plugin stays as it is.
 
-Use `plugin:<name>@<marketplace>` only when two marketplaces provide the same name to one agent; the short form is then refused as `ambiguous_plugin`. A plugin that is a native-mode source install stays under its source, so `plugin:<name>` refuses and `source:<alias>` takes the rules, including `deny source:<alias> --agent <a> --repo <r>` for agents that have a plugin switch. `skill:<plugin>:<skill>` items are read-only; deny the plugin instead.
+Use `plugin:<name>@<marketplace>` only when two marketplaces provide the same name to one agent; the short form is then refused as `ambiguous_plugin`. A plugin that is a native-mode source install stays under its source, so `plugin:<name>` refuses and `source:<alias>` takes the edit, including `deny source:<alias> --agent <a> --repo <r>` for agents that have a plugin switch. `skill:<plugin>:<skill>` items are read-only; deny the plugin instead.
 
-A plugin's copy of a skill wins over agentcfg's link (`duplicate_skipped`). `use-plugin` is deprecated and does nothing.
+A plugin's copy of a skill wins over agentcfg's link (`duplicate_skipped`).
 
-Each device's sync writes what it observes (plugins and packages with the skills and servers they provide, connectors, team-committed skills) to `devices/<device>.toml` in the skills repo. Rules can name a plugin that only another device has; a device renders only what it has installed. The old `[external]` table in `agentcfg.toml` is gone. The first sync on the new version removes it (reported once as `external_moved`) without copying its entries; each device's sync finds its own observations again and writes them to its device file.
+Each device's sync writes what it observes (plugins and packages with the skills and servers they provide, connectors, team-committed skills) to `devices/<device>.toml` in the skills repo. An entry can name a plugin that only another device has; a device renders only what it has installed. The old `[external]` table in `agentcfg.toml` is gone. The first sync on the new version removes it (reported once as `external_moved`) without copying its entries; each device's sync finds its own observations again and writes them to its device file.
 
 ## The terminal UI
 
-`agentcfg ui` lists the projects agentcfg has seen on this device and shows one project's items against each agent. Each toggle writes the same rule the matching command would, then commits and pushes.
+`agentcfg ui` lists the projects agentcfg has seen on this device and shows one project's items against each agent. Each toggle makes the same entry edit the matching command would, then commits and pushes.
 
 | Key | Action |
 |---|---|
@@ -193,9 +215,9 @@ Each device's sync writes what it observes (plugins and packages with the skills
 | `tab` | Move between the project list and the grid |
 | `q` | Quit |
 
-A cell shows `on`, `off`, `·` (no rule gives it), `(plg)` (a plugin delivers the skill) or `n/a` (no device has that plugin installed for the agent). A dim `on` is a plugin no rule manages, left as installed. `·R` marks a read-only cell and `·T` a cell that a tracked project file sets. `n/a` cells are read-only, and `a` leaves them out.
+A cell shows `on`, `off`, `·` (the item has no entry), `(plg)` (a plugin delivers the skill) or `n/a` (no device has that plugin installed for the agent). A dim `on` is a plugin with no entry, left as installed. `·R` marks a read-only cell and `·T` a cell that a tracked project file sets. `n/a` cells are read-only, and `a` leaves them out.
 
-`+ add path…` opens a project by typed path. Other devices are view-only. A cell that a broader rule decides, or that agentcfg cannot enforce, is read-only. A change is written to agent config at once for user scope, for checkouts under `search_roots`, and for every checkout an agent session has started in on this device. A checkout no session has started in yet is written by the sync that the first session there runs, which can finish after that session has read its config; to write it sooner, run `agentcfg sync --here` in it. Agents read the change at their next session start, except that Claude picks up changes live.
+`+ add path…` opens a project by typed path. Other devices are view-only. A retired skill's cells, and cells agentcfg cannot enforce, are read-only. A change is written to agent config at once for user scope, for checkouts under `search_roots`, and for every checkout an agent session has started in on this device. A checkout no session has started in yet is written by the sync that the first session there runs, which can finish after that session has read its config; to write it sooner, run `agentcfg sync --here` in it. Agents read the change at their next session start, except that Claude picks up changes live.
 
 ## How sync runs
 
@@ -291,12 +313,14 @@ enabled = false
 
 ## Output
 
-Every command prints five parts in this order:
+Every command prints five parts in this order. A command that edits an entry prints the entry before and after under Changed:
 
 ```text
 Changed: Gave skill:datadog-search to Pi in side-project.
+  before: (no entry)
+  after:  datadog-search = { agents = ["pi"], repos = ["side-project"] }
 Effect: skill:datadog-search | Pi x repo:github.com/friend/side-project | config | absent -> enabled.
-Unchanged: Claude and Codex. Neither is a target of this rule.
+Unchanged: Claude and Codex. Neither is a target of this edit.
 Needs you: Nothing.
 Next: Nothing.
 ```
@@ -310,8 +334,8 @@ Exit codes: 0 done, 1 done but needs you, 2 refused (including a plan waiting fo
 - Permissions, model choices, auth tokens and Pi approvals.
 - Agent settings other than skills and MCP servers.
 - Git-tracked files outside the policy repo. Repo-level overrides go in git-excluded local files, and when a repo tracks the file that would be needed, agentcfg reports it and writes nothing.
-- Anything in a native config file that agentcfg did not write, with one exception: an MCP server entry the rules turn off (`deny`, or an `only` that leaves the agent out) for every agent reading that file. agentcfg records a hash of each key or block it owns.
-- Plugin and package entries, except those a `plugin:` or `source:` rule names, those it created for a source, or those it was told to adopt (`adopt = true`).
+- Anything in a native config file that agentcfg did not write, with one exception: an MCP server entry the policy turns off for every agent reading that file. agentcfg records a hash of each key or block it owns.
+- Plugin and package entries, except those a `[plugins]` or `[sources.<alias>]` entry names, those it created for a source, or those it was told to adopt (`adopt = true`).
 
 Secrets are referenced by name in the policy: environment variable names under `env`, and a credential name for `oauth.client_secret`. A literal secret found in a native file is moved to the device's credential store and replaced by its name; a captured client secret is stored as `<SERVER>_CLIENT_SECRET` unless the policy already names one.
 

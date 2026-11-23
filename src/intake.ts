@@ -6,7 +6,8 @@ import { runGit } from "./git.js";
 import { discoverCheckouts, expandHome, listLibrary, type Device } from "./device.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import type { Change, NeedsYou } from "./output.js";
-import { addRule, upsertTarget } from "./policy/edit.js";
+import { setReach } from "./policy/edit.js";
+import { give } from "./policy/reach.js";
 import { createDirLink, linkKey, yamlGet, type LinkOptions } from "./render/links.js";
 import { trackedPaths } from "./worktrees.js";
 import { loadState, saveState, type State } from "./state.js";
@@ -46,7 +47,6 @@ export interface AdoptResult {
 }
 
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const EVERYWHERE = "everywhere";
 
 export async function isSkillDir(dir: string): Promise<boolean> {
   try {
@@ -295,11 +295,10 @@ export async function adopt(
 
   const before = parsePolicyAt(repo, policyText, [name]);
   let text = policyText;
-  if (before.errors.length === 0 && !before.policy.targets[EVERYWHERE]) text = upsertTarget(text, EVERYWHERE, { repos: "*" });
   try {
-    text = addRule(text, { verb: "give", items: [`skill:${name}`], to: EVERYWHERE }).text;
+    text = setReach(text, `skill:${name}`, give(before.policy.reach[`skill:${name}`], { agents: null, repos: null }));
   } catch (e) {
-    return refuse({ reason_code: "policy_invalid", action: `Could not add a rule for skill:${name} (${(e as Error).message}); fix ${POLICY_FILE}, then sync again.` });
+    return refuse({ reason_code: "policy_invalid", action: `Could not add an entry for skill:${name} (${(e as Error).message}); fix ${POLICY_FILE}, then sync again.` });
   }
   const after = parsePolicyAt(repo, text, [name]);
   if (before.errors.length > 0 || after.errors.length > 0) {
@@ -344,7 +343,7 @@ export async function adopt(
 
   const changed: Change[] = [
     { operation: "adopt", item: `skill:${name}`, summary: `Moved ${path} into the library at ${dest}` },
-    { operation: "give", item: `skill:${name}`, summary: `give skill:${name} to ${EVERYWHERE}` },
+    { operation: "give", item: `skill:${name}`, summary: `Gave skill:${name} to every agent everywhere` },
   ];
   const needsYou: NeedsYou[] = [];
   if (moved === "source_left") {

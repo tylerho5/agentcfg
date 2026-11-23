@@ -4,15 +4,15 @@ import { expandHome, listLibrary } from "../device.js";
 import { adopt, frontmatterAuthor, isSkillDir, userScopeTracked } from "../intake.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type Result } from "../output.js";
-import { addRule, defineItem, upsertTarget } from "../policy/edit.js";
+import { defineItem, setReach } from "../policy/edit.js";
+import { everywhere, give } from "../policy/reach.js";
 import { appendJournal, utc } from "../journal.js";
 import { realOr } from "../sync.js";
 import { commitAndRender, mutate, propose, refineConfig } from "./change.js";
-import { closest, commandLine, externalOf, listText, note, needs, refused, result, unknown, type Invocation } from "./common.js";
-import { isResolved, registerChanged, registerEdit, resolveTarget, type TargetFlags } from "./items.js";
+import { EVERYWHERE, closest, commandLine, externalOf, listText, note, needs, refused, result, unknown, type Invocation } from "./common.js";
+import { isResolved, resolveTarget, type TargetFlags } from "./items.js";
 
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const EVERYWHERE = "everywhere";
 
 export function newSkill(inv: Invocation, name: string, f: TargetFlags): Promise<Result> {
   return propose(inv, async (ws) => {
@@ -30,17 +30,14 @@ export function newSkill(inv: Invocation, name: string, f: TargetFlags): Promise
         needs: "Choose another name, or edit the existing skill", next: `Edit ${join(existing, "SKILL.md")}`,
       });
     }
-    const t = await resolveTarget(ws, f, EVERYWHERE, true);
+    const t = await resolveTarget(ws, f);
     if (!isResolved(t)) return t;
     const item = `skill:${name}`;
-    const rule = { verb: "give" as const, items: [item], to: t.to };
     return {
       op: "new", summary: `Created ${item} in the library. Gave ${item} to ${t.label}`, items: [item], targets: [t.target],
-      targetAgents: t.target.agents, rule, libraryExtra: [name], skipPlan: true, paths: [name],
-      edit: (text) => {
-        const out = t.to === EVERYWHERE && !ws.policy.targets[EVERYWHERE] ? upsertTarget(text, EVERYWHERE, { repos: "*" }) : registerEdit(t, text);
-        return addRule(out, rule).text;
-      },
+      targetAgents: t.target.agents ?? undefined, ask: { verb: "give", items: [item] }, libraryExtra: [name], skipPlan: true, paths: [name],
+      entry: item,
+      edit: (text) => setReach(text, item, give(undefined, t.target)),
       beforeWrite: () => {
         mkdirSync(dir);
         writeFileSync(join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: Describe what this skill does and when an agent should use it.\n---\n`);
@@ -49,9 +46,8 @@ export function newSkill(inv: Invocation, name: string, f: TargetFlags): Promise
       decorate: (r) => ({
         ...r,
         changed: [
-          ...registerChanged(t),
           { operation: "new", item, summary: `Created ${item} in the library` },
-          { operation: "give", item, summary: `Gave ${item} to ${t.label}` },
+          { ...r.changed[0]!, operation: "give", item, summary: `Gave ${item} to ${t.label}` },
         ],
         next: [`Write the description and body in ${join(dir, "SKILL.md")}.`],
       }),
@@ -67,7 +63,7 @@ export function retire(inv: Invocation, input: string): Promise<Result> {
       return unknown("item", item, closest(item, [...ws.library.keys()].map((s) => `skill:${s}`)));
     }
     const current = ws.policy.skills[name] ?? {};
-    const all = { repos: "*" };
+    const all = EVERYWHERE;
     if (current.lifecycle === "retired") {
       return {
         op: "retire", summary: "", items: [item], targets: [all], edit: (text) => text,
@@ -82,7 +78,8 @@ export function retire(inv: Invocation, input: string): Promise<Result> {
     const servers = Object.entries(ws.policy.mcp).filter(([, d]) => d.skills?.includes(name)).map(([m]) => `mcp:${m}`);
     return {
       op: "retire", summary: `Retired ${item} and removed its managed links`, items: [item], targets: [all],
-      edit: (text) => defineItem(text, item, { ...current, lifecycle: "retired", since }),
+      // A retired skill takes no reach keys.
+      edit: (text) => setReach(defineItem(text, item, { ...current, lifecycle: "retired", since }), item, everywhere()),
       decorate: (r) => copies.length
         ? {
           ...r,

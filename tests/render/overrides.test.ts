@@ -53,10 +53,9 @@ const commitAll = () => {
   git(repo, "commit", "-q", "--allow-empty", "-m", "x");
 };
 const device = (): Device => ({ device: "t", repo: lib, searchRoots: [join(home, "code")], linkKind: "symlink" });
-const everywhere = (items: string[], verb = "give") =>
-  `[targets]\neverywhere = { repos = "*" }\n` + `[[rule]]\n${verb} = [${items.map((s) => `"skill:${s}"`).join(",")}]\nto = "everywhere"\n`;
-
-const CLAUDE_DENY = `[[rule]]\ndeny = ["skill:executing-plans"]\nto = { agents = ["claude"], repos = "github.com/o/app" }\n`;
+const everywhere = (items: string[]) => `[skills]\n${items.map((s) => `${s} = {}\n`).join("")}`;
+const HERE = `["github.com/o/app"]`;
+const CLAUDE_OFF_HERE = `[skills]\nexecuting-plans = { on = [{ agents = { except = ["claude"] } }, { agents = ["claude"], repos = { except = ${HERE} } }] }\n`;
 
 async function run(text: string, at = repo) {
   const { policy, errors } = parsePolicy(text, readdirSync(lib));
@@ -101,7 +100,7 @@ describe("personal copy wins", () => {
     await run(everywhere(["pr"]));
     expect(json(piFile())).toEqual({ theme: "x", skills: ["!mine", "extra", "!pr"] });
     expect(exclude()).toContain("/.pi/settings.json");
-    await run(`[targets]\neverywhere = { repos = "*" }\n`);
+    await run("");
     expect(json(piFile())).toEqual({ theme: "x", skills: ["!mine", "extra"] });
     expect(Object.keys(loadState().keys).filter((k) => k.startsWith("override:"))).toEqual([]);
   });
@@ -129,7 +128,7 @@ describe("personal copy wins", () => {
     const added = await run(everywhere(["pr"]));
     expect(codex(added.result.changed)).toEqual([]);
     expect(added.result.unchanged.map((u) => u.reason_code)).toEqual(["hand_override"]);
-    const removed = await run(`[targets]\neverywhere = { repos = "*" }\n`);
+    const removed = await run("");
     expect(codex(removed.result.changed)).toEqual([]);
     expect(removed.needsYou.map((n) => n.reason_code)).toEqual(["hand_override_left"]);
     expect(readFileSync(codexFile, "utf8")).toBe(hand);
@@ -163,7 +162,7 @@ describe("personal copy wins", () => {
     library(["pr", "gh"]);
     repoCopy("pr");
     commitAll();
-    const text = `[targets]\nhere = { repos = "github.com/o/app" }\neverywhere = { repos = "*" }\n[[rule]]\ngive = ["skill:gh"]\nto = "here"\n[[rule]]\ngive = ["skill:pr"]\nto = "everywhere"\n`;
+    const text = `[skills]\ngh = { repos = ${HERE} }\npr = {}\n`;
     await run(text);
     const { policy } = parsePolicy(text, readdirSync(lib));
     const state = loadState();
@@ -178,7 +177,7 @@ describe("personal copy wins", () => {
     library(["pr"]);
     repoCopy("pr");
     commitAll();
-    const repoOnly = `[targets]\nhere = { repos = "github.com/o/app" }\n[[rule]]\ngive = ["skill:pr"]\nto = "here"\n`;
+    const repoOnly = `[skills]\npr = { repos = ${HERE} }\n`;
     const { needsYou } = await run(repoOnly);
     expect(needsYou.map((n) => [n.reason_code, n.agent]).sort()).toEqual([["personal_copy_unreachable", "codex"], ["personal_copy_unreachable", "pi"]]);
     expect(existsSync(piFile())).toBe(false);
@@ -191,7 +190,7 @@ describe("personal copy wins", () => {
     commitAll();
     const state = loadState();
     state.links[join(repo, ".pi/skills/pr")] = join(lib, "pr");
-    const { policy } = parsePolicy(`[targets]\nhere = { repos = "github.com/o/app" }\n[[rule]]\ngive = ["skill:pr"]\nto = "here"\n`, ["pr"]);
+    const { policy } = parsePolicy(`[skills]\npr = { repos = ${HERE} }\n`, ["pr"]);
     const plan = await planOverrides(policy, device(), await checkoutAt(repo), state);
     await applyOverrides(plan.actions, state);
     expect(json(piFile()).skills).toEqual(["!pr"]);
@@ -207,7 +206,7 @@ describe("personal copy wins", () => {
     write(piFile(), original);
     await run(everywhere(["pr"]));
     expect(readFileSync(piFile(), "utf8")).toBe(`{\n    "theme":   "x",\n    "nested": { "a": [1,   2] },\n    "skills": [\n        "!pr"\n    ]\n}\n`);
-    await run(`[targets]\neverywhere = { repos = "*" }\n`);
+    await run("");
     expect(readFileSync(piFile(), "utf8")).toBe(`{\n    "theme":   "x",\n    "nested": { "a": [1,   2] }\n}\n`);
   });
 
@@ -225,7 +224,7 @@ describe("personal copy wins", () => {
 
   it.each([
     ["pi", "skills", (t: string) => t.replace('"!pr"', '"!other"'), "pr", () => everywhere(["pr"])],
-    ["claude", "skillOverrides", (t: string) => t.replace('"off"', '"on"'), "executing-plans", () => everywhere(["executing-plans"]) + CLAUDE_DENY],
+    ["claude", "skillOverrides", (t: string) => t.replace('"off"', '"on"'), "executing-plans", () => CLAUDE_OFF_HERE],
   ])("a hand edit of an owned %s entry is reported and left alone", async (agent, _key, tweak, name, policyText) => {
     library([name]);
     if (agent === "pi") repoCopy(name);
