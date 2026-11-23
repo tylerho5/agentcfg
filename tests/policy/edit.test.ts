@@ -42,6 +42,9 @@ const run = (text: string, item: string, steps: Step[]) =>
 
 const API = "github.com/me/api";
 const WEB = "github.com/me/web";
+const INITECH = "github.com/initech/*";
+const LEGACY = "github.com/initech/legacy";
+const repos = (axis: string) => `[groups]\ninitech = ["${INITECH}"]\n\n[skills]\nx = { repos = ${axis} }\n`;
 
 describe("give, deny and only edit the entry in place", () => {
   it.each<[string, string, Step[], string]>([
@@ -63,6 +66,10 @@ describe("give, deny and only edit the entry in place", () => {
     ["give that is already held writes nothing", '[skills]\nx = { agents = ["pi"] }\n', [["give", { agents: ["pi"], repos: [API] }]], '[skills]\nx = { agents = ["pi"] }\n'],
     ["metadata keys stay", '[skills]\ncpu = { invocation = "manual" }\n', [], '[skills]\ncpu = { invocation = "manual" }\n'],
     ["give into an empty entry reaches only the target", "[skills]\nx = { agents = [] }\n", [["give", { agents: ["pi"], repos: [API] }]], `[skills]\nx = { agents = ["pi"], repos = ["${API}"] }\n`],
+    ["deny of a glob over an except", repos(`{ except = ["${LEGACY}"] }`), [["deny", { repos: [INITECH] }]], repos(`{ except = ["${INITECH}"] }`)],
+    ["deny of a group over an except", repos(`{ except = ["${LEGACY}"] }`), [["deny", { repos: ["initech"] }]], repos('{ except = ["initech"] }')],
+    ["only of a glob over an except", repos(`{ except = ["${LEGACY}"] }`), [["only", { repos: [INITECH] }]], repos(`{ in = ["${INITECH}"], except = ["${LEGACY}"] }`)],
+    ["only of a glob over an in list", repos('{ in = ["github.com/initech/x", "github.com/o/y"] }'), [["only", { repos: [INITECH] }]], repos('{ in = ["github.com/initech/x"] }')],
   ])("%s", (_n, before, steps, after) => {
     expect(run(before, "skill:x", steps)).toBe(after);
   });
