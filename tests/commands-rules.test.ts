@@ -47,6 +47,27 @@ describe("A1: a retired skill", () => {
   });
 });
 
+describe("revoke on a skill entry with settings", () => {
+  const withSettings = (settings: string) => BASE_POLICY.replace('rpr = { repos = ["billing"] }', `rpr = { ${settings}, repos = ["billing"] }`);
+
+  it("turns the skill off and keeps its settings", async () => {
+    start(withSettings('invocation = "manual", since = "2026-11-01"'));
+    const r = await cmd("revoke", "skill:rpr", "--yes");
+    expect(r.code).toBe(0);
+    expect(fx.remotePolicy()).toMatch(/^rpr = \{ invocation = "manual", since = "2026-11-01", agents = \[\] \}$/m);
+    expect(json((await cmd("revoke", "skill:rpr", "--json")).stdout).status).toBe("no_change");
+  });
+
+  it("is refused for a retired skill", async () => {
+    start(BASE_POLICY.replace('rpr = { repos = ["billing"] }', 'rpr = { lifecycle = "retired", since = "2026-11-01" }'));
+    const head = git(fx.bare, "rev-parse", "main");
+    const r = await cmd("revoke", "skill:rpr", "--yes", "--json");
+    expect(r.code).toBe(2);
+    expect(json(r.stdout).needs_you[0]!.reason_code).toBe("item_retired");
+    expect(git(fx.bare, "rev-parse", "main")).toBe(head);
+  });
+});
+
 describe("A1: a grant an existing entry already covers", () => {
   beforeEach(() => start(BASE_POLICY));
 

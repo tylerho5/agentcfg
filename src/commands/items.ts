@@ -1,7 +1,7 @@
 import { NAME, POLICY_FILE } from "../name.js";
 import type { Result } from "../output.js";
 import { setGroup, setReach, writeSource } from "../policy/edit.js";
-import { deny, everywhere, give, holdsTarget, only, sameReach, withinTarget, type Target } from "../policy/reach.js";
+import { deny, everywhere, give, holdsTarget, nowhere, only, sameReach, withinTarget, type Target } from "../policy/reach.js";
 import { entryName, entryRef, entryText, sourceReaches, sourcesOf } from "../policy/resolve.js";
 import { parseItemId, type Policy, type Reach, type SourceFields, type Verb } from "../policy/types.js";
 import { propose, type Proposal } from "./change.js";
@@ -162,13 +162,25 @@ export function revoke(inv: Invocation, item: string): Promise<Result> {
   return propose(inv, async (ws) => {
     const bad = checkItem(ws, item);
     if (bad) return bad;
+    if (isRetired(ws, item)) return retiredRefusal(item);
     const ref = entryRef(item)!;
-    const defined = item in ws.policy.reach;
+    const before = ws.policy.reach[item];
     const definition = ref.table === "mcp" || ref.table === "sources";
+    // For a skill, agents = [] resolves the same as no entry, so an entry that carries settings keeps them.
+    const settings = ref.table === "skills" ? Object.keys(ws.policy.skills[ref.key] ?? {}) : [];
+    if (settings.length) {
+      const off = nowhere();
+      return {
+        op: "revoke", summary: `Set ${entryName(ref)} to reach no agent, keeping its ${listText(settings)}`, items: [item], targets: [EVERYWHERE],
+        entry: item,
+        edit: (text) => (before && sameReach(off, before) ? text : setReach(text, item, off)),
+        alreadyText: () => `${entryText(ws.policy, ref)}, so this revoke changes nothing. Nothing was written`,
+      };
+    }
     return {
       op: "revoke", summary: `Removed ${entryName(ref)}${definition ? ", its definition with it" : ""}`, items: [item], targets: [EVERYWHERE],
       confirm: definition, entry: item,
-      edit: (text) => (defined ? setReach(text, item, null) : text),
+      edit: (text) => (before ? setReach(text, item, null) : text),
       alreadyText: () => `${item} has no entry in ${POLICY_FILE}. Nothing was written`,
     };
   });
