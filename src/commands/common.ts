@@ -12,8 +12,8 @@ import { entrySource } from "../policy/edit.js";
 import type { Target } from "../policy/reach.js";
 import { entryRef, entryText, expandItems, explain, literalRepos, type EntryRef, type Explanation } from "../policy/resolve.js";
 import { USER_SCOPE, parseItemId, type External, type Policy } from "../policy/types.js";
-import { loadState } from "../state.js";
-import { readDevice, seenCheckouts, type SyncDeps } from "../sync.js";
+import { loadState, seenCheckouts } from "../state.js";
+import { readDevice, type SyncDeps } from "../sync.js";
 import { findSecret, secretRefusal } from "./secret.js";
 import { parsePolicyAt } from "../sources/catalog.js";
 
