@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { readClaudeMcp } from "./agents/claude.js";
 import { codexRegionStamp, outsideRegion, readCodexMcp } from "./agents/codex.js";
 import type { Hashes, Servers } from "./agents/mcpserver.js";
-import { CLAUDE_OAUTH, CODEX_OAUTH, PI_OAUTH, type OAuthSpec } from "./agents/oauth.js";
+import { ANTIGRAVITY_OAUTH, CLAUDE_OAUTH, CODEX_OAUTH, PI_OAUTH, type OAuthSpec } from "./agents/oauth.js";
 import { readMcpJson } from "./agents/pi.js";
 import { envDir, type AgentDef, type Env } from "./agents/registry.js";
 import { expandHome, type Checkout } from "./device.js";
@@ -27,6 +27,7 @@ const json: McpFormat = { kind: "json", project: "worktree", keyPath: () => ["mc
 export const MCP_FORMATS: Record<string, McpFormat> = {
   "pi-adapter": { ...json, oauth: PI_OAUTH },
   "mcp-json": json,
+  "antigravity-json": { ...json, oauth: ANTIGRAVITY_OAUTH },
   "codex-toml": {
     kind: "codex", project: "checkout", keyPath: () => ["mcp_servers"], read: (t) => readCodexMcp(t), restamp: codexRegionStamp, fixed: outsideRegion,
     oauth: CODEX_OAUTH,

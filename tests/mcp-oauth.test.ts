@@ -73,8 +73,11 @@ const natives = (name: string): Record<string, NativeServer> => ({
   claude: JSON.parse(read(claudeJson())).mcpServers[name],
   pi: JSON.parse(read(join(home, ".pi/agent/mcp-adapter.json"))).mcpServers[name],
   codex: readCodexMcp(read(join(home, ".codex/config.toml")))[name]!,
+  antigravity: JSON.parse(read(join(home, ".gemini/config/mcp_config.json"))).mcpServers[name],
 });
-const FORMAT = { claude: MCP_FORMATS.claude!, pi: MCP_FORMATS["pi-adapter"]!, codex: MCP_FORMATS["codex-toml"]! };
+const FORMAT = {
+  claude: MCP_FORMATS.claude!, pi: MCP_FORMATS["pi-adapter"]!, codex: MCP_FORMATS["codex-toml"]!, antigravity: MCP_FORMATS["antigravity-json"]!,
+};
 
 const URL_ = "https://mcp.slack.com/mcp";
 const full: McpDef = { url: URL_, oauth: { client_id: "160.889", callback_port: 3118, scopes: ["search:read", "chat:write"], client_secret: "SLACK_CLIENT_SECRET" } };
@@ -85,23 +88,25 @@ describe("OAuth render ↔ capture", () => {
       claude: { url: URL_, oauth: { client_id: "160.889", callback_port: 3118, scopes: ["search:read", "chat:write"] } },
       pi: full,
       codex: full,
+      antigravity: { url: URL_, oauth: { client_id: "160.889", client_secret: "SLACK_CLIENT_SECRET" } },
     }],
     ["an empty oauth table", { url: URL_, oauth: {} }, {
-      claude: { url: URL_ }, pi: { url: URL_, oauth: {} }, codex: { url: URL_ },
+      claude: { url: URL_ }, pi: { url: URL_, oauth: {} }, codex: { url: URL_ }, antigravity: { url: URL_ },
     }],
     ["a client id alone", { url: URL_, oauth: { client_id: "abc" } }, {
       claude: { url: URL_, oauth: { client_id: "abc" } }, pi: { url: URL_, oauth: { client_id: "abc" } }, codex: { url: URL_, oauth: { client_id: "abc" } },
+      antigravity: { url: URL_, oauth: { client_id: "abc" } },
     }],
-  ] as [string, McpDef, Record<"claude" | "pi" | "codex", McpDef>][])("%s renders into each agent and captures back to what that agent can hold", async (_label, def, expected) => {
+  ] as [string, McpDef, Record<"claude" | "pi" | "codex" | "antigravity", McpDef>][])("%s renders into each agent and captures back to what that agent can hold", async (_label, def, expected) => {
     secrets.SLACK_CLIENT_SECRET = "slack-secret-1";
     expect((await render(policyFor("slack", def))).needsYou).toEqual([]);
     const got = natives("slack");
-    for (const agent of ["claude", "pi", "codex"] as const) {
+    for (const agent of ["claude", "pi", "codex", "antigravity"] as const) {
       const mapped = toDef(got[agent]!, home, { format: FORMAT[agent], agent, server: "slack" });
       expect(mapped, agent).toEqual({ def: expected[agent], secrets: expected[agent].oauth?.client_secret ? [["SLACK_CLIENT_SECRET", "slack-secret-1"]] : [] });
     }
     if (def.oauth?.client_secret && process.platform !== "win32") {
-      for (const f of [join(home, ".codex/config.toml"), join(home, ".pi/agent/mcp-adapter.json")]) expect(statSync(f).mode & 0o077, f).toBe(0);
+      for (const f of [join(home, ".codex/config.toml"), join(home, ".pi/agent/mcp-adapter.json"), join(home, ".gemini/config/mcp_config.json")]) expect(statSync(f).mode & 0o077, f).toBe(0);
     }
   });
 

@@ -20,7 +20,7 @@ describe("agent registry", () => {
     const def = builtinAgents({}).antigravity!;
     expect(userPaths({}, "antigravity")).toEqual(["family:~/.gemini/config/skills"]);
     expect(def.skillRoots.project).toEqual([{ path: ".agents/skills", kind: "family" }]);
-    expect(def.mcp).toEqual({ user: "~/.gemini/config/mcp_config.json", format: "mcp-json" });
+    expect(def.mcp).toEqual({ user: "~/.gemini/config/mcp_config.json", format: "antigravity-json" });
     expect(def.hook).toEqual({ kind: "antigravity-hook", file: "~/.gemini/config/hooks.json" });
   });
 
