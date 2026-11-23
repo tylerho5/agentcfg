@@ -374,6 +374,17 @@ describe("memorySync", { timeout: 30_000 }, () => {
     expect(read(nativeB)).toBe(MERGED);
   });
 
+  it("a project with no memory folder yet is restored into a checkout session hooks recorded, with no search_roots", async () => {
+    const { a, b } = pair();
+    const origin = (p: string) => (g(p, "init", "-q"), g(p, "remote", "add", "origin", "git@github.com:o/proj.git"), p);
+    put(join(a.claude(origin(a.project("proj"))), "a.md"), fact("a"));
+    await a.sync();
+    const projB = origin(b.project("proj"));
+    put(join(b.home, ".config", NAME, "owned.json"), JSON.stringify({ keys: { "seen:github.com/o/proj": JSON.stringify({ path: projB }) } }));
+    await b.sync();
+    expect(read(join(claudeNative(b, "proj"), "a.md"))).toBe(fact("a"));
+  });
+
   it("a project that gains the other device's remote is re-keyed there, and both devices converge", async () => {
     const { a, b } = pair();
     const projA = a.project("proj");
