@@ -242,6 +242,31 @@ describe("a source with a narrow reach and its skills", { timeout: 120_000 }, ()
     expect(remote).toMatch(/^grilling\s*= \{\}$/m);
   });
 
+  it("give everywhere takes the skill off the exclude list of a source that is on", async () => {
+    await withSource('exclude = ["grilling"]\n');
+    await applied("give", "skill:grilling");
+    expect(fx.remotePolicy()).not.toContain("exclude");
+  });
+
+  it("a narrower give leaves the exclude list of a source that is on alone", async () => {
+    await withSource('exclude = ["grilling"]\n');
+    await applied("give", "skill:grilling", "--agent", "claude");
+    const remote = fx.remotePolicy();
+    expect(remote).toContain('exclude = ["grilling"]');
+    expect(remote).toMatch(/^grilling\s*= \{ agents = \["claude"\] \}$/m);
+  });
+
+  it("a narrower give leaves a switched-off source's exclude list alone", async () => {
+    await withSource('agents = ["codex"]\n');
+    const up = makeUpstream(FILES);
+    await applied("source", "add", "team", up.url);
+    writeRemote(fx, "agentcfg.toml", fx.policy().replace("[sources.team]\n", '[sources.team]\nagents = []\nexclude = ["grilling"]\n'));
+    await applied("give", "skill:grilling", "--agent", "claude");
+    const remote = fx.remotePolicy();
+    expect(remote).toMatch(/\[sources\.team\]\r?\nagents = \[\]\r?\nexclude = \["grilling"\]/);
+    expect(remote).toMatch(/^grilling\s*= \{ agents = \["claude"\] \}$/m);
+  });
+
   it("source off on a narrow source points to deny, and source on says it reaches everywhere", async () => {
     await withSource('agents = ["claude"]\n');
     const deny = "agentcfg deny source:matt --agent <id> --repo <repo>";

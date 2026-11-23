@@ -1,7 +1,7 @@
 import { NAME, POLICY_FILE } from "../name.js";
 import type { Result } from "../output.js";
 import { setGroup, setReach, writeSource } from "../policy/edit.js";
-import { deny, everywhere, give, holdsTarget, nowhere, only, sameReach, withinTarget, type Target } from "../policy/reach.js";
+import { deny, everywhere, give, holdsTarget, nowhere, only, sameReach, type Target } from "../policy/reach.js";
 import { entryName, entryRef, entryText, sourceReaches, sourcesOf } from "../policy/resolve.js";
 import { parseItemId, type Policy, type Reach, type SourceFields, type Verb } from "../policy/types.js";
 import { propose, type Proposal } from "./change.js";
@@ -57,12 +57,12 @@ function deliveringSources(ws: Workspace, name: string, t: Target): string[] {
 const isEverywhere = (t: Target) => t.agents === null && t.repos === null;
 
 // Deny and only change a source's own skill only through the source's exclude list, which holds everywhere at once.
-function refuseSourceSkill(verb: Verb, item: string, alias: string): Result {
+function refuseSourceSkill(item: string, alias: string): Result {
   return refused("source_skill", {
     effectNote: "None. A source's skills follow the source.",
     unchanged: `${POLICY_FILE} and harness files. ${item} comes from source:${alias}, and a source's skills follow its reach`,
-    needs: `Change source:${alias}, or ${verb === "give" ? "give" : "deny"} ${item} everywhere to ${verb === "give" ? "take it off" : "put it on"} the source's exclude list`,
-    next: `Run ${NAME} ${verb === "give" ? "give" : "deny"} ${item}, or edit [sources.${alias}]`,
+    needs: `Change source:${alias}, or deny ${item} everywhere to put it on the source's exclude list`,
+    next: `Run ${NAME} deny ${item}, or edit [sources.${alias}]`,
   });
 }
 
@@ -73,13 +73,13 @@ const setExclude = (ws: Workspace, aliases: string[], name: string, on: boolean)
     return writeSource(acc, a, { ...def, exclude });
   }, text);
 
-// A source skill reaches where its own entry or a source that keeps it reaches. A give takes the skill off the exclude
-// list of each source that reaches only inside the target, then widens the skill's own entry by whatever is left.
+// A source skill reaches where its own entry or a source that keeps it reaches. A give everywhere takes the skill off
+// each source's exclude list; a narrower give leaves every exclude list alone and widens only the skill's own entry.
 function giveSourceSkill(
   ws: Workspace, base: Omit<Proposal, "edit">, item: string, name: string, t: Target, label: string, from: string[], before: Reach | undefined,
 ): Proposal {
   const { groups, sources, reach } = ws.policy;
-  const restore = from.filter((a) => sources[a]!.exclude.includes(name) && withinTarget(reach[`source:${a}`], t, groups));
+  const restore = isEverywhere(t) ? from.filter((a) => sources[a]!.exclude.includes(name)) : [];
   const keeps = from.filter((a) => restore.includes(a) || !sources[a]!.exclude.includes(name));
   const covered = holdsTarget(before, t, groups) || keeps.some((a) => holdsTarget(reach[`source:${a}`], t, groups));
   const own = covered ? before : give(before, t, groups);
@@ -128,7 +128,7 @@ export function reachCommand(inv: Invocation, verb: Verb, item: string, f: Targe
       const from = verb === "deny" ? deliveringSources(ws, parsed.name, t.target) : library ? [] : sourcesOf(ws.policy, parsed.name);
       if (from.length && verb === "give") return giveSourceSkill(ws, base, item, parsed.name, t.target, t.label, from, before);
       if (from.length) {
-        if (verb === "only" || !isEverywhere(t.target)) return refuseSourceSkill(verb, item, from[0]!);
+        if (verb === "only" || !isEverywhere(t.target)) return refuseSourceSkill(item, from[0]!);
         const own = before && deny(before, t.target, ws.policy.groups);
         return {
           ...base, entry: undefined,
