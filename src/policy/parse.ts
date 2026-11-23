@@ -300,7 +300,7 @@ export function parsePolicy(
     policy.mcp[name] = d;
     const reach = readReach(v, loc, policy.groups, err);
     if (!reach) continue;
-    if (sensitive && reach.rects.some((r) => !(r.agents.kind === "list" && !r.agents.items.length) && wideRepos(r.repos))) {
+    if (sensitive && reach.rects.some((r) => !(r.agents.kind === "list" && !r.agents.items.length) && wideRepos(r.repos, policy.groups))) {
       err(loc, `sensitive server mcp:${name} cannot reach every repo; list its repos, or use an in = [...] form`);
       continue;
     }
@@ -383,8 +383,9 @@ export function parsePolicy(
 const bareName = (t: string) => t !== USER_SCOPE && !t.includes("/") && !t.includes("*");
 
 // Every repo, or every repo but some: the reach a sensitive server may not have.
-const wideRepos = (a: Axis) => {
-  const star = (xs: string[] | null) => xs === null || xs.some((t) => t.trim() === "*");
+const wideRepos = (a: Axis, groups: Record<string, string[]>) => {
+  const isStar = (t: string) => t.trim() === "*";
+  const star = (xs: string[] | null) => xs === null || xs.some((t) => isStar(t) || (groups[t] ?? []).some(isStar));
   return a.kind === "all" || (a.kind === "except" ? star(a.in) : star(a.items) && a.items.length > 0);
 };
 
