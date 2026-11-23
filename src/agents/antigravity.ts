@@ -9,7 +9,7 @@ export const antigravity = (): AgentDef => ({
     user: [{ path: `${DIR}/skills`, kind: "family" }],
     project: [{ path: ".agents/skills", kind: "family" }],
   },
-  mcp: { user: `${DIR}/mcp_config.json`, format: "mcp-json" },
+  mcp: { user: `${DIR}/mcp_config.json`, format: "antigravity-json" },
   reload: "session",
   loadsSkillsBeforeSessionHook: true,
   requiresProjectTrust: false,
