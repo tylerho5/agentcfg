@@ -169,13 +169,25 @@ export interface Collision {
   clone: string;
 }
 
+// A project folder that lost every synced file, which copy in did not read as deletions.
+export interface Emptied {
+  store: string;
+  key: string;
+  folders: string[];
+  files: number;
+}
+
+// Fewer synced files than this can all be deleted by hand, so they sync as deletions.
+const EMPTIED_MIN = 2;
+
 export async function copyIn(
   clone: string, specs: StoreSpec[], state: MemoryState, now: Date, device: string,
   collide?: (c: Collision) => Promise<string | null>,
   history?: CloneHistory,
-): Promise<{ changed: string[]; conflicts: string[]; linked: string[] }> {
+): Promise<{ changed: string[]; conflicts: string[]; linked: string[]; emptied?: Emptied[] }> {
   const changed: string[] = [];
   const conflicts: string[] = [];
+  const emptied: Emptied[] = [];
   const links = new Set<string>();
   const fileConflict = (store: string, key: string, rel: string, data: Buffer | string) => {
     const path = conflictPath(clone, store, key, rel, device, now);
@@ -193,6 +205,16 @@ export async function copyIn(
     for (const [key, folders] of mapped) {
       const rels = new Set<string>();
       for (const f of folders) for (const rel of slotsOf(spec, f, state, (r) => links.add(at(f.folder, r)))) rels.add(rel);
+      // Every synced file gone from every folder at once reads as a lost folder, not a deletion: copy out puts them back.
+      if (spec.kind === "folders") {
+        const files = [...rels].filter((rel) => !skip(spec, rel)).flatMap((rel) => folders.map((f) => nativeAt(spec, f.folder, rel)));
+        const based = files.filter((file) => state.manifest[file] !== undefined);
+        if (based.length >= EMPTIED_MIN && files.every((file) => sha(file) === null)) {
+          for (const file of based) delete state.manifest[file];
+          emptied.push({ store: spec.id, key, folders: folders.map((f) => f.folder), files: based.length });
+          continue;
+        }
+      }
       for (const rel of [...rels].sort()) {
         if (skip(spec, rel)) continue;
         // a file store placement where git tracks the name takes no part, so its copy can't read as a deletion
@@ -297,7 +319,7 @@ export async function copyIn(
       delete f.formerKey;
     }
   }
-  return { changed, conflicts, linked: [...links] };
+  return { changed, conflicts, linked: [...links], ...(emptied.length ? { emptied } : {}) };
 }
 
 export interface KeyMismatch {
