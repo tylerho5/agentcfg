@@ -175,6 +175,11 @@ agents = ["pi"]
     expect(fmtPolicy(contract)).toBe(fmtPolicy(fmtPolicy(contract)));
   });
 
+  it("keeps a comment that a blank line separates from the next entry", () => {
+    const text = "[skills]\nto-spec = {}\n# about pr\n\npr = {}\n";
+    expect(edited(text, () => fmtPolicy(text))).toBe("[skills]\npr = {}\nto-spec = {}\n# about pr\n");
+  });
+
   it("keeps a native sub-table after its server", () => {
     const text = '[mcp.chrome-devtools-mcp]\nurl = "https://a.test"\n\n[mcp.chrome-devtools]\nurl = "https://b.test"\n\n[mcp.chrome-devtools.native.pi]\ndirectTools = "search"\n';
     expect(fmtPolicy(text)).toBe('[mcp.chrome-devtools]\nurl = "https://b.test"\n\n[mcp.chrome-devtools.native.pi]\ndirectTools = "search"\n\n[mcp.chrome-devtools-mcp]\nurl = "https://a.test"\n');
