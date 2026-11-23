@@ -247,6 +247,8 @@ export function parsePolicy(
     if (!isStrings(v)) { err(loc, "expected an array of repo patterns"); continue; }
     const bare = v.find(bareName);
     if (bare !== undefined) { err(loc, `${bare} is not a repo pattern; a group holds full identities such as github.com/owner/name, or globs`); continue; }
+    const odd = v.find(oddGlob);
+    if (odd !== undefined) { err(loc, oddGlobMessage(odd)); continue; }
     policy.groups[name] = v;
   }
 
@@ -382,6 +384,10 @@ export function parsePolicy(
 
 const bareName = (t: string) => t !== USER_SCOPE && !t.includes("/") && !t.includes("*");
 
+// Overlap and containment in reach.ts assume a repo glob has its one * at the end, or is the bare "*".
+const oddGlob = (t: string) => t !== "*" && t.includes("*") && !(t.endsWith("*") && !t.slice(0, -1).includes("*"));
+const oddGlobMessage = (t: string) => `repo pattern "${t}" has a * that is not a single trailing one; only a trailing * is supported, as in github.com/owner/*`;
+
 // Every repo, or every repo but some: the reach a sensitive server may not have.
 const wideRepos = (a: Axis, groups: Record<string, string[]>) => {
   const isStar = (t: string) => t.trim() === "*";
@@ -406,6 +412,11 @@ function readRect(t: Table, loc: string, groups: Record<string, string[]>, err: 
   const repos = readAxis(t.repos, loc, "repos", err);
   if (!agents || !repos) return undefined;
   const tokens = repos.kind === "list" ? repos.items : repos.kind === "except" ? [...(repos.in ?? []), ...repos.except] : [];
+  const odd = tokens.find(oddGlob);
+  if (odd !== undefined) {
+    err(loc, oddGlobMessage(odd));
+    return undefined;
+  }
   const bare = tokens.find((x) => bareName(x) && !groups[x]);
   if (bare !== undefined) {
     err(loc, `repos names "${bare}", which is neither a repo identity such as github.com/owner/${bare} nor a key in [groups]`);
