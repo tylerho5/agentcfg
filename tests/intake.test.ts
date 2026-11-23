@@ -123,6 +123,64 @@ describe("scanIntake", () => {
   });
 });
 
+describe("project-scope tracked check behind a symlinked skills folder", () => {
+  // Contoso-style repo: real skills in .agents/skills, .claude/skills committed as a symlink to it.
+  function linkedRepo() {
+    const repo = join(home, "code/alpha");
+    mkdirSync(repo, { recursive: true });
+    git(repo, "init", "-q", "-b", "main");
+    skill(join(repo, ".agents/skills"), "team");
+    mkdirSync(join(repo, ".claude"));
+    symlinkSync("../.agents/skills", join(repo, ".claude/skills"));
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "x");
+    return repo;
+  }
+
+  it("a committed skill reached through the symlink is not a candidate", async () => {
+    linkedRepo();
+    expect(await scan()).toEqual([]);
+  });
+
+  it("the same holds in a linked worktree", async () => {
+    const repo = linkedRepo();
+    git(repo, "worktree", "add", "-q", "-b", "side", join(home, "code/alpha-side"));
+    expect(await scan()).toEqual([]);
+  });
+
+  it("an untracked skill added under the symlinked folder still yields a personal-or-team needsYou", async () => {
+    const repo = linkedRepo();
+    const wt = join(home, "code/alpha-side");
+    git(repo, "worktree", "add", "-q", "-b", "side", wt);
+    skill(join(wt, ".agents/skills"), "local");
+    const out = await scan();
+    expect(out.map((c) => [c.name, c.kind])).toEqual([["local", "personal_or_team"]]);
+    expect(out[0]!.needsYou).toMatchObject({ reason_code: "personal_or_team" });
+  });
+
+  it("a symlink to a folder outside the checkout is neither followed into a tracked match nor reported", async () => {
+    const repo = join(home, "code/alpha");
+    mkdirSync(join(repo, ".claude"), { recursive: true });
+    git(repo, "init", "-q", "-b", "main");
+    skill(join(lib, "shared-skills"), "elsewhere");
+    symlinkSync(join(lib, "shared-skills"), join(repo, ".claude/skills"));
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "x");
+    expect(await scan()).toEqual([]);
+  });
+
+  it("an ignored real folder is still a candidate", async () => {
+    const repo = join(home, "code/alpha");
+    mkdirSync(repo, { recursive: true });
+    git(repo, "init", "-q", "-b", "main");
+    git(repo, "commit", "-q", "--allow-empty", "-m", "x");
+    const dir = skill(join(repo, ".claude/skills"), "ignored");
+    writeFileSync(join(repo, ".git/info/exclude"), ".claude/skills/ignored\n");
+    const [c] = await scan();
+    expect(c).toMatchObject({ kind: "personal_or_team", name: "ignored", path: dir });
+  });
+});
+
 describe("user-scope tracked check", () => {
   it("a tracked skill folder in a dotfiles repo is not a candidate; untracked is", async () => {
     git(home, "init", "-q", "-b", "main");

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { cp, lstat, mkdir, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { AgentDef } from "./agents/registry.js";
 import { runGit } from "./git.js";
 import { discoverCheckouts, expandHome, listLibrary, type Device } from "./device.js";
@@ -95,6 +95,11 @@ async function newestMtime(dir: string): Promise<number> {
 
 export async function settled(path: string, now: Date): Promise<boolean> {
   return now.getTime() - (await newestMtime(path)) >= SETTLE_MS;
+}
+
+function inside(root: string, path: string): boolean {
+  const rel = relative(root, path);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
 type Tracked = "tracked" | "untracked" | "failed";
@@ -196,7 +201,14 @@ export async function scanIntake(
         }
       }
       if (found.size === 0) continue;
-      const tracked = await trackedPaths(wt, [...found.keys()]);
+      // git can't see through a tracked symlink, so check each skill at its real location, inside the real checkout.
+      const root = await realpath(wt).catch(() => wt);
+      const reals = new Map<string, string>();
+      for (const path of found.keys()) {
+        const real = await realpath(dirname(path)).then((d) => join(d, basename(path)), () => null);
+        if (real !== null && inside(root, real)) reals.set(path, real);
+      }
+      const tracked = await trackedPaths(root, [...reals.values()]);
       if (!tracked) {
         out.push({
           kind: "check_failed", name: basename(wt), path: wt, agents: [],
@@ -205,8 +217,10 @@ export async function scanIntake(
         continue;
       }
       for (const [path, ids] of found) {
+        const real = reals.get(path);
+        if (real === undefined) continue;
         const key = realpathSync(path);
-        if (tracked.has(path) || seen.has(key) || state.links[path] !== undefined || state.links[linkKey(path)] !== undefined) continue;
+        if (tracked.has(real) || seen.has(key) || state.links[path] !== undefined || state.links[linkKey(path)] !== undefined) continue;
         seen.add(key);
         out.push({
           kind: "personal_or_team", name: basename(path), path, agents: [...new Set(ids)],
