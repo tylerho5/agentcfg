@@ -217,7 +217,7 @@ describe("source commands", { timeout: 30_000 }, () => {
   });
 });
 
-describe("give, deny and only on a source's skill", { timeout: 120_000 }, () => {
+describe("a source with a narrow reach and its skills", { timeout: 120_000 }, () => {
   // Exit code 1 only reports items that need the user, such as a folder pi has not trusted yet.
   const applied = async (...argv: string[]) => expect((await sh(...argv, "--yes")).code).toBeLessThan(2);
   const withSource = async (keys: string) => {
@@ -240,6 +240,18 @@ describe("give, deny and only on a source's skill", { timeout: 120_000 }, () => 
     const remote = fx.remotePolicy();
     expect(remote).not.toContain("exclude");
     expect(remote).toMatch(/^grilling\s*= \{\}$/m);
+  });
+
+  it("source off on a narrow source points to deny, and source on says it reaches everywhere", async () => {
+    await withSource('agents = ["claude"]\n');
+    const deny = "agentcfg deny source:matt --agent <id> --repo <repo>";
+    expect((await json("source", "off", "matt")).out.next.join(" ")).toContain(deny);
+    expect((await json("source", "off", "matt", "--yes")).out.next.join(" ")).toContain(deny);
+    const plan = await json("source", "on", "matt");
+    expect(plan.out.next.join(" ")).toContain("source on gives source:matt every agent in every repo");
+    const on = await json("source", "on", "matt", "--yes");
+    expect(on.out.changed[0].summary).toBe("Turned source:matt on for every agent in every repo");
+    expect((await json("source", "off", "matt")).out.next.join(" ")).not.toContain(deny);
   });
 
   it("refuses a deny narrower than everywhere", async () => {
