@@ -1,4 +1,4 @@
-export const BUILTIN_AGENT_IDS = ["claude", "pi", "codex", "generic"] as const;
+export const BUILTIN_AGENT_IDS = ["claude", "pi", "codex", "antigravity", "generic"] as const;
 
 export type ItemKind = "skill" | "mcp" | "bundle" | "source" | "plugin";
 export type Verb = "give" | "only" | "deny" | "use_plugin";

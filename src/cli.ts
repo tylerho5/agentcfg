@@ -12,6 +12,7 @@ import { explainCommand, exportPatchCommand, formatEvents, logCommand, matrixCom
 import { loginCommand, restoreCommand } from "./commands/login.js";
 import { adoptPath, newSkill, retire } from "./commands/skills.js";
 import { sourceAdd, sourceDiff, sourceRemove, sourceSetMode, sourceSwitch, sourceUpdate } from "./commands/sources.js";
+import { readStdin, sessionCwd } from "./hooks/antigravity.js";
 import { gitHook, gitHookBounded } from "./hooks/git.js";
 import { CHECKOUT_FLAG, installedLaunch, spawnDetached } from "./hooks/launch.js";
 import { watchMain } from "./hooks/watch.js";
@@ -222,6 +223,11 @@ async function hook([kind, ...rest]: string[], deps: SyncDeps): Promise<void> {
       const jobs: Promise<unknown>[] = [sync({ scope: "all", quiet: true, withCwd: !!at }, at ? { ...deps, cwd: at } : deps)];
       if (isReady(memoryReady())) jobs.push(memorySync(deps));
       await Promise.allSettled(jobs);
+    }
+    else if (kind === "antigravity") {
+      spawnDetached(installedLaunch(), ["hook", "sync", CHECKOUT_FLAG, sessionCwd(await readStdin()) ?? cwd]);
+      // agy reads a JSON object from every hook's stdout
+      process.stdout.write("{}");
     }
     else if (kind) spawnDetached(installedLaunch(), ["hook", "sync", CHECKOUT_FLAG, cwd]);
   } catch {

@@ -1,4 +1,5 @@
 import type { Policy } from "../policy/types.js";
+import { antigravity } from "./antigravity.js";
 import { claude } from "./claude.js";
 import { codex } from "./codex.js";
 import { generic } from "./generic.js";
@@ -69,10 +70,11 @@ export const builtinAgents = (env: Env = process.env): Record<string, AgentDef> 
   claude: claude(env),
   pi: pi(env),
   codex: codex(env),
+  antigravity: antigravity(),
   generic: generic(),
 });
 
-export const DEFAULT_ACTIVE = ["claude", "pi", "codex"];
+export const DEFAULT_ACTIVE = ["claude", "pi", "codex", "antigravity"];
 
 export function loadRegistry(policy: Policy, env: Env = process.env): Record<string, AgentDef> {
   const builtins = builtinAgents(env);
