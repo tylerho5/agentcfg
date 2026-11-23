@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
@@ -357,6 +357,14 @@ async function tracked(dir: string, paths: string[]): Promise<string[]> {
   return r.status === 0 ? r.stdout.split("\0").filter(Boolean) : [];
 }
 
+function realOrNull(path: string): string | null {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
+}
+
 async function repos(env: Env, checkouts: Checkout[], previous: Record<string, Readonly<External>>, out: ExternalEntries) {
   const agents = Object.values(builtinAgents(env)).filter((a) => a.id !== "generic");
   const roots = [...new Set(agents.flatMap((a) => a.skillRoots.project.map((r) => r.path)))];
@@ -373,7 +381,10 @@ async function repos(env: Env, checkouts: Checkout[], previous: Record<string, R
       if (!folders.size) continue;
       const s = slot(skills, c.identity);
       folders.forEach((f) => s.provides.add(`skill:${f}`));
-      agents.filter((a) => a.skillRoots.project.some((r) => r.path === root)).forEach((a) => s.agents.add(a.id));
+      // A root that is a symlink to this one (.claude/skills -> ../.agents/skills) reaches the same skills.
+      const real = realOrNull(join(c.path, root));
+      const reaches = (path: string) => path === root || (real !== null && realOrNull(join(c.path, path)) === real);
+      agents.filter((a) => a.skillRoots.project.some((r) => reaches(r.path))).forEach((a) => s.agents.add(a.id));
     }
     for (const file of mcpFiles) {
       if (!(await tracked(c.path, [file])).includes(file)) continue;
