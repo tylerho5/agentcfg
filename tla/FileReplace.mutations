@@ -106,7 +106,7 @@ mutation the write loop re-enters the transform
 # EditConflictError (204). Re-entering the transform without consuming an
 # attempt spins the run forever instead.
 detects BoundedRetry
-only no-adversary
+only live-no-failure
 -        /\ pc' = IF KeepsFile(w) THEN "nochange"
 -                 ELSE IF w = Absent THEN "delete-hook"
 -                 ELSE "tmpwrite"
