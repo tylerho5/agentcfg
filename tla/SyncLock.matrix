@@ -72,3 +72,17 @@ run two-boundary | Procs={p,q} StaleMs=2 LiveMax=4 MaxAge=3
 run three-boundary | Procs={p,q,r} StaleMs=2 LiveMax=4 MaxAge=3
 run live-crossed | Procs={p,q,r} StaleMs=1 LiveMax=3 MaxAge=3
 run live-crossed-two | Procs={p,q} StaleMs=2 LiveMax=4 MaxAge=4
+
+#@ smoke
+# Smoke tier: one run per block above, the smallest that still exercises it (two contenders).
+# verify:formal runs this section by default and the section above with --full.
+spec SyncLock.tla
+check INVARIANTS TypeOK Exclusive LockRecordsHolder ReleaseKeepsNewer RestoresFaithful RestoreNeverClobbers CrashLeavesLock
+run two-contenders | Procs={p,q} StaleMs=1 LiveMax=3 MaxAge=2
+spec SyncLock.tla
+check INVARIANTS TypeOK ReleaseKeepsNewer RestoresFaithful RestoreNeverClobbers CrashLeavesLock
+run live-crossed-two | Procs={p,q} StaleMs=2 LiveMax=4 MaxAge=4
+spec SyncLock.tla
+check INVARIANTS TypeOK
+check PROPERTIES StaleRecovered
+run two-contenders | Procs={p,q} StaleMs=1 LiveMax=3 MaxAge=2

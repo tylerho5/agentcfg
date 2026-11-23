@@ -101,3 +101,24 @@ reach LiveUnionBroken | change-shared-removal
 run change-one-removal | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} QueryBudget=1 Changes=1
 run change-shared-removal | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d1,c2},{d2,c1},{d2,c2}} CommittedAtStart={} QueryBudget=1 Changes=1
 run change-two-removals | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d1,c2},{d2,c1},{d2,c2}} CommittedAtStart={} QueryBudget=2 Changes=2
+
+#@ smoke
+# Smoke tier: one run per block above, the smallest that still exercises it (two devices, one change at most).
+# verify:formal runs this section by default and the section above with --full.
+spec ConnectorConvergence.tla
+check INVARIANTS TypeOK NoWriteOnFailure OnFailureKeepsOwnership Owned IntroducedOwn ClaimsInPolicy UnionKept RecordsOwn
+reach IntroducedClaim | stable-two-devices
+run stable-two-devices | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} QueryBudget=1 Changes=0
+spec ConnectorConvergence.tla
+check INVARIANTS RecordedStays
+run stable-one-device | Devices={d1} Connectors={c1,c2} Has={{d1,c1}} CommittedAtStart={} QueryBudget=1 Changes=0
+spec ConnectorConvergence.tla
+check PROPERTIES Converges
+run stable-one-device | Devices={d1} Connectors={c1,c2} Has={{d1,c1}} CommittedAtStart={} QueryBudget=1 Changes=0
+spec ConnectorConvergence.tla
+check PROPERTIES CommitsStop
+reach RemovalCommitted | change-one-removal
+run change-one-removal | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} QueryBudget=1 Changes=1
+spec ConnectorConvergence.tla
+check INVARIANTS TypeOK NoWriteOnFailure OnFailureKeepsOwnership Owned IntroducedOwn ClaimsInPolicy OwnedRemoval RecordsOwn
+run change-one-removal | Devices={d1,d2} Connectors={c1,c2} Has={{d1,c1},{d2,c2}} CommittedAtStart={} QueryBudget=1 Changes=1

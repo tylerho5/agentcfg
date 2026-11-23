@@ -85,3 +85,27 @@ run commits=1-happy | Commits=1 Foreign={} BadAt=0 Differing={} FailAt="none" Cr
 run commits=2-happy | Commits=2 Foreign={} BadAt=0 Differing={} FailAt="none" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1,p2} Deleted={}
 run commits=3-happy | Commits=3 Foreign={} BadAt=0 Differing={} FailAt="none" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1,p2} Deleted={}
 run commits=2-deleted-path | Commits=2 Foreign={} BadAt=0 Differing={} FailAt="none" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1,p2} Deleted={p1}
+
+#@ smoke
+# Smoke tier: one run per block above, the smallest that still exercises it (one or two local commits, one failing or crashing step).
+# verify:formal runs this section by default and the section above with --full.
+spec ReplayTransaction.tla
+check INVARIANTS TypeOK Recoverable LibraryIntact NoPartialPush NoForeignRewrite TagLifecycle
+run commits=1-happy | Commits=1 Foreign={} BadAt=0 Differing={} FailAt="none" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1} Deleted={}
+spec ReplayTransaction.tla
+check INVARIANTS TypeOK Recoverable LibraryIntact NoPartialPush NoForeignRewrite TagLifecycle
+reach RollbackSettled | commits=1-fail-commit
+run commits=1-fail-commit | Commits=1 Foreign={} BadAt=0 Differing={} FailAt="commit" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1} Deleted={}
+spec ReplayTransaction.tla
+check INVARIANTS TypeOK Recoverable LibraryIntact NoPartialPush NoForeignRewrite TagLifecycle
+reach TagHeld | commits=2-crash-reset
+run commits=2-crash-reset | Commits=2 Foreign={} BadAt=0 Differing={} FailAt="none" CrashAt="reset" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1,p2} Deleted={}
+spec ReplayTransaction.tla
+check INVARIANTS TypeOK Recoverable LibraryIntact NoPartialPush NoForeignRewrite TagLifecycle
+run commits=1-rollback-fails | Commits=1 Foreign={} BadAt=0 Differing={} FailAt="commit" CrashAt="none" RollbackFails=TRUE RebaseFails=FALSE LibPaths={p1} Deleted={}
+spec ReplayTransaction.tla
+check INVARIANTS TypeOK Recoverable LibraryIntact NoPartialPush NoForeignRewrite TagLifecycle
+run commits=2-bad-op | Commits=2 Foreign={} BadAt=2 Differing={} FailAt="none" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1} Deleted={}
+spec ReplayTransaction.tla
+check PROPERTIES ReplaySettles
+run commits=1-happy | Commits=1 Foreign={} BadAt=0 Differing={} FailAt="none" CrashAt="none" RollbackFails=FALSE RebaseFails=FALSE LibPaths={p1} Deleted={}

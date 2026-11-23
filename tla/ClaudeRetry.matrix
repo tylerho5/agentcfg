@@ -60,3 +60,15 @@ run stale-remove | Names={s1} FailBudget=2 HoldBudget=1 OwnedAtStart={s1}
 run two-servers | Names={s1,s2} FailBudget=2 HoldBudget=0 OwnedAtStart={s1}
 run two-held | Names={s1,s2} FailBudget=2 HoldBudget=1 OwnedAtStart={s1,s2}
 run three-servers | Names={s1,s2,s3} FailBudget=3 HoldBudget=1 OwnedAtStart={s1,s2}
+
+#@ smoke
+# Smoke tier: one run per block above, the smallest that still exercises it (one failed CLI call on one name).
+# verify:formal runs this section by default and the section above with --full.
+spec ClaudeRetry.tla
+check INVARIANTS TypeOK NoAddOverPresent NoDenyWhilePresent AbsenceAttributed
+check INVARIANTS PolicyStaysGiven MarkerClearedOnSight NoMarkedHold NoReAddUserRemoval
+reach PendingMarker | one-failure
+run one-failure | Names={s1} FailBudget=1 HoldBudget=0 OwnedAtStart={s1}
+spec ClaudeRetry.tla
+check PROPERTIES RunsFinish Restored MarkedRestored GenuineRemovalRecorded
+run one-failure | Names={s1} FailBudget=1 HoldBudget=0 OwnedAtStart={s1}

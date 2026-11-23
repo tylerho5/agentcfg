@@ -2,3 +2,4 @@ node_modules/
 dist/
 *.tgz
 .lake/
+tla/.verify-*.matrix
