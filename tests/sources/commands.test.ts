@@ -216,3 +216,36 @@ describe("source commands", { timeout: 30_000 }, () => {
     expect(readFileSync(join(fx.clone, "agentcfg.toml"), "utf8")).not.toContain("[sources.other]");
   });
 });
+
+describe("give, deny and only on a source's skill", { timeout: 120_000 }, () => {
+  // Exit code 1 only reports items that need the user, such as a folder pi has not trusted yet.
+  const applied = async (...argv: string[]) => expect((await sh(...argv, "--yes")).code).toBeLessThan(2);
+  const withSource = async (keys: string) => {
+    fx = setupCli(BASE_POLICY);
+    await applied("source", "add", "matt", makeUpstream(FILES).url);
+    if (keys) writeRemote(fx, "agentcfg.toml", fx.policy().replace("[sources.matt]\n", `[sources.matt]\n${keys}`));
+  };
+
+  it("give writes the skill's own entry where the source does not reach", async () => {
+    await withSource('agents = ["claude"]\n');
+    await applied("give", "skill:grilling", "--agent", "codex");
+    expect(fx.remotePolicy()).toMatch(/^grilling\s*= \{ agents = \["codex"\] \}$/m);
+    await applied("give", "skill:grilling");
+    expect(fx.remotePolicy()).toMatch(/^grilling\s*= \{\}$/m);
+  });
+
+  it("give everywhere takes the skill off the exclude list and covers the cells the source misses", async () => {
+    await withSource('agents = ["claude"]\nexclude = ["grilling"]\n');
+    await applied("give", "skill:grilling");
+    const remote = fx.remotePolicy();
+    expect(remote).not.toContain("exclude");
+    expect(remote).toMatch(/^grilling\s*= \{\}$/m);
+  });
+
+  it("refuses a deny narrower than everywhere", async () => {
+    await withSource("");
+    const r = await json("deny", "skill:grilling", "--agent", "claude", "--yes");
+    expect(r.code).toBe(2);
+    expect(JSON.stringify(r.out)).toContain("source_skill");
+  });
+});
