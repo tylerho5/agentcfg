@@ -72,6 +72,8 @@ pr = { on = [
     ["a sensitive server on all", '[mcp.atlas]\nurl = "https://m.example.com/mcp"\nsensitive = true\n', "mcp.atlas", "sensitive server"],
     ["a sensitive server on except", '[mcp.atlas]\nurl = "https://m.example.com/mcp"\nsensitive = true\nrepos = { except = ["github.com/o/x"] }\n', "mcp.atlas", "sensitive server"],
     ["a sensitive server on a star", '[mcp.atlas]\nurl = "https://m.example.com/mcp"\nsensitive = true\nrepos = ["*"]\n', "mcp.atlas", "sensitive server"],
+    ["a sensitive server on a group holding a star", '[groups]\nall = ["*"]\n\n[mcp.atlas]\nurl = "https://m.example.com/mcp"\nsensitive = true\nrepos = ["all"]\n', "mcp.atlas", "sensitive server"],
+    ["a sensitive server in a group holding a star", '[groups]\nall = ["*"]\n\n[mcp.atlas]\nurl = "https://m.example.com/mcp"\nsensitive = true\nrepos = { in = ["all"], except = ["github.com/o/x"] }\n', "mcp.atlas", "sensitive server"],
     ["a bare repo name", '[skills]\npr = { repos = ["api"] }\n', "skills.pr", '"api", which is neither'],
     ["a bare name in on", '[skills]\npr = { on = [{ repos = ["api"] }] }\n', "skills.pr.on[0]", '"api", which is neither'],
     ["a bare name in a group", '[groups]\napps = ["api"]\n', "groups.apps", "not a repo pattern"],
