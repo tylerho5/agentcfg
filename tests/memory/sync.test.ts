@@ -374,6 +374,23 @@ describe("memorySync", { timeout: 30_000 }, () => {
     expect(read(nativeB)).toBe(MERGED);
   });
 
+  it("a folder that lost every synced file is written back from the clone and reported once, not deleted everywhere", async () => {
+    const { a, b } = pair();
+    const dir = a.claude(a.project("proj"));
+    for (const n of ["x", "y"]) put(join(dir, `${n}.md`), fact(n));
+    put(join(dir, "MEMORY.md"), "- [X](x.md)\n- [Y](y.md)\n");
+    await a.sync();
+    for (const n of readdirSync(dir)) rmSync(join(dir, n));
+
+    const first = await a.sync();
+    expect(codes(first)).toEqual(["memory_folder_emptied"]);
+    expect(readdirSync(dir).sort()).toEqual(["MEMORY.md", "x.md", "y.md"]);
+    expect(codes(await a.sync())).toEqual([]);
+    b.project("proj");
+    await b.sync();
+    expect(read(join(claudeNative(b, "proj"), "x.md"))).toBe(fact("x"));
+  });
+
   it("a project that gains the other device's remote is re-keyed there, and both devices converge", async () => {
     const { a, b } = pair();
     const projA = a.project("proj");
