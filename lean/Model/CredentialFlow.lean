@@ -747,21 +747,32 @@ theorem redact_query_names (u : Url) :
   intro p _
   rfl
 
+private theorem splitOnAux_ne_nil (s sep : String) (b i j : String.Pos.Raw) (r : List String) :
+    String.splitOnAux s sep b i j r ≠ [] := by
+  fun_induction String.splitOnAux s sep b i j r <;> simp_all
+
+private theorem splitOn_ne_nil (s sep : String) : s.splitOn sep ≠ [] := by
+  unfold String.splitOn
+  split
+  · simp
+  · exact splitOnAux_ne_nil _ _ _ _ _ _
+
 /-- A parameter the second pass masks comes out as `[redacted]` followed by only
-what its value text kept after the first `&`, `;` or whitespace.  Stated for a
-query whose values hold no `;`; a `;` starts a further parameter, handled by
-`maskQueryValue`. -/
+what its value text kept after the first `&`, `;` or whitespace, and by any
+further `;`-separated parameters, each masked on its own. -/
 theorem redact_query_secret (u : Url) (k v : String)
-    (hs : ∀ q ∈ u.query, q.2.splitOn ";" = [q.2])
     (hm : (k, v) ∈ u.redact.query) (hk : maskableName k = true) :
     ∃ tail, v = "[redacted]" ++ tail := by
   simp only [Url.redact, List.mem_map] at hm
-  obtain ⟨p, hp, hpe⟩ := hm
+  obtain ⟨p, _, hpe⟩ := hm
   have h1 : p.1 = k := (Prod.ext_iff.mp hpe).1
   have h2 : maskQueryValue p.1 p.2 = v := (Prod.ext_iff.mp hpe).2
   have hcond : maskableName p.1 = true := by rw [h1]; exact hk
-  rw [maskQueryValue_plain _ _ (hs p hp), if_pos hcond] at h2
-  exact ⟨_, h2.symm⟩
+  unfold maskQueryValue at h2
+  split at h2
+  · exact absurd ‹_› (splitOn_ne_nil _ _)
+  · simp only [hcond, ↓reduceIte, maskedValue, String.intercalate_cons_append] at h2
+    exact ⟨_, h2.symm⟩
 
 /-- A parameter whose name the second pass does not mask is passed through
 unchanged, which is what keeps `?x=1` in a repository URL (for a query whose
