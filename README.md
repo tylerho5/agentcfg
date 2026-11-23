@@ -78,9 +78,10 @@ Every `oauth` field is optional. `client_secret`, like each `env` entry, is the 
 |---|---|
 | Claude Code | `"oauth": { "clientId", "callbackPort", "scopes": "a b" }`. The client secret goes through `claude mcp add-json --client-secret` and never appears in `~/.claude.json`. `oauth = {}` writes no `oauth` key. |
 | Pi | `"auth": "oauth"` and `"oauth": { "clientId", "clientSecret", "redirectUri": "http://localhost:<port>/callback", "scope": "a b" }`. |
+| Antigravity | `"oauth": { "clientId", "clientSecret" }`. Antigravity has no setting for the callback port or scopes. |
 | Codex | `scopes = [...]` and `oauth = { client_id, client_secret, callback_port, callback_url = "http://localhost:<port>/callback" }` on the server table. |
 
-Codex and Pi read a client secret only from their own config file, and Codex reads it again on every token refresh, so the value is written there. agentcfg makes a file that holds one readable by its owner only (macOS and Linux). Codex also ignores the per-server `callback_url` and sends `127.0.0.1` as the redirect host, which a provider that registered `localhost` rejects. `agentcfg login <server>` signs a server in for each agent it is given to and passes Codex the `localhost` callback for that login. Codex adds a fixed path after `/callback`, so a provider that requires an exact redirect match (Asana) needs that full URL registered as well.
+Antigravity, Codex and Pi read a client secret only from their own config file, and Codex reads it again on every token refresh, so the value is written there. agentcfg makes a file that holds one readable by its owner only (macOS and Linux). Codex also ignores the per-server `callback_url` and sends `127.0.0.1` as the redirect host, which a provider that registered `localhost` rejects. `agentcfg login <server>` signs a server in for each agent it is given to and passes Codex the `localhost` callback for that login. Codex adds a fixed path after `/callback`, so a provider that requires an exact redirect match (Asana) needs that full URL registered as well.
 
 Settings that only one agent has go in a `native.<agent>` table, which is merged into that agent's entry and no other:
 
