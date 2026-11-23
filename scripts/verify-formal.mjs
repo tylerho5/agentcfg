@@ -6,13 +6,14 @@ import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
+const TIER_PREFIX = ".verify-";
 const SMOKE_MARKER = /^#@\s*smoke\s*$/m;
 const SOURCE_REF = /\b(?:src|scripts)\/[\w./-]+\.(?:tsx?|mjs)/g;
 const HEAP_MB = 4096;
 const WORKERS = Math.max(1, Math.min(4, Math.floor(os.availableParallelism() / 2)));
 
 const USAGE = `usage: npm run verify:formal -- <model>... | --changed | --all  [--full] [--mutations]
-  --changed    models whose header names a file in \`git diff origin/main --name-only\`
+  --changed    models whose header names a file changed since the merge-base with origin/main, uncommitted changes included
   --all        every model
   --full       the whole TLC matrix instead of its smoke section
   --mutations  also run the mutation checks (needs a model name or --all)`;
@@ -81,6 +82,11 @@ export function formatListing(models) {
   return ["Models:", ...rows, "", USAGE].join("\n");
 }
 
+// A Ctrl-C skips the `finally` that removes a tier copy, so each run clears what an earlier one left.
+export function removeTierFiles(root) {
+  for (const f of files(root, "tla", ".matrix")) if (f.startsWith(TIER_PREFIX)) rmSync(join(root, "tla", f), { force: true });
+}
+
 const posix = (p) => p.replaceAll("\\", "/");
 
 function run(label, cmd, args, env) {
@@ -101,7 +107,7 @@ function lowerPriority() {
   }
 }
 
-export function main(argv, env = process.env, root = resolve(fileURLToPath(import.meta.url), "../..")) {
+export function main(argv, env = process.env, root = resolve(fileURLToPath(import.meta.url), "../.."), platform = process.platform) {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
@@ -134,9 +140,15 @@ export function main(argv, env = process.env, root = resolve(fileURLToPath(impor
   } else {
     const picked = new Set(named);
     if (values.changed) {
-      const diff = spawnSync("git", ["diff", "origin/main", "--name-only"], { cwd: root, encoding: "utf8" });
+      // Diffing against the merge-base leaves out files that changed on main after this branch left it.
+      const base = spawnSync("git", ["merge-base", "origin/main", "HEAD"], { cwd: root, encoding: "utf8" });
+      if (base.status !== 0) {
+        process.stderr.write(`git merge-base origin/main HEAD failed: ${base.stderr.trim()}\n`);
+        return 2;
+      }
+      const diff = spawnSync("git", ["diff", base.stdout.trim(), "--name-only", "--no-renames"], { cwd: root, encoding: "utf8" });
       if (diff.status !== 0) {
-        process.stderr.write(`git diff origin/main failed: ${diff.stderr.trim()}\n`);
+        process.stderr.write(`git diff against the merge-base failed: ${diff.stderr.trim()}\n`);
         return 2;
       }
       for (const m of selectChanged(models, diff.stdout.split("\n").map((l) => l.trim()).filter(Boolean))) picked.add(m.name);
@@ -151,6 +163,12 @@ export function main(argv, env = process.env, root = resolve(fileURLToPath(impor
   const tier = values.full ? "full" : "smoke";
   process.stdout.write(`Verifying ${selected.map((m) => m.name).join(", ")} (${tier})
 `);
+  if (platform === "win32") {
+    process.stderr.write(
+      "verify:formal does not run on Windows yet: bash resolves to WSL here and in the skill's tlc.py. Run it on macOS.\n",
+    );
+    return 2;
+  }
   const skillDir = env.SKILL_DIR;
   if (!skillDir || !existsSync(join(skillDir, "scripts", "tlc-matrix.sh"))) {
     process.stderr.write(
@@ -160,6 +178,7 @@ export function main(argv, env = process.env, root = resolve(fileURLToPath(impor
     return 2;
   }
 
+  removeTierFiles(root);
   lowerPriority();
   const scripts = posix(join(skillDir, "scripts"));
   const elan = join(os.homedir(), ".elan", "bin");
@@ -179,7 +198,7 @@ export function main(argv, env = process.env, root = resolve(fileURLToPath(impor
     for (const m of tla) {
       const matrixPath = join(root, "tla", `${m.name}.matrix`);
       // The runner resolves `spec` lines beside the matrix file, so the tier copy goes in the same folder.
-      const tierPath = join(root, "tla", `.verify-${tier}-${m.name}.matrix`);
+      const tierPath = join(root, "tla", `${TIER_PREFIX}${tier}-${m.name}.matrix`);
       writeFileSync(tierPath, matrixTier(readFileSync(matrixPath, "utf8"), tier));
       try {
         results.push(run(`${m.name} matrix (${tier})`, "bash", [`${scripts}/tlc-matrix.sh`, posix(tierPath)], runEnv));

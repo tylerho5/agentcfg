@@ -1,9 +1,10 @@
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { git, initRepo, tempDir } from "../helpers/git.js";
 
+const posix = (p: string) => p.replaceAll("\\", "/");
 const script = pathToFileURL(resolve("scripts/verify-formal.mjs")).href;
 const vf = await import(script);
 
@@ -64,20 +65,38 @@ describe("matrix tiers", () => {
 });
 
 describe("the shipped matrices", () => {
-  test("each ends with a smoke section that has a run for every block and only reach lines of its own runs", () => {
-    const names = readdirSync("tla").filter((f) => f.endsWith(".matrix"));
+  const blocksOf = (tier: string) =>
+    tier
+      .split(/^spec /m)
+      .slice(1)
+      .map((b) => ({
+        spec: b.split("\n")[0],
+        checks: [...b.matchAll(/^check .*$/gm)].map((m) => m[0]),
+        runs: [...b.matchAll(/^run .*$/gm)].map((m) => m[0]),
+        reaches: [...b.matchAll(/^reach \S+ \| (\S+)/gm)].map((m) => m[1]),
+      }));
+
+  test("each smoke block repeats the spec and checks of its full block and runs one of that block's runs", () => {
+    // Dotfiles are the tier copies a Ctrl-C'd verify:formal run can leave behind.
+    const names = readdirSync("tla").filter((f) => f.endsWith(".matrix") && !f.startsWith("."));
     expect(names.length).toBeGreaterThan(0);
     for (const name of names) {
       const text = readFileSync(join("tla", name), "utf8");
-      const smoke = vf.matrixTier(text, "smoke") as string;
       expect(vf.matrixTier(text, "full")).not.toContain("#@");
-      const blocks = smoke.split(/^spec /m).slice(1);
-      expect(blocks.length, name).toBe((vf.matrixTier(text, "full") as string).split(/^spec /m).length - 1);
-      for (const block of blocks) {
-        const runs = [...block.matchAll(/^run (\S+) \|/gm)].map((m) => m[1]);
-        expect(runs.length, name).toBe(1);
-        for (const m of block.matchAll(/^reach \S+ \| (\S+)/gm)) expect(runs, name).toContain(m[1]);
-      }
+      const full = blocksOf(vf.matrixTier(text, "full"));
+      const smoke = blocksOf(vf.matrixTier(text, "smoke"));
+      expect(smoke.length, name).toBe(full.length);
+      smoke.forEach((block, k) => {
+        const label = `${name} block ${k + 1}`;
+        const fullBlock = full[k]!;
+        expect(block.spec, label).toBe(fullBlock.spec);
+        expect(block.checks, label).toEqual(fullBlock.checks);
+        expect(block.runs.length, label).toBe(1);
+        const smokeRun = block.runs[0]!;
+        expect(fullBlock.runs, label).toContain(smokeRun);
+        const smokeRunName = /^run (\S+) \|/.exec(smokeRun)?.[1];
+        for (const reached of block.reaches) expect(reached, label).toBe(smokeRunName);
+      });
     }
   });
 });
@@ -112,13 +131,13 @@ describe("command line", () => {
   });
 
   test("a named model stops with a clear message when SKILL_DIR is unset", () => {
-    expect(vf.main(["Alpha"], {}, fixture())).toBe(2);
+    expect(vf.main(["Alpha"], {}, fixture(), "linux")).toBe(2);
     expect(out).toContain("Verifying Alpha (smoke)");
     expect(err).toContain("SKILL_DIR");
   });
 
   test("--full is reported in the tier", () => {
-    vf.main(["Alpha", "--full"], {}, fixture());
+    vf.main(["Alpha", "--full"], {}, fixture(), "linux");
     expect(out).toContain("Verifying Alpha (full)");
   });
 
@@ -136,9 +155,63 @@ describe("command line", () => {
     writeFileSync(join(root, "src/repo.ts"), "export {};\n");
     git(root, "add", ".");
 
-    expect(vf.main(["--changed"], {}, root)).toBe(2);
+    expect(vf.main(["--changed"], {}, root, "linux")).toBe(2);
     expect(out).toContain("Verifying Gamma (smoke)");
     expect(out).not.toContain("Alpha");
+  });
+
+  test("--changed leaves out files that changed on main after the branch point", () => {
+    const root = initRepo();
+    mkdirSync(join(root, "tla"));
+    writeFileSync(join(root, "tla/Alpha.tla"), tla("src/sync.ts"));
+    writeFileSync(join(root, "tla/Alpha.matrix"), "spec Alpha.tla\n");
+    writeFileSync(join(root, "tla/Gamma.tla"), tla("src/repo.ts"));
+    writeFileSync(join(root, "tla/Gamma.matrix"), "spec Gamma.tla\n");
+    git(root, "add", ".");
+    git(root, "commit", "-q", "-m", "models");
+    git(root, "checkout", "-q", "-b", "advance");
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/sync.ts"), "export const sync = 1;\n");
+    git(root, "add", ".");
+    git(root, "commit", "-q", "-m", "main moves on");
+    git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+    git(root, "checkout", "-q", "main");
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/repo.ts"), "export {};\n");
+    git(root, "add", ".");
+    git(root, "commit", "-q", "-m", "branch work");
+
+    expect(vf.main(["--changed"], {}, root, "linux")).toBe(2);
+    expect(out).toContain("Verifying Gamma (smoke)");
+    expect(out).not.toContain("Alpha");
+  });
+
+  test("on Windows a run that would start TLC or Lean stops at once without spawning anything", () => {
+    const root = fixture();
+    const skill = tempDir();
+    mkdirSync(join(skill, "scripts"));
+    for (const f of ["setup.sh", "tlc-matrix.sh"]) writeFileSync(join(skill, "scripts", f), `#!/bin/sh\ntouch "${posix(join(skill, "ran"))}"\n`);
+    expect(vf.main(["Alpha"], { SKILL_DIR: skill }, root, "win32")).toBe(2);
+    expect(err).toContain("does not run on Windows");
+    expect(existsSync(join(skill, "ran"))).toBe(false);
+    expect(readdirSync(join(root, "tla")).filter((f) => f.startsWith("."))).toEqual([]);
+  });
+
+  test("on Windows listing the models and argument errors still work", () => {
+    const root = fixture();
+    expect(vf.main([], {}, root, "win32")).toBe(0);
+    expect(out).toContain("Alpha");
+    expect(vf.main(["Nope"], {}, root, "win32")).toBe(2);
+    expect(err).toContain("unknown model: Nope");
+    expect(err).not.toContain("Windows");
+  });
+
+  test("a run clears tier copies an interrupted run left in tla/", () => {
+    const root = fixture();
+    writeFileSync(join(root, "tla/.verify-smoke-Alpha.matrix"), "spec Alpha.tla\n");
+    writeFileSync(join(root, "tla/.verify-full-Alpha.matrix"), "spec Alpha.tla\n");
+    vf.removeTierFiles(root);
+    expect(readdirSync(join(root, "tla")).sort()).toEqual(["Alpha.matrix", "Alpha.mutations", "Alpha.tla", "Orphan.tla"]);
   });
 
   test("--changed with no matching change does nothing and succeeds", () => {
