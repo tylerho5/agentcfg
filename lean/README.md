@@ -52,18 +52,19 @@ Limits:
 
 ## Recheck
 
-Install the `agent-formal-verify` skill, set `SKILL_DIR` to its `formal-verify` directory, then run from the
+Install the `agent-formal-verify` skill and set `SKILL_DIR` to its `formal-verify` directory. Then run from the
 repository root:
 
 ```sh
-bash "$SKILL_DIR/scripts/setup.sh" lean "$PWD/lean"
-bash "$SKILL_DIR/scripts/lean-check.sh" "$PWD/lean"
-python3 "$SKILL_DIR/scripts/mutate.py" "$PWD/lean/Model/CredentialFlow.mutations"
-npm run typecheck
-npm test
+npm run verify:formal -- CredentialFlow
+npm run verify:formal -- CredentialFlow --mutations
 ```
 
-Each command must exit zero. The Lean check must report PASS with no `sorry` and no axiom beyond `propext`,
-`Classical.choice` and `Quot.sound`; the mutation run must report every mutation DETECTED and no UNCOVERED
-property. Changing a statement's type or a definition's body needs a re-record first:
+Run `npm run verify:formal -- --changed --full` once, as the last step on a branch before the PR is marked ready; it
+picks the models whose header names a file changed since the branch left `origin/main`. Naming a model reruns it
+quickly after a fix. `npm run typecheck` and `npm test` are separate working checks.
+
+The Lean check must report PASS with no `sorry` and no axiom beyond `propext`, `Classical.choice` and
+`Quot.sound`; the mutation run must report every mutation DETECTED and no UNCOVERED property. Changing a
+statement's type or a definition's body needs a re-record first:
 `lean-check.sh "$PWD/lean" --freeze Model/CredentialFlow.lean`. No CI job is added by this model.

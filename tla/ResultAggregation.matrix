@@ -37,3 +37,12 @@ run run-conflict | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conf
 run run-unchanged | Destinations={d1,d2} FailAt={} Want="enabled" Mode="run" Conflict=FALSE Enabled0={d1,d2} PlannedExit=0
 run run-unchanged-conflict | Destinations={d1,d2} FailAt={d1} Want="enabled" Mode="run" Conflict=TRUE Enabled0={d2} PlannedExit=0
 run dry-planned | Destinations={d1,d2} FailAt={} Want="enabled" Mode="dryrun" Conflict=FALSE Enabled0={} PlannedExit=0
+
+#@ smoke
+# Smoke tier: one run per block above, the smallest that still exercises it (two destinations, one failing).
+# verify:formal runs this section by default and the section above with --full.
+spec ResultAggregation.tla
+check INVARIANTS TypeOK AppliedNeedsWrite FailedKeepsBefore JournalOnce ExitAgrees ReadOnlyNoMutation
+check PROPERTIES ConflictPrecedence CompletedWorkRetained
+reach ReachPartialOutcome | run-one
+run run-one | Destinations={d1,d2} FailAt={d1} Want="enabled" Mode="run" Conflict=FALSE Enabled0={} PlannedExit=0

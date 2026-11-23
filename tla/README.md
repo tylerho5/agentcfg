@@ -37,36 +37,19 @@ Limits:
 
 ## Recheck
 
-Install the `agent-formal-verify` skill, set `SKILL_DIR` to its `formal-verify` directory, then run from the repository root:
+Install the `agent-formal-verify` skill and set `SKILL_DIR` to its `formal-verify` directory. Then run from the repository root:
 
 ```sh
-export TMPDIR=$(mktemp -d)   # a shared temp dir breaks concurrent TLC runs
-bash "$SKILL_DIR/scripts/setup.sh" tla
-bash "$SKILL_DIR/scripts/tlc-matrix.sh" "$PWD/tla/ClaudeRetry.matrix"
-python3 "$SKILL_DIR/scripts/mutate.py" "$PWD/tla/ClaudeRetry.mutations"
-bash "$SKILL_DIR/scripts/tlc-matrix.sh" "$PWD/tla/ConnectorConvergence.matrix"
-python3 "$SKILL_DIR/scripts/mutate.py" "$PWD/tla/ConnectorConvergence.mutations"
-bash "$SKILL_DIR/scripts/tlc-matrix.sh" "$PWD/tla/ResultAggregation.matrix"
-python3 "$SKILL_DIR/scripts/mutate.py" "$PWD/tla/ResultAggregation.mutations"
-bash "$SKILL_DIR/scripts/tlc-matrix.sh" "$PWD/tla/SyncLock.matrix"
-python3 "$SKILL_DIR/scripts/mutate.py" "$PWD/tla/SyncLock.mutations"
-bash "$SKILL_DIR/scripts/tlc-matrix.sh" "$PWD/tla/SkillAdoption.matrix"
-python3 "$SKILL_DIR/scripts/mutate.py" "$PWD/tla/SkillAdoption.mutations"
-bash "$SKILL_DIR/scripts/tlc-matrix.sh" "$PWD/tla/FileReplace.matrix"
-python3 "$SKILL_DIR/scripts/mutate.py" "$PWD/tla/FileReplace.mutations"
-bash "$SKILL_DIR/scripts/tlc-matrix.sh" "$PWD/tla/PolicyPlacement.matrix"
-python3 "$SKILL_DIR/scripts/mutate.py" "$PWD/tla/PolicyPlacement.mutations"
-bash "$SKILL_DIR/scripts/tlc-matrix.sh" "$PWD/tla/ReplayTransaction.matrix"
-python3 "$SKILL_DIR/scripts/mutate.py" "$PWD/tla/ReplayTransaction.mutations"
-bash "$SKILL_DIR/scripts/setup.sh" lean "$PWD/lean"
-bash "$SKILL_DIR/scripts/lean-check.sh" "$PWD/lean"
-python3 "$SKILL_DIR/scripts/mutate.py" "$PWD/lean/Model/PolicyResolution.mutations"
-python3 "$SKILL_DIR/scripts/mutate.py" "$PWD/lean/Model/PolicyReplay.mutations"
-python3 "$SKILL_DIR/scripts/mutate.py" "$PWD/lean/Model/OutcomeAlgebra.mutations"
-npm run typecheck
-npm test
+npm run verify:formal                              # list the models
+npm run verify:formal -- PolicyPlacement           # one model, smoke tier
+npm run verify:formal -- PolicyPlacement --full    # its whole matrix
+npm run verify:formal -- PolicyPlacement --mutations
+npm run verify:formal -- --changed --full          # the ready check: models whose header names a file changed since the branch left origin/main, whole matrix
+npm run verify:formal -- --all --full --mutations  # everything
 ```
 
-`elan` must be on `PATH` for the Lean commands (on this Mac it lives in `~/.elan/bin`, so prefix them with `PATH="$HOME/.elan/bin:$PATH"`).
+Run the `--changed --full` line once, as the last step on a branch before the PR is marked ready; the smoke tier is the quick rerun after a fix. `npm run typecheck` and `npm test` are separate and stay the working checks. `--mutations` needs a model name or `--all`. The Lean models in the table run through the same command, and the script puts `~/.elan/bin` on `PATH` for them. TLC runs at below-normal priority with a capped heap and worker count.
 
-Each command must exit zero. Matrix runs must report all runs and reach checks passed; mutations must report all detected with none uncovered; the Lean checker must print a proof PASS with no `sorry` and no added axiom. No CI job is added by these models.
+Every `.matrix` ends with a `#@ smoke` line. Below it is the smoke tier, one run per block with the smallest constants that still exercise it; above it is the full matrix. The smoke tier is the default and `--full` runs only the part above the line. The script stops at once on Windows, where `bash` resolves to WSL; run it on macOS.
+
+Each step must exit zero. Matrix runs must report all runs and reach checks passed; mutations must report all detected with none uncovered; the Lean checker must print a proof PASS with no `sorry` and no added axiom. No CI job is added by these models.
