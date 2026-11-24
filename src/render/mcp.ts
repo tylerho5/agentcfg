@@ -385,14 +385,14 @@ export async function planMcp(
             return [];
           }
         })();
-        const key = `${a} ${co.identity}`;
+        const key = `${a}\0${co.identity}`;
         shipped.set(key, new Set([...(shipped.get(key) ?? []), ...names]));
       }
     }
   }
   // Where the policy picks the repo's own definition, agentcfg neither replaces nor turns off it, and writes none of its own.
   const subscribed = (a: string, repo: string | null, n: string) =>
-    repo !== null && repoChoice(policy, `mcp:${n}`, a, repo, shipped.get(`${a} ${repo}`)?.has(n) ?? false) === "subscribe";
+    repo !== null && repoChoice(policy, `mcp:${n}`, a, repo, shipped.get(`${a}\0${repo}`)?.has(n) ?? false) === "subscribe";
 
   // A server visible at user scope but not in some checkout needs a per-checkout hide. An agent with a verified
   // lever keeps its user entry and hides it there. One without a lever keeps its user entry too: dropping it would
@@ -420,7 +420,7 @@ export async function planMcp(
   for (const co of checkouts) {
     for (const a of agents) {
       const user = new Set(userNames[a]);
-      await place(a, repoNames[co.path]![a]!.filter((n) => (!user.has(n) || shipped.get(`${a} ${co.identity}`)?.has(n)) && !subscribed(a, co.identity, n)), co);
+      await place(a, repoNames[co.path]![a]!.filter((n) => (!user.has(n) || shipped.get(`${a}\0${co.identity}`)?.has(n)) && !subscribed(a, co.identity, n)), co);
     }
   }
 
