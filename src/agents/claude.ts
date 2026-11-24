@@ -31,6 +31,7 @@ export const claude = (env: Env): AgentDef => ({
   nativeInstall: {
     kind: "claude-plugin",
     installed: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/plugins/installed_plugins.json`,
+    marketplaces: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/plugins/known_marketplaces.json`,
     settings: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/settings.json`,
   },
   instructions: {
