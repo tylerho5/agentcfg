@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { run } from "../src/cli.js";
@@ -88,5 +88,37 @@ describe("status plans links the way sync does", () => {
     expect(existsSync(join(fx.home, ".claude/skills/pr"))).toBe(true);
     const out = json((await cmd("status", "--json")).stdout);
     expect(out.unchanged.filter((u) => u.reason_code === "config_drift")).toEqual([]);
+  }, 60_000);
+});
+
+describe("status reports the needs-you items that sync builds from intake and capture", () => {
+  const codes = (text: string) => json(text).needs_you.map((n) => n.reason_code);
+  // A checkout outside search_roots that only the seen list records, which both commands scan.
+  const seenCheckout = async () => {
+    const dir = join(fx.home, "work", "app");
+    mkdirSync(dir, { recursive: true });
+    git(dir, "init", "-q", "-b", "main");
+    git(dir, "remote", "add", "origin", "git@github.com:acme/app.git");
+    await run(["hook", "sync", "--checkout", dir], { ...fx.deps, cwd: dir });
+    return dir;
+  };
+
+  it("reports an untracked repo skill as personal_or_team", async () => {
+    fx = setupCli(EVERYWHERE_SERVER);
+    const dir = await seenCheckout();
+    mkdirSync(join(dir, ".claude/skills/local"), { recursive: true });
+    writeFileSync(join(dir, ".claude/skills/local/SKILL.md"), "---\nname: local\ndescription: test\n---\n");
+    expect(codes((await cmd("sync", "--json")).stdout)).toContain("personal_or_team");
+    expect(codes((await cmd("status", "--json")).stdout)).toContain("personal_or_team");
+  }, 60_000);
+
+  it("reports a credential in a repo MCP definition as capture_secret_inline, without the value", async () => {
+    fx = setupCli(EVERYWHERE_SERVER);
+    const dir = await seenCheckout();
+    writeFileSync(join(dir, ".mcp.json"), JSON.stringify({ mcpServers: { remote: { command: "npx", args: ["srv", "--token=TOKEN123"] } } }));
+    expect(codes((await cmd("sync", "--json")).stdout)).toContain("capture_secret_inline");
+    const r = await cmd("status", "--json");
+    expect(codes(r.stdout)).toContain("capture_secret_inline");
+    expect(r.stdout).not.toContain("TOKEN123");
   }, 60_000);
 });
