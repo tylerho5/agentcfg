@@ -31,7 +31,7 @@ mutation a tracked verdict no longer refuses the replace
 # Keeping only the unknown check leaves a tracked file to be read and written.
 detects TrackedNeverWritten
 only tracked
--   /\ pc' = IF GuardVerdict = "untracked" THEN AfterGuard ELSE "refused"
+-   /\ pc' = IF Passes(GuardVerdict) THEN AfterGuard ELSE "refused"
 +   /\ pc' = IF GuardVerdict = "unknown" THEN "refused" ELSE AfterGuard
 
 mutation an unknown verdict no longer refuses the replace
@@ -40,7 +40,7 @@ mutation an unknown verdict no longer refuses the replace
 # which is what failing open looks like.
 detects UnknownNeverWritten
 only unknown
--   /\ pc' = IF GuardVerdict = "untracked" THEN AfterGuard ELSE "refused"
+-   /\ pc' = IF Passes(GuardVerdict) THEN AfterGuard ELSE "refused"
 +   /\ pc' = IF GuardVerdict = "tracked" THEN "refused" ELSE AfterGuard
 
 mutation a failed temp write leaves the temp file behind
@@ -129,3 +129,21 @@ detects reach:UnknownSeen
 only unknown
 -   /\ verdict' = GuardVerdict
 +   /\ verdict' = "untracked"
+
+mutation an overlay renames before it sets the skip-worktree flag
+# overlayWriter (src/overlay.ts) records the bytes and runs
+# git update-index --skip-worktree before editFile renames. Renaming first
+# leaves a tracked file changed while git still shows it, and a failed flag
+# then has nothing to roll back.
+detects OverlayOnlyFlagged
+only overlay
+-   /\ FlagReady
++   /\ TRUE
+
+mutation an overlay deletes a tracked file
+# editFile throws when a transform returns null on a tracked path; only settle
+# takes an overlay's edits out, through checkout-index.
+detects OverlayOnlyFlagged
+only overlay
+-   /\ \/ /\ pc' = IF verdict = "tracked" THEN "failed" ELSE "delete-reread"
++   /\ \/ /\ pc' = "delete-reread"
