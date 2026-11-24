@@ -347,24 +347,35 @@ export const codexMcpCodec: McpFileCodec = {
   },
 };
 
-// Drops [mcp_servers.<name>] tables, and their subtables, that sit outside the agentcfg region.
-export function removeCodexTables(text: string, names: string[]): string {
+// Splits out the [mcp_servers.<name>] tables, and their subtables, that sit outside the agentcfg region.
+function splitCodexTables(text: string, names: string[]): { kept: string; tables: string } {
   const keys = names.flatMap((n) => [JSON.stringify(n), `'${n}'`, ...(/^[A-Za-z0-9_-]+$/.test(n) ? [n] : [])]).map(reEscape).join("|");
   const header = new RegExp(`^\\s*\\[\\s*mcp_servers\\s*\\.\\s*(?:${keys})\\s*(?:\\.[^\\]]*)?\\]\\s*(#.*)?$`);
   let inRegion = false;
   let dropping = false;
-  const kept = text.split(/(?<=\n)/).filter((l) => {
+  const kept: string[] = [];
+  const tables: string[] = [];
+  for (const l of text.split(/(?<=\n)/)) {
     const body = l.replace(/\r?\n$/, "").trim();
     if (body === BEGIN) inRegion = true;
     if (inRegion) {
       dropping = false;
       if (body === END) inRegion = false;
-      return true;
+      kept.push(l);
+      continue;
     }
     if (body.startsWith("[")) dropping = header.test(body);
-    return !dropping;
-  });
-  const next = kept.join("");
+    (dropping ? tables : kept).push(l);
+  }
+  return { kept: kept.join(""), tables: tables.join("") };
+}
+
+// The text of a server's tables outside the region, for putting a repo's definition back.
+export const codexMcpTables = (text: string, name: string): string => splitCodexTables(text, [name]).tables;
+
+// Drops [mcp_servers.<name>] tables, and their subtables, that sit outside the agentcfg region.
+export function removeCodexTables(text: string, names: string[]): string {
+  const next = splitCodexTables(text, names).kept;
   const left = outsideRegion(next).filter((n) => names.includes(n));
   if (left.length) throw new FormatError(`codex config defines ${left.map((n) => `mcp:${n}`).join(", ")} in a form ${NAME} cannot remove`);
   return next;
@@ -382,13 +393,20 @@ export const readCodexPlugins = (text: string): PluginTables =>
 const reEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // Sets or clears `enabled` inside an existing [plugins."<id>"] table and leaves every other line alone.
-export function setCodexPluginEnabled(text: string, id: string, value: boolean | null): string {
+export const setCodexPluginEnabled = (text: string, id: string, value: boolean | null): string =>
+  setTableEnabled(text, "plugins", id, value, (t) => readCodexPlugins(t)[id]?.enabled);
+
+// The same for a server's [mcp_servers.<name>] table outside the region: off in place, or back to the repo's value.
+export const setCodexMcpEnabled = (text: string, name: string, value: boolean | null): string =>
+  setTableEnabled(text, "mcp_servers", name, value, (t) => (readCodexMcp(t)[name] as { enabled?: unknown } | undefined)?.enabled);
+
+function setTableEnabled(text: string, table: string, id: string, value: boolean | null, read: (text: string) => unknown): string {
   const keys = [JSON.stringify(id), `'${id}'`, ...(/^[A-Za-z0-9_-]+$/.test(id) ? [id] : [])].map(reEscape).join("|");
-  const header = new RegExp(`^\\s*\\[\\s*plugins\\s*\\.\\s*(?:${keys})\\s*\\]\\s*(#.*)?$`);
+  const header = new RegExp(`^\\s*\\[\\s*${table}\\s*\\.\\s*(?:${keys})\\s*\\]\\s*(#.*)?$`);
   const lines = text.split(/(?<=\n)/);
   const body = (l: string) => l.replace(/\r?\n$/, "");
   const start = lines.findIndex((l) => header.test(body(l)));
-  if (start < 0) throw new FormatError(`codex config has no [plugins.${tomlKey(id)}] table`);
+  if (start < 0) throw new FormatError(`codex config has no [${table}.${tomlKey(id)}] table`);
   let end = start + 1;
   while (end < lines.length && !/^\s*\[/.test(lines[end]!)) end++;
   const at = lines.slice(start + 1, end).findIndex((l) => /^\s*enabled\s*=/.test(l));
@@ -403,7 +421,7 @@ export function setCodexPluginEnabled(text: string, id: string, value: boolean |
     lines.splice(start + 1, 0, `enabled = ${value}${eol}`);
   }
   const next = lines.join("");
-  const got = readCodexPlugins(next)[id]?.enabled;
-  if ((typeof got === "boolean" ? got : null) !== value) throw new FormatError(`codex config sets plugins.${tomlKey(id)}.enabled in a form ${NAME} cannot edit`);
+  const got = read(next);
+  if ((typeof got === "boolean" ? got : null) !== value) throw new FormatError(`codex config sets ${table}.${tomlKey(id)}.enabled in a form ${NAME} cannot edit`);
   return next;
 }

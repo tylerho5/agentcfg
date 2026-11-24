@@ -148,6 +148,16 @@ describe("personal copy wins", () => {
     expect(existsSync(codexFile)).toBe(true);
   });
 
+  it("turns off a server the repo's tracked .mcp.json defines through Claude's local settings", async () => {
+    library(["pr"]);
+    write(join(repo, ".mcp.json"), JSON.stringify({ mcpServers: { probe: { command: "node" } } }));
+    commitAll();
+    const { needsYou } = await run(`[mcp.probe]\ncommand = "node"\nagents = ["pi"]\n`);
+    expect(needsYou).toEqual([]);
+    expect(json(join(repo, ".claude/settings.local.json")).disabledMcpjsonServers).toEqual(["probe"]);
+    expect(exclude()).toContain("/.claude/settings.local.json");
+  });
+
   it("leaves a tracked .pi/settings.json alone when the repo copy matches the personal one", async () => {
     library(["pr"]);
     repoCopy("pr");

@@ -7,6 +7,7 @@ import type { Device } from "../../src/device.js";
 import type { Runner } from "../../src/exec.js";
 import { NAME } from "../../src/name.js";
 import { parsePolicy } from "../../src/policy/parse.js";
+import { settleOverlays } from "../../src/overlay.js";
 import { applyMcp, planMcp, type McpApplyOptions } from "../../src/render/mcp.js";
 import { serverHash } from "../../src/agents/mcpserver.js";
 import { loadState, saveState, stateFile } from "../../src/state.js";
@@ -105,7 +106,9 @@ async function run(text: string, opts: McpApplyOptions = {}) {
   const state = loadState();
   const plan = await planMcp(policy, device(), "all", state, { getSecret: async (n) => secrets[n] ?? null });
   const result = await applyMcp(plan.actions, state, { run: fakeClaude, ...opts });
-  return { plan, result, needsYou: [...plan.needsYou, ...result.needsYou] };
+  const settled = await settleOverlays(state, () => true);
+  saveState(state);
+  return { plan, result, needsYou: [...plan.needsYou, ...result.needsYou, ...settled.needsYou] };
 }
 
 describe("MCP rendering", () => {
@@ -200,14 +203,52 @@ describe("MCP rendering", () => {
     if (codes.length) expect(needsYou[0]!.action).toContain(a);
   });
 
-  it("refuses a tracked project file", async () => {
+  it("leaves a tracked project file alone when Codex does not trust the project", async () => {
     const a = repo("a", "https://github.com/acme/a");
     write(join(a, ".codex/config.toml"), "x = 1\n");
     git(a, "add", "-A");
     git(a, "commit", "-q", "-m", "x");
     const { needsYou } = await run(defs({ atlas: `agents = ["codex"]\n${ACME}` }));
-    expect(needsYou.map((n) => n.reason_code)).toEqual(["tracked_config"]);
+    expect(needsYou.map((n) => n.reason_code)).toEqual(["codex_untrusted"]);
     expect(read(join(a, ".codex/config.toml"))).toBe("x = 1\n");
+  });
+
+  it("replaces a repo's own Codex server in place, turns it off in place, and puts the repo's table back", async () => {
+    const a = repo("a", "https://github.com/acme/a");
+    const file = join(a, ".codex/config.toml");
+    const team = `model = "m"\n\n[mcp_servers.ctx]\ncommand = "team"\n`;
+    write(file, team);
+    git(a, "add", "-A");
+    git(a, "commit", "-q", "-m", "team");
+    write(codexUser(), `[projects.${JSON.stringify(a)}]\ntrust_level = "trusted"\n`);
+    const flagged = () => git(a, "ls-files", "-v", "--", ".codex/config.toml").startsWith("S ");
+
+    expect((await run(defs({ ctx: `${CODEX}\n${ACME}` }))).needsYou).toEqual([]);
+    expect((parse(read(file)) as { mcp_servers: Record<string, unknown> }).mcp_servers.ctx).toEqual({ command: "npx", args: ["-y", "ctx"] });
+    expect(flagged()).toBe(true);
+
+    expect((await run(defs({ ctx: `on = [{ ${CODEX}, repos = { except = ["github.com/acme/*"] } }]` }))).needsYou).toEqual([]);
+    expect((parse(read(file)) as { mcp_servers: Record<string, unknown> }).mcp_servers.ctx).toEqual({ command: "team", enabled: false });
+
+    await run("");
+    expect(read(file)).toBe(team);
+    expect(flagged()).toBe(false);
+  });
+
+  it("a release-only pass over a tracked Codex file writes nothing and reports nothing", async () => {
+    const a = repo("a", "https://github.com/acme/a");
+    const file = join(a, ".codex/config.toml");
+    const team = `[mcp_servers.ctx]\ncommand = "npx"\nargs = ["-y", "ctx"]\n`;
+    write(file, team);
+    git(a, "add", "-A");
+    git(a, "commit", "-q", "-m", "team");
+    write(codexUser(), `[projects.${JSON.stringify(a)}]\ntrust_level = "trusted"\n`);
+    const state = loadState();
+    setOwned(state, mcpLocation("codex", file), { ctx: serverHash({ command: "npx", args: ["-y", "ctx"] }) });
+    saveState(state);
+    const { needsYou } = await run(`${defs({})}[agents.codex.mcp]\nignore = ["ctx"]\n`);
+    expect(needsYou).toEqual([]);
+    expect(read(file)).toBe(team);
   });
 
   it("does not report a hide that a hand-edited Codex region blocked", async () => {
