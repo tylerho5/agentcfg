@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { checkoutAt, type Device } from "../src/device.js";
 import { editFile } from "../src/fsedit.js";
 import { gitHook } from "../src/hooks/git.js";
+import { readJournal } from "../src/journal.js";
 import { inspectOverlays, OverlayBusyError, overlayWriter, parkOverlays, preflightOverlays, readOverlay, settleOverlays } from "../src/overlay.js";
 import { parsePolicy } from "../src/policy/parse.js";
 import { applyOverrides, planOverrides } from "../src/render/overrides.js";
@@ -76,6 +77,14 @@ async function render(text = POLICY, at = repo) {
     unchanged: [...pre.unchanged, ...plan.unchanged, ...res.unchanged, ...end.unchanged],
   };
 }
+
+const writeDevice = () => {
+  write(join(home, ".config/agentcfg/device.toml"), `device = "t"
+repo = ${JSON.stringify(lib)}
+search_roots = [${JSON.stringify(join(home, "code"))}]
+`);
+  write(join(lib, "agentcfg.toml"), POLICY);
+};
 
 const codes = (xs: { reason_code: string }[]) => xs.map((x) => x.reason_code);
 
@@ -289,6 +298,84 @@ describe("overlay on a tracked file", () => {
     const state = loadState();
     expect((await parkOverlays(state, () => true, false)).parked).toEqual([piFile()]);
     expect((await inspectOverlays(state, () => true)).unchanged[0]!.reason).toContain("when HEAD moves");
+  });
+
+  it("holds a manually parked file parked while a merge is stopped, and unparks when it ends", async () => {
+    await render();
+    const state = loadState();
+    expect((await parkOverlays(state, () => true, false)).parked).toEqual([piFile()]);
+    saveState(state);
+    git(repo, "branch", "side");
+    write(join(repo, "other.txt"), "main\n");
+    git(repo, "add", "other.txt");
+    git(repo, "commit", "-qm", "main");
+    git(repo, "checkout", "-q", "side");
+    write(join(repo, "other.txt"), "side\n");
+    git(repo, "add", "other.txt");
+    git(repo, "commit", "-qm", "side");
+    git(repo, "checkout", "-q", "main");
+    expect(tryGit(repo, "merge", "side")).not.toBeNull();
+    await render();
+    expect(readOverlay(loadState(), piFile())?.parked).toBeDefined();
+    expect(flagged()).toBe(false);
+    write(join(repo, "other.txt"), "both\n");
+    git(repo, "add", "other.txt");
+    git(repo, "commit", "-qm", "merge");
+    await render();
+    expect(readOverlay(loadState(), piFile())?.parked).toBeUndefined();
+    expect(flagged()).toBe(true);
+  });
+
+  it("journals a parked edit coming back, at the next sync and with park --undo", async () => {
+    const back = () => readJournal().filter((e) => e.event === "overlay" && e.before === "parked" && e.after === "overlay").length;
+    await render();
+    const state = loadState();
+    await parkOverlays(state, () => true, false);
+    saveState(state);
+    write(join(repo, "other.txt"), "x\n");
+    git(repo, "add", "other.txt");
+    git(repo, "commit", "-qm", "local");
+    await render();
+    expect(back()).toBe(1);
+    const again = loadState();
+    await parkOverlays(again, () => true, false);
+    expect((await parkOverlays(again, () => true, true)).undone).toEqual([piFile()]);
+    expect(back()).toBe(2);
+  });
+
+  it("suggests only park for a hand-edited file upstream changed", async () => {
+    await render();
+    up.commit({ ".pi/settings.json": `{}\n` });
+    git(repo, "fetch", "-q");
+    const action = async () => (await inspectOverlays(loadState(), () => true)).needsYou[0]!.action;
+    expect(await action()).toContain("sync --here");
+    write(piFile(), read(piFile()).replace("dark", "light"));
+    const edited = await action();
+    expect(edited).toContain(`park ${piFile()}`);
+    expect(edited).not.toContain("sync --here");
+  });
+
+  it("re-applies an upstream-parked edit when the post-merge hook runs after a merge pull", async () => {
+    writeDevice();
+    await render();
+    up.commit({ ".pi/settings.json": `{\n  "theme": "dark",\n  "model": "x"\n}\n` });
+    git(repo, "fetch", "-q");
+    await render();
+    expect(flagged()).toBe(false);
+    expect(tryGit(repo, "pull", "-q", "--no-rebase")).toBeNull();
+    await gitHook(["merge"], repo);
+    expect(JSON.parse(read(piFile()))).toEqual({ theme: "dark", model: "x", skills: ["!pr"] });
+    expect(flagged()).toBe(true);
+  });
+
+  it("does no render on post-merge in a worktree with no overlay", async () => {
+    writeDevice();
+    const other = join(home, "code/other");
+    git(home, "clone", "-q", up.bare, other);
+    trust(other);
+    await gitHook(["merge"], other);
+    expect(flagged(other)).toBe(false);
+    expect(read(piFile(other))).toBe(BASE);
   });
 
   it("keeps one record per worktree, drops a removed one, and a new worktree gets its own", async () => {

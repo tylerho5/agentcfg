@@ -13,7 +13,7 @@ import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
 import { effective } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
-import { OverlayBusyError, overlayGate, overlayWriter } from "../overlay.js";
+import { OverlayBusyError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
 import { saveState, type State } from "../state.js";
 import { gitPath } from "../worktrees.js";
 import { fallbackLinks, inside, realish, writeExclude, type ExcludeAction } from "./links.js";
@@ -274,7 +274,7 @@ export async function planOverrides(
         continue;
       }
       if (gate.kind === "parked") {
-        plan.unchanged.push({ items: [], reason_code: "overlay_parked", reason: `${w.file} is parked, so ${NAME} leaves it as the repo has it until ${gate.why === "upstream" ? "you pull or merge the upstream change" : "HEAD moves"}` });
+        plan.unchanged.push({ items: [], reason_code: "overlay_parked", reason: parkedReason(w.file, gate.why) });
         continue;
       }
       if ((gate.kind === "overlay" || gate.kind === "skip") && w.shape === "list") {

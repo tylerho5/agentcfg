@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { relative, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { runGit, type GitResult } from "./git.js";
 import { appendJournal, utc } from "./journal.js";
 import { NAME } from "./name.js";
@@ -128,6 +128,9 @@ function journal(file: string, before: string, after: string) {
   }
 }
 
+export const parkedReason = (file: string, why: "upstream" | "manual") =>
+  `${file} is parked, so ${NAME} leaves it as the repo has it until ${why === "upstream" ? "you pull or merge the upstream change" : "HEAD moves"}`;
+
 const refused = (reason_code: string, action: string): Gate => ({ kind: "refused", needsYou: { reason_code, action } });
 
 export const handEditedText = (file: string) =>
@@ -223,6 +226,15 @@ async function park(state: State, file: string, rec: Overlay, why: "upstream" | 
   return mine;
 }
 
+// A rebase, merge or cherry-pick that has stopped leaves the index in flux; a parked edit stays out until it ends.
+async function operationInProgress(wt: string): Promise<boolean> {
+  for (const name of ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"]) {
+    const p = await out(wt, ["rev-parse", "--git-path", name]);
+    if (p && existsSync(isAbsolute(p) ? p : join(wt, p))) return true;
+  }
+  return false;
+}
+
 // Before render: bring each record in line with what git and the file say now (pull, reset, a cleared flag),
 // and park a file upstream changed so the next pull succeeds.
 export async function preflightOverlays(state: State, inScope: (wt: string) => boolean): Promise<OverlayReport> {
@@ -249,12 +261,16 @@ export async function preflightOverlays(state: State, inScope: (wt: string) => b
     }
     if (rec.parked) {
       const head = await out(wt, ["rev-parse", "HEAD"]);
+      if (!head || (await operationInProgress(wt))) continue;
       if (head !== rec.parked.head && rec.parked.why === "upstream" && e.blob === rec.base && (await upstreamChanged(wt, rel, e.blob))) {
         // Upstream's change is not merged yet; re-applying now would block the pull again.
-        putOverlay(state, file, { ...rec, parked: { head: head ?? "", why: "upstream" } });
+        putOverlay(state, file, { ...rec, parked: { head, why: "upstream" } });
         continue;
       }
-      if (head !== rec.parked.head || e.blob !== rec.base) putOverlay(state, file, { worktree: wt, rel, base: e.blob, wrote: rec.wrote });
+      if (head !== rec.parked.head || e.blob !== rec.base) {
+        putOverlay(state, file, { worktree: wt, rel, base: e.blob, wrote: rec.wrote });
+        journal(file, "parked", "overlay");
+      }
       continue;
     }
     const wrote = rawHash(file) === rec.wrote;
@@ -335,9 +351,12 @@ export async function inspectOverlays(state: State, inScope: (wt: string) => boo
       reason: `${NAME} edits the tracked ${file}${items.length ? ` for ${items.join(", ")}` : ""}, and git ignores the change (skip-worktree)`,
     });
     if (await upstreamChanged(rec.worktree, rec.rel, rec.base)) {
+      const e = await indexEntry(rec.worktree, rec.rel);
+      const handEdited = !!e && rawHash(file) !== rec.wrote && (await contentBlob(rec.worktree, rec.rel)) !== e.blob;
+      const run = handEdited ? `Run ${NAME} park ${file}` : `Run ${NAME} sync --here or ${NAME} park ${file}`;
       report.needsYou.push({
         reason_code: "overlay_blocks_pull",
-        action: `${file} changed upstream, so git pull in ${rec.worktree} will refuse with "local changes would be overwritten" while git status looks clean. Run ${NAME} sync --here or ${NAME} park ${file}, then pull.`,
+        action: `${file} changed upstream, so git pull in ${rec.worktree} will refuse with "local changes would be overwritten" while git status looks clean. ${run}, then pull.`,
       });
     }
   }
@@ -360,6 +379,7 @@ export async function parkOverlays(state: State, pick: (file: string, rec: Overl
       if (!rec.parked) continue;
       const { parked: _, ...rest } = rec;
       putOverlay(state, file, rest);
+      journal(file, "parked", "overlay");
       res.undone.push(file);
       continue;
     }
