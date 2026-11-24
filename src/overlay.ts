@@ -141,7 +141,11 @@ export async function overlayGate(wt: string, file: string, state: State, truste
   if ((await out(wt, ["config", "--bool", "core.sparseCheckout"])) === "true") {
     return refused("sparse_checkout", `${wt} uses sparse checkout, so ${NAME} does not edit the tracked ${rel} there.`);
   }
-  const clean = (await git(wt, ["diff", "--quiet", "--", rel]))?.status === 0 && (await git(wt, ["diff", "--cached", "--quiet", "--", rel]))?.status === 0;
+  // git diff does not stat an assume-unchanged file, so compare the content itself too.
+  const clean =
+    (await git(wt, ["diff", "--quiet", "--", rel]))?.status === 0 &&
+    (await git(wt, ["diff", "--cached", "--quiet", "--", rel]))?.status === 0 &&
+    (await contentBlob(wt, rel)) === e.blob;
   if (clean || (rec && rawHash(file) === rec.wrote)) return take;
   return dirty;
 }
