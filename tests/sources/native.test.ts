@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import type { Runner } from "../../src/exec.js";
@@ -37,6 +37,7 @@ type Agent = "claude" | "codex" | "pi";
 
 const claudeInstalled = () => join(home, ".claude", "plugins", "installed_plugins.json");
 const claudeSettings = () => join(home, ".claude", "settings.json");
+const claudeMarkets = () => join(home, ".claude", "plugins", "known_marketplaces.json");
 const codexConfig = () => join(home, ".codex", "config.toml");
 const piSettings = () => join(home, ".pi", "agent", "settings.json");
 
@@ -75,6 +76,21 @@ function codexSet(key: string, on: boolean) {
   writeCodex(doc);
 }
 
+function marketSet(agent: "claude" | "codex", name: string, on: boolean) {
+  if (agent === "claude") {
+    const doc = readJson(claudeMarkets());
+    if (on) doc[name] = { source: { source: "directory" } };
+    else delete doc[name];
+    writeJson(claudeMarkets(), doc);
+    return;
+  }
+  const doc = readCodex();
+  doc.marketplaces ??= {};
+  if (on) doc.marketplaces[name] = { source_type: "local" };
+  else delete doc.marketplaces[name];
+  writeCodex(doc);
+}
+
 // Records each call and leaves the agent files the way the real CLI would.
 function fakeRunner(fail: (args: string[]) => "exit" | "enoent" | null = () => null) {
   const calls: string[][] = [];
@@ -84,6 +100,10 @@ function fakeRunner(fail: (args: string[]) => "exit" | "enoent" | null = () => n
     if (f === "enoent") throw Object.assign(new Error(`spawn ${cmd} ENOENT`), { code: "ENOENT" });
     if (f === "exit") return { status: 1, stdout: "", stderr: "boom" };
     const [, verb, key] = args;
+    if ((cmd === "claude" || cmd === "codex") && args[1] === "marketplace") {
+      const [, , sub, target] = args;
+      marketSet(cmd, sub === "add" ? `agentcfg-${basename(target!)}` : target!, sub === "add");
+    }
     if (cmd === "claude" && args[1] !== "marketplace") {
       if (verb === "install") claudeSet(key!, true);
       if (verb === "uninstall") claudeSet(key!, null);
@@ -280,6 +300,19 @@ it("claude: adopt then remove restores the original", async () => {
   ]);
   expect(state.keys).toEqual({});
   expect(readJson(claudeSettings()).enabledPlugins).toEqual({ [ORIGINAL]: true });
+});
+
+it.each(["claude", "codex"] as const)("%s: removing a source whose marketplace is already gone counts as done", async (agent) => {
+  const { up, pin } = await upstream();
+  const state = newState();
+  await sync(parse(policyText(up.url, pin, { [agent]: "native" })), state, fakeRunner().run);
+  marketSet(agent, "agentcfg-superpowers", false);
+  const remove = fakeRunner();
+  const { applied } = await sync(noSource(), state, remove.run);
+  expect(remove.calls).toEqual([CLI[agent].uninstall]);
+  expect(applied.needsYou).toEqual([]);
+  expect(state.keys).toEqual({});
+  expect(planNative(noSource(), state, ENV).actions).toEqual([]);
 });
 
 it("pi: adopt then remove puts the original back at its index", async () => {
