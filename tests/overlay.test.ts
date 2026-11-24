@@ -87,6 +87,10 @@ describe("overlay on a tracked file", () => {
       write(piFile(), `${BASE} `);
       git(repo, "add", ".pi/settings.json");
     }],
+    ["an edit hidden by assume-unchanged", () => {
+      git(repo, "update-index", "--assume-unchanged", "--", ".pi/settings.json");
+      write(piFile(), `${BASE} `);
+    }],
   ])("refuses a file with %s", async (_, dirty) => {
     dirty();
     const before = read(piFile());
