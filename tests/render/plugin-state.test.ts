@@ -64,7 +64,8 @@ it.each([
     files: { ".codex/config.toml": `[plugins."on@m"]\nenabled = false\n\n[plugins."off@m"]\nenabled = true\n` },
     commit: [".codex/config.toml"],
     user: { "on@m": false },
-    here: { "off@m": true },
+    // a clean tracked file agentcfg can edit under skip-worktree is not read-only
+    here: { "off@m": false },
   },
   {
     agent: "pi" as const,

@@ -119,6 +119,8 @@ const contentBlob = (wt: string, rel: string) => out(wt, ["hash-object", "--", r
 const blobAt = (wt: string, rev: string, rel: string) => out(wt, ["rev-parse", "--verify", "-q", `${rev}:${rel}`]);
 const flag = (wt: string, rel: string, on: boolean) => git(wt, ["update-index", on ? "--skip-worktree" : "--no-skip-worktree", "--", rel]);
 const restore = (wt: string, rel: string) => git(wt, ["checkout-index", "-f", "--", rel]);
+// The repo's version of an overlaid file, for transforms that put a repo entry back.
+export const blobText = (wt: string, sha: string) => out(wt, ["cat-file", "blob", sha]);
 
 function journal(file: string, before: string, after: string) {
   try {

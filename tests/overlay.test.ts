@@ -7,7 +7,10 @@ import { gitHook } from "../src/hooks/git.js";
 import { readJournal } from "../src/journal.js";
 import { inspectOverlays, OverlayBusyError, overlayWriter, parkOverlays, preflightOverlays, readOverlay, settleOverlays } from "../src/overlay.js";
 import { parsePolicy } from "../src/policy/parse.js";
+import { activeAgents, loadRegistry } from "../src/agents/registry.js";
+import type { DeviceInventory } from "../src/inventory.js";
 import { applyOverrides, planOverrides } from "../src/render/overrides.js";
+import { planPlugins } from "../src/render/plugins.js";
 import { loadState, saveState } from "../src/state.js";
 import { git, tempDir } from "./helpers/git.js";
 import { makeUpstream, type Upstream } from "./helpers/upstream.js";
@@ -50,6 +53,9 @@ beforeEach(() => {
   up = makeUpstream({ ".agents/skills/pr/SKILL.md": "---\nname: pr\n---\nteam\n", ".pi/settings.json": BASE });
   repo = join(home, "code/app");
   git(home, "clone", "-q", up.bare, repo);
+  // An identity a policy can name, still fetching from the local upstream.
+  git(repo, "config", "remote.origin.url", "git@github.com:o/app.git");
+  git(repo, "config", `url.${up.url}.insteadOf`, "git@github.com:o/app.git");
   trust(repo);
 });
 
@@ -61,13 +67,20 @@ afterEach(() => {
 });
 
 // The order sync runs: preflight, plan and apply, settle.
-async function render(text = POLICY, at = repo) {
+async function render(text = POLICY, at = repo, inventory?: DeviceInventory) {
   const { policy, errors } = parsePolicy(text, readdirSync(lib));
   expect(errors).toEqual([]);
   const state = loadState();
   const all = () => true;
   const pre = await preflightOverlays(state, all);
-  const plan = await planOverrides(policy, device(), await checkoutAt(at), state);
+  const co = await checkoutAt(at);
+  const plan = await planOverrides(policy, device(), co, state);
+  if (inventory) {
+    const registry = loadRegistry(policy);
+    const p = await planPlugins({ policy, inventory, registry, agents: activeAgents(policy).filter((a) => registry[a]), state, checkout: co });
+    plan.actions.push(...p.actions);
+    plan.needsYou.push(...p.needsYou);
+  }
   const res = await applyOverrides(plan.actions, state);
   const end = await settleOverlays(state, all);
   saveState(state);
@@ -153,6 +166,26 @@ describe("overlay on a tracked file", () => {
     expect(flagged()).toBe(true);
   });
 
+  it("keeps the overlay while one of two levers in the file needs it, and puts the repo's package entry back", async () => {
+    up.commit({ ".pi/settings.json": `{\n  "packages": ["npm:foo"]\n}\n` });
+    git(repo, "pull", "-q");
+    const inv: DeviceInventory = {
+      device: "t", observedAt: "", external: {},
+      plugins: [{ agent: "pi", id: "npm:foo", name: "foo", marketplace: null, scope: "user", projects: [], enabled: true, installPath: null, skills: [], mcp: [] }],
+    };
+    const off = `${POLICY}\n[plugins]\nfoo = { on = [{ agents = { except = ["pi"] } }, { agents = ["pi"], repos = { except = ["github.com/o/app"] } }] }\n`;
+    expect((await render(off, repo, inv)).needsYou).toEqual([]);
+    const both = JSON.parse(read(piFile()));
+    expect(both.skills).toEqual(["!pr"]);
+    expect(both.packages[0]).toMatchObject({ source: "npm:foo", autoload: false });
+    await render(POLICY, repo, inv);
+    expect(JSON.parse(read(piFile()))).toEqual({ packages: ["npm:foo"], skills: ["!pr"] });
+    expect(flagged()).toBe(true);
+    await render("", repo, inv);
+    expect(flagged()).toBe(false);
+    expect(asIndex()).toBe(true);
+  }, 60_000);
+
   it("releases the file when the policy stops needing the entry", async () => {
     await render();
     const { state } = await render("");
@@ -174,7 +207,7 @@ describe("overlay on a tracked file", () => {
     await render();
     expect(JSON.parse(read(piFile()))).toEqual({ theme: "dark", model: "x", skills: ["!pr"] });
     expect(flagged()).toBe(true);
-  });
+  }, 60_000);
 
   it("keeps an upstream-parked file parked across a local commit until the change is merged", async () => {
     await render();

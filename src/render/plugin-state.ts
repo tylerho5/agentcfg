@@ -6,7 +6,8 @@ import { expandHome, type Checkout, type Device } from "../device.js";
 import { deviceInventory, installsOf, nativeSourceOf, type DeviceInventory, type PluginEntry } from "../inventory.js";
 import { explain, effective, sourceMode } from "../policy/resolve.js";
 import { parseItemId, type Policy } from "../policy/types.js";
-import type { State } from "../state.js";
+import { overlayGate } from "../overlay.js";
+import { loadState, type State } from "../state.js";
 import { trackedPaths } from "../worktrees.js";
 import { PLUGIN_KEY, pluginValue, readOwned, readWrote } from "./overrides.js";
 
@@ -99,6 +100,8 @@ export async function pluginsAt(args: PluginStateArgs): Promise<PluginState> {
         return t === null ? [] : [[f, t] as const];
       }) : []);
       const tracked = texts.size ? await trackedPaths(wt, [...texts.keys()]) ?? new Set<string>() : new Set<string>();
+      // A tracked file agentcfg can edit under skip-worktree is not read-only: the plan's values apply there.
+      if (tracked.has(own) && ["overlay", "parked"].includes((await overlayGate(wt, own, plan?.state ?? loadState(), trusted)).kind)) tracked.delete(own);
       for (const file of files) {
         const text = texts.get(file);
         if (!trusted || (text === undefined && !(plan && file === own))) continue;
