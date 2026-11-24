@@ -101,9 +101,9 @@ describe("discoverExternal", () => {
     expect(all["repo-skills:github.com/acme/app"]).toMatchObject({
       scope: "repo:github.com/acme/app",
       provides: ["skill:lint", "skill:pr"],
-      control: "personal copy wins a name clash; otherwise none",
+      control: "per agent and repo: your copy, the repo's copy, or off",
     });
-    expect(all["repo-mcp:github.com/acme/app"]).toMatchObject({ agents: ["claude"], provides: ["mcp:db"], control: "none" });
+    expect(all["repo-mcp:github.com/acme/app"]).toMatchObject({ agents: ["claude"], provides: ["mcp:db"], control: "per agent and repo: on or off" });
   });
 
   describe("repo skills behind .claude/skills", () => {
@@ -243,8 +243,9 @@ describe("checkControl", () => {
   it.each([
     ["give", "skill:org-skills:gh-stack", true],
     ["only", "skill:org-skills:gh-stack", true],
-    ["deny", "skill:pr", true],
-    ["deny", "mcp:db", true],
+    // items a repo ships take give, deny and only
+    ["deny", "skill:pr", false],
+    ["deny", "mcp:db", false],
     ["deny", "mcp:claude.ai Gmail", true],
     ["deny", "skill:own", false],
     ["give", "source:superpowers", false],

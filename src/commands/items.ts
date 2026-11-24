@@ -1,6 +1,6 @@
 import { NAME, POLICY_FILE } from "../name.js";
 import type { Result } from "../output.js";
-import { setGroup, setReach, writeSource } from "../policy/edit.js";
+import { defineItem, setGroup, setReach, setRepoCopy, writeSource } from "../policy/edit.js";
 import { deny, everywhere, give, holdsTarget, nowhere, only, sameReach, type Target } from "../policy/reach.js";
 import { entryName, entryRef, entryText, sourceReaches, sourcesOf } from "../policy/resolve.js";
 import { parseItemId, type Policy, type Reach, type SourceFields, type Verb } from "../policy/types.js";
@@ -13,6 +13,8 @@ import {
 export interface TargetFlags {
   agent?: string[];
   repo?: string[];
+  // give only: the target uses the repo's own copy where a repo ships the item
+  repoCopy?: boolean;
 }
 
 interface Resolved {
@@ -110,6 +112,25 @@ const retiredRefusal = (item: string): Result =>
     needs: "Give the skill a lifecycle that is not retired", next: `Update the [skills] entry in ${POLICY_FILE}, then retry`,
   });
 
+// Items with no copy of yours to choose between, for which --repo-copy means nothing.
+function noCopyOfYours(ws: Workspace, item: string): string | null {
+  const parsed = parseItemId(item)!;
+  if (parsed.kind === "plugin" || parsed.kind === "source") return `a ${parsed.kind}`;
+  if (isRetired(ws, item)) return "a retired skill";
+  if (repoOnly(ws, item)) return parsed.kind === "skill" ? "a skill only repos ship" : "a server only repos define";
+  return null;
+}
+
+// A team-committed skill or server that the library and the policy's definitions do not have.
+function repoOnly(ws: Workspace, item: string): boolean {
+  if (ws.policy.repoOnly?.includes(item)) return true;
+  const parsed = parseItemId(item)!;
+  if (parsed.kind === "skill") return !ws.library.has(parsed.name) && !sourcesOf(ws.policy, parsed.name).length && !ws.policy.reach[item];
+  return parsed.kind === "mcp" && !ws.policy.mcp[parsed.name];
+}
+
+const emptyReach = (r: Reach) => r.rects.every((x) => x.agents.kind === "list" && x.agents.items.length === 0);
+
 export function reachCommand(inv: Invocation, verb: Verb, item: string, f: TargetFlags): Promise<Result> {
   return propose(inv, async (ws) => {
     const bad = checkItem(ws, item);
@@ -117,12 +138,39 @@ export function reachCommand(inv: Invocation, verb: Verb, item: string, f: Targe
     const t = await resolveTarget(ws, f);
     if (!isResolved(t)) return t;
     const parsed = parseItemId(item)!;
+    if (f.repoCopy) {
+      const why = noCopyOfYours(ws, item);
+      if (why) {
+        return refused("repo_copy_not_applicable", {
+          effectNote: "None. There is no copy of yours to choose between.",
+          unchanged: `${item} is ${why}, so --repo-copy does not apply. ${NAME} wrote nothing`,
+          needs: "Leave out --repo-copy, or use deny to turn the item off", next: `Run ${NAME} give ${item} or ${NAME} deny ${item} with the same targets`,
+        });
+      }
+    }
     if (isRetired(ws, item)) return retiredRefusal(item);
     const before = ws.policy.reach[item];
     const base = {
       op: verb, summary: SUMMARY[verb](item, t.label), items: [item], targets: [t.target], targetAgents: t.target.agents ?? undefined,
       ask: { verb, items: [item] }, noOpIfNoEffect: true, entry: item,
     };
+    const { groups } = ws.policy;
+    const copyBefore = ws.policy.repoCopy?.[item];
+    if (f.repoCopy) {
+      if (!before) {
+        return { ...base, edit: (text: string) => text, alreadyText: () => `${item} has no entry, so a repo that ships it already uses its own copy. Nothing was written` };
+      }
+      const copy = give(copyBefore, t.target, groups);
+      return {
+        ...base, noOpIfNoEffect: false, summary: `Set ${item} to use the repo's own copy for ${t.label}`,
+        edit: (text: string) => (sameReach(copy, copyBefore) ? text : setRepoCopy(text, item, copy)),
+        alreadyText: () => `${item} already uses the repo's copy for ${t.label}. Nothing was written`,
+      };
+    }
+    // give and deny take the target out of repo_copy; only narrows it as it narrows the reach.
+    const copyAfter = copyBefore && (verb === "only" ? only(copyBefore, t.target, groups) : deny(copyBefore, t.target, groups));
+    const withCopy = (text: string) =>
+      copyAfter && !sameReach(copyAfter, copyBefore) ? setRepoCopy(text, item, emptyReach(copyAfter) ? null : copyAfter) : text;
     if (parsed.kind === "skill") {
       const library = ws.library.has(parsed.name);
       const from = verb === "deny" ? deliveringSources(ws, parsed.name, t.target) : library ? [] : sourcesOf(ws.policy, parsed.name);
@@ -140,18 +188,22 @@ export function reachCommand(inv: Invocation, verb: Verb, item: string, f: Targe
         };
       }
     }
-    // An unmanaged plugin is on as the agent has it, so denying one cell keeps it on everywhere else.
+    // An unmanaged plugin, or an item only repos ship, is on as the agent has it, so denying one cell keeps it on everywhere else.
+    const shipped = repoOnly(ws, item);
     const from = !before && verb === "deny" ? everywhere() : before;
-    const next: Reach = verb === "only" && !from ? give(undefined, t.target) : OPS[verb](from, t.target, ws.policy.groups);
-    if (!before && verb === "deny") {
+    const next: Reach = verb === "only" && !from ? give(undefined, t.target) : OPS[verb](from, t.target, groups);
+    if (!before && verb === "deny" && !shipped) {
       const live = ws.agents.some((a) => scopesFor(ws, [t.target]).some((s) => explainAt(ws.policy, item, a, s).observed));
       if (!live) return { ...base, edit: (text: string) => text, alreadyText: () => `No entry gives ${item}, so there is nothing to deny. Nothing was written` };
     }
+    // A server only repos define gets a reach-only [mcp.<name>] table.
+    const defined = (text: string) => (parsed.kind === "mcp" && !ws.policy.mcp[parsed.name] ? defineItem(text, item, {}) : text);
     const split = !before?.on && next.on;
     return {
       ...base,
       ...(split ? { summary: `${base.summary}; ${entryName(entryRef(item)!)} needs two rectangles, so it now lists them under on` } : {}),
-      edit: (text: string) => (sameReach(next, before) ? text : setReach(text, item, next)),
+      ...(copyAfter && !sameReach(copyAfter, copyBefore) ? { noOpIfNoEffect: false } : {}),
+      edit: (text: string) => withCopy(sameReach(next, before) ? text : setReach(defined(text), item, next)),
       alreadyText: () => `${entryText(ws.policy, entryRef(item)!)}, so this ${verb} changes nothing. Nothing was written`,
     };
   });
@@ -173,7 +225,7 @@ export function revoke(inv: Invocation, item: string): Promise<Result> {
       return {
         op: "revoke", summary: `Set ${entryName(ref)} to reach no agent, keeping its ${listText(settings)}`, items: [item], targets: [EVERYWHERE],
         entry: item,
-        edit: (text) => (before && sameReach(off, before) ? text : setReach(text, item, off)),
+        edit: (text) => setRepoCopy(before && sameReach(off, before) ? text : setReach(text, item, off), item, null),
         alreadyText: () => `${entryText(ws.policy, ref)}, so this revoke changes nothing. Nothing was written`,
       };
     }

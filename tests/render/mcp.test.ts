@@ -555,7 +555,7 @@ describe("a repo-scoped plan started inside a checkout", () => {
 });
 
 describe("entries agentcfg did not write", () => {
-  it("removes the ones the entries turn off and leaves undecided entries, off stubs and tracked files alone", async () => {
+  it("removes the ones the entries turn off, leaves undecided entries and off stubs, and turns a tracked file's own definition off in place", async () => {
     const app = repo("app", "https://github.com/acme/app");
     const team = repo("team", "https://github.com/acme/team");
     const token = { command: "discord-mcp", env: { DISCORD_TOKEN: "tok-inline-123" } };
@@ -573,7 +573,7 @@ describe("entries agentcfg did not write", () => {
     expect(JSON.stringify(needsYou)).not.toContain("tok-inline");
     expect(parse(read(join(app, ".codex/config.toml")))).toEqual({ mcp_servers: { mine: { command: "mine" } } });
     expect(json(claudeJson()).projects[app].mcpServers).toEqual({ mine: { command: "mine" } });
-    expect(json(join(team, ".pi/mcp-adapter.json")).mcpServers).toEqual({ ctx: { command: "npx" } });
+    expect(json(join(team, ".pi/mcp-adapter.json")).mcpServers).toEqual({ ctx: { command: "npx", disabled: true } });
     expect(result.changed.filter((c) => c.operation === "mcp_remove").map((c) => c.item)).toEqual(["mcp:ctx", "mcp:ctx", "mcp:ctx"]);
   });
 });

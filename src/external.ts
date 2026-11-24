@@ -53,12 +53,12 @@ export const CONTROLS = {
     state: "connected", next: `Change the connector in claude.ai, then run ${NAME} sync`,
   },
   repoSkills: {
-    text: "personal copy wins a name clash; otherwise none", allows: [], sourceKind: "team-committed skill",
+    text: "per agent and repo: your copy, the repo's copy, or off", allows: ["give", "deny", "only"], sourceKind: "team-committed skill",
     ownerAction: "Ask the repo owners to change the committed skill, or add a personal skill of the same name",
     state: "team-committed", next: `Change the committed copy in that repo, then run ${NAME} sync`,
   },
   repoMcp: {
-    text: "none", allows: [], sourceKind: "team-committed MCP server", ownerAction: "Ask the repo owners to change the committed .mcp.json",
+    text: "per agent and repo: on or off", allows: ["give", "deny", "only"], sourceKind: "team-committed MCP server", ownerAction: "Ask the repo owners to change the committed .mcp.json",
     state: "team-committed", next: `Change the committed .mcp.json in that repo, then run ${NAME} sync`,
   },
 } as const satisfies Record<string, ControlSpec>;

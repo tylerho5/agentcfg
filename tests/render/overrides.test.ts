@@ -158,6 +158,32 @@ describe("personal copy wins", () => {
     expect(exclude()).toContain("/.claude/settings.local.json");
   });
 
+  it("uses the repo's copy where repo_copy reaches: no hide, and no link of yours for Pi", async () => {
+    library(["pr"]);
+    write(join(repo, ".agents/skills/pr/SKILL.md"), "---\nname: pr\n---\nteam\n");
+    commitAll();
+    write(join(home, ".pi/agent/trust.json"), JSON.stringify({ [repo]: true }));
+    const text = `[skills]\npr = { agents = ["pi"], repo_copy = { agents = ["pi"], repos = ${HERE} } }\n`;
+    const { needsYou, plan } = await run(text);
+    expect(needsYou).toEqual([]);
+    expect(plan.actions.filter((a) => a.kind === "json")).toEqual([]);
+    const { policy } = parsePolicy(text, readdirSync(lib));
+    const links = await planLinks(policy, device(), "all", loadState());
+    expect(links.actions.filter((a) => a.kind === "link" && a.skill === "pr")).toEqual([]);
+  });
+
+  it("does not report a tracked repo copy that every reading agent with a lever turns off", async () => {
+    library(["pr"]);
+    write(join(repo, ".agents/skills/pr/SKILL.md"), "---\nname: pr\n---\nteam\n");
+    commitAll();
+    const state = loadState();
+    state.links[join(repo, ".agents/skills/pr")] = join(lib, "pr");
+    const { policy } = parsePolicy(`[skills]\npr = { agents = ["antigravity", "claude"] }\n`, readdirSync(lib));
+    await planLinks(policy, device(), "all", state);
+    const again = await planLinks(policy, device(), "all", state);
+    expect(again.needsYou.filter((n) => n.reason_code === "cannot_enforce")).toEqual([]);
+  });
+
   it("leaves a tracked .pi/settings.json alone when the repo copy matches the personal one", async () => {
     library(["pr"]);
     repoCopy("pr");

@@ -100,6 +100,19 @@ export function explain(p: Policy, item: string, agent: string, repo: string | n
 export const visible = (p: Policy, item: string, agent: string, repo: string | null): boolean =>
   explain(p, item, agent, repo).visible;
 
+export type RepoChoice = "subscribe" | "override" | "disable";
+
+// For a repo that ships the item in tracked files: use the repo's copy, use yours and hide the repo's, or turn it off.
+// null where the item has no entry (the repo's copy stays, unmanaged) or the repo does not ship it (the reach decides).
+export function repoChoice(p: Policy, item: string, agent: string, repo: string, ships: boolean): RepoChoice | null {
+  if (!ships || !p.reach[item]) return null;
+  const copy = p.repoCopy?.[item];
+  if (copy && reaches(p.groups, copy, agent, repo)) return "subscribe";
+  const on = visible(p, item, agent, repo);
+  if (p.repoOnly?.includes(item)) return on ? "subscribe" : "disable";
+  return on ? "override" : "disable";
+}
+
 function candidates(p: Policy): string[] {
   const all = new Set<string>([...Object.keys(p.reach), ...expandItems(p, Object.keys(p.sources).map((s) => `source:${s}`))]);
   return [...all].sort();

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parsePolicy } from "../../src/policy/parse.js";
-import { effective, entryText, expandItems, explain, matrix, sourcesOf, visible } from "../../src/policy/resolve.js";
+import { effective, entryText, expandItems, explain, matrix, repoChoice, sourcesOf, visible } from "../../src/policy/resolve.js";
 
 const contract = readFileSync(new URL("../fixtures/agentcfg.toml", import.meta.url), "utf8");
 const library = [
@@ -182,5 +182,24 @@ describe("a source's skills inherit its reach, minus exclude", () => {
 
   it("matrix has a source:s row", () => {
     expect(matrix(flat.policy, { repo: null }).rows.map((r) => r.item)).toContain("source:s");
+  });
+});
+
+describe("repoChoice", () => {
+  const R = "github.com/o/r";
+  const p = parsePolicy(
+    `[skills]\npr = { agents = ["pi", "codex"], repo_copy = { agents = ["pi"], repos = ["${R}"] } }\n\n[mcp.gh]\nagents = ["codex"]\n`, ["pr", "humanizer"],
+  ).policy;
+  it.each([
+    ["skill:pr", "pi", R, true, "subscribe"],
+    ["skill:pr", "codex", R, true, "override"],
+    ["skill:pr", "claude", R, true, "disable"],
+    ["skill:pr", "pi", "github.com/o/other", true, "override"],
+    ["skill:pr", "pi", R, false, null],
+    ["mcp:gh", "codex", R, true, "subscribe"],
+    ["mcp:gh", "claude", R, true, "disable"],
+    ["skill:humanizer", "pi", R, true, null],
+  ] as const)("%s for %s in %s (ships: %s) is %s", (item, agent, repo, ships, want) => {
+    expect(repoChoice(p, item, agent, repo, ships)).toBe(want);
   });
 });
