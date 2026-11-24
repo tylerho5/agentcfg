@@ -167,6 +167,21 @@ describe("overlay on a tracked file", () => {
     expect(flagged()).toBe(true);
   });
 
+  it("keeps an upstream-parked file parked across a local commit until the change is merged", async () => {
+    await render();
+    up.commit({ ".pi/settings.json": `{\n  "theme": "dark",\n  "model": "x"\n}\n` });
+    git(repo, "fetch", "-q");
+    await render();
+    write(join(repo, "other.txt"), "x\n");
+    git(repo, "add", "other.txt");
+    git(repo, "commit", "-qm", "local");
+    await render();
+    expect(flagged()).toBe(false);
+    expect(tryGit(repo, "pull", "-q", "--no-rebase")).toBeNull();
+    await render();
+    expect(flagged()).toBe(true);
+  });
+
   it("does not park for a local commit that upstream lacks", async () => {
     write(piFile(), `{\n  "theme": "light"\n}\n`);
     git(repo, "commit", "-qam", "local");
