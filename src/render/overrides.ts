@@ -6,6 +6,7 @@ import {
   replaceCodexPart, setCodexPluginEnabled, SKILLS_PART, skillsConfigBody,
 } from "../agents/codex.js";
 import { activeAgents, loadRegistry, projectTrusted, type AgentDef, type Env, type PluginToggleLever } from "../agents/registry.js";
+import { readMcpJson } from "../agents/pi.js";
 import { expandHome, listLibrary, type Checkout, type Device } from "../device.js";
 import { editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { setMember, setPath } from "../jsonedit.js";
@@ -15,6 +16,7 @@ import { effective } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
 import { blobText, OverlayBusyError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
 import { saveState, type State } from "../state.js";
+import { mcpLocation, ownedAt } from "../surfaces.js";
 import { gitPath } from "../worktrees.js";
 import { fallbackLinks, inside, realish, writeExclude, type ExcludeAction } from "./links.js";
 import type { RenderOutcome } from "./outcome.js";
@@ -38,6 +40,8 @@ export interface JsonOverride {
   on?: string[];
   // set when the file is tracked and agentcfg edits it under skip-worktree
   overlay?: Overlaid;
+  // the kind of item each entry names; skill when absent
+  item?: "mcp";
 }
 
 export interface Overlaid {
@@ -226,12 +230,25 @@ export async function planOverrides(
       .filter((n) => atUser.has(n) && existsSync(join(root, n)));
   };
 
-  interface Want { file: string; key: string; shape: "list" | "map"; entries: Set<string>; hide: Set<string>; on: Set<string>; tracked: string; agent: string; wt: string }
+  interface Want { file: string; key: string; shape: "list" | "map"; entries: Set<string>; hide: Set<string>; on: Set<string>; tracked: string; agent: string; wt: string; item?: "mcp" }
   const wants = new Map<string, Want>();
-  const want = (file: string, key: string, shape: Want["shape"], tracked: string, agent: string, wt: string): Want => {
+  const want = (file: string, key: string, shape: Want["shape"], tracked: string, agent: string, wt: string, item?: "mcp"): Want => {
     const id = `${file}\0${key}`;
-    if (!wants.has(id)) wants.set(id, { file, key, shape, entries: new Set(), hide: new Set(), on: new Set(), tracked, agent, wt });
+    if (!wants.has(id)) wants.set(id, { file, key, shape, entries: new Set(), hide: new Set(), on: new Set(), tracked, agent, wt, ...(item ? { item } : {}) });
     return wants.get(id)!;
+  };
+  // Servers the checkout's own .mcp.json defines that the policy turns off for the agent here; agentcfg's own entries excluded.
+  const repoMcpOff = (a: string, wt: string, source: string): string[] => {
+    const file = join(wt, source);
+    let names: string[];
+    try {
+      names = Object.keys(readMcpJson(readFileSync(file, "utf8")));
+    } catch {
+      return [];
+    }
+    const mine = ownedAt(state, mcpLocation("json", file));
+    const on = new Set(effective(policy, a, co.identity).mcp);
+    return names.filter((n) => policy.reach[`mcp:${n}`] && !on.has(n) && mine[n] === undefined);
   };
 
   for (const wt of co.worktrees) {
@@ -248,6 +265,10 @@ export async function planOverrides(
         for (const r of def.skillRoots.project.filter((x) => x.kind === "family")) {
           for (const f of hideable(a, wt, duplicateFolders(join(wt, r.path), visible(a)))) codexEntries.push(join(wt, r.path, f, "SKILL.md"));
         }
+      }
+      if (def.mcpjsonHide) {
+        const w = want(join(wt, def.mcpjsonHide.file), def.mcpjsonHide.key, "list", "cannot_enforce", a, wt, "mcp");
+        for (const n of repoMcpOff(a, wt, def.mcpjsonHide.source)) w.entries.add(n);
       }
       if (def.skillHide) {
         const w = want(join(wt, def.skillHide.file), def.skillHide.key, "map", "cannot_enforce", a, wt);
@@ -278,7 +299,7 @@ export async function planOverrides(
         plan.unchanged.push({ items: [], reason_code: "overlay_parked", reason: parkedReason(w.file, gate.why) });
         continue;
       }
-      if ((gate.kind === "overlay" || gate.kind === "skip") && w.shape === "list") {
+      if ((gate.kind === "overlay" || gate.kind === "skip") && w.shape === "list" && !w.item) {
         // A repo copy identical to the personal one needs no edit to a tracked file.
         const copies = (e: string) => def.skillRoots.project.filter((r) => r.kind === "family").map((r) => join(wt, r.path, e.replace(/^!/, "")));
         const same = entries.filter((e) => {
@@ -306,13 +327,13 @@ export async function planOverrides(
       if (gate.kind === "overlay") {
         const on = entries.filter((e) => w.on.has(e));
         const overlay = { worktree: gate.worktree, rel: gate.rel, base: gate.base };
-        plan.actions.push({ kind: "json", file: w.file, key: w.key, shape: w.shape, entries, tracked: w.tracked, scope: scopeId, agent: w.agent, overlay, ...(on.length ? { on } : {}) });
+        plan.actions.push({ kind: "json", file: w.file, key: w.key, shape: w.shape, entries, tracked: w.tracked, scope: scopeId, agent: w.agent, overlay, ...(on.length ? { on } : {}), ...(w.item ? { item: w.item } : {}) });
         continue;
       }
       sawJson = true;
       jsonFiles.push(w.file);
       const on = entries.filter((e) => w.on.has(e));
-      plan.actions.push({ kind: "json", file: w.file, key: w.key, shape: w.shape, entries, tracked: w.tracked, scope: scopeId, agent: w.agent, ...(on.length ? { on } : {}) });
+      plan.actions.push({ kind: "json", file: w.file, key: w.key, shape: w.shape, entries, tracked: w.tracked, scope: scopeId, agent: w.agent, ...(on.length ? { on } : {}), ...(w.item ? { item: w.item } : {}) });
     }
   }
 
@@ -466,17 +487,17 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
     }
   };
   // An "on" entry shows a skill the user settings turn off, so it reports the opposite direction.
-  const report = (file: string, agent: string, before: string[], after: string[], scope: string, on: (e: string) => boolean = () => false) => {
+  const report = (file: string, agent: string, before: string[], after: string[], scope: string, on: (e: string) => boolean = () => false, kind = "skill") => {
     const way = (e: string, b: string, x: string) => (on(e) ? [x, b] : [b, x]);
     for (const e of after.filter((x) => !before.includes(x))) {
       const [b, x] = way(e, "shown", "hidden");
-      out.changed.push({ operation: "override", item: `skill:${folderOf(e)}`, summary: on(e) ? `Set ${e} on in ${file}` : `Set ${e} in ${file}` });
-      out.outcomes.push({ item: `skill:${folderOf(e)}`, agent, scope, layer: "config", before: b!, after: x!, state: "applied", file });
+      out.changed.push({ operation: "override", item: `${kind}:${folderOf(e)}`, summary: on(e) ? `Set ${e} on in ${file}` : `Set ${e} in ${file}` });
+      out.outcomes.push({ item: `${kind}:${folderOf(e)}`, agent, scope, layer: "config", before: b!, after: x!, state: "applied", file });
     }
     for (const e of before.filter((x) => !after.includes(x))) {
       const [b, x] = way(e, "hidden", "shown");
-      out.changed.push({ operation: "unoverride", item: `skill:${folderOf(e)}`, summary: `Removed ${e} from ${file}` });
-      out.outcomes.push({ item: `skill:${folderOf(e)}`, agent, scope, layer: "config", before: b!, after: x!, state: "applied", file });
+      out.changed.push({ operation: "unoverride", item: `${kind}:${folderOf(e)}`, summary: `Removed ${e} from ${file}` });
+      out.outcomes.push({ item: `${kind}:${folderOf(e)}`, agent, scope, layer: "config", before: b!, after: x!, state: "applied", file });
     }
   };
 
@@ -514,7 +535,7 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
           writeOwned(state, a.file, a.key, edit.owned, edit.on);
           if (!ownsAny(state, a.file)) delete state.keys[`exclude:${a.file}`];
           const before = owned.filter((e) => !edit.flipped.includes(e));
-          report(a.file, a.agent, before, edit.owned, a.scope, (e) => (edit.owned.includes(e) ? a.on?.includes(e) ?? false : edit.prior[e] === "on"));
+          report(a.file, a.agent, before, edit.owned, a.scope, (e) => (edit.owned.includes(e) ? a.on?.includes(e) ?? false : edit.prior[e] === "on"), a.item);
           if (edit.hand.length) {
             out.needsYou.push({
               reason_code: "hand_edited",

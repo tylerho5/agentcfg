@@ -135,6 +135,14 @@ export function checkControl(
   return null;
 }
 
+const parseOrNull = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+};
+
 const readJson = (file: string): unknown => {
   try {
     return JSON.parse(readFileSync(file, "utf8"));
@@ -389,7 +397,11 @@ async function repos(env: Env, checkouts: Checkout[], previous: Record<string, R
     for (const file of mcpFiles) {
       if (!(await tracked(c.path, [file])).includes(file)) continue;
       const s = slot(servers, c.identity);
-      for (const n of mcpServerNames(readJson(join(c.path, file)))) s.provides.add(`mcp:${n}`);
+      // A file agentcfg edits under skip-worktree is read as the index has it, so its edits never read as the team's.
+      const flagged = (await runGit(c.path, ["ls-files", "-v", "--", file]).catch(() => null))?.stdout.startsWith("S ");
+      const committed = flagged ? await runGit(c.path, ["show", `:${file}`]).catch(() => null) : null;
+      const doc = flagged ? (committed?.status === 0 ? parseOrNull(committed.stdout) : null) : readJson(join(c.path, file));
+      for (const n of mcpServerNames(doc)) s.provides.add(`mcp:${n}`);
       agents.filter((a) => a.mcp.project === file).forEach((a) => s.agents.add(a.id));
     }
   }
