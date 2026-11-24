@@ -9,7 +9,7 @@ import { agentLabel, type NeedsYou } from "../output.js";
 import { effective, sourceMode } from "../policy/resolve.js";
 import { parseItemId, type Policy } from "../policy/types.js";
 import { changedInCheckout } from "../sources/capture.js";
-import { overlayGate } from "../overlay.js";
+import { overlayGate, parkedReason } from "../overlay.js";
 import type { State } from "../state.js";
 import { gitPath } from "../worktrees.js";
 import { PLUGIN_KEY, readOwned, type OverridePlan, type PluginWant } from "./overrides.js";
@@ -147,7 +147,7 @@ export async function planPlugins(args: PluginPlanArgs): Promise<OverridePlan> {
         continue;
       }
       if (gate.kind === "parked") {
-        plan.unchanged.push({ items: [], reason_code: "overlay_parked", reason: `${file} is parked, so ${NAME} leaves it as the repo has it until HEAD moves` });
+        plan.unchanged.push({ items: [], reason_code: "overlay_parked", reason: parkedReason(file, gate.why) });
         continue;
       }
       if (gate.kind !== "skip") {
