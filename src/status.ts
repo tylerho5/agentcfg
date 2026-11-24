@@ -3,7 +3,7 @@ import { dirname, join, sep } from "node:path";
 import { safeMessage } from "./agents/mcpserver.js";
 import { activeAgents, loadRegistry, type AgentDef } from "./agents/registry.js";
 import { capture } from "./capture.js";
-import { discoverCheckouts, expandHome, listLibrary, type Checkout } from "./device.js";
+import { expandHome, listLibrary, type Checkout } from "./device.js";
 import { checkControl } from "./external.js";
 import { externalLabel, externalUnion, readInventories } from "./inventory.js";
 import { scanIntake } from "./intake.js";
@@ -22,7 +22,7 @@ import { pluginStates } from "./render/plugin-state.js";
 import { dirtyPaths } from "./repo.js";
 import { loadState, type State } from "./state.js";
 import { mcpLocation, ownedAt, ownedLocations } from "./surfaces.js";
-import { context, countRange, git, note, pendingOwnEdits, plural, readDevice, realOr, scopeCheckouts, uncommitted, type Ctx, type SyncDeps } from "./sync.js";
+import { context, countRange, git, note, pendingOwnEdits, planningInputs, plural, readDevice, realOr, uncommitted, type Ctx, type SyncDeps } from "./sync.js";
 import { changedSkillFolders, commitsBehind } from "./sources/cache.js";
 import { parsePolicyAt } from "./sources/catalog.js";
 import { observeNative, planNative, type NativeAction } from "./sources/native.js";
@@ -176,19 +176,20 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
   }
   const policy = parsed.policy;
   const registry = loadRegistry(policy, ctx.env);
-  const checkouts = await discoverCheckouts(device);
+  const { scoped, checkouts, needsYou: unreadable } = await planningInputs(ctx, device, state, out.unchanged);
+  out.needsYou.push(...unreadable);
 
-  for (const c of await scanIntake(device, registry, ctx.now(), { state })) {
+  for (const c of await scanIntake(scoped, registry, ctx.now(), { state })) {
     if (c.kind === "adopt") for (const agent of c.agents) pending(`skill:${c.name}`, agent, "user", "harness folder", `skill:${c.name} would be adopted into the library`);
     else if (c.needsYou) out.needsYou.push(c.needsYou);
   }
-  const cap = await capture(device, text, { state: structuredClone(state), env: ctx.env, checkouts, getSecret: ctx.getSecret, setSecret: async () => undefined });
+  const cap = await capture(scoped, text, { state: structuredClone(state), env: ctx.env, checkouts, getSecret: ctx.getSecret, setSecret: async () => undefined });
   for (const ch of cap.changes) drift.push(`${ch.item} would be captured`);
   out.effect.push(...cap.effects.map((e): Effect => ({ ...e, after: e.before, state: "unchanged" })));
   out.needsYou.push(...cap.needsYou, ...cap.conflicts.map((c) => ({ reason_code: c.reason_code, agent: c.agent, scope: c.scope, action: c.action })));
 
-  const plugins = pluginStates(policy, device, state, ctx.env);
-  const links = await planLinks(policy, device, "all", state, ctx.env, plugins);
+  const plugins = pluginStates(policy, scoped, state, ctx.env);
+  const links = await planLinks(policy, scoped, "all", state, ctx.env, plugins);
   out.needsYou.push(...links.needsYou);
   const skills = new Set<string>();
   const agents = activeAgents(policy).filter((a) => registry[a]);
@@ -215,7 +216,7 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
     if (wait) drift.push(`${item} needs ${a.kind === "link" ? "a link" : "unlinking"} at ${a.path}`);
   }
   for (const co of checkouts) {
-    const ov = await planOverrides(policy, device, co, state, ctx.env, plugins);
+    const ov = await planOverrides(policy, scoped, co, state, ctx.env, plugins);
     out.needsYou.push(...ov.needsYou);
     for (const a of ov.actions) {
       if (a.kind === "exclude" || a.kind === "plugin") continue;
@@ -237,7 +238,7 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
     out.effect.push({ item: `skill:${x.skill}`, agent: "all", scope: x.repo, layer: "source", before: x.state, after: x.state, state: "unchanged" });
     out.needsYou.push({ reason_code: `export_${x.state}`, scope: x.repo, action: EXPORT_ACTIONS[x.state](x.skill, x.repo) });
   }
-  const mcp = await planMcp(policy, device, "all", state, { env: ctx.env, getSecret: ctx.getSecret });
+  const mcp = await planMcp(policy, scoped, "all", state, { env: ctx.env, getSecret: ctx.getSecret });
   out.needsYou.push(...mcp.needsYou);
   const servers = new Set(mcp.unchanged.flatMap((u) => u.items).filter((i) => i.startsWith("mcp:")));
   const drifted = new Set<string>();
@@ -357,9 +358,8 @@ export async function planSync(deps: SyncDeps, opts: { scope: "here" | "all"; wi
   const policy = parsed.policy;
   const registry = loadRegistry(policy, ctx.env);
   const agents = activeAgents(policy).filter((a) => registry[a]);
-  const { scoped, here: start, needsYou: unreadable } = await scopeCheckouts(ctx, device, state, out.unchanged);
+  const { scoped, here: start, checkouts, needsYou: unreadable } = await planningInputs(ctx, device, state, out.unchanged);
   out.needsYou.push(...unreadable);
-  const checkouts = await discoverCheckouts(scoped);
   const here = opts.scope === "here" ? start : null;
   const planned: Effect["state"] = "planned";
   const row = (item: string, agent: string, scope: string, layer: string, before: string, after: string) =>
