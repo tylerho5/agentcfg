@@ -10,7 +10,7 @@ import { gitHook, installGitHooks } from "../src/hooks/git.js";
 import { stableNode, type Launch } from "../src/hooks/launch.js";
 import { installPiExtension } from "../src/hooks/pi.js";
 import { installServices } from "../src/hooks/timer.js";
-import { startWatch } from "../src/hooks/watch.js";
+import { startWatch, watchBuild } from "../src/hooks/watch.js";
 import { loadState } from "../src/state.js";
 import { tempDir } from "./helpers/git.js";
 
@@ -311,5 +311,27 @@ describe("timer and watcher", () => {
     await new Promise((r) => setTimeout(r, 600));
     w.close();
     expect(syncs).toBe(1);
+  });
+
+  it("stops the watcher once when the build it started from is replaced", async () => {
+    let build: string | null = "0.14.0|100";
+    let stale = 0;
+    const w = watchBuild({ read: () => build, onStale: () => void stale++, everyMs: 20 });
+    await new Promise((r) => setTimeout(r, 60));
+    expect(stale).toBe(0);
+    build = "0.14.1|200";
+    await new Promise((r) => setTimeout(r, 100));
+    w.close();
+    expect(stale).toBe(1);
+  });
+
+  it("keeps the watcher running while the build is unreadable mid-upgrade", async () => {
+    let build: string | null = "0.14.0|100";
+    let stale = 0;
+    const w = watchBuild({ read: () => build, onStale: () => void stale++, everyMs: 20 });
+    build = null;
+    await new Promise((r) => setTimeout(r, 80));
+    w.close();
+    expect(stale).toBe(0);
   });
 });
