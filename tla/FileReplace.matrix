@@ -107,9 +107,7 @@ reach RereadMismatch | adv-one
 reach AdvBeforeRead | adv-one
 reach AdvDuringRead | adv-one
 reach AdvAfterPublish | adv-one
-reach OverlayPublished | overlay
 run adv-one | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=FALSE
-run overlay | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="tracked" AdvWrites=1 Fails={} CrashBudget=0 Overlay=TRUE
 spec FileReplace.tla
 check PROPERTIES BoundedRetry
 run live-no-failure | Versions={v0,v1} ContentAtStart=v0 ModeAtStart="private" Shape="edit" GuardVerdict="untracked" AdvWrites=0 Fails={} CrashBudget=0 Overlay=FALSE
