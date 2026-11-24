@@ -225,11 +225,11 @@ export async function planOverrides(
       .filter((n) => atUser.has(n) && existsSync(join(root, n)));
   };
 
-  interface Want { file: string; key: string; shape: "list" | "map"; entries: Set<string>; hide: Set<string>; on: Set<string>; tracked: string; agent: string }
+  interface Want { file: string; key: string; shape: "list" | "map"; entries: Set<string>; hide: Set<string>; on: Set<string>; tracked: string; agent: string; wt: string }
   const wants = new Map<string, Want>();
-  const want = (file: string, key: string, shape: Want["shape"], tracked: string, agent: string): Want => {
+  const want = (file: string, key: string, shape: Want["shape"], tracked: string, agent: string, wt: string): Want => {
     const id = `${file}\0${key}`;
-    if (!wants.has(id)) wants.set(id, { file, key, shape, entries: new Set(), hide: new Set(), on: new Set(), tracked, agent });
+    if (!wants.has(id)) wants.set(id, { file, key, shape, entries: new Set(), hide: new Set(), on: new Set(), tracked, agent, wt });
     return wants.get(id)!;
   };
 
@@ -241,7 +241,7 @@ export async function planOverrides(
         const dups = def.skillRoots.project
           .filter((r) => r.kind === "family")
           .flatMap((r) => [...duplicateFolders(join(wt, r.path), visible(a)), ...ownedFolders(a, join(wt, r.path))]);
-        const w = want(join(wt, hide.file), hide.key, "list", "no_local_lever", a);
+        const w = want(join(wt, hide.file), hide.key, "list", "no_local_lever", a, wt);
         for (const f of hideable(a, wt, [...new Set(dups)])) w.entries.add(`!${f}`);
       } else if (hide?.kind === "codex-skills-config") {
         for (const r of def.skillRoots.project.filter((x) => x.kind === "family")) {
@@ -249,7 +249,7 @@ export async function planOverrides(
         }
       }
       if (def.skillHide) {
-        const w = want(join(wt, def.skillHide.file), def.skillHide.key, "map", "cannot_enforce", a);
+        const w = want(join(wt, def.skillHide.file), def.skillHide.key, "map", "cannot_enforce", a, wt);
         for (const n of hidden(a)) {
           w.entries.add(n);
           w.hide.add(n);
@@ -264,7 +264,7 @@ export async function planOverrides(
 
   for (const wt of co.worktrees) {
     for (const w of wants.values()) {
-      if (!inside(wt, w.file)) continue;
+      if (w.wt !== wt) continue;
       let entries = [...w.entries].sort();
       if (entries.length === 0 && readOwned(state, w.file, w.key).length === 0) continue;
       const def = registry[w.agent]!;

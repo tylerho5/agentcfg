@@ -128,6 +128,8 @@ export const inside = (dir: string, p: string) => {
   const rel = relative(dir, p);
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 };
+export const deepestWorktree = (worktrees: string[], p: string): string | undefined =>
+  worktrees.filter((w) => inside(w, p)).sort((a, b) => b.length - a.length)[0];
 const posixRel = (dir: string, p: string) => relative(dir, p).split(sep).join("/");
 const andList = (xs: string[]) => (xs.length <= 2 ? xs.join(" and ") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
 
@@ -414,7 +416,7 @@ export async function planLinks(
   const readersSee = (p: string, skill: string): boolean => {
     const root = realish(dirname(p));
     for (const co of checkouts) {
-      const wt = co.worktrees.find((w) => inside(w, p));
+      const wt = deepestWorktree(co.worktrees, p);
       if (!wt) continue;
       const readers = agents.filter((a) => registry[a]!.skillRoots.project.some((r) => realish(join(wt, r.path)) === root));
       return readers.length > 0 && readers.every((a) => skillsFor(a, co.identity).includes(skill));
@@ -608,9 +610,10 @@ export async function createDirLink(target: string, link: string, opts: LinkOpti
 
 export async function writeExclude(a: ExcludeAction, state: State, extra: string[] = []) {
   const kept = Object.keys(state.keys).filter((k) => k.startsWith("exclude:")).map((k) => k.slice(8));
-  const lines = [...Object.keys(state.links), ...kept, ...extra].flatMap((p) =>
-    a.worktrees.filter((w) => inside(w, p)).map((w) => `/${posixRel(w, p)}`),
-  );
+  const lines = [...Object.keys(state.links), ...kept, ...extra].flatMap((p) => {
+    const w = deepestWorktree(a.worktrees, p);
+    return w ? [`/${posixRel(w, p)}`] : [];
+  });
   let current = "";
   try {
     current = await readFile(a.file, "utf8");
