@@ -73,7 +73,14 @@ export function ownedItems(state: State, file: string): string[] {
       continue;
     }
     if (k.startsWith("pluginwrote:")) for (const id of Object.keys(v as object)) items.add(`plugin:${id.split("@")[0]}`);
-    else if (Array.isArray(v)) for (const e of v) items.add(`skill:${String(e).replace(/^!/, "")}`);
+    else if (Array.isArray(v)) {
+      const mcp = /^mcp(hide|off):/.test(k) || k.endsWith(":disabledMcpjsonServers");
+      for (const e of v) items.add(`${mcp ? "mcp" : "skill"}:${String(e).replace(/^!/, "")}`);
+    }
+  }
+  for (const k of entryKeys(state, file).hashes) {
+    const m = /^mcp:[^:]+:.*?#(.+)$/.exec(k);
+    if (m) items.add(`mcp:${m[1]}`);
   }
   return [...items].sort();
 }

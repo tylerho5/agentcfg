@@ -7,7 +7,7 @@ import type { Device } from "../../src/device.js";
 import type { Runner } from "../../src/exec.js";
 import { NAME } from "../../src/name.js";
 import { parsePolicy } from "../../src/policy/parse.js";
-import { settleOverlays } from "../../src/overlay.js";
+import { inspectOverlays, settleOverlays } from "../../src/overlay.js";
 import { applyMcp, planMcp, type McpApplyOptions } from "../../src/render/mcp.js";
 import { serverHash } from "../../src/agents/mcpserver.js";
 import { loadState, saveState, stateFile } from "../../src/state.js";
@@ -233,6 +233,48 @@ describe("MCP rendering", () => {
     await run("");
     expect(read(file)).toBe(team);
     expect(flagged()).toBe(false);
+  });
+
+  it("plans a tracked Pi file in a worktree nested under the repo against that worktree", async () => {
+    const a = repo("a", "https://github.com/acme/a");
+    const team = `{
+  "mcpServers": { "ctx": { "command": "team" } }
+}
+`;
+    write(join(a, ".pi/mcp-adapter.json"), team);
+    git(a, "add", "-A");
+    git(a, "commit", "-q", "-m", "team");
+    const nested = join(a, ".claude/worktrees/n");
+    git(a, "worktree", "add", "-q", "-b", "n", nested);
+    const file = join(nested, ".pi/mcp-adapter.json");
+    const flagged = (d: string) => git(d, "ls-files", "-v", "--", ".pi/mcp-adapter.json").startsWith("S ");
+
+    expect((await run(defs({ ctx: `${PI}
+${ACME}` }))).needsYou).toEqual([]);
+    expect(json(file).mcpServers.ctx).toEqual({ command: "npx", args: ["-y", "ctx"] });
+
+    const { plan, needsYou } = await run("");
+    expect(plan.actions.filter((x) => x.kind === "json" && x.file === file)).toHaveLength(1);
+    expect(needsYou).toEqual([]);
+    expect(read(file)).toBe(team);
+    expect(flagged(nested)).toBe(false);
+  });
+
+  it("labels the repo's Pi server a tracked overlay edits as mcp, not skill", async () => {
+    const a = repo("a", "https://github.com/acme/a");
+    write(join(a, ".pi/mcp-adapter.json"), `{
+  "mcpServers": { "ctx": { "command": "team" } }
+}
+`);
+    git(a, "add", "-A");
+    git(a, "commit", "-q", "-m", "team");
+    const items = async () => (await inspectOverlays(loadState(), () => true)).unchanged.flatMap((u) => u.items);
+
+    await run(defs({ ctx: `${PI}
+${ACME}` }));
+    expect(await items()).toEqual(["mcp:ctx"]);
+    await run(defs({ ctx: `on = [{ ${PI}, repos = { except = ["github.com/acme/*"] } }]` }));
+    expect(await items()).toEqual(["mcp:ctx"]);
   });
 
   it("a release-only pass over a tracked Codex file writes nothing and reports nothing", async () => {

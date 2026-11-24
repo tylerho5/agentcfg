@@ -16,7 +16,7 @@ import { EditConflictError, editFile, TrackedCheckError, TrackedPathError } from
 import { setPath } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
-import { blobText, OverlayBusyError, overlayGate, overlayWriter } from "../overlay.js";
+import { blobText, OverlayBusyError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
 import { effective, explain } from "../policy/resolve.js";
 import type { McpDef, Policy } from "../policy/types.js";
 import { getSecret } from "../secrets.js";
@@ -28,7 +28,7 @@ import {
 import { gitPath, trackedPaths } from "../worktrees.js";
 import { deviceExternal } from "../inventory.js";
 import { applyConnectors, planConnectors, type ConnectorsAction } from "./connectors.js";
-import { inside, writeExclude, type ExcludeAction, type LinkScope } from "./links.js";
+import { deepestWorktree, inside, writeExclude, type ExcludeAction, type LinkScope } from "./links.js";
 import type { RenderOutcome } from "./outcome.js";
 import type { Overlaid } from "./overrides.js";
 
@@ -461,7 +461,7 @@ export async function planMcp(
     }
     // A checkout that still exists but was not discovered this run (moved remote, outside the search roots) keeps its entries.
     if (!co && (scope !== "all" || !userLoc)) continue;
-    const base = co ? (kind === "claude" ? co.path : co.worktrees.find((w) => inside(w, path)) ?? co.path) : null;
+    const base = co ? (kind === "claude" ? co.path : deepestWorktree(co.worktrees, path) ?? co.path) : null;
     if (kind === "claude") {
       const cwd = path === "user" ? null : path.slice("local:".length);
       target({ action: claudeAction("claude", cwd, cwd ? `repo:${co?.identity ?? cwd}` : "user"), base, checkout: co ?? null });
@@ -606,7 +606,7 @@ export async function planMcp(
         continue;
       }
       if (gate.kind === "parked") {
-        plan.unchanged.push({ items, reason_code: "overlay_parked", reason: `${a.file} is parked, so ${NAME} leaves it as the repo has it until HEAD moves` });
+        plan.unchanged.push({ items, reason_code: "overlay_parked", reason: parkedReason(a.file, gate.why) });
         continue;
       }
       if (gate.kind === "skip") {
