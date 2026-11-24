@@ -13,7 +13,7 @@ import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
 import { effective } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
-import { OverlayBusyError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
+import { blobText, OverlayBusyError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
 import { saveState, type State } from "../state.js";
 import { gitPath } from "../worktrees.js";
 import { fallbackLinks, inside, realish, writeExclude, type ExcludeAction } from "./links.js";
@@ -76,6 +76,7 @@ export interface PluginAction {
   drop: string[];
   keep: string[];
   items: Record<string, string>;
+  overlay?: Overlaid;
 }
 
 export type OverrideAction = JsonOverride | CodexOverride | PluginAction | ExcludeAction;
@@ -676,25 +677,36 @@ async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideR
   let hand: PluginWant[] = [];
   let handEdited = false;
   const hashKey = `codex:${a.file}:${PLUGINS_PART}`;
+  // Under an overlay an entry the repo's version has is the repo's: agentcfg may change it, and undo copies it back.
+  const baseText = a.overlay ? await blobText(a.overlay.worktree, a.overlay.base) : null;
+  if (a.overlay && baseText === null) throw new Error(`could not read the repo's version of ${a.file}`);
+  // codex entries agentcfg sets in place, outside its region
+  let placed: PluginWant[] = [];
   // An entry the file already had, and agentcfg did not write, stays the user's.
-  const claim = (present: boolean, w: PluginWant, equal: boolean) => {
-    if (owned.includes(w.id) || !present) mine.push(w);
+  const claim = (present: boolean, w: PluginWant, equal: boolean, repos = false) => {
+    if (owned.includes(w.id) || !present || repos) mine.push(w);
     else if (!equal) hand.push(w);
   };
   await editFile(a.file, (cur) => {
     mine = [];
     hand = [];
+    placed = [];
     if (a.lever === "codex-plugins") {
-      const raw = cur ?? "";
+      let raw = cur ?? "";
       const part = readCodexRegion(raw)[PLUGINS_PART];
       const inPart = part === undefined ? {} : readCodexPlugins(part);
       const all = readCodexPlugins(raw);
-      before = new Map(owned.map((id) => [id, bool(inPart[id]?.enabled)]));
+      const baseDoc = baseText === null ? {} : readCodexPlugins(baseText);
+      const repos = (id: string) => id in baseDoc && !(id in inPart);
+      before = new Map(owned.map((id) => [id, bool((a.overlay ? all : inPart)[id]?.enabled)]));
       for (const w of a.want) {
         const outside = w.id in all && !(w.id in inPart);
         if (!outside) mine.push(w);
+        else if (repos(w.id)) placed.push(w);
         else if (bool(all[w.id]!.enabled) !== w.on) hand.push(w);
       }
+      for (const id of owned) if (!wanted.has(id) && !keep.includes(id) && repos(id)) raw = setCodexPluginEnabled(raw, id, bool(baseDoc[id]!.enabled));
+      for (const w of placed) raw = setCodexPluginEnabled(raw, w.id, w.on);
       const body = pluginsBody(mine);
       const stamp = state.hashes[hashKey];
       if (part !== undefined && codexPartHash(part) !== stamp && codexRawPartHash(part) !== stamp) {
@@ -702,36 +714,53 @@ async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideR
         return undefined;
       }
       const next = replaceCodexPart(raw, PLUGINS_PART, body);
-      return next.trim() === "" && cur !== null ? null : next;
+      return next.trim() === "" && cur !== null && !a.overlay ? null : next;
     }
     const { base, doc } = objectDoc(cur);
+    const baseDoc = baseText === null ? {} : objectDoc(baseText).doc;
+    const mayRemove = !a.overlay && (owned.length > 0 || cur === null);
     if (a.lever === "json-map") {
       const had = doc[key];
       if (had !== undefined && !isObj(had)) throw new Error(`${key} is not an object`);
       const map: Record<string, unknown> = { ...(had ?? {}) };
+      const repoMap = isObj(baseDoc[key]) ? (baseDoc[key] as Record<string, unknown>) : {};
       before = new Map(owned.map((id) => [id, bool(map[id])]));
-      for (const id of owned) if (!wanted.has(id) && !keep.includes(id)) delete map[id];
-      for (const w of a.want) claim(w.id in map, w, map[w.id] === w.on);
+      for (const id of owned) {
+        if (wanted.has(id) || keep.includes(id)) continue;
+        if (id in repoMap) map[id] = repoMap[id];
+        else delete map[id];
+      }
+      for (const w of a.want) claim(w.id in map, w, map[w.id] === w.on, w.id in repoMap);
       for (const w of mine) map[w.id] = w.on;
       if (JSON.stringify(had ?? {}) === JSON.stringify(map)) return undefined;
-      return withMember(cur, base, doc, key, Object.keys(map).length ? map : undefined, owned.length > 0 || cur === null);
+      return withMember(cur, base, doc, key, Object.keys(map).length ? map : undefined, mayRemove);
     }
     const had = doc[key];
     if (had !== undefined && !Array.isArray(had)) throw new Error(`${key} is not an array`);
     let list: unknown[] = [...((had as unknown[] | undefined) ?? [])];
-    before = new Map(owned.map((id) => [id, list.some((e) => piSource(e) === id) ? false : null]));
-    list = list.filter((e) => !(owned.includes(piSource(e) ?? "") && !wanted.has(piSource(e)!) && !keep.includes(piSource(e)!)));
+    const repoList = Array.isArray(baseDoc[key]) ? (baseDoc[key] as unknown[]) : [];
+    const repoEntry = (id: string) => repoList.find((e) => piSource(e) === id);
+    before = new Map(owned.map((id) => {
+      const e = list.find((x) => piSource(x) === id);
+      return [id, e === undefined ? null : a.overlay ? !isPiOff(e, id) : false];
+    }));
+    list = list.flatMap((e) => {
+      const id = piSource(e) ?? "";
+      if (!owned.includes(id) || wanted.has(id) || keep.includes(id)) return [e];
+      const repo = repoEntry(id);
+      return repo === undefined ? [] : [repo];
+    });
     for (const w of a.want) {
       const i = list.findIndex((e) => piSource(e) === w.id);
       const off = i >= 0 && isPiOff(list[i], w.id);
-      claim(i >= 0, w, off);
+      claim(i >= 0, w, off, repoEntry(w.id) !== undefined);
       if (!mine.includes(w) || off) continue;
       if (i >= 0) list[i] = piOff(w.id);
       else list.push(piOff(w.id));
     }
     if (JSON.stringify(had ?? []) === JSON.stringify(list)) return undefined;
-    return withMember(cur, base, doc, key, list.length ? list : undefined, owned.length > 0 || cur === null);
-  });
+    return withMember(cur, base, doc, key, list.length ? list : undefined, mayRemove);
+  }, a.overlay ? { overlay: overlayWriter(state, a.file, a.overlay) } : {});
   if (handEdited) {
     out.needsYou.push({
       reason_code: "hand_edited", agent: a.agent, scope: a.scope,
@@ -739,14 +768,15 @@ async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideR
     });
     return;
   }
-  const now = mine.map((w) => w.id);
+  const region = mine.map((w) => w.id);
+  const now = [...region, ...placed.map((w) => w.id)];
   writeOwned(state, a.file, key, [...now, ...keep]);
   const prev = readWrote(state, a.file);
-  const wrote = Object.fromEntries([...keep.filter((id) => id in prev).map((id) => [id, prev[id]!]), ...mine.map((w) => [w.id, w.on])]);
+  const wrote = Object.fromEntries([...keep.filter((id) => id in prev).map((id) => [id, prev[id]!]), ...[...mine, ...placed].map((w) => [w.id, w.on])]);
   if (Object.keys(wrote).length) state.keys[wroteKey(a.file)] = JSON.stringify(wrote);
   else delete state.keys[wroteKey(a.file)];
   if (a.lever === "codex-plugins") {
-    if (now.length) state.hashes[hashKey] = codexPartHash(pluginsBody(mine));
+    if (region.length) state.hashes[hashKey] = codexPartHash(pluginsBody(mine));
     else delete state.hashes[hashKey];
   }
   if (!ownsAny(state, a.file)) delete state.keys[`exclude:${a.file}`];
