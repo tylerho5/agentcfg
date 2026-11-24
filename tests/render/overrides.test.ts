@@ -193,6 +193,16 @@ describe("personal copy wins", () => {
     expect(existsSync(join(repo, ".claude/settings.local.json"))).toBe(false);
   });
 
+  it("keeps a subscribed Claude skill out of skillOverrides when its reach leaves the repo", async () => {
+    library(["pr"]);
+    write(join(repo, ".claude/skills/pr/SKILL.md"), "---\nname: pr\n---\nteam\n");
+    commitAll();
+    const text = `[skills]\npr = { agents = ["claude"], repos = { except = ${HERE} }, repo_copy = { agents = ["claude"], repos = ${HERE} } }\n`;
+    const { needsYou, plan } = await run(text);
+    expect(needsYou.filter((n) => n.reason_code === "cannot_enforce")).toHaveLength(1);
+    expect(plan.actions.filter((a) => a.kind === "json" && JSON.stringify(a).includes('"pr"'))).toEqual([]);
+  });
+
   it("does not report a tracked repo copy an agent without a lever is subscribed to", async () => {
     library(["pr"]);
     write(join(repo, ".agents/skills/pr/SKILL.md"), "---\nname: pr\n---\nteam\n");
