@@ -158,7 +158,7 @@ mutation repoChoice ignores repo_copy
 + else if false then some .subscribe
 
 mutation repoChoice treats a skill with no entry as off
--  if (p.own i).isNone && !p.retired i then none
+-  if (p.own i).isNone || p.retired i then none
 +  if false then none
 
 mutation repoChoice overrides where the skill is hidden

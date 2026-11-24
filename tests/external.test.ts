@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { checkoutAt, type Device } from "../src/device.js";
 import { checkControl, discoverExternal, discoverInventory, parseConnectors, type Ask, type ExternalOptions } from "../src/external.js";
 import type { PluginEntry } from "../src/inventory.js";
+import { parsePolicy } from "../src/policy/parse.js";
 import { git, initRepo, tempDir } from "./helpers/git.js";
 
 const put = (path: string, text: string) => {
@@ -104,6 +105,20 @@ describe("discoverExternal", () => {
       control: "per agent and repo: your copy, the repo's copy, or off",
     });
     expect(all["repo-mcp:github.com/acme/app"]).toMatchObject({ agents: ["claude"], provides: ["mcp:db"], control: "per agent and repo: on or off" });
+  });
+
+  it("keeps a repo skill the scan no longer finds while the policy has an entry for it, so the entry still parses", async () => {
+    const id = "repo-skills:github.com/acme/app";
+    const previous = { [id]: { owner: "repo team", agents: ["claude"], scope: "repo:github.com/acme/app", provides: ["skill:gh-stack", "skill:pr"], control: "x" } };
+    const checkouts = [await checkoutAt(repoPath)];
+    const kept: string[] = [];
+    const all = await discoverExternal(device, { ...opts, checkouts, previous, policySkills: ["gh-stack"], onKept: (n) => kept.push(n) });
+    expect(all[id]!.provides).toEqual(["skill:gh-stack", "skill:lint", "skill:pr"]);
+    expect(kept).toEqual(["gh-stack"]);
+    const shipped = all[id]!.provides.map((i) => i.slice("skill:".length));
+    expect(parsePolicy("[skills]\ngh-stack = {}\n", [], {}, undefined, shipped).errors).toEqual([]);
+    const dropped = await discoverExternal(device, { ...opts, checkouts, previous });
+    expect(dropped[id]!.provides).toEqual(["skill:lint", "skill:pr"]);
   });
 
   describe("repo skills behind .claude/skills", () => {

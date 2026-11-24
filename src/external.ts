@@ -25,6 +25,9 @@ export interface ExternalOptions {
   managedPlugins?: Readonly<Record<string, readonly string[]>>;
   // plugin name -> aliases of the sources that plugin is a copy of
   sourceAliases?: Readonly<Record<string, readonly string[]>>;
+  // repo-only skill names the policy has entries for; a scan that stops finding one keeps its record and reports it through onKept
+  policySkills?: readonly string[];
+  onKept?: (skill: string) => void;
   now?: Date;
 }
 
@@ -373,7 +376,7 @@ function realOrNull(path: string): string | null {
   }
 }
 
-async function repos(env: Env, checkouts: Checkout[], previous: Record<string, Readonly<External>>, out: ExternalEntries) {
+async function repos(env: Env, checkouts: Checkout[], previous: Record<string, Readonly<External>>, out: ExternalEntries, opts: ExternalOptions) {
   const agents = Object.values(builtinAgents(env)).filter((a) => a.id !== "generic");
   const roots = [...new Set(agents.flatMap((a) => a.skillRoots.project.map((r) => r.path)))];
   const mcpFiles = [...new Set(agents.flatMap((a) => (a.mcp.project ? [a.mcp.project] : [])))];
@@ -416,6 +419,14 @@ async function repos(env: Env, checkouts: Checkout[], previous: Record<string, R
   };
   add(skills, "repo-skills", CONTROLS.repoSkills);
   add(servers, "repo-mcp", CONTROLS.repoMcp);
+  // The policy entry would stop parsing and wedge sync if the record went, so it stays until `revoke` removes the entry.
+  for (const [k, v] of Object.entries(previous)) {
+    if (!k.startsWith("repo-skills:")) continue;
+    const gone = v.provides.filter((i) => i.startsWith("skill:") && opts.policySkills?.includes(i.slice(6)) && !out[k]?.provides.includes(i));
+    if (!gone.length) continue;
+    out[k] = { ...(out[k] ?? v), provides: uniq([...(out[k]?.provides ?? []), ...gone]) };
+    gone.forEach((i) => opts.onKept?.(i.slice(6)));
+  }
   // A scan scoped to one checkout keeps what earlier scans saw in the others.
   const scanned = new Set(checkouts.map((c) => c.identity));
   for (const [k, v] of Object.entries(previous)) {
@@ -436,7 +447,7 @@ export async function discoverExternal(device: Device, opts: ExternalOptions = {
   ), aliases);
   addPlugins(out, "codex", codexExternal(expandHome(envDir(env, "CODEX_HOME", join(homedir(), ".codex"))), skip("codex")), aliases);
   await connectors(opts.run ?? runCommand, opts.previous ?? {}, out);
-  await repos(env, opts.checkouts ?? (await discoverCheckouts(device)), opts.previous ?? {}, out);
+  await repos(env, opts.checkouts ?? (await discoverCheckouts(device)), opts.previous ?? {}, out, opts);
   return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
