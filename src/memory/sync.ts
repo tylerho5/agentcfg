@@ -9,9 +9,9 @@ import { runCommand, type Runner } from "../exec.js";
 import { failure, runGit, type GitResult } from "../git.js";
 import { appendJournal, utc, type JournalEvent } from "../journal.js";
 import { NAME } from "../name.js";
-import type { Change, NeedsYou, Result, Unchanged } from "../output.js";
+import { skippedResult, type Change, type NeedsYou, type Result, type Unchanged } from "../output.js";
 import { redactUrl } from "../redact.js";
-import { classifyRemote, remoteReasonLine, withLock } from "../repo.js";
+import { classifyRemote, lockHolderPid, remoteReasonLine, withLock } from "../repo.js";
 import type { SyncDeps } from "../sync.js";
 import { centralUrl, hubNetworkEnv, isHubUnreachable, mirrorDivergedAction } from "./central.js";
 import type { MemoryConfig } from "./config.js";
@@ -562,6 +562,6 @@ export async function memorySync(deps: MemorySyncDeps = {}): Promise<Result> {
   if (!isReady(ready)) return ready;
   const r = await withLock(() => pass(ready, deps), { name: "memory.lock" }).catch((e: unknown) =>
     result("no_change", { changedText: "Nothing.", needsYou: [needs("memory_sync_failed", `Memory sync failed: ${message(e)}; fix it, then run ${NAME} memory sync`)] }));
-  if (r === "busy") return result("no_change", { changedText: "Nothing.", unchanged: [note("memory_sync_busy", "Another memory sync is running; this one did nothing")] });
+  if (r === "busy") return skippedResult("memory_sync_busy", "memory sync", lockHolderPid({ name: "memory.lock" }));
   return r;
 }

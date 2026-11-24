@@ -153,7 +153,6 @@ describe("sync", () => {
   it.each([
     ["not a repo", "cwd_not_repo"],
     ["offline", "pull_offline"],
-    ["lock held", "sync_busy"],
     ["missing device.toml", "device_missing"],
   ])("%s → exit 0 and a status note", async (situation, code) => {
     const bare = remote();
@@ -166,7 +165,6 @@ describe("sync", () => {
       mkdirSync(extra.cwd);
     }
     if (situation === "offline") git(a.clone, "remote", "set-url", "origin", "http://127.0.0.1:9/x.git");
-    if (situation === "lock held") writeFileSync(join(cfg, "sync.lock"), JSON.stringify({ pid: 1, host: "x", at: Date.now(), owner: "other" }));
     if (situation === "missing device.toml") rmSync(join(cfg, "device.toml"));
 
     const r = await sync({ scope: situation === "not a repo" ? "here" : "all", quiet: true }, a.deps(extra));
@@ -174,7 +172,7 @@ describe("sync", () => {
     expect(r.unchanged.map((u) => u.reason_code)).toContain(code);
   });
 
-  it("a sync skipped on a held lock says nothing was checked, exits 2 interactively and marks the JSON", async () => {
+  it("a sync skipped on a held lock is refused, says nothing was checked and marks the JSON", async () => {
     const a = device("a", remote());
     a.use();
     const pid = process.ppid;
@@ -188,8 +186,8 @@ search_roots = []
     expect(renderText(r)).toBe(`Sync skipped. Another agentcfg sync (pid ${pid}) holds the lock, so nothing was checked or changed.
 `);
     expect(JSON.parse(renderJson(r)).skipped).toEqual({ reason_code: "sync_busy", reason: expect.stringContaining(`pid ${pid}`), pid });
+    expect(r.status).toBe("refused");
     expect(exitCode(r)).toBe(2);
-    expect(exitCode(await sync({ scope: "all", quiet: true }, a.deps()))).toBe(0);
   });
 
   it.each([
