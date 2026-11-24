@@ -70,7 +70,6 @@ export interface Result {
   rendered?: Rendered;
   // Set when the command did not run its checks; renders as one line instead of the five sections.
   skipped?: { reason_code: string; reason: string; pid: number | null };
-  quiet?: boolean;
 }
 
 const AGENT_LABELS: Record<string, string> = { antigravity: "Antigravity", claude: "Claude", codex: "Codex", pi: "Pi" };
@@ -101,6 +100,14 @@ const indent = (label: string, text: string | null) => {
 
 const entryLines = (r: Result) =>
   r.changed.flatMap((c) => (c.entry ? [...indent("before:", c.entry.before), ...indent("after: ", c.entry.after)] : []));
+
+export function skippedResult(reason_code: string, what: string, pid: number | null): Result {
+  const reason = `Another ${what}${pid === null ? "" : ` (pid ${pid})`} holds the lock, so nothing was checked or changed`;
+  return {
+    status: "refused", changed: [], effect: [], unchanged: [{ items: [], reason_code, reason, text: sentence(reason) }], needsYou: [], next: [],
+    changedText: "Nothing.", skipped: { reason_code, reason, pid },
+  };
+}
 
 export function renderText(r: Result): string {
   if (r.skipped) return `Sync skipped. ${sentence(r.skipped.reason)}
@@ -138,8 +145,6 @@ export function renderJson(r: Result): string {
 }
 
 export function exitCode(r: Result): 0 | 1 | 2 | 3 {
-  // Background callers (hook, watcher, scheduled task) run quiet and must not start failing on a busy lock.
-  if (r.skipped) return r.quiet ? 0 : 2;
   switch (r.status) {
     case "conflict":
       return 3;
