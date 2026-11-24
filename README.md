@@ -326,9 +326,9 @@ Needs you: Nothing.
 Next: Nothing.
 ```
 
-Exit codes: 0 done, 1 done but needs you, 2 refused (including a plan waiting for `--yes`), 3 conflict.
+Exit codes: 0 done, 1 done but needs you, 2 refused (including a plan waiting for `--yes`, and a sync skipped because another sync holds the lock, which prints one `Sync skipped.` line; the background hook, watcher and timer exit 0), 3 conflict.
 
-`--json` prints one object with the keys `status` (`applied`, `planned`, `no_change`, `refused` or `conflict`), `changed`, `effect`, `unchanged`, `needs_you`, `next`, `commit` and `pushed`.
+`--json` prints one object with the keys `status` (`applied`, `planned`, `no_change`, `refused` or `conflict`), `changed`, `effect`, `unchanged`, `needs_you`, `next`, `commit` and `pushed`. A skipped sync adds `skipped` with `reason_code`, `reason` and the holder's `pid`.
 
 ## What it never touches
 

@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Runner } from "../src/exec.js";
 import { exitCode, renderJson, renderText } from "../src/output.js";
-import { ensureIgnore } from "../src/repo.js";
+import { ensureIgnore, machineId } from "../src/repo.js";
 import { log } from "../src/journal.js";
 import { treeHash, withStamp } from "../src/render/exports.js";
 import { status } from "../src/status.js";
@@ -172,6 +172,24 @@ describe("sync", () => {
     const r = await sync({ scope: situation === "not a repo" ? "here" : "all", quiet: true }, a.deps(extra));
     expect(exitCode(r)).toBe(0);
     expect(r.unchanged.map((u) => u.reason_code)).toContain(code);
+  });
+
+  it("a sync skipped on a held lock says nothing was checked, exits 2 interactively and marks the JSON", async () => {
+    const a = device("a", remote());
+    a.use();
+    const pid = process.ppid;
+    writeFileSync(join(a.home, ".config/agentcfg/device.toml"), `device = "a"
+repo = ${JSON.stringify(a.clone)}
+search_roots = []
+`);
+    writeFileSync(join(a.home, ".config/agentcfg/sync.lock"), JSON.stringify({ pid, machine: machineId(), at: Date.now(), owner: "other" }));
+
+    const r = await sync({ scope: "all", quiet: false }, a.deps());
+    expect(renderText(r)).toBe(`Sync skipped. Another agentcfg sync (pid ${pid}) holds the lock, so nothing was checked or changed.
+`);
+    expect(JSON.parse(renderJson(r)).skipped).toEqual({ reason_code: "sync_busy", reason: expect.stringContaining(`pid ${pid}`), pid });
+    expect(exitCode(r)).toBe(2);
+    expect(exitCode(await sync({ scope: "all", quiet: true }, a.deps()))).toBe(0);
   });
 
   it.each([
