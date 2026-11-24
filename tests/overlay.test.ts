@@ -143,6 +143,56 @@ describe("overlay on a tracked file", () => {
     expect(read(piFile())).toBe(mine);
   });
 
+  it("gives a file in a worktree nested under another to the nested worktree alone", async () => {
+    const nested = join(repo, ".claude/worktrees/side");
+    git(repo, "worktree", "add", "-q", "-b", "side", nested);
+    trust(repo, nested);
+    const { state, needsYou } = await render();
+    expect(needsYou).toEqual([]);
+    for (const wt of [repo, nested]) {
+      expect(flagged(wt)).toBe(true);
+      expect(readOverlay(state, piFile(wt))?.worktree).toBe(wt);
+    }
+  });
+
+  describe("preflight when the flag is gone and the repo has not moved", () => {
+    const unflag = () => git(repo, "update-index", "--no-skip-worktree", "--", ".pi/settings.json");
+
+    it("sets the flag again when the file is still what agentcfg wrote", async () => {
+      const { state } = await render();
+      unflag();
+      const mine = read(piFile());
+      expect(await preflightOverlays(state, () => true)).toEqual({ needsYou: [], unchanged: [] });
+      expect(flagged()).toBe(true);
+      expect(read(piFile())).toBe(mine);
+      expect(readOverlay(state, piFile())).not.toBeNull();
+    });
+
+    it("stops owning the entries when the file was put back to the repo's version", async () => {
+      const { state } = await render();
+      unflag();
+      write(piFile(), BASE);
+      expect(await preflightOverlays(state, () => true)).toEqual({ needsYou: [], unchanged: [] });
+      expect(flagged()).toBe(false);
+      expect(read(piFile())).toBe(BASE);
+      await settleOverlays(state, () => true);
+      expect(readOverlay(state, piFile())).toBeNull();
+    });
+
+    it("lets go of a file changed by hand and says so", async () => {
+      const { state } = await render();
+      unflag();
+      const edited = read(piFile()).replace("dark", "light");
+      write(piFile(), edited);
+      const report = await preflightOverlays(state, () => true);
+      expect(codes(report.unchanged)).toEqual(["overlay_unflagged"]);
+      expect(report.needsYou).toEqual([]);
+      expect(flagged()).toBe(false);
+      expect(read(piFile())).toBe(edited);
+      expect(readOverlay(state, piFile())).toBeNull();
+    });
+  });
+
   it("keeps one record per worktree, drops a removed one, and a new worktree gets its own", async () => {
     write(join(home, ".config/agentcfg/device.toml"), `device = "t"\nrepo = ${JSON.stringify(lib)}\nsearch_roots = [${JSON.stringify(join(home, "code"))}]\n`);
     write(join(lib, "agentcfg.toml"), POLICY);
