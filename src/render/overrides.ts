@@ -1,11 +1,11 @@
-import { lstatSync, readdirSync, existsSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   CodexRegionError, codexPartHash, codexRawPartHash, disabledOutsideRegion, PLUGINS_PART, pluginsBody, readCodexPlugins, readCodexRegion,
   replaceCodexPart, setCodexPluginEnabled, SKILLS_PART, skillsConfigBody,
 } from "../agents/codex.js";
-import { activeAgents, loadRegistry, type AgentDef, type Env, type PluginToggleLever } from "../agents/registry.js";
+import { activeAgents, loadRegistry, projectTrusted, type AgentDef, type Env, type PluginToggleLever } from "../agents/registry.js";
 import { expandHome, listLibrary, type Checkout, type Device } from "../device.js";
 import { editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { setMember, setPath } from "../jsonedit.js";
@@ -13,8 +13,9 @@ import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
 import { effective } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
+import { OverlayBusyError, overlayGate, overlayWriter } from "../overlay.js";
 import { saveState, type State } from "../state.js";
-import { gitPath, trackedPaths } from "../worktrees.js";
+import { gitPath } from "../worktrees.js";
 import { fallbackLinks, inside, realish, writeExclude, type ExcludeAction } from "./links.js";
 import type { RenderOutcome } from "./outcome.js";
 import { pluginSkills, pluginStates, type PluginStates } from "./plugin-state.js";
@@ -35,6 +36,14 @@ export interface JsonOverride {
   agent: string;
   // map entries written "on" instead of "off"
   on?: string[];
+  // set when the file is tracked and agentcfg edits it under skip-worktree
+  overlay?: Overlaid;
+}
+
+export interface Overlaid {
+  worktree: string;
+  rel: string;
+  base: string;
 }
 
 export interface CodexOverride {
@@ -121,6 +130,22 @@ function duplicateFolders(root: string, visible: Set<string>): string[] {
     return [];
   }
   return names.filter((n) => visible.has(n) && realDir(join(root, n)) && existsSync(join(root, n, "SKILL.md"))).sort();
+}
+
+// Two skill folders with the same files and bytes; a repo copy like that needs no hiding.
+function sameTree(a: string, b: string): boolean {
+  try {
+    const ea = readdirSync(a, { withFileTypes: true }).filter((e) => !e.name.startsWith(".")).sort((x, y) => x.name.localeCompare(y.name));
+    const eb = readdirSync(b, { withFileTypes: true }).filter((e) => !e.name.startsWith(".")).sort((x, y) => x.name.localeCompare(y.name));
+    if (ea.map((e) => e.name).join("/") !== eb.map((e) => e.name).join("/")) return false;
+    return ea.every((e, i) => {
+      const [pa, pb] = [join(a, e.name), join(b, eb[i]!.name)];
+      if (e.isDirectory() !== eb[i]!.isDirectory()) return false;
+      return e.isDirectory() ? sameTree(pa, pb) : readFileSync(pa).equals(readFileSync(pb));
+    });
+  } catch {
+    return false;
+  }
 }
 
 // Skills linked at the agent's user scope as the fallback for a checkout whose skill folder is shared with other agents.
@@ -240,39 +265,43 @@ export async function planOverrides(
   for (const wt of co.worktrees) {
     for (const w of wants.values()) {
       if (!inside(wt, w.file)) continue;
-      const entries = [...w.entries].sort();
+      let entries = [...w.entries].sort();
       if (entries.length === 0 && readOwned(state, w.file, w.key).length === 0) continue;
-      const tracked = await trackedPaths(wt, [w.file]);
-      if (!tracked) {
-        plan.needsYou.push({ reason_code: "tracked_check_failed", scope: scopeId, action: `git ls-files failed in ${wt}; fix the checkout, then sync again.` });
+      const def = registry[w.agent]!;
+      const gate = await overlayGate(wt, w.file, state, !def.requiresProjectTrust || projectTrusted(def, wt, env));
+      if (gate.kind === "refused") {
+        plan.needsYou.push({ ...gate.needsYou, agent: w.agent, scope: scopeId });
         continue;
       }
-      if (tracked.size) {
-        // An entry agentcfg wrote stays in a tracked file until someone edits that file, so an entry that no
-        // longer wants it is an enforcement gap, not a change the next sync can make.
-        // Entries already gone from the file are not a gap; the stored record of them is dropped.
-        const owned = readOwned(state, w.file, w.key);
-        const present = await readEntries(w.file, w.key);
-        if (present && owned.some((e) => !present.includes(e))) writeOwned(state, w.file, w.key, owned.filter((e) => present.includes(e)));
-        const stale = owned.filter((entry) => !entries.includes(entry) && (present === null || present.includes(entry)));
-        if (entries.length || stale.length) {
-          const names = (stale.length ? stale : entries).map((e) => e.replace(/^!/, "")).join(", ");
+      if (gate.kind === "skip") {
+        if (entries.length) {
           plan.needsYou.push({
-            reason_code: w.hide.size || stale.length ? "cannot_enforce" : w.tracked, scope: scopeId,
-            action: stale.length
-              ? `${w.file} is tracked by git, so ${NAME} cannot clear ${names} there. ${names} stays as it is in this repo until the file stops being tracked or the policy changes.`
-              : w.tracked === "no_local_lever"
-                ? `${w.file} is tracked by git, so Pi has no local way to hide the repo copy of ${names}. ${NAME} does not edit tracked files; remove the repo copy through repo review.`
-                : `${w.file} is tracked by git, so ${NAME} cannot hide ${names} in this repo. ${names} stays visible there until the file stops being tracked or the policy changes.`,
+            reason_code: "pi_untrusted", agent: w.agent, scope: scopeId,
+            action: `${w.agent} will not load project resources from ${wt} until you trust that folder. Open ${w.agent} there and answer Trust, or start it with --approve.`,
           });
         }
-        if (stale.length && entries.length) {
-          const names = entries.map((e) => e.replace(/^!/, "")).join(", ");
-          plan.needsYou.push({
-            reason_code: w.hide.size ? "cannot_enforce" : w.tracked, scope: scopeId,
-            action: `${w.file} is tracked by git; ${NAME} cannot update ${names} there. Review the entries in the repo.`,
+        continue;
+      }
+      if (gate.kind === "overlay" && w.shape === "list") {
+        // A repo copy identical to the personal one needs no edit to a tracked file.
+        const copies = (e: string) => def.skillRoots.project.filter((r) => r.kind === "family").map((r) => join(wt, r.path, e.replace(/^!/, "")));
+        const same = entries.filter((e) => {
+          const mine = library.get(e.replace(/^!/, ""));
+          return !!mine && copies(e).some((c) => existsSync(c) && sameTree(c, mine));
+        });
+        for (const e of same) {
+          plan.unchanged.push({
+            items: [`skill:${e.slice(1)}`], reason_code: "identical_repo_copy",
+            reason: `The repo copy of ${e.slice(1)} in ${wt} matches yours, so ${NAME} does not edit the tracked ${w.file}; ${w.agent} loads one of the two`,
           });
         }
+        entries = entries.filter((e) => !same.includes(e));
+        if (entries.length === 0 && readOwned(state, w.file, w.key).length === 0) continue;
+      }
+      if (gate.kind === "overlay") {
+        const on = entries.filter((e) => w.on.has(e));
+        const overlay = { worktree: gate.worktree, rel: gate.rel, base: gate.base };
+        plan.actions.push({ kind: "json", file: w.file, key: w.key, shape: w.shape, entries, tracked: w.tracked, scope: scopeId, agent: w.agent, overlay, ...(on.length ? { on } : {}) });
         continue;
       }
       sawJson = true;
@@ -369,6 +398,8 @@ interface JsonEdit {
 }
 
 function editJson(a: JsonOverride, owned: string[], ownedOn: string[]): JsonEdit {
+  // A tracked file is never deleted: the key goes, and settle puts the repo's bytes back.
+  const mayDelete = !a.overlay;
   const edit: JsonEdit = { transform: () => undefined, owned, on: ownedOn, hand: [], prior: {}, flipped: [] };
   edit.transform = (cur) => {
     let obj: Record<string, unknown> = {};
@@ -407,7 +438,7 @@ function editJson(a: JsonOverride, owned: string[], ownedOn: string[]): JsonEdit
     }
     if (JSON.stringify(had) === JSON.stringify(next)) return undefined;
     const rest = Object.keys(obj).filter((k) => k !== a.key);
-    if (next === undefined && rest.length === 0) return cur === null || owned.length === 0 ? undefined : null;
+    if (next === undefined && rest.length === 0 && mayDelete) return cur === null || owned.length === 0 ? undefined : null;
     if (cur === null || cur.trim() === "") return `${JSON.stringify({ [a.key]: next }, null, 2)}\n`;
     return setMember(cur, a.key, next);
   };
@@ -417,7 +448,9 @@ function editJson(a: JsonOverride, owned: string[], ownedOn: string[]): JsonEdit
 export async function applyOverrides(actions: OverrideAction[], state: State): Promise<OverrideResult> {
   const out: OverrideResult = { changed: [], needsYou: [], unchanged: [], outcomes: [] };
   const fail = (path: string, e: unknown, agent = "all", scope = "user") => {
-    if (e instanceof TrackedCheckError) {
+    if (e instanceof OverlayBusyError) {
+      out.unchanged.push({ items: [], reason_code: "index_busy", reason: `git's index was busy, so ${NAME} wrote nothing to ${path}; the next sync tries again` });
+    } else if (e instanceof TrackedCheckError) {
       out.needsYou.push({ reason_code: "tracked_check_failed", action: `${path}: git could not check tracked status; nothing was written. Fix the checkout, then sync again.` });
     } else if (e instanceof TrackedPathError) {
       out.needsYou.push({ reason_code: "tracked_path", action: `${path} is tracked by git; ${NAME} never writes tracked paths.` });
@@ -472,7 +505,7 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
         try {
           const owned = readOwned(state, a.file, a.key);
           const edit = editJson(a, owned, readOwned(state, a.file, onKey(a.key)));
-          await editFile(a.file, edit.transform);
+          await editFile(a.file, edit.transform, a.overlay ? { overlay: overlayWriter(state, a.file, a.overlay) } : {});
           writeOwned(state, a.file, a.key, edit.owned, edit.on);
           if (!ownsAny(state, a.file)) delete state.keys[`exclude:${a.file}`];
           const before = owned.filter((e) => !edit.flipped.includes(e));

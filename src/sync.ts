@@ -26,6 +26,7 @@ import { applyOverrides, planOverrides, planUserOverrides, type OverrideAction }
 import { pluginStates } from "./render/plugin-state.js";
 import { planPlugins } from "./render/plugins.js";
 import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js";
+import { preflightOverlays, settleOverlays } from "./overlay.js";
 import { getSecret, setSecret } from "./secrets.js";
 import { loadState, saveState, type State } from "./state.js";
 import { clearRemoved } from "./surfaces.js";
@@ -550,6 +551,15 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     }
   };
 
+  // Overlays in checkouts this sync renders; a gone worktree's record is dropped whatever the scope.
+  const rendered = (wt: string) => checkouts.some((c) => c.worktrees.includes(wt));
+  await unit("all", async () => {
+    const pre = await preflightOverlays(state, rendered);
+    renderNeeds.push(...pre.needsYou);
+    notes.push(...pre.unchanged);
+    storeNote(out, saveState(state));
+  }, "overlays");
+
   const plugins = pluginStates(policy, scoped, state, ctx.env);
   await unit("all", async () => {
     const plan = await planLinks(policy, scoped, plannerScope, state, ctx.env, plugins);
@@ -730,6 +740,13 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       }
     }
   });
+
+  await unit("all", async () => {
+    const end = await settleOverlays(state, rendered);
+    renderNeeds.push(...end.needsYou);
+    notes.push(...end.unchanged);
+    storeNote(out, saveState(state));
+  }, "overlays");
 
   const conflicted = (n: NeedsYou) =>
     DEDUPED.has(n.reason_code) && captureConflicts.some((c) => c.scope === n.scope && mentions(n.action, c.item));

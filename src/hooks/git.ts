@@ -9,9 +9,10 @@ import { runGit } from "../git.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import type { NeedsYou } from "../output.js";
 import { applyLinks, inside, planLinks } from "../render/links.js";
+import { preflightOverlays, settleOverlays } from "../overlay.js";
 import { applyOverrides, planOverrides } from "../render/overrides.js";
 import { withLock } from "../repo.js";
-import { loadState } from "../state.js";
+import { loadState, saveState } from "../state.js";
 import { gitPath } from "../worktrees.js";
 import { emptyStep, launchCommand, quotePath, type Launch, type Spawner, type Step } from "./launch.js";
 import { parsePolicyAt } from "../sources/catalog.js";
@@ -160,13 +161,25 @@ export async function renderWorktree(cwd: string, env: Env = process.env, lockWa
       const links = await planLinks(parsed.policy, device, wt, state, env);
       await applyLinks(links.actions.filter((a) => a.kind === "exclude" || inside(wt, a.path)), state, { prefer: device.linkKind });
       const co = await checkoutAt(wt);
+      const here = (w: string) => sameDir(w, wt);
+      await preflightOverlays(state, here);
       const over = await planOverrides(parsed.policy, device, co, state, env);
       await applyOverrides(over.actions.filter((a) => a.kind !== "json" || inside(wt, a.file)), state);
+      await settleOverlays(state, here);
+      saveState(state);
     });
     if (r !== "busy" || Date.now() > deadline) return;
     await sleep(200);
   }
 }
+
+const sameDir = (a: string, b: string) => {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
+  }
+};
 
 // Acts on a branch checkout from a null previous HEAD: what `git worktree add` passes.
 export async function gitHook(args: string[], cwd: string, env: Env = process.env, lockWaitMs = LOCK_WAIT_MS): Promise<void> {
