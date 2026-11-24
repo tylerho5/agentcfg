@@ -19,7 +19,7 @@ import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, exitCode, renderJson, renderText, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
 import { stripExternal } from "./policy/edit.js";
 import type { Policy } from "./policy/types.js";
-import { classifyRemote, commitAndPush, dirtyPaths, ensureIgnore, fetchFailureAction, mergeMoves, pull, pushFailureAction, withLock, withMoves, type FollowMove, type PullState, type PushResult } from "./repo.js";
+import { classifyRemote, commitAndPush, dirtyPaths, ensureIgnore, fetchFailureAction, lockHolderPid, mergeMoves, pull, pushFailureAction, withLock, withMoves, type FollowMove, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
 import { applyOverrides, planOverrides, planUserOverrides, type OverrideAction } from "./render/overrides.js";
@@ -278,8 +278,13 @@ export async function sync(opts: SyncOptions, deps: SyncDeps = {}): Promise<Sync
     return { ...emptyResult(opts.quiet), changedText: "Nothing.", needsYou: [loaded.result as NeedsYou] };
   }
   const r = await withLock(() => syncLocked(opts, deps, loaded.device)).catch((e: unknown) => failed(opts.quiet, e));
-  if (r === "busy") return noteResult(opts.quiet, note("sync_busy", `Another ${NAME} sync is running; this one did nothing`));
+  if (r === "busy") return skippedResult(opts.quiet, lockHolderPid());
   return r;
+}
+
+function skippedResult(quiet: boolean, pid: number | null): SyncResult {
+  const reason = `Another ${NAME} sync${pid === null ? "" : ` (pid ${pid})`} holds the lock, so nothing was checked or changed`;
+  return { ...noteResult(quiet, note("sync_busy", reason)), skipped: { reason_code: "sync_busy", reason, pid } };
 }
 
 const failed = (quiet: boolean, e: unknown): SyncResult =>
