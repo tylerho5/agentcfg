@@ -569,6 +569,12 @@ export function machineId(): string {
   }
 }
 
+// The pid of the sync holding the lock, when it runs on this machine; null once the lock is gone or if it is another machine's.
+export function lockHolderPid(opts: Pick<LockOptions, "dir" | "name"> = {}): number | null {
+  const body = lockState(join(opts.dir ?? configDir(), opts.name ?? "sync.lock"))?.body;
+  return body && body.machine === machineId() && typeof body.pid === "number" ? body.pid : null;
+}
+
 const readOwner = (file: string): string | null => lockState(file)?.body?.owner ?? null;
 
 const pidRunning = (pid: number): boolean => {

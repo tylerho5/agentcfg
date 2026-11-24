@@ -68,6 +68,8 @@ export interface Result {
   // Internal: the exit code a plan exits with, and what the render sync actually did.
   plannedExit?: 0 | 1 | 2;
   rendered?: Rendered;
+  // Set when the command did not run its checks; renders as one line instead of the five sections.
+  skipped?: { reason_code: string; reason: string; pid: number | null };
 }
 
 const AGENT_LABELS: Record<string, string> = { antigravity: "Antigravity", claude: "Claude", codex: "Codex", pi: "Pi" };
@@ -99,7 +101,17 @@ const indent = (label: string, text: string | null) => {
 const entryLines = (r: Result) =>
   r.changed.flatMap((c) => (c.entry ? [...indent("before:", c.entry.before), ...indent("after: ", c.entry.after)] : []));
 
+export function skippedResult(reason_code: string, what: string, pid: number | null): Result {
+  const reason = `Another ${what}${pid === null ? "" : ` (pid ${pid})`} holds the lock, so nothing was checked or changed`;
+  return {
+    status: "refused", changed: [], effect: [], unchanged: [{ items: [], reason_code, reason, text: sentence(reason) }], needsYou: [], next: [],
+    changedText: "Nothing.", skipped: { reason_code, reason, pid },
+  };
+}
+
 export function renderText(r: Result): string {
+  if (r.skipped) return `Sync skipped. ${sentence(r.skipped.reason)}
+`;
   const changed = r.changedText ?? orNothing(r.changed.map((c) => sentence(c.summary)));
   const unchanged = r.unchanged.length
     ? r.unchanged.map((u) => u.text ?? u.reason).join(" ")
@@ -125,6 +137,7 @@ export function renderJson(r: Result): string {
       next: r.next,
       commit: r.commit ?? null,
       pushed: r.pushed ?? null,
+      ...(r.skipped ? { skipped: r.skipped } : {}),
     },
     null,
     2,
