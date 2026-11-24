@@ -9,6 +9,7 @@ import { inspectOverlays, OverlayBusyError, overlayWriter, parkOverlays, preflig
 import { parsePolicy } from "../src/policy/parse.js";
 import { activeAgents, loadRegistry } from "../src/agents/registry.js";
 import { writeInventory, type DeviceInventory } from "../src/inventory.js";
+import { applyMcp, planMcp } from "../src/render/mcp.js";
 import { applyOverrides, planOverrides } from "../src/render/overrides.js";
 import { planPlugins } from "../src/render/plugins.js";
 import { loadState, saveState } from "../src/state.js";
@@ -434,6 +435,59 @@ foo = { on = [{ agents = { except = ["pi"] } }, { agents = ["pi"], repos = { exc
     expect(after.packages[0]).toMatchObject({ source: "npm:foo", autoload: false });
     expect(flagged()).toBe(true);
   }, 60_000);
+
+  describe("a tracked Pi MCP file", () => {
+    const TEAM = `{
+  "mcpServers": { "ctx": { "command": "team" } }
+}
+`;
+    const MCP_POLICY = `${POLICY}
+[mcp.ctx]
+command = "npx"
+agents = ["pi"]
+repos = ["github.com/o/app"]
+`;
+    const mcpFile = () => join(repo, ".pi/mcp-adapter.json");
+    // The order sync runs: preflight, plan and apply, settle.
+    const renderMcp = async () => {
+      const { policy, errors } = parsePolicy(MCP_POLICY, readdirSync(lib));
+      expect(errors).toEqual([]);
+      const state = loadState();
+      await preflightOverlays(state, () => true);
+      const plan = await planMcp(policy, device(), repo, state);
+      await applyMcp(plan.actions, state);
+      await settleOverlays(state, () => true);
+      saveState(state);
+      return plan;
+    };
+    const parkUpstream = async () => {
+      writeDevice();
+      write(join(lib, "agentcfg.toml"), MCP_POLICY);
+      up.commit({ ".pi/mcp-adapter.json": TEAM });
+      git(repo, "pull", "-q");
+      await renderMcp();
+      up.commit({ ".pi/mcp-adapter.json": `{
+  "mcpServers": { "ctx": { "command": "team" }, "other": { "command": "o" } }
+}
+` });
+      git(repo, "fetch", "-q");
+      return renderMcp();
+    };
+
+    it("says an upstream-parked MCP file waits for the upstream change", async () => {
+      const plan = await parkUpstream();
+      expect(plan.unchanged.find((u) => u.reason_code === "overlay_parked")!.reason).toContain("until you pull or merge the upstream change");
+    });
+
+    it("re-applies an MCP edit the upstream change parked when the post-merge hook runs", async () => {
+      await parkUpstream();
+      expect(git(repo, "ls-files", "-v", "--", ".pi/mcp-adapter.json").startsWith("S ")).toBe(false);
+      expect(tryGit(repo, "pull", "-q", "--no-rebase")).toBeNull();
+      await gitHook(["merge"], repo);
+      expect(JSON.parse(read(mcpFile())).mcpServers).toEqual({ ctx: { command: "npx" }, other: { command: "o" } });
+      expect(git(repo, "ls-files", "-v", "--", ".pi/mcp-adapter.json").startsWith("S ")).toBe(true);
+    });
+  });
 
   it("does no render on post-merge in a worktree with no overlay", async () => {
     writeDevice();

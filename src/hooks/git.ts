@@ -8,12 +8,13 @@ import { EditConflictError, editFile, TrackedCheckError, TrackedPathError } from
 import { runGit } from "../git.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import type { NeedsYou } from "../output.js";
-import { applyLinks, inside, planLinks } from "../render/links.js";
+import { applyLinks, deepestWorktree, inside, planLinks } from "../render/links.js";
 import { overlayFiles, preflightOverlays, readOverlay, settleOverlays } from "../overlay.js";
 import { activeAgents, loadRegistry } from "../agents/registry.js";
 import { applyOverrides, planOverrides } from "../render/overrides.js";
 import { pluginStates } from "../render/plugin-state.js";
 import { planPlugins } from "../render/plugins.js";
+import { applyMcp, planMcp } from "../render/mcp.js";
 import { withLock } from "../repo.js";
 import { loadState, saveState } from "../state.js";
 import { gitPath } from "../worktrees.js";
@@ -183,14 +184,21 @@ export async function renderWorktree(cwd: string, env: Env = process.env, lockWa
       await applyLinks(links.actions.filter((a) => a.kind === "exclude" || inside(wt, a.path)), state, { prefer: device.linkKind });
       const co = await checkoutAt(wt);
       const here = (w: string) => sameDir(w, wt);
+      // A file belongs to the deepest worktree holding it, so a primary worktree never writes into a nested one.
+      const mine = (file: string) => {
+        const w = deepestWorktree(co.worktrees, file);
+        return !!w && here(w);
+      };
       await preflightOverlays(state, here);
       const plugins = pluginStates(parsed.policy, device, state, env);
       const over = await planOverrides(parsed.policy, device, co, state, env, plugins);
-      await applyOverrides(over.actions.filter((a) => a.kind !== "json" || inside(wt, a.file)), state);
+      await applyOverrides(over.actions.filter((a) => a.kind !== "json" || mine(a.file)), state);
       const registry = loadRegistry(parsed.policy, env);
       const agents = activeAgents(parsed.policy).filter((a) => registry[a]);
       const plug = await planPlugins({ policy: parsed.policy, inventory: plugins.inventory, registry, agents, state, checkout: co, env });
-      await applyOverrides(plug.actions.filter((a) => a.kind === "plugin" && a.checkout && inside(wt, a.file)), state);
+      await applyOverrides(plug.actions.filter((a) => a.kind === "plugin" && a.checkout && mine(a.file)), state);
+      const mcp = await planMcp(parsed.policy, device, wt, state, { env });
+      await applyMcp(mcp.actions.filter((a) => (a.kind === "json" || a.kind === "codex") && a.scope !== "user" && mine(a.file)), state);
       await settleOverlays(state, here);
       saveState(state);
     });
