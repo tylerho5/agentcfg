@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Runner } from "../src/exec.js";
 import { installAntigravityHook, sessionCwd } from "../src/hooks/antigravity.js";
 import { installSessionHook } from "../src/hooks/claude.js";
@@ -10,7 +10,7 @@ import { gitHook, installGitHooks } from "../src/hooks/git.js";
 import { stableNode, type Launch } from "../src/hooks/launch.js";
 import { installPiExtension } from "../src/hooks/pi.js";
 import { installServices } from "../src/hooks/timer.js";
-import { startWatch } from "../src/hooks/watch.js";
+import { startWatch, watchBuild } from "../src/hooks/watch.js";
 import { loadState } from "../src/state.js";
 import { tempDir } from "./helpers/git.js";
 
@@ -311,5 +311,42 @@ describe("timer and watcher", () => {
     await new Promise((r) => setTimeout(r, 600));
     w.close();
     expect(syncs).toBe(1);
+  });
+
+  it("stops the watcher once when the build it started from is replaced", async () => {
+    let build: string | null = "0.14.0|100";
+    let stale = 0;
+    const w = watchBuild({ read: () => build, onStale: () => void stale++, everyMs: 20 });
+    await new Promise((r) => setTimeout(r, 60));
+    expect(stale).toBe(0);
+    build = "0.14.1|200";
+    await new Promise((r) => setTimeout(r, 100));
+    w.close();
+    expect(stale).toBe(1);
+  });
+
+  it("keeps the watcher running while the build is unreadable mid-upgrade", async () => {
+    let build: string | null = "0.14.0|100";
+    let stale = 0;
+    const w = watchBuild({ read: () => build, onStale: () => void stale++, everyMs: 20 });
+    build = null;
+    await new Promise((r) => setTimeout(r, 80));
+    w.close();
+    expect(stale).toBe(0);
+  });
+
+  it("reports no build identity while package.json is unreadable", async () => {
+    vi.resetModules();
+    vi.doMock("node:fs", async (orig) => {
+      const real = await orig<typeof import("node:fs")>();
+      return { ...real, readFileSync: ((p: unknown, ...a: unknown[]) => String(p).endsWith("package.json") ? (() => { throw new Error("ENOENT"); })() : (real.readFileSync as (...x: unknown[]) => unknown)(p, ...a)) as typeof real.readFileSync };
+    });
+    try {
+      const { buildIdentity } = await import("../src/version.js");
+      expect(buildIdentity()).toBeNull();
+    } finally {
+      vi.doUnmock("node:fs");
+      vi.resetModules();
+    }
   });
 });
