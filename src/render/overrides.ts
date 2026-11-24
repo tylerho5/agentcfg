@@ -12,13 +12,13 @@ import { editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { setMember, setPath } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
-import { effective } from "../policy/resolve.js";
+import { effective, repoChoice } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
 import { blobText, OverlayBusyError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
 import { saveState, type State } from "../state.js";
 import { mcpLocation, ownedAt } from "../surfaces.js";
 import { gitPath } from "../worktrees.js";
-import { fallbackLinks, inside, realish, writeExclude, type ExcludeAction } from "./links.js";
+import { fallbackLinks, inside, realish, repoSkillFolders, writeExclude, type ExcludeAction } from "./links.js";
 import type { RenderOutcome } from "./outcome.js";
 import { pluginSkills, pluginStates, type PluginStates } from "./plugin-state.js";
 
@@ -184,6 +184,8 @@ export async function planOverrides(
     new Set([...effective(policy, a, co.identity).skills, ...effective(policy, a, null).skills].filter((s) => library.has(s)));
 
   const userVisible = (a: string) => new Set(effective(policy, a, null).skills);
+  // What the entry asks for the repo's own copy of a skill the checkout ships.
+  const choice = (a: string, s: string) => (co.identity ? repoChoice(policy, `skill:${s}`, a, co.identity, true) : null);
   const hideable = (a: string, wt: string, folders: string[]): string[] => {
     const def = registry[a]!;
     const placed = (f: string) =>
@@ -230,11 +232,12 @@ export async function planOverrides(
       .filter((n) => atUser.has(n) && existsSync(join(root, n)));
   };
 
-  interface Want { file: string; key: string; shape: "list" | "map"; entries: Set<string>; hide: Set<string>; on: Set<string>; tracked: string; agent: string; wt: string; item?: "mcp" }
+  // off: entries that turn a repo's copy off, which no identical-copy rule drops
+  interface Want { file: string; key: string; shape: "list" | "map"; entries: Set<string>; hide: Set<string>; on: Set<string>; off: Set<string>; tracked: string; agent: string; wt: string; item?: "mcp" }
   const wants = new Map<string, Want>();
   const want = (file: string, key: string, shape: Want["shape"], tracked: string, agent: string, wt: string, item?: "mcp"): Want => {
     const id = `${file}\0${key}`;
-    if (!wants.has(id)) wants.set(id, { file, key, shape, entries: new Set(), hide: new Set(), on: new Set(), tracked, agent, wt, ...(item ? { item } : {}) });
+    if (!wants.has(id)) wants.set(id, { file, key, shape, entries: new Set(), hide: new Set(), on: new Set(), off: new Set(), tracked, agent, wt, ...(item ? { item } : {}) });
     return wants.get(id)!;
   };
   // Servers the checkout's own .mcp.json defines that the policy turns off for the agent here; agentcfg's own entries excluded.
@@ -255,15 +258,21 @@ export async function planOverrides(
     for (const a of agents) {
       const def = registry[a]!;
       const hide = def.hideRepoCopy;
+      const families = def.skillRoots.project.filter((r) => r.kind === "family").map((r) => join(wt, r.path));
+      const kept = (f: string) => choice(a, f) !== "subscribe";
       if (hide?.kind === "pi-settings-filter") {
-        const dups = def.skillRoots.project
-          .filter((r) => r.kind === "family")
-          .flatMap((r) => [...duplicateFolders(join(wt, r.path), visible(a)), ...ownedFolders(a, join(wt, r.path))]);
+        const dups = families.flatMap((root) => [...duplicateFolders(root, visible(a)), ...ownedFolders(a, root)]).filter(kept);
+        const off = families.flatMap(repoSkillFolders).filter((f) => choice(a, f) === "disable");
         const w = want(join(wt, hide.file), hide.key, "list", "no_local_lever", a, wt);
         for (const f of hideable(a, wt, [...new Set(dups)])) w.entries.add(`!${f}`);
+        for (const f of off) {
+          w.entries.add(`!${f}`);
+          w.off.add(`!${f}`);
+        }
       } else if (hide?.kind === "codex-skills-config") {
-        for (const r of def.skillRoots.project.filter((x) => x.kind === "family")) {
-          for (const f of hideable(a, wt, duplicateFolders(join(wt, r.path), visible(a)))) codexEntries.push(join(wt, r.path, f, "SKILL.md"));
+        for (const root of families) {
+          const off = repoSkillFolders(root).filter((f) => choice(a, f) === "disable");
+          for (const f of [...hideable(a, wt, duplicateFolders(root, visible(a)).filter(kept)), ...off]) codexEntries.push(join(root, f, "SKILL.md"));
         }
       }
       if (def.mcpjsonHide) {
@@ -279,6 +288,22 @@ export async function planOverrides(
         for (const n of shown(a)) {
           w.entries.add(n);
           w.on.add(n);
+        }
+        // skillOverrides is keyed by name: "off" turns every copy off, and nothing prefers the repo's copy over yours.
+        for (const r of def.skillRoots.project) {
+          for (const f of repoSkillFolders(join(wt, r.path))) {
+            const c = choice(a, f);
+            if (c === "disable") {
+              w.entries.add(f);
+              w.hide.add(f);
+              continue;
+            }
+            if (c !== "subscribe" || !library.has(f) || !userVisible(a).has(f) || sameTree(join(wt, r.path, f), library.get(f)!)) continue;
+            plan.needsYou.push({
+              reason_code: "cannot_enforce", agent: a, scope: scopeId,
+              action: `${a} loads both copies of ${f} in ${wt} and has no way to prefer the repo's. Turn yours off for ${a} there with ${NAME} deny skill:${f} --agent ${a} --repo ${co.identity}, which also turns the repo's off, or leave both on.`,
+            });
+          }
         }
       }
     }
@@ -303,6 +328,7 @@ export async function planOverrides(
         // A repo copy identical to the personal one needs no edit to a tracked file.
         const copies = (e: string) => def.skillRoots.project.filter((r) => r.kind === "family").map((r) => join(wt, r.path, e.replace(/^!/, "")));
         const same = entries.filter((e) => {
+          if (w.off.has(e)) return false;
           const mine = library.get(e.replace(/^!/, ""));
           return !!mine && copies(e).some((c) => existsSync(c) && sameTree(c, mine));
         });

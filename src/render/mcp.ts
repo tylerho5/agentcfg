@@ -358,7 +358,9 @@ export async function planMcp(
   };
 
   const ignored = (a: string) => policy.agents[a]?.mcp?.ignore ?? [];
-  const wanted = (a: string, repo: string | null) => effective(policy, a, repo).mcp.filter((n) => !ignored(a).includes(n));
+  // A server only repos define is never written; its entry only turns the repo's definition on or off.
+  const wanted = (a: string, repo: string | null) =>
+    effective(policy, a, repo).mcp.filter((n) => !ignored(a).includes(n) && !policy.repoOnly?.includes(`mcp:${n}`));
   const userNames = Object.fromEntries(agents.map((a) => [a, wanted(a, null)])) as Record<string, string[]>;
   const checkouts: Checkout[] = scope === "all" ? await discoverCheckouts(device) : [await checkoutAt(scope)];
   const repoNames = Object.fromEntries(checkouts.map((co) => [
@@ -410,6 +412,31 @@ export async function planMcp(
     }
     return out;
   };
+
+  // A project file that defines a server whose entry turns it off here, for an agent that reads that file.
+  for (const a of agents) {
+    const project = registry[a]?.mcp.project;
+    const fmt = MCP_FORMATS[registry[a]!.mcp.format];
+    if (!registry[a]?.mcpHide || !project || !fmt || fmt.kind === "claude") continue;
+    for (const co of checkouts) {
+      const on = new Set(effective(policy, a, co.identity).mcp);
+      for (const b of fmt.project === "checkout" ? [co.path] : co.worktrees) {
+        const file = join(b, project);
+        const text = await readOrNull(file).catch(() => null);
+        if (text === null) continue;
+        const defined = (() => {
+          try {
+            return fmt.kind === "codex" ? outsideRegion(text) : Object.keys(readMcpJson(text));
+          } catch {
+            return [];
+          }
+        })();
+        if (defined.some((n) => policy.reach[`mcp:${n}`] && !on.has(n) && !ignored(a).includes(n))) {
+          target({ action: { kind: fmt.kind as FileKind, file, scope: scopeOf(co), desired: {}, agent: a }, base: b, checkout: co });
+        }
+      }
+    }
+  }
 
   const hideByAgent = new Map(agents.map((a) => [a, hideFor(a)]));
   for (const [agent, hides] of hideByAgent) {
@@ -629,7 +656,10 @@ export async function planMcp(
     }
     if (a.kind !== "claude" && a.overlay) {
       // Under an overlay the repo's own definition is turned off in place, whoever wrote the file's current entry.
-      const off = wantHide.filter((n) => repoServers.includes(n)).sort();
+      const readers = readersOf(a, t.base);
+      const offHere = (n: string) => !!policy.reach[`mcp:${n}`] &&
+        readers.every((x) => !ignored(x).includes(n) && !effective(policy, x, t.checkout?.identity ?? null).mcp.includes(n));
+      const off = [...new Set([...wantHide.filter((n) => repoServers.includes(n)), ...repoServers.filter(offHere)])].sort();
       a.hide = wantHide.filter((n) => !off.includes(n));
       if (off.length) a.repoOff = off;
     } else if (a.kind !== "claude" && t.checkout && t.base && (wantHide.length || hideOwned.length)) {

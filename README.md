@@ -115,7 +115,7 @@ Capture skips an ignored server for that agent, and render neither writes nor re
 
 | Command | What it does |
 |---|---|
-| `give <item>` | Widen an item's entry to the named agents and scopes |
+| `give <item>` | Widen an item's entry to the named agents and scopes; with `--repo-copy`, use the repo's own copy there instead |
 | `only <item>` | Narrow an item's entry to the named agents and scopes |
 | `deny <item>` | Take the named agents and scopes out of an item's entry |
 | `revoke <item>` | Remove an item's entry, which leaves the item unmanaged; for an MCP server or a source this removes its definition |
@@ -231,6 +231,38 @@ A sync pulls the repo, adopts new skill folders, captures native changes, commit
 - A file watcher that waits for a changed folder to settle.
 
 A lock keeps runs from overlapping. If the pull cannot proceed (dirty, ahead or diverged clone, or offline), the last good state stays and `status` reports why. Hooks print nothing (the Antigravity hook prints the `{}` reply agy reads) and always exit 0, so a broken sync never stops an agent from starting. A new skill folder in an agent's user skills directory is moved into the library after it has been untouched for 10 minutes.
+
+## Items a repo ships
+
+A repo can commit skills (`.agents/skills`, `.claude/skills`) and MCP servers (`.mcp.json`, `.codex/config.toml`, `.pi/mcp-adapter.json`) of its own. For each such item, agent and repo you choose one of three:
+
+| Choice | Meaning | Command |
+|---|---|---|
+| subscribe | the agent uses the repo's copy | none for an item with no entry; `give <item> --repo <r> [--agent <a>] --repo-copy` for one that has an entry |
+| override | the agent uses your copy and the repo's is hidden | `give <item> --repo <r> [--agent <a>]` |
+| disable | the item is off for the agent in that repo | `deny <item> --repo <r> [--agent <a>]` |
+
+An item with no entry is left as the repo ships it. `--repo-copy` writes the target into the entry's `repo_copy` key, which takes the same `agents`, `repos` and `on` forms as any reach; `give` and `deny` take the target back out of it, `only` narrows it, and `revoke` drops it with the entry. `repo_copy` matters only in a repo that ships the item; elsewhere the reach decides.
+
+```toml
+[skills]
+pr       = { repo_copy = { agents = ["pi"], repos = ["github.com/acme/app"] } }   # Pi uses the repo's pr there
+executing-plans = { agents = { except = ["codex"] } }   # a skill only repos ship: off for Codex in every repo that ships it
+```
+
+A skill or server that only repos ship can have an entry too: it is on inside the entry's reach and off outside it, and agentcfg never writes a copy of it. Such a skill is known from the team-committed skills a device records in `devices/<device>.toml`, and a server from an `[mcp.<name>]` table with no `command` or `url`. The parser refuses `repo_copy` on a plugin, a source, a retired skill and an item only repos ship, and `give --repo-copy` refuses them as `repo_copy_not_applicable`.
+
+How each agent applies the choice:
+
+| Item | Agent | override | disable |
+|---|---|---|---|
+| Skill | Pi | `"!<name>"` in `.pi/settings.json` `skills` | the same |
+| Skill | Codex | `[[skills.config]]` with the repo copy's path and `enabled = false` in `~/.codex/config.toml` | the same |
+| Skill | Claude | both copies load | `skillOverrides` `"off"` in `.claude/settings.local.json`, which turns every copy off |
+| Server | Claude | a local-scope entry in `~/.claude.json` | `disabledMcpjsonServers` in `.claude/settings.local.json` |
+| Server | Codex, Pi | the repo's definition replaced in place | `enabled = false` or `"disabled": true` on the repo's definition |
+
+For subscribe, Pi and Codex get no link of yours in that repo. Claude loads a same-named skill from user scope and from the project, and `skillOverrides` is keyed by name, so a Claude subscribe whose copies differ is reported as `cannot_enforce`. A repo copy that is byte-identical to yours is left alone (`identical_repo_copy`); Pi warns once per session that it kept the first of two same-named skills. Plugins have subscribe and disable only.
 
 ## Tracked files agentcfg edits
 

@@ -1,7 +1,7 @@
 import { parse as parseToml, stringify } from "smol-toml";
 import { readReach } from "./parse.js";
 import { deny, give, only, reachFields, sameReach, tidyReach, type Target } from "./reach.js";
-import { REACH_KEYS, parseItemId, type McpDef, type Policy, type Reach, type SkillSettings, type SourceFields, type Verb } from "./types.js";
+import { REACH_KEYS, REPO_COPY, parseItemId, type McpDef, type Policy, type Reach, type SkillSettings, type SourceFields, type Verb } from "./types.js";
 
 const EXTERNAL_COMMENT = /^#\s*4\s*·\s*External/;
 
@@ -270,6 +270,32 @@ export function setReach(text: string, item: string, reach: Reach | null): strin
   return doc.text;
 }
 
+// Writes an item's repo_copy reach onto its existing entry and leaves every other key as it is; null removes the key.
+export function setRepoCopy(text: string, item: string, reach: Reach | null): string {
+  const parsed = parseItemId(item);
+  if (!parsed) throw new Error(`bad item id "${item}"`);
+  const family = TABLE_OF[parsed.kind];
+  const value = reach ? (reachFields(reach) as Record<string, Value | undefined>) : undefined;
+  const doc = new Doc(text);
+  const block = doc.tableBlock(family, parsed.name);
+  if (block) {
+    if (value) doc.setKey(block, scanEntries(doc.lines, block), REPO_COPY, render(value as Value));
+    else doc.removeKey(block, REPO_COPY);
+    return doc.text;
+  }
+  const table = doc.tableBlock(family);
+  const entry = table && scanEntries(doc.lines, table).find((e) => e.key === parsed.name);
+  if (!entry) {
+    if (!reach) return text;
+    throw new Error(`${item} has no entry; give it one first`);
+  }
+  const current = doc.inlineValue(entry) ?? {};
+  if (!value && !(REPO_COPY in current)) return text;
+  const { [REPO_COPY]: _old, ...rest } = current;
+  doc.upsertEntry(family, parsed.name, renderInline({ ...rest, ...(value ? { [REPO_COPY]: value as Value } : {}) }));
+  return doc.text;
+}
+
 export function setGroup(text: string, name: string, repos: string[] | null): string {
   const doc = new Doc(text);
   if (repos) {
@@ -293,12 +319,12 @@ export function defineItem(text: string, id: string, def: SkillSettings | McpDef
   const table = doc.tableBlock("skills");
   const entry = table && scanEntries(doc.lines, table).find((e) => e.key === parsed.name);
   const current = entry ? doc.inlineValue(entry) ?? {} : {};
-  const reach = Object.fromEntries(Object.entries(current).filter(([k]) => (REACH_KEYS as readonly string[]).includes(k)));
+  const reach = Object.fromEntries(Object.entries(current).filter(([k]) => keepKey(k)));
   doc.upsertEntry("skills", parsed.name, renderInline({ ...(def as Record<string, Value>), ...reach }));
   return doc.text;
 }
 
-const keepKey = (k: string) => (REACH_KEYS as readonly string[]).includes(k);
+const keepKey = (k: string) => (REACH_KEYS as readonly string[]).includes(k) || k === REPO_COPY;
 
 function defineMcp(doc: Doc, name: string, def: McpDef) {
   const { native, ...rest } = def;
@@ -474,6 +500,11 @@ export function fmtPolicy(text: string): string {
     for (const [key, v] of Object.entries(table(family))) {
       if (!v || typeof v !== "object" || Array.isArray(v)) continue;
       const entry = v as Record<string, unknown>;
+      const copy = entry[REPO_COPY];
+      if (copy && typeof copy === "object" && !Array.isArray(copy)) {
+        const r = readReach(copy as Parameters<typeof readReach>[0], key, groups, () => undefined);
+        if (r && !sameReach(tidyReach(r), r)) out = setRepoCopy(out, `${kind}:${key}`, tidyReach(r));
+      }
       if (!REACH_KEYS.some((k) => entry[k] !== undefined)) continue;
       const reach = readReach(entry, key, groups, () => undefined);
       if (!reach) continue;

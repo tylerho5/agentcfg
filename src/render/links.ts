@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { lstat, mkdir, readFile, readlink, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { activeAgents, loadRegistry, projectTrusted, type AgentDef, type Env, type ManualOnlyMarker } from "../agents/registry.js";
@@ -7,7 +7,7 @@ import { mergeExclude } from "../gitexclude.js";
 import { trackedStatus } from "../fsedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
-import { effective, explain, sourceMode, sourceReaches, sourcesOf } from "../policy/resolve.js";
+import { effective, explain, repoChoice, sourceMode, sourceReaches, sourcesOf } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
 import { sourceCatalog } from "../sources/catalog.js";
 import { saveState, type State } from "../state.js";
@@ -161,6 +161,15 @@ function hasMarker(dir: string, m: ManualOnlyMarker): boolean {
   return fm !== null && yamlGet(fm[1]!, m.key) === m.value;
 }
 
+// The skill folders a checkout ships itself in one root: real folders holding SKILL.md, not agentcfg's links.
+export function repoSkillFolders(root: string): string[] {
+  try {
+    return readdirSync(root).filter((n) => lstatSync(join(root, n)).isDirectory() && existsSync(join(root, n, "SKILL.md"))).sort();
+  } catch {
+    return [];
+  }
+}
+
 const markerAction = (dir: string, m: ManualOnlyMarker) =>
   m.kind === "yaml"
     ? `Set ${m.key}: ${m.value} in ${join(dir, m.file)}.`
@@ -213,12 +222,26 @@ export async function planLinks(
     return out;
   };
   const linkedAt = new Map<string, string[]>();
+  // Skills a checkout of the repo ships in a root the agent reads.
+  const shipsAt = new Map<string, Set<string>>();
+  const ships = (a: string, repo: string): Set<string> => {
+    const key = `${a}\0${repo}`;
+    if (!shipsAt.has(key)) {
+      const roots = registry[a]!.skillRoots.project.map((r) => r.path);
+      shipsAt.set(key, new Set(checkouts.filter((c) => c.identity === repo).flatMap((c) => c.worktrees.flatMap((w) => roots.flatMap((r) => repoSkillFolders(join(w, r)))))));
+    }
+    return shipsAt.get(key)!;
+  };
+  // Where the agent uses the repo's own copy, it gets no link of yours. An agent with a skill lever is left out: its
+  // lever is keyed by name and would hide the repo's copy too, so planOverrides reports that cell instead.
+  const subscribed = (a: string, repo: string | null, s: string) =>
+    repo !== null && !registry[a]!.skillHide && repoChoice(policy, `skill:${s}`, a, repo, ships(a, repo).has(s)) === "subscribe";
   const skillsFor = (a: string, repo: string | null): string[] => {
     const key = `${a}\0${repo}`;
     let out = linkedAt.get(key);
     if (!out) {
       const plugins = delivered(a, repo);
-      out = visibleFor(a, repo).filter((s) => !plugins.has(s));
+      out = visibleFor(a, repo).filter((s) => !plugins.has(s) && !subscribed(a, repo, s));
       linkedAt.set(key, out);
     }
     return out;
@@ -474,7 +497,10 @@ export async function planLinks(
         held.add(p);
         const skill = basename(p);
         const readers = agents.filter((a) => registry[a]!.skillRoots.project.some((r) => realish(join(wt, r.path)) === realish(dirname(p))));
-        if (readers.some((a) => !visibleFor(a, co.identity).includes(skill))) {
+        // An agent whose entry turns the repo's copy off hides it through its own lever (planOverrides), so that is no gap.
+        const lever = (a: string) => !!(registry[a]!.hideRepoCopy || registry[a]!.skillHide);
+        const hidden = (a: string) => lever(a) && !!co.identity && repoChoice(policy, `skill:${skill}`, a, co.identity, true) === "disable";
+        if (readers.some((a) => !visibleFor(a, co.identity).includes(skill) && !hidden(a))) {
           plan.needsYou.push({
             reason_code: "cannot_enforce", scope: scopeId,
             action: `${p} is tracked by git, so ${NAME} cannot remove it, but its entry excludes skill:${skill} in this checkout. Remove it from the repo or change the entry.`,

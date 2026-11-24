@@ -64,10 +64,13 @@ const TARGET: CommandSpec["options"] = [
 
 const targets = (o: Opts) => ({ agent: o.agent as string[], repo: o.repo as string[] });
 
-const verb = (v: "give" | "only" | "deny"): Handler => (inv, [item], o) => reachCommand(inv, v, item!, targets(o));
+const verb = (v: "give" | "only" | "deny"): Handler => (inv, [item], o) => reachCommand(inv, v, item!, { ...targets(o), repoCopy: !!o.repoCopy });
 
 const COMMANDS: CommandSpec[] = [
-  { name: "give", args: "<item>", options: TARGET, description: "Widen an item's entry to agents in a scope", handler: verb("give") },
+  {
+    name: "give", args: "<item>", description: "Widen an item's entry to agents in a scope", handler: verb("give"),
+    options: [...TARGET!, ["--repo-copy", "Use the repo's own copy where a repo ships the item, instead of yours"]],
+  },
   { name: "only", args: "<item>", options: TARGET, description: "Narrow an item's entry to the named agents and scopes", handler: verb("only") },
   { name: "deny", args: "<item>", options: TARGET, description: "Take agents in a scope out of an item's entry", handler: verb("deny") },
   { name: "revoke", args: "<item>", description: "Remove an item's entry, which leaves the item unmanaged", handler: (inv, [item]) => revoke(inv, item!) },
