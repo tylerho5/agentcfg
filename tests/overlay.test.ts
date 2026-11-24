@@ -8,7 +8,7 @@ import { readJournal } from "../src/journal.js";
 import { inspectOverlays, OverlayBusyError, overlayWriter, parkOverlays, preflightOverlays, readOverlay, settleOverlays } from "../src/overlay.js";
 import { parsePolicy } from "../src/policy/parse.js";
 import { activeAgents, loadRegistry } from "../src/agents/registry.js";
-import type { DeviceInventory } from "../src/inventory.js";
+import { writeInventory, type DeviceInventory } from "../src/inventory.js";
 import { applyOverrides, planOverrides } from "../src/render/overrides.js";
 import { planPlugins } from "../src/render/plugins.js";
 import { loadState, saveState } from "../src/state.js";
@@ -400,6 +400,40 @@ describe("overlay on a tracked file", () => {
     expect(JSON.parse(read(piFile()))).toEqual({ theme: "dark", model: "x", skills: ["!pr"] });
     expect(flagged()).toBe(true);
   });
+
+  it("re-applies a plugin overlay the upstream change parked when the post-merge hook runs", async () => {
+    writeDevice();
+    up.commit({ ".pi/settings.json": `{
+  "packages": ["npm:foo"]
+}
+` });
+    git(repo, "pull", "-q");
+    const inv: DeviceInventory = {
+      device: "t", observedAt: "", external: {},
+      plugins: [{ agent: "pi", id: "npm:foo", name: "foo", marketplace: null, scope: "user", projects: [], enabled: true, installPath: null, skills: [], mcp: [] }],
+    };
+    const off = `${POLICY}
+[plugins]
+foo = { on = [{ agents = { except = ["pi"] } }, { agents = ["pi"], repos = { except = ["github.com/o/app"] } }] }
+`;
+    write(join(lib, "agentcfg.toml"), off);
+    writeInventory(lib, inv);
+    await render(off, repo, inv);
+    up.commit({ ".pi/settings.json": `{
+  "packages": ["npm:foo"],
+  "model": "x"
+}
+` });
+    git(repo, "fetch", "-q");
+    await render(off, repo, inv);
+    expect(flagged()).toBe(false);
+    expect(tryGit(repo, "pull", "-q", "--no-rebase")).toBeNull();
+    await gitHook(["merge"], repo);
+    const after = JSON.parse(read(piFile()));
+    expect(after.model).toBe("x");
+    expect(after.packages[0]).toMatchObject({ source: "npm:foo", autoload: false });
+    expect(flagged()).toBe(true);
+  }, 60_000);
 
   it("does no render on post-merge in a worktree with no overlay", async () => {
     writeDevice();
