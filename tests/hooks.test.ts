@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Runner } from "../src/exec.js";
 import { installAntigravityHook, sessionCwd } from "../src/hooks/antigravity.js";
 import { installSessionHook } from "../src/hooks/claude.js";
@@ -333,5 +333,20 @@ describe("timer and watcher", () => {
     await new Promise((r) => setTimeout(r, 80));
     w.close();
     expect(stale).toBe(0);
+  });
+
+  it("reports no build identity while package.json is unreadable", async () => {
+    vi.resetModules();
+    vi.doMock("node:fs", async (orig) => {
+      const real = await orig<typeof import("node:fs")>();
+      return { ...real, readFileSync: ((p: unknown, ...a: unknown[]) => String(p).endsWith("package.json") ? (() => { throw new Error("ENOENT"); })() : (real.readFileSync as (...x: unknown[]) => unknown)(p, ...a)) as typeof real.readFileSync };
+    });
+    try {
+      const { buildIdentity } = await import("../src/version.js");
+      expect(buildIdentity()).toBeNull();
+    } finally {
+      vi.doUnmock("node:fs");
+      vi.resetModules();
+    }
   });
 });
