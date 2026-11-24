@@ -273,16 +273,7 @@ export async function planOverrides(
         plan.needsYou.push({ ...gate.needsYou, agent: w.agent, scope: scopeId });
         continue;
       }
-      if (gate.kind === "skip") {
-        if (entries.length) {
-          plan.needsYou.push({
-            reason_code: "pi_untrusted", agent: w.agent, scope: scopeId,
-            action: `${w.agent} will not load project resources from ${wt} until you trust that folder. Open ${w.agent} there and answer Trust, or start it with --approve.`,
-          });
-        }
-        continue;
-      }
-      if (gate.kind === "overlay" && w.shape === "list") {
+      if ((gate.kind === "overlay" || gate.kind === "skip") && w.shape === "list") {
         // A repo copy identical to the personal one needs no edit to a tracked file.
         const copies = (e: string) => def.skillRoots.project.filter((r) => r.kind === "family").map((r) => join(wt, r.path, e.replace(/^!/, "")));
         const same = entries.filter((e) => {
@@ -296,7 +287,16 @@ export async function planOverrides(
           });
         }
         entries = entries.filter((e) => !same.includes(e));
-        if (entries.length === 0 && readOwned(state, w.file, w.key).length === 0) continue;
+        if (entries.length === 0 && (gate.kind === "skip" || readOwned(state, w.file, w.key).length === 0)) continue;
+      }
+      if (gate.kind === "skip") {
+        if (entries.length) {
+          plan.needsYou.push({
+            reason_code: "pi_untrusted", agent: w.agent, scope: scopeId,
+            action: `${w.agent} will not load project resources from ${wt} until you trust that folder. Open ${w.agent} there and answer Trust, or start it with --approve.`,
+          });
+        }
+        continue;
       }
       if (gate.kind === "overlay") {
         const on = entries.filter((e) => w.on.has(e));

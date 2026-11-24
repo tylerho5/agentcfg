@@ -118,6 +118,15 @@ describe("overlay on a tracked file", () => {
     expect(flagged()).toBe(false);
   });
 
+  it("reports nothing in an untrusted worktree whose repo copies match yours", async () => {
+    write(join(repo, ".agents/skills/pr/SKILL.md"), read(join(lib, "pr/SKILL.md")));
+    git(repo, "commit", "-qam", "same copy");
+    trust();
+    const { needsYou, unchanged } = await render();
+    expect(needsYou).toEqual([]);
+    expect(codes(unchanged)).toEqual(["identical_repo_copy"]);
+  });
+
   it("does not see a clean file as dirty under core.autocrlf", async () => {
     git(repo, "config", "core.autocrlf", "true");
     rmSync(piFile());
