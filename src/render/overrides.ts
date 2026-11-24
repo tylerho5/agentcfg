@@ -251,7 +251,7 @@ export async function planOverrides(
     }
     const mine = ownedAt(state, mcpLocation("json", file));
     const on = new Set(effective(policy, a, co.identity).mcp);
-    return names.filter((n) => policy.reach[`mcp:${n}`] && !on.has(n) && mine[n] === undefined);
+    return names.filter((n) => policy.reach[`mcp:${n}`] && !on.has(n) && mine[n] === undefined && (co.identity === null || repoChoice(policy, `mcp:${n}`, a, co.identity, true) === "disable"));
   };
 
   for (const wt of co.worktrees) {

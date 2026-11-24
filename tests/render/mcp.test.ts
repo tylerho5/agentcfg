@@ -235,6 +235,18 @@ describe("MCP rendering", () => {
     expect(flagged()).toBe(false);
   });
 
+  it("replaces a repo's own Codex server in place when the server also reaches user scope", async () => {
+    const a = repo("a", "https://github.com/acme/a");
+    const file = join(a, ".codex/config.toml");
+    write(file, `model = "m"\n\n[mcp_servers.ctx]\ncommand = "team"\n`);
+    git(a, "add", "-A");
+    git(a, "commit", "-q", "-m", "team");
+    write(codexUser(), `[projects.${JSON.stringify(a)}]\ntrust_level = "trusted"\n`);
+
+    expect((await run(defs({ ctx: CODEX }))).needsYou).toEqual([]);
+    expect((parse(read(file)) as { mcp_servers: Record<string, unknown> }).mcp_servers.ctx).toEqual({ command: "npx", args: ["-y", "ctx"] });
+  });
+
   it("plans a tracked Pi file in a worktree nested under the repo against that worktree", async () => {
     const a = repo("a", "https://github.com/acme/a");
     const team = `{

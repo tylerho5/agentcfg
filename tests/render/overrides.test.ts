@@ -184,6 +184,28 @@ describe("personal copy wins", () => {
     expect(again.needsYou.filter((n) => n.reason_code === "cannot_enforce")).toEqual([]);
   });
 
+  it("leaves a server the repo's .mcp.json defines on for Claude where repo_copy reaches Claude", async () => {
+    library(["pr"]);
+    write(join(repo, ".mcp.json"), JSON.stringify({ mcpServers: { probe: { command: "node" } } }));
+    commitAll();
+    const { needsYou } = await run(`[mcp.probe]\ncommand = "node"\nagents = ["pi"]\nrepo_copy = { agents = ["claude"], repos = ${HERE} }\n`);
+    expect(needsYou).toEqual([]);
+    expect(existsSync(join(repo, ".claude/settings.local.json"))).toBe(false);
+  });
+
+  it("does not report a tracked repo copy an agent without a lever is subscribed to", async () => {
+    library(["pr"]);
+    write(join(repo, ".agents/skills/pr/SKILL.md"), "---\nname: pr\n---\nteam\n");
+    commitAll();
+    const state = loadState();
+    state.links[join(repo, ".agents/skills/pr")] = join(lib, "pr");
+    const { policy, errors } = parsePolicy(`[skills]\npr = { agents = ["claude"], repo_copy = { agents = ["antigravity"], repos = ${HERE} } }\n`, readdirSync(lib));
+    expect(errors).toEqual([]);
+    await planLinks(policy, device(), "all", state);
+    const again = await planLinks(policy, device(), "all", state);
+    expect(again.needsYou.filter((n) => n.reason_code === "cannot_enforce")).toEqual([]);
+  });
+
   it("leaves a tracked .pi/settings.json alone when the repo copy matches the personal one", async () => {
     library(["pr"]);
     repoCopy("pr");

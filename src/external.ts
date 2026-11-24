@@ -419,19 +419,20 @@ async function repos(env: Env, checkouts: Checkout[], previous: Record<string, R
   };
   add(skills, "repo-skills", CONTROLS.repoSkills);
   add(servers, "repo-mcp", CONTROLS.repoMcp);
-  // The policy entry would stop parsing and wedge sync if the record went, so it stays until `revoke` removes the entry.
-  for (const [k, v] of Object.entries(previous)) {
-    if (!k.startsWith("repo-skills:")) continue;
-    const gone = v.provides.filter((i) => i.startsWith("skill:") && opts.policySkills?.includes(i.slice(6)) && !out[k]?.provides.includes(i));
-    if (!gone.length) continue;
-    out[k] = { ...(out[k] ?? v), provides: uniq([...(out[k]?.provides ?? []), ...gone]) };
-    gone.forEach((i) => opts.onKept?.(i.slice(6)));
-  }
   // A scan scoped to one checkout keeps what earlier scans saw in the others.
   const scanned = new Set(checkouts.map((c) => c.identity));
   for (const [k, v] of Object.entries(previous)) {
     const id = /^repo-(?:skills|mcp):(.+)$/.exec(k)?.[1];
     if (id && !scanned.has(id)) out[k] = { ...v };
+  }
+  // The policy entry would stop parsing and wedge sync if the record went, so it stays until `revoke` removes the entry.
+  const shipped = new Set(Object.entries(out).filter(([k]) => k.startsWith("repo-skills:")).flatMap(([, v]) => v.provides.filter((i) => i.startsWith("skill:"))));
+  for (const [k, v] of Object.entries(previous)) {
+    if (!k.startsWith("repo-skills:") || !scanned.has(k.slice("repo-skills:".length))) continue;
+    const gone = v.provides.filter((i) => i.startsWith("skill:") && opts.policySkills?.includes(i.slice(6)) && !shipped.has(i));
+    if (!gone.length) continue;
+    out[k] = { ...(out[k] ?? v), provides: uniq([...(out[k]?.provides ?? []), ...gone]) };
+    gone.forEach((i) => { shipped.add(i); opts.onKept?.(i.slice(6)); });
   }
 }
 
