@@ -256,6 +256,12 @@ export async function scopeCheckouts(ctx: Pick<Ctx, "opts" | "cwd">, device: Dev
   return { scoped: { ...device, searchRoots: [here.path] }, here, needsYou };
 }
 
+// What a dry run and status plan against: the scoped device and the checkouts found under it, as sync renders them.
+export async function planningInputs(ctx: Pick<Ctx, "opts" | "cwd">, device: Device, state: State, notes: Unchanged[]) {
+  const { scoped, here, needsYou } = await scopeCheckouts(ctx, device, state, notes);
+  return { scoped, here, needsYou, checkouts: await discoverCheckouts(scoped) };
+}
+
 function hereFilter(registry: Record<string, AgentDef>, agents: string[], scope: SyncOptions["scope"], here: Checkout | null) {
   if (scope === "all") return { link: () => true, mcp: () => true };
   const userDirs = new Set(agents.flatMap((a) => registry[a]!.skillRoots.user.map((r) => realOr(expandHome(r.path)))));
