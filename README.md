@@ -245,7 +245,7 @@ agentcfg sync --here    # or: agentcfg park
 git pull
 ```
 
-A parked file gets agentcfg's edit back at the first sync after `HEAD` moves, or after `agentcfg park --undo`. The `post-merge` hook runs that sync for the checkout right after a pull. `park` keeps the content of a file you edited by hand, so git shows your change. Before you check out a branch that changes the file, run `agentcfg park` first. `git ls-files -v | grep '^S'` lists every flagged file in a worktree. Run `agentcfg park --all` before you remove agentcfg from a device.
+A file parked because upstream changed it gets agentcfg's edit back at the first sync after you pull or merge that change. A file you parked with `agentcfg park` gets it back at the first sync after `HEAD` moves. `agentcfg park --undo` returns either one. The `post-merge` hook runs that sync for the checkout right after a pull. `park` keeps the content of a file you edited by hand, so git shows your change. Before you check out a branch that changes the file, run `agentcfg park` first. `git ls-files -v | grep '^S'` lists every flagged file in a worktree. Run `agentcfg park --all` before you remove agentcfg from a device.
 
 ## Memory sync
 
