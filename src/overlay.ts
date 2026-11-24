@@ -249,6 +249,11 @@ export async function preflightOverlays(state: State, inScope: (wt: string) => b
     }
     if (rec.parked) {
       const head = await out(wt, ["rev-parse", "HEAD"]);
+      if (head !== rec.parked.head && rec.parked.why === "upstream" && e.blob === rec.base && (await upstreamChanged(wt, rel, e.blob))) {
+        // Upstream's change is not merged yet; re-applying now would block the pull again.
+        putOverlay(state, file, { ...rec, parked: { head: head ?? "", why: "upstream" } });
+        continue;
+      }
       if (head !== rec.parked.head || e.blob !== rec.base) putOverlay(state, file, { worktree: wt, rel, base: e.blob, wrote: rec.wrote });
       continue;
     }
