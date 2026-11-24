@@ -226,7 +226,7 @@ A cell shows `on`, `off`, `·` (the item has no entry), `(plg)` (a plugin delive
 A sync pulls the repo, adopts new skill folders, captures native changes, commits and pushes, then renders links and settings for each agent. It runs from four triggers:
 
 - Claude, Codex and Antigravity session hooks and a Pi extension, which start a quiet sync in the background and return at once. The sync also renders the checkout the session started in, even outside `search_roots`, and records it so every later sync renders it too. agentcfg installs no git hook there.
-- A `post-checkout` git hook in checkouts under `search_roots`, which puts skills in place for new worktrees, and a `post-merge` hook that puts back edits to tracked files after a pull.
+- A `post-checkout` git hook in checkouts under `search_roots`, which puts skills in place for new worktrees, and a `post-merge` hook that puts back edits to tracked files after a merge pull.
 - A timer every 20 minutes (launchd on macOS, systemd user timer on Linux, Task Scheduler on Windows).
 - A file watcher that waits for a changed folder to settle.
 
@@ -245,7 +245,7 @@ agentcfg sync --here    # or: agentcfg park
 git pull
 ```
 
-A file parked because upstream changed it gets agentcfg's edit back at the first sync after you pull or merge that change. A file you parked with `agentcfg park` gets it back at the first sync after `HEAD` moves. `agentcfg park --undo` returns either one. The `post-merge` hook runs that sync for the checkout right after a pull. `park` keeps the content of a file you edited by hand, so git shows your change. Before you check out a branch that changes the file, run `agentcfg park` first. `git ls-files -v | grep '^S'` lists every flagged file in a worktree. Run `agentcfg park --all` before you remove agentcfg from a device.
+A file parked because upstream changed it gets agentcfg's edit back at the first sync after you pull or merge that change. A file you parked with `agentcfg park` gets it back at the first sync after `HEAD` moves. `agentcfg park --undo` returns either one. The `post-merge` hook runs that sync for the checkout right after a merge pull. `git pull --rebase` does not run `post-merge`, so after a rebase pull the edit comes back at the next sync or session hook. `park` keeps the content of a file you edited by hand, so git shows your change. Before you check out a branch that changes the file, run `agentcfg park` first. `git ls-files -v | grep '^S'` lists every flagged file in a worktree. Run `agentcfg park --all` before you remove agentcfg from a device.
 
 ## Memory sync
 

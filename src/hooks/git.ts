@@ -9,7 +9,7 @@ import { runGit } from "../git.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import type { NeedsYou } from "../output.js";
 import { applyLinks, inside, planLinks } from "../render/links.js";
-import { preflightOverlays, settleOverlays } from "../overlay.js";
+import { overlayFiles, preflightOverlays, readOverlay, settleOverlays } from "../overlay.js";
 import { applyOverrides, planOverrides } from "../render/overrides.js";
 import { withLock } from "../repo.js";
 import { loadState, saveState } from "../state.js";
@@ -199,9 +199,25 @@ const sameDir = (a: string, b: string) => {
   }
 };
 
+// Every pull in every checkout runs post-merge; only a worktree with an overlay record needs the render.
+async function hasOverlay(cwd: string): Promise<boolean> {
+  try {
+    const top = await runGit(cwd, ["rev-parse", "--show-toplevel"]);
+    if (top.status !== 0) return false;
+    const state = loadState();
+    return overlayFiles(state).some((f) => {
+      const rec = readOverlay(state, f);
+      return !!rec && sameDir(rec.worktree, top.stdout);
+    });
+  } catch {
+    return false;
+  }
+}
+
 // Acts on a branch checkout from a null previous HEAD (what `git worktree add` passes), and on post-merge.
 export async function gitHook(args: string[], cwd: string, env: Env = process.env, lockWaitMs = LOCK_WAIT_MS): Promise<void> {
   if (args[0] !== "merge" && (args[2] !== "1" || !/^0+$/.test(args[0] ?? ""))) return;
+  if (args[0] === "merge" && !(await hasOverlay(cwd))) return;
   await renderWorktree(cwd, env, lockWaitMs).catch(() => undefined);
 }
 
