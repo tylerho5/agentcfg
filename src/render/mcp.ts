@@ -17,7 +17,7 @@ import { setPath } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
 import { blobText, OverlayBusyError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
-import { effective, explain } from "../policy/resolve.js";
+import { effective, explain, repoChoice } from "../policy/resolve.js";
 import type { McpDef, Policy } from "../policy/types.js";
 import { getSecret } from "../secrets.js";
 import { saveState, type State } from "../state.js";
@@ -25,6 +25,7 @@ import {
   claudeConfigFile, hiddenAt, hiddenLocations, MCP_FORMATS, mcpLocation, ownedAt, ownedLocations, pendingAddAt, removedAt,
   setHidden, setOwned, setPendingAdd, setRemoved, stampKey as stampOf, type FileKind, type McpFormat,
 } from "../surfaces.js";
+import { runGit } from "../git.js";
 import { gitPath, trackedPaths } from "../worktrees.js";
 import { deviceExternal } from "../inventory.js";
 import { applyConnectors, planConnectors, type ConnectorsAction } from "./connectors.js";
@@ -367,6 +368,32 @@ export async function planMcp(
     co.path, Object.fromEntries(agents.map((a) => [a, wanted(a, co.identity)])),
   ])) as Record<string, Record<string, string[]>>;
 
+  // The servers a repo's tracked project file defines, by agent and repo.
+  const shipped = new Map<string, Set<string>>();
+  for (const a of agents) {
+    const project = registry[a]!.mcp.project;
+    const fmt = MCP_FORMATS[registry[a]!.mcp.format];
+    if (!project || !fmt) continue;
+    for (const co of checkouts.filter((c) => c.identity)) {
+      for (const b of fmt.project === "checkout" ? [co.path] : co.worktrees) {
+        const blob = await runGit(b, ["--literal-pathspecs", "show", `:${project}`]).catch(() => null);
+        if (blob?.status !== 0) continue;
+        const names = (() => {
+          try {
+            return fmt.kind === "codex" ? outsideRegion(blob.stdout) : Object.keys(readMcpJson(blob.stdout));
+          } catch {
+            return [];
+          }
+        })();
+        const key = `${a} ${co.identity}`;
+        shipped.set(key, new Set([...(shipped.get(key) ?? []), ...names]));
+      }
+    }
+  }
+  // Where the policy picks the repo's own definition, agentcfg neither replaces nor turns off it, and writes none of its own.
+  const subscribed = (a: string, repo: string | null, n: string) =>
+    repo !== null && repoChoice(policy, `mcp:${n}`, a, repo, shipped.get(`${a} ${repo}`)?.has(n) ?? false) === "subscribe";
+
   // A server visible at user scope but not in some checkout needs a per-checkout hide. An agent with a verified
   // lever keeps its user entry and hides it there. One without a lever keeps its user entry too: dropping it would
   // take the server from every checkout this device has not discovered, so the repo's exclusion is reported instead.
@@ -377,7 +404,7 @@ export async function planMcp(
     const repos = new Set<string>();
     for (const co of checkouts) {
       for (const n of user) {
-        if (repoNames[co.path]![a]!.includes(n)) continue;
+        if (repoNames[co.path]![a]!.includes(n) || subscribed(a, co.identity, n)) continue;
         hidden.add(n);
         repos.add(co.identity ?? co.path);
       }
@@ -393,7 +420,7 @@ export async function planMcp(
   for (const co of checkouts) {
     for (const a of agents) {
       const user = new Set(userNames[a]);
-      await place(a, repoNames[co.path]![a]!.filter((n) => !user.has(n)), co);
+      await place(a, repoNames[co.path]![a]!.filter((n) => !user.has(n) && !subscribed(a, co.identity, n)), co);
     }
   }
 
@@ -405,7 +432,7 @@ export async function planMcp(
     const out: { co: Checkout; base: string; file: string; names: string[] }[] = [];
     for (const co of checkouts) {
       const user = userNames[agent]!;
-      const names = user.filter((n) => policy.mcp[n] && !repoNames[co.path]![agent]!.includes(n)).sort();
+      const names = user.filter((n) => policy.mcp[n] && !repoNames[co.path]![agent]!.includes(n) && !subscribed(agent, co.identity, n)).sort();
       if (!names.length) continue;
       const bases = lever.kind === "codex-mcp-enabled" ? [co.path] : co.worktrees;
       for (const b of bases) out.push({ co, base: b, file: join(b, project), names });
@@ -431,7 +458,7 @@ export async function planMcp(
             return [];
           }
         })();
-        if (defined.some((n) => policy.reach[`mcp:${n}`] && !on.has(n) && !ignored(a).includes(n))) {
+        if (defined.some((n) => policy.reach[`mcp:${n}`] && !on.has(n) && !ignored(a).includes(n) && !subscribed(a, co.identity, n))) {
           target({ action: { kind: fmt.kind as FileKind, file, scope: scopeOf(co), desired: {}, agent: a }, base: b, checkout: co });
         }
       }
@@ -658,7 +685,7 @@ export async function planMcp(
       // Under an overlay the repo's own definition is turned off in place, whoever wrote the file's current entry.
       const readers = readersOf(a, t.base);
       const offHere = (n: string) => !!policy.reach[`mcp:${n}`] &&
-        readers.every((x) => !ignored(x).includes(n) && !effective(policy, x, t.checkout?.identity ?? null).mcp.includes(n));
+        readers.every((x) => !ignored(x).includes(n) && !effective(policy, x, t.checkout?.identity ?? null).mcp.includes(n) && !subscribed(x, t.checkout?.identity ?? null, n));
       const off = [...new Set([...wantHide.filter((n) => repoServers.includes(n)), ...repoServers.filter(offHere)])].sort();
       a.hide = wantHide.filter((n) => !off.includes(n));
       if (off.length) a.repoOff = off;

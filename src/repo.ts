@@ -6,9 +6,10 @@ import { configDir, listLibrary } from "./device.js";
 import { failure, GitError, runGit, type GitOptions, type GitResult } from "./git.js";
 import { mergeExclude } from "./gitexclude.js";
 import { NAME, POLICY_FILE } from "./name.js";
-import { defineItem, setExport, setGroup, setReach, writeSource } from "./policy/edit.js";
+import { defineItem, setExport, setGroup, setReach, setRepoCopy, writeSource } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
 import { sameReach } from "./policy/reach.js";
+import { repoSkillNames } from "./inventory.js";
 import type { McpDef, Policy, Reach, SkillSettings, SourceFields } from "./policy/types.js";
 import { sourceSkillNames, type PinMove } from "./sources/catalog.js";
 import { redactUrl } from "./redact.js";
@@ -158,6 +159,7 @@ async function rebaseOwnCommits(repo: string, ref: string): Promise<boolean> {
 // R41/R45: agentcfg's own commits replay their policy edits on the remote file instead of parking the device.
 type ReplayOp =
   | { kind: "reach"; item: string; was: Reach | null; reach: Reach | null }
+  | { kind: "repo_copy"; item: string; was: Reach | null; reach: Reach | null }
   | { kind: "group"; name: string; was: string[] | null; repos: string[] | null }
   | { kind: "mcp"; name: string; def: McpDef }
   | { kind: "skill"; name: string; def: SkillSettings }
@@ -211,6 +213,11 @@ function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayO
     const reach = after.reach[item] ?? null;
     if (!wholeSource.has(item) && !sameReach(was ?? undefined, reach ?? undefined)) ops.push({ kind: "reach", item, was, reach });
   }
+  for (const item of [...new Set([...Object.keys(before.repoCopy ?? {}), ...Object.keys(after.repoCopy ?? {})])].sort()) {
+    const was = before.repoCopy?.[item] ?? null;
+    const reach = after.repoCopy?.[item] ?? null;
+    if (!sameReach(was ?? undefined, reach ?? undefined)) ops.push({ kind: "repo_copy", item, was, reach });
+  }
   for (const [repo, skills] of Object.entries(after.exports)) {
     const was = before.exports[repo] ?? {};
     const changed = Object.fromEntries(Object.entries(skills).filter(([k, v]) => was[k] !== v));
@@ -221,8 +228,8 @@ function opsBetween(before: Policy, after: Policy, moves: FollowMove[]): ReplayO
 
 // An entry both sides changed since the merge base cannot be composed, so the replay stops and the device reports the conflict.
 // start is the remote policy before this commit's ops, so an entry a definition op just created still reads as new.
-function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], kept: FollowMove[]): string {
-  const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t));
+function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], shipped: string[], kept: FollowMove[]): string {
+  const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t), undefined, shipped);
   const sourceAt = (alias: string): SourceFields | undefined => {
     const def = parse(text).policy.sources[alias];
     if (!def) return undefined;
@@ -235,6 +242,12 @@ function applyOp(text: string, op: ReplayOp, start: Policy, library: string[], k
       if (sameReach(current, op.reach ?? undefined)) return text;
       if (!sameReach(current, op.was ?? undefined)) throw new Error(`cannot replay ${op.item}: the remote changed its entry too`);
       return setReach(text, op.item, op.reach);
+    }
+    case "repo_copy": {
+      const current = start.repoCopy?.[op.item];
+      if (sameReach(current, op.reach ?? undefined)) return text;
+      if (!sameReach(current, op.was ?? undefined)) throw new Error(`cannot replay the repo copy of ${op.item}: the remote changed it too`);
+      return setRepoCopy(text, op.item, op.reach);
     }
     case "group": {
       const current = start.groups[op.name] ?? null;
@@ -317,15 +330,17 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
   if (remoteText === null) return false;
 
   const library = [...new Set([...listLibrary(repo).keys(), ...(await libraryAt(repo, ref))])];
+  const shipped = repoSkillNames(repo);
+  const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t), undefined, shipped);
   let text = remoteText;
   const kept: FollowMove[] = [];
   for (const { sha: c, moves } of commits) {
     const before = (await show(repo, `${c}^:${POLICY_FILE}`)) ?? "# policy\n";
     const after = await show(repo, `${c}:${POLICY_FILE}`);
     if (after === null) return false;
-    const pa = parsePolicy(after, library, sourceSkillNames(after));
+    const pa = parse(after);
     if (pa.errors.length) return false;
-    const pb = parsePolicy(before, library, sourceSkillNames(before));
+    const pb = parse(before);
     if (pb.errors.length) continue;
     let ops: ReplayOp[];
     try {
@@ -333,14 +348,14 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
     } catch {
       return false;
     }
-    const start = parsePolicy(text, library, sourceSkillNames(text)).policy;
+    const start = parse(text).policy;
     for (const op of ops) {
       try {
-        text = applyOp(text, op, start, library, kept);
+        text = applyOp(text, op, start, library, shipped, kept);
       } catch {
         return false;
       }
-      if (parsePolicy(text, library, sourceSkillNames(text)).errors.length) return false;
+      if (parse(text).errors.length) return false;
     }
   }
 

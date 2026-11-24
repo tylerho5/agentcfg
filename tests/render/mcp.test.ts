@@ -277,6 +277,30 @@ ${ACME}` }));
     expect(await items()).toEqual(["mcp:ctx"]);
   });
 
+  it("leaves a repo's own server as the repo has it where the entry picks the repo's copy", async () => {
+    const a = repo("a", "https://github.com/acme/a");
+    const file = join(a, ".codex/config.toml");
+    const team = `model = "m"
+
+[mcp_servers.ctx]
+command = "team"
+`;
+    write(file, team);
+    git(a, "add", "-A");
+    git(a, "commit", "-q", "-m", "team");
+    write(codexUser(), `[projects.${JSON.stringify(a)}]
+trust_level = "trusted"
+`);
+
+    const { needsYou } = await run(defs({ ctx: `${CODEX}
+${ACME}
+repo_copy = { ${CODEX}, ${ACME} }` }));
+
+    expect(needsYou).toEqual([]);
+    expect(read(file)).toBe(team);
+    expect(git(a, "ls-files", "-v", "--", ".codex/config.toml").startsWith("S ")).toBe(false);
+  });
+
   it("a release-only pass over a tracked Codex file writes nothing and reports nothing", async () => {
     const a = repo("a", "https://github.com/acme/a");
     const file = join(a, ".codex/config.toml");
