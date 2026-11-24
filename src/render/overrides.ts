@@ -281,7 +281,9 @@ export async function planOverrides(
       }
       if (def.skillHide) {
         const w = want(join(wt, def.skillHide.file), def.skillHide.key, "map", "cannot_enforce", a, wt);
-        for (const n of hidden(a)) {
+        // "off" is keyed by name, so a subscribed skill the checkout ships stays out of the list or it turns the repo's copy off.
+        const shipped = new Set(def.skillRoots.project.flatMap((r) => repoSkillFolders(join(wt, r.path))));
+        for (const n of hidden(a).filter((h) => !(shipped.has(h) && choice(a, h) === "subscribe"))) {
           w.entries.add(n);
           w.hide.add(n);
         }
