@@ -11,10 +11,12 @@ import { surfaces } from "../surfaces.js";
 import { readDevice, sync, type SyncDeps } from "../sync.js";
 import { claimWatcher, WATCH_PID } from "./timer.js";
 import { parsePolicyAt } from "../sources/catalog.js";
+import { buildIdentity } from "../version.js";
 
 export { WATCH_PID };
 
 export const DEBOUNCE_MS = 5_000;
+export const BUILD_CHECK_MS = 60_000;
 
 export interface WatchTarget {
   path: string;
@@ -138,6 +140,22 @@ export function startWatch(opts: WatchOptions): { close: () => void } {
   };
 }
 
+// Calls onStale once when the build this process started from is replaced on disk; an unreadable build counts as unchanged.
+export function watchBuild(opts: { read?: () => string | null; onStale: () => void; everyMs?: number }): { close: () => void } {
+  const read = opts.read ?? buildIdentity;
+  let started = read();
+  const timer = setInterval(() => {
+    const now = read();
+    if (now === null) return;
+    if (started === null) started = now;
+    else if (now !== started) {
+      clearInterval(timer);
+      opts.onStale();
+    }
+  }, opts.everyMs ?? BUILD_CHECK_MS);
+  return { close: () => clearInterval(timer) };
+}
+
 function isDir(p: string): boolean {
   try {
     return statSync(p).isDirectory();
@@ -192,7 +210,10 @@ export async function watchMain(deps: SyncDeps = {}): Promise<void> {
   const ready = memoryReady();
   const m = isReady(ready) ? startMemoryDaemon({ cfg: ready.cfg, reload: () => { const r = memoryReady(); return isReady(r) ? r.cfg : null; }, env, sync: () => memorySync(deps) }) : undefined;
   await new Promise<void>((resolve) => {
+    // The launcher (launchd, systemd or the Windows loop) restarts the watcher on the new build after this clean exit.
+    const build = watchBuild({ onStale: () => stop() });
     const stop = () => {
+      build.close();
       w.close();
       m?.close();
       resolve();
