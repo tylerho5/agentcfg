@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { checkoutAt, type Device } from "../src/device.js";
 import { editFile } from "../src/fsedit.js";
 import { gitHook } from "../src/hooks/git.js";
-import { OverlayBusyError, overlayWriter, preflightOverlays, readOverlay, settleOverlays } from "../src/overlay.js";
+import { inspectOverlays, OverlayBusyError, overlayWriter, parkOverlays, preflightOverlays, readOverlay, settleOverlays } from "../src/overlay.js";
 import { parsePolicy } from "../src/policy/parse.js";
 import { applyOverrides, planOverrides } from "../src/render/overrides.js";
 import { loadState, saveState } from "../src/state.js";
@@ -30,6 +30,14 @@ const read = (p: string) => readFileSync(p, "utf8");
 const flagged = (wt = repo) => git(wt, "ls-files", "-v", "--", ".pi/settings.json").startsWith("S ");
 const asIndex = (wt = repo) => git(wt, "hash-object", ".pi/settings.json") === git(wt, "rev-parse", ":.pi/settings.json");
 const device = (): Device => ({ device: "t", repo: lib, searchRoots: [join(home, "code")], linkKind: "symlink" });
+const tryGit = (cwd: string, ...args: string[]) => {
+  try {
+    git(cwd, ...args);
+    return null;
+  } catch (e) {
+    return String((e as { stderr?: string }).stderr ?? e);
+  }
+};
 
 beforeEach(() => {
   saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
@@ -144,12 +152,57 @@ describe("overlay on a tracked file", () => {
     expect(readOverlay(state, piFile())).toBeNull();
   });
 
-  it("leaves a hand edit to a flagged file alone", async () => {
+  it("parks a file upstream changed, so pull succeeds, then re-applies on the new base", async () => {
+    await render();
+    up.commit({ ".pi/settings.json": `{\n  "theme": "dark",\n  "model": "x"\n}\n` });
+    const refusal = tryGit(repo, "pull", "-q");
+    expect(refusal).toMatch(/local changes to the following files would be overwritten/);
+    expect(git(repo, "status", "--porcelain")).toBe("");
+    const parked = await render();
+    expect(codes(parked.unchanged)).toContain("overlay_parked");
+    expect(flagged()).toBe(false);
+    expect(tryGit(repo, "pull", "-q")).toBeNull();
+    await render();
+    expect(JSON.parse(read(piFile()))).toEqual({ theme: "dark", model: "x", skills: ["!pr"] });
+    expect(flagged()).toBe(true);
+  });
+
+  it("does not park for a local commit that upstream lacks", async () => {
+    write(piFile(), `{\n  "theme": "light"\n}\n`);
+    git(repo, "commit", "-qam", "local");
+    await render();
+    const again = await render();
+    expect(codes(again.unchanged)).not.toContain("overlay_parked");
+    expect(flagged()).toBe(true);
+  });
+
+  it("leaves a hand edit alone, and park keeps it and lets git see it", async () => {
     await render();
     const mine = read(piFile()).replace("dark", "light");
     write(piFile(), mine);
     expect(codes((await render()).needsYou)).toEqual(["overlay_hand_edited"]);
     expect(read(piFile())).toBe(mine);
+    const state = loadState();
+    const res = await parkOverlays(state, () => true, false);
+    saveState(state);
+    expect(res.released.map((r) => r.items)).toEqual([["skill:pr"]]);
+    expect(flagged()).toBe(false);
+    expect(read(piFile())).toBe(mine);
+    expect(git(repo, "status", "--porcelain")).toBe("M .pi/settings.json");
+  });
+
+  it("lets a reset that changes the file through once parked, and returns when HEAD moves", async () => {
+    write(piFile(), `{}\n`);
+    git(repo, "commit", "-qam", "empty");
+    await render();
+    expect(tryGit(repo, "reset", "-q", "--hard", "HEAD~1")).toMatch(/not uptodate/);
+    const state = loadState();
+    expect((await parkOverlays(state, () => true, false)).parked).toEqual([piFile()]);
+    saveState(state);
+    expect(tryGit(repo, "reset", "-q", "--hard", "HEAD~1")).toBeNull();
+    await render();
+    expect(JSON.parse(read(piFile()))).toEqual({ theme: "dark", skills: ["!pr"] });
+    expect(flagged()).toBe(true);
   });
 
   it("gives a file in a worktree nested under another to the nested worktree alone", async () => {
@@ -216,6 +269,18 @@ describe("overlay on a tracked file", () => {
     const { state } = await render();
     expect(readOverlay(state, piFile(wt))).toBeNull();
     expect(readOverlay(state, piFile())).not.toBeNull();
+  });
+
+  it("status lists overlays and parked files and changes no flag", async () => {
+    await render();
+    const state = loadState();
+    const listed = await inspectOverlays(state, () => true);
+    expect(codes(listed.unchanged)).toEqual(["tracked_overlay"]);
+    expect(listed.unchanged[0]!.items).toEqual(["skill:pr"]);
+    up.commit({ ".pi/settings.json": `{}\n` });
+    git(repo, "fetch", "-q");
+    expect(codes((await inspectOverlays(state, () => true)).needsYou)).toEqual(["overlay_blocks_pull"]);
+    expect(flagged()).toBe(true);
   });
 });
 

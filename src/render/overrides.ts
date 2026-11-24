@@ -273,6 +273,10 @@ export async function planOverrides(
         plan.needsYou.push({ ...gate.needsYou, agent: w.agent, scope: scopeId });
         continue;
       }
+      if (gate.kind === "parked") {
+        plan.unchanged.push({ items: [], reason_code: "overlay_parked", reason: `${w.file} is parked, so ${NAME} leaves it as the repo has it until HEAD moves` });
+        continue;
+      }
       if ((gate.kind === "overlay" || gate.kind === "skip") && w.shape === "list") {
         // A repo copy identical to the personal one needs no edit to a tracked file.
         const copies = (e: string) => def.skillRoots.project.filter((r) => r.kind === "family").map((r) => join(wt, r.path, e.replace(/^!/, "")));

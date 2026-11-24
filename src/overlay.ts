@@ -14,11 +14,13 @@ export interface Overlay {
   rel: string;
   base: string;
   wrote: string;
+  parked?: { head: string; why: "upstream" | "manual" };
 }
 
 export type Gate =
   | { kind: "plain" }
   | { kind: "overlay"; worktree: string; rel: string; base: string }
+  | { kind: "parked" }
   | { kind: "skip" }
   | { kind: "refused"; needsYou: NeedsYou };
 
@@ -56,6 +58,23 @@ const entryKeys = (state: State, file: string) => ({
 export function ownedIn(state: State, file: string): boolean {
   const { keys, hashes } = entryKeys(state, file);
   return keys.length > 0 || hashes.length > 0;
+}
+
+// What agentcfg owns in a file, as items, for status and park.
+export function ownedItems(state: State, file: string): string[] {
+  const items = new Set<string>();
+  for (const k of entryKeys(state, file).keys) {
+    if (k.endsWith(":on")) continue;
+    let v: unknown;
+    try {
+      v = JSON.parse(state.keys[k]!);
+    } catch {
+      continue;
+    }
+    if (k.startsWith("pluginwrote:")) for (const id of Object.keys(v as object)) items.add(`plugin:${id.split("@")[0]}`);
+    else if (Array.isArray(v)) for (const e of v) items.add(`skill:${String(e).replace(/^!/, "")}`);
+  }
+  return [...items].sort();
 }
 
 // The file now holds the repo's version: the per-entry records describe edits that are gone.
@@ -97,6 +116,7 @@ async function indexEntry(wt: string, rel: string): Promise<IndexEntry | null | 
 
 // The blob git would store for the file now, through its filters, so autocrlf does not read as a change.
 const contentBlob = (wt: string, rel: string) => out(wt, ["hash-object", "--", rel]);
+const blobAt = (wt: string, rev: string, rel: string) => out(wt, ["rev-parse", "--verify", "-q", `${rev}:${rel}`]);
 const flag = (wt: string, rel: string, on: boolean) => git(wt, ["update-index", on ? "--skip-worktree" : "--no-skip-worktree", "--", rel]);
 const restore = (wt: string, rel: string) => git(wt, ["checkout-index", "-f", "--", rel]);
 
@@ -110,8 +130,8 @@ function journal(file: string, before: string, after: string) {
 
 const refused = (reason_code: string, action: string): Gate => ({ kind: "refused", needsYou: { reason_code, action } });
 
-export const handEditedText = (wt: string, rel: string, file: string) =>
-  `${file} changed after ${NAME} edited it, so ${NAME} left it. To keep your version and let git see it again, run git -C "${wt}" update-index --no-skip-worktree -- ${rel}.`;
+export const handEditedText = (file: string) =>
+  `${file} changed after ${NAME} edited it, so ${NAME} left it. Run ${NAME} park ${file} to keep your version and let git see the file again.`;
 
 // Read-only: whether a planner may write `file` in worktree `wt`, and how. `trusted` is false when the agent
 // that reads the file will not load it from this worktree; then a tracked file gets no overlay.
@@ -122,6 +142,7 @@ export async function overlayGate(wt: string, file: string, state: State, truste
   if (e === null) return { kind: "plain" };
   if (!trusted) return { kind: "skip" };
   const rec = readOverlay(state, file);
+  if (rec?.parked) return { kind: "parked" };
   const take: Gate = { kind: "overlay", worktree: wt, rel, base: e.blob };
   const dirty = refused(
     "tracked_file_dirty",
@@ -136,7 +157,7 @@ export async function overlayGate(wt: string, file: string, state: State, truste
       );
     }
     if (rawHash(file) === rec.wrote || (await contentBlob(wt, rel)) === e.blob) return take;
-    return refused("overlay_hand_edited", handEditedText(wt, rel, file));
+    return refused("overlay_hand_edited", handEditedText(file));
   }
   if ((await out(wt, ["config", "--bool", "core.sparseCheckout"])) === "true") {
     return refused("sparse_checkout", `${wt} uses sparse checkout, so ${NAME} does not edit the tracked ${rel} there.`);
@@ -184,7 +205,26 @@ async function takeOut(state: State, file: string, rec: Overlay): Promise<boolea
   return mine;
 }
 
-// Before render: bring each record in line with what git and the file say now (pull, reset, a cleared flag).
+async function upstreamChanged(wt: string, rel: string, base: string): Promise<boolean> {
+  const up = await out(wt, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+  if (!up) return false;
+  const upBlob = await blobAt(wt, up, rel);
+  if (upBlob === base) return false;
+  const mb = await out(wt, ["merge-base", "HEAD", up]);
+  return !!mb && (await blobAt(wt, mb, rel)) !== upBlob;
+}
+
+async function park(state: State, file: string, rec: Overlay, why: "upstream" | "manual"): Promise<boolean> {
+  const head = (await out(rec.worktree, ["rev-parse", "HEAD"])) ?? "";
+  const mine = await takeOut(state, file, rec);
+  dropEntries(state, file);
+  putOverlay(state, file, mine ? { ...rec, parked: { head, why } } : null);
+  journal(file, "overlay", mine ? "parked" : "released");
+  return mine;
+}
+
+// Before render: bring each record in line with what git and the file say now (pull, reset, a cleared flag),
+// and park a file upstream changed so the next pull succeeds.
 export async function preflightOverlays(state: State, inScope: (wt: string) => boolean): Promise<OverlayReport> {
   const report: OverlayReport = { needsYou: [], unchanged: [] };
   for (const file of overlayFiles(state)) {
@@ -205,6 +245,11 @@ export async function preflightOverlays(state: State, inScope: (wt: string) => b
     if (e === null) {
       dropEntries(state, file);
       putOverlay(state, file, null);
+      continue;
+    }
+    if (rec.parked) {
+      const head = await out(wt, ["rev-parse", "HEAD"]);
+      if (head !== rec.parked.head || e.blob !== rec.base) putOverlay(state, file, { worktree: wt, rel, base: e.blob, wrote: rec.wrote });
       continue;
     }
     const wrote = rawHash(file) === rec.wrote;
@@ -235,17 +280,28 @@ export async function preflightOverlays(state: State, inScope: (wt: string) => b
         journal(file, "overlay", "released");
         report.unchanged.push({ items: [], reason_code: "overlay_unflagged", reason: `${file} lost its skip-worktree flag and was changed by hand, so ${NAME} let go of it and git sees it again` });
       }
+      continue;
+    }
+    if (!wrote && !(await asIndex())) continue;
+    if (await upstreamChanged(wt, rel, rec.base)) {
+      await park(state, file, rec, "upstream");
+      report.unchanged.push(parkedNote(file));
     }
   }
   return report;
 }
+
+const parkedNote = (file: string): Unchanged => ({
+  items: [], reason_code: "overlay_parked",
+  reason: `${file} changed upstream, so ${NAME} took its edits out until HEAD moves, and git pull can update the file`,
+});
 
 // After render: a file with no entry agentcfg owns goes back to the repo's version and loses its flag.
 export async function settleOverlays(state: State, inScope: (wt: string) => boolean): Promise<OverlayReport> {
   const report: OverlayReport = { needsYou: [], unchanged: [] };
   for (const file of overlayFiles(state)) {
     const rec = readOverlay(state, file);
-    if (!rec || !inScope(rec.worktree) || ownedIn(state, file)) continue;
+    if (!rec || rec.parked || !inScope(rec.worktree) || ownedIn(state, file)) continue;
     if (!existsSync(rec.worktree) || !(await indexEntry(rec.worktree, rec.rel))) {
       putOverlay(state, file, null);
       continue;
@@ -256,4 +312,56 @@ export async function settleOverlays(state: State, inScope: (wt: string) => bool
     if (!mine) report.needsYou.push({ reason_code: "overlay_hand_edited", action: `${file} changed after ${NAME} edited it; ${NAME} no longer needs the edit, so it let go of the file and git sees your version. Commit or discard it.` });
   }
   return report;
+}
+
+// Read-only, for status.
+export async function inspectOverlays(state: State, inScope: (wt: string) => boolean): Promise<OverlayReport> {
+  const report: OverlayReport = { needsYou: [], unchanged: [] };
+  for (const file of overlayFiles(state)) {
+    const rec = readOverlay(state, file);
+    if (!rec || !inScope(rec.worktree) || !existsSync(rec.worktree)) continue;
+    if (rec.parked) {
+      report.unchanged.push({ items: [], reason_code: "overlay_parked", reason: `${file} is parked: ${NAME} took its edits out and puts them back when HEAD moves, or after ${NAME} park --undo` });
+      continue;
+    }
+    const items = ownedItems(state, file);
+    report.unchanged.push({
+      items, reason_code: "tracked_overlay",
+      reason: `${NAME} edits the tracked ${file}${items.length ? ` for ${items.join(", ")}` : ""}, and git ignores the change (skip-worktree)`,
+    });
+    if (await upstreamChanged(rec.worktree, rec.rel, rec.base)) {
+      report.needsYou.push({
+        reason_code: "overlay_blocks_pull",
+        action: `${file} changed upstream, so git pull in ${rec.worktree} will refuse with "local changes would be overwritten" while git status looks clean. Run ${NAME} sync --here or ${NAME} park ${file}, then pull.`,
+      });
+    }
+  }
+  return report;
+}
+
+export interface ParkResult {
+  parked: string[];
+  released: { file: string; items: string[] }[];
+  undone: string[];
+}
+
+// Parks the overlays `pick` selects; with undo, lets parked ones return at the next sync.
+export async function parkOverlays(state: State, pick: (file: string, rec: Overlay) => boolean, undo: boolean): Promise<ParkResult> {
+  const res: ParkResult = { parked: [], released: [], undone: [] };
+  for (const file of overlayFiles(state)) {
+    const rec = readOverlay(state, file);
+    if (!rec || !pick(file, rec)) continue;
+    if (undo) {
+      if (!rec.parked) continue;
+      const { parked: _, ...rest } = rec;
+      putOverlay(state, file, rest);
+      res.undone.push(file);
+      continue;
+    }
+    if (rec.parked || !existsSync(rec.worktree)) continue;
+    const items = ownedItems(state, file);
+    if (await park(state, file, rec, "manual")) res.parked.push(file);
+    else res.released.push({ file, items });
+  }
+  return res;
 }

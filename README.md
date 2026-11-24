@@ -136,6 +136,7 @@ Capture skips an ignored server for that agent, and render neither writes nor re
 | `login <server>` | Sign an MCP server in for each agent it is given to (`--agent`, `--no-browser`) |
 | `restore <server>` | Bring back an MCP server an agent removed on this device (`--agent`) |
 | `status` | Check rendered config against the policy |
+| `park [<file>...]` | Take agentcfg's edits out of tracked files in this worktree, the named files, or every one with `--all`; `--undo` lets them return at the next sync |
 | `explain <item>` | Explain why an item resolves the way it does |
 | `matrix` | Show every item by agent and scope (`--repo` or `--agent`) |
 | `log [--since <date>]` | Show recent events |
@@ -225,11 +226,26 @@ A cell shows `on`, `off`, `·` (the item has no entry), `(plg)` (a plugin delive
 A sync pulls the repo, adopts new skill folders, captures native changes, commits and pushes, then renders links and settings for each agent. It runs from four triggers:
 
 - Claude, Codex and Antigravity session hooks and a Pi extension, which start a quiet sync in the background and return at once. The sync also renders the checkout the session started in, even outside `search_roots`, and records it so every later sync renders it too. agentcfg installs no git hook there.
-- A `post-checkout` git hook in checkouts under `search_roots`, which puts skills in place for new worktrees.
+- A `post-checkout` git hook in checkouts under `search_roots`, which puts skills in place for new worktrees, and a `post-merge` hook that puts back edits to tracked files after a pull.
 - A timer every 20 minutes (launchd on macOS, systemd user timer on Linux, Task Scheduler on Windows).
 - A file watcher that waits for a changed folder to settle.
 
 A lock keeps runs from overlapping. If the pull cannot proceed (dirty, ahead or diverged clone, or offline), the last good state stays and `status` reports why. Hooks print nothing (the Antigravity hook prints the `{}` reply agy reads) and always exit 0, so a broken sync never stops an agent from starting. A new skill folder in an agent's user skills directory is moved into the library after it has been untouched for 10 minutes.
+
+## Tracked files agentcfg edits
+
+When a choice for one repo can only go in a file the repo tracks, agentcfg edits that file and runs `git update-index --skip-worktree` on it, so `git status` stays clean and the edit cannot be committed by accident. Each worktree has its own flag. `status` lists these files under Unchanged (`tracked_overlay`), and `agentcfg log` shows each time agentcfg set, parked or released one.
+
+agentcfg leaves a tracked file alone, and says why under Needs you, when it has uncommitted changes (`tracked_file_dirty`), when the worktree uses sparse checkout (`sparse_checkout`), when something other than agentcfg set the flag (`skip_worktree_foreign`), or when you edited the file after agentcfg did (`overlay_hand_edited`). It never overwrites your edit.
+
+git refuses a pull, checkout, rebase or reset that would change a flagged file, with "Your local changes to the following files would be overwritten" while `git status` shows nothing. When a fetch shows that upstream changed the file, the next sync parks it: agentcfg puts the repo's version back and clears the flag, and `status` reports `overlay_blocks_pull` until then. To get past the refusal:
+
+```sh
+agentcfg sync --here    # or: agentcfg park
+git pull
+```
+
+A parked file gets agentcfg's edit back at the first sync after `HEAD` moves, or after `agentcfg park --undo`. The `post-merge` hook runs that sync for the checkout right after a pull. `park` keeps the content of a file you edited by hand, so git shows your change. Before you check out a branch that changes the file, run `agentcfg park` first. `git ls-files -v | grep '^S'` lists every flagged file in a worktree. Run `agentcfg park --all` before you remove agentcfg from a device.
 
 ## Memory sync
 
@@ -334,7 +350,7 @@ Exit codes: 0 done, 1 done but needs you, 2 refused (including a plan waiting fo
 
 - Permissions, model choices, auth tokens and Pi approvals.
 - Agent settings other than skills and MCP servers.
-- Git-tracked files outside the policy repo, with one exception. A per-repo choice goes in a git-excluded local file when the agent has one. When the only file the agent reads is tracked (Pi's `.pi/settings.json`), agentcfg edits that file in place and marks it with `git update-index --skip-worktree`, so git ignores the change in that worktree. It does this only for a file with no uncommitted changes, in a worktree without sparse checkout, for an agent that trusts the folder, and only when the repo's copy of the skill differs from yours. Once the edit is no longer needed, agentcfg puts the repo's version back and clears the flag.
+- Git-tracked files outside the policy repo, with one exception. A per-repo choice goes in a git-excluded local file when the agent has one. When the only file the agent reads is tracked (Pi's `.pi/settings.json`), agentcfg edits that file in place and marks it with `git update-index --skip-worktree`, so git ignores the change in that worktree. It does this only for a file with no uncommitted changes, in a worktree without sparse checkout, for an agent that trusts the folder, and only when the repo's copy of the skill differs from yours. Once the edit is no longer needed, agentcfg puts the repo's version back and clears the flag. `status` lists each such file, and `agentcfg park` takes the edits out. See [Tracked files agentcfg edits](#tracked-files-agentcfg-edits).
 - Anything in a native config file that agentcfg did not write, with one exception: an MCP server entry the policy turns off for every agent reading that file. agentcfg records a hash of each key or block it owns.
 - Plugin and package entries, except those a `[plugins]` or `[sources.<alias>]` entry names, those it created for a source, or those it was told to adopt (`adopt = true`).
 
