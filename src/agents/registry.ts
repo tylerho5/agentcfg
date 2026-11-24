@@ -25,7 +25,7 @@ export type McpHideLever =
   | { kind: "pi-mcp-disabled"; file: string };
 // Where the agent records its own plugin or package installs, for native-mode sources.
 export type NativeLever =
-  | { kind: "claude-plugin"; installed: string; settings: string }
+  | { kind: "claude-plugin"; installed: string; settings: string; marketplaces: string }
   | { kind: "codex-plugin"; config: string }
   | { kind: "pi-package"; settings: string };
 
