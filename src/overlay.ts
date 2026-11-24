@@ -20,7 +20,7 @@ export interface Overlay {
 export type Gate =
   | { kind: "plain" }
   | { kind: "overlay"; worktree: string; rel: string; base: string }
-  | { kind: "parked" }
+  | { kind: "parked"; why: "upstream" | "manual" }
   | { kind: "skip" }
   | { kind: "refused"; needsYou: NeedsYou };
 
@@ -142,7 +142,7 @@ export async function overlayGate(wt: string, file: string, state: State, truste
   if (e === null) return { kind: "plain" };
   if (!trusted) return { kind: "skip" };
   const rec = readOverlay(state, file);
-  if (rec?.parked) return { kind: "parked" };
+  if (rec?.parked) return { kind: "parked", why: rec.parked.why };
   const take: Gate = { kind: "overlay", worktree: wt, rel, base: e.blob };
   const dirty = refused(
     "tracked_file_dirty",
@@ -298,7 +298,7 @@ export async function preflightOverlays(state: State, inScope: (wt: string) => b
 
 const parkedNote = (file: string): Unchanged => ({
   items: [], reason_code: "overlay_parked",
-  reason: `${file} changed upstream, so ${NAME} took its edits out until HEAD moves, and git pull can update the file`,
+  reason: `${file} changed upstream, so ${NAME} took its edits out until you pull or merge the upstream change, and git pull can update the file`,
 });
 
 // After render: a file with no entry agentcfg owns goes back to the repo's version and loses its flag.
@@ -326,7 +326,7 @@ export async function inspectOverlays(state: State, inScope: (wt: string) => boo
     const rec = readOverlay(state, file);
     if (!rec || !inScope(rec.worktree) || !existsSync(rec.worktree)) continue;
     if (rec.parked) {
-      report.unchanged.push({ items: [], reason_code: "overlay_parked", reason: `${file} is parked: ${NAME} took its edits out and puts them back when HEAD moves, or after ${NAME} park --undo` });
+      report.unchanged.push({ items: [], reason_code: "overlay_parked", reason: `${file} is parked: ${NAME} took its edits out and puts them back ${rec.parked.why === "upstream" ? "after you pull or merge the upstream change" : "when HEAD moves"}, or after ${NAME} park --undo` });
       continue;
     }
     const items = ownedItems(state, file);

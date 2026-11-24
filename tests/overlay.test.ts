@@ -270,6 +270,27 @@ describe("overlay on a tracked file", () => {
     });
   });
 
+  it("says an upstream-parked file waits for the upstream change", async () => {
+    await render();
+    up.commit({ ".pi/settings.json": `{
+  "theme": "dark",
+  "model": "x"
+}
+` });
+    git(repo, "fetch", "-q");
+    await render();
+    const note = (await inspectOverlays(loadState(), () => true)).unchanged[0]!.reason;
+    expect(note).toContain("after you pull or merge the upstream change");
+    expect(note).not.toContain("HEAD moves");
+  });
+
+  it("says a manually parked file comes back when HEAD moves", async () => {
+    await render();
+    const state = loadState();
+    expect((await parkOverlays(state, () => true, false)).parked).toEqual([piFile()]);
+    expect((await inspectOverlays(state, () => true)).unchanged[0]!.reason).toContain("when HEAD moves");
+  });
+
   it("keeps one record per worktree, drops a removed one, and a new worktree gets its own", async () => {
     write(join(home, ".config/agentcfg/device.toml"), `device = "t"\nrepo = ${JSON.stringify(lib)}\nsearch_roots = [${JSON.stringify(join(home, "code"))}]\n`);
     write(join(lib, "agentcfg.toml"), POLICY);
