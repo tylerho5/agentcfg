@@ -121,6 +121,27 @@ describe("discoverExternal", () => {
     expect(dropped[id]!.provides).toEqual(["skill:lint", "skill:pr"]);
   });
 
+  it("does not report a repo skill gone for a checkout this scan did not cover", async () => {
+    const id = "repo-skills:github.com/acme/other";
+    const previous = { [id]: { owner: "repo team", agents: ["claude"], scope: "repo:github.com/acme/other", provides: ["skill:executing-plans"], control: "x" } };
+    const kept: string[] = [];
+    const all = await discoverExternal(device, { ...opts, checkouts: [await checkoutAt(repoPath)], previous, policySkills: ["executing-plans"], onKept: (n) => kept.push(n) });
+    expect(kept).toEqual([]);
+    expect(all[id]!.provides).toEqual(["skill:executing-plans"]);
+  });
+
+  it("does not report a repo skill gone while another scanned repo still ships it", async () => {
+    const other = initRepo({ origin: "git@github.com:acme/other.git" });
+    put(join(other, ".claude/skills/executing-plans/SKILL.md"), "x");
+    git(other, "add", ".claude/skills/executing-plans");
+    git(other, "commit", "-q", "-m", "team files");
+    const previous = { "repo-skills:github.com/acme/app": { owner: "repo team", agents: ["claude"], scope: "repo:github.com/acme/app", provides: ["skill:executing-plans"], control: "x" } };
+    const kept: string[] = [];
+    const all = await discoverExternal(device, { ...opts, checkouts: [await checkoutAt(repoPath), await checkoutAt(other)], previous, policySkills: ["executing-plans"], onKept: (n) => kept.push(n) });
+    expect(kept).toEqual([]);
+    expect(all["repo-skills:github.com/acme/app"]!.provides).toEqual(["skill:lint", "skill:pr"]);
+  });
+
   describe("repo skills behind .claude/skills", () => {
     const skillsOf = async (setup: (repo: string) => void) => {
       const repo = initRepo({ origin: "git@github.com:acme/linked.git" });

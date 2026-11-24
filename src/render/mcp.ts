@@ -420,7 +420,7 @@ export async function planMcp(
   for (const co of checkouts) {
     for (const a of agents) {
       const user = new Set(userNames[a]);
-      await place(a, repoNames[co.path]![a]!.filter((n) => !user.has(n) && !subscribed(a, co.identity, n)), co);
+      await place(a, repoNames[co.path]![a]!.filter((n) => (!user.has(n) || shipped.get(`${a} ${co.identity}`)?.has(n)) && !subscribed(a, co.identity, n)), co);
     }
   }
 

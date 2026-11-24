@@ -140,9 +140,11 @@ const SCOPE_RANK: Record<string, number> = { everywhere: 3, user: 2, project: 1 
 
 // Entries merge by key across devices: the wider scope wins, agents and provides are unioned.
 // Skill names some device records as committed to a repo, so an entry for one parses on every device.
-export const repoSkillNames = (repo: string): string[] =>
-  [...new Set(Object.entries(externalUnion(readInventories(repo))).filter(([k]) => k.startsWith("repo-skills:"))
+export const repoSkillNamesIn = (invs: Record<string, DeviceInventory>): string[] =>
+  [...new Set(Object.entries(externalUnion(invs)).filter(([k]) => k.startsWith("repo-skills:"))
     .flatMap(([, e]) => e.provides).filter((i) => i.startsWith("skill:")).map((i) => i.slice("skill:".length)))].sort();
+
+export const repoSkillNames = (repo: string): string[] => repoSkillNamesIn(readInventories(repo));
 
 export function externalUnion(invs: Record<string, DeviceInventory>): Record<string, Readonly<External>> {
   const out: Record<string, External> = {};

@@ -241,7 +241,7 @@ export async function planLinks(
     let out = linkedAt.get(key);
     if (!out) {
       const plugins = delivered(a, repo);
-      out = visibleFor(a, repo).filter((s) => !plugins.has(s) && !subscribed(a, repo, s));
+      out = visibleFor(a, repo).filter((s) => !plugins.has(s) && !subscribed(a, repo, s) && !policy.repoOnly?.includes(`skill:${s}`));
       linkedAt.set(key, out);
     }
     return out;
@@ -497,10 +497,10 @@ export async function planLinks(
         held.add(p);
         const skill = basename(p);
         const readers = agents.filter((a) => registry[a]!.skillRoots.project.some((r) => realish(join(wt, r.path)) === realish(dirname(p))));
-        // An agent whose entry turns the repo's copy off hides it through its own lever (planOverrides), so that is no gap.
+        // An agent whose entry turns the repo's copy off hides it through its own lever (planOverrides); a subscribed or unmanaged copy is meant to stay.
         const lever = (a: string) => !!(registry[a]!.hideRepoCopy || registry[a]!.skillHide);
-        const hidden = (a: string) => lever(a) && !!co.identity && repoChoice(policy, `skill:${skill}`, a, co.identity, true) === "disable";
-        if (readers.some((a) => !visibleFor(a, co.identity).includes(skill) && !hidden(a))) {
+        const gap = (a: string) => !lever(a) && !!co.identity && repoChoice(policy, `skill:${skill}`, a, co.identity, true) === "disable";
+        if (readers.some((a) => !visibleFor(a, co.identity).includes(skill) && gap(a))) {
           plan.needsYou.push({
             reason_code: "cannot_enforce", scope: scopeId,
             action: `${p} is tracked by git, so ${NAME} cannot remove it, but its entry excludes skill:${skill} in this checkout. Remove it from the repo or change the entry.`,

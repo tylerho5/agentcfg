@@ -9,7 +9,7 @@ import { NAME, POLICY_FILE } from "./name.js";
 import { defineItem, setExport, setGroup, setReach, setRepoCopy, writeSource } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
 import { sameReach } from "./policy/reach.js";
-import { repoSkillNames } from "./inventory.js";
+import { DEVICES_DIR, parseInventory, repoSkillNames, repoSkillNamesIn } from "./inventory.js";
 import type { McpDef, Policy, Reach, SkillSettings, SourceFields } from "./policy/types.js";
 import { sourceSkillNames, type PinMove } from "./sources/catalog.js";
 import { redactUrl } from "./redact.js";
@@ -292,6 +292,22 @@ async function libraryAt(repo: string, ref: string): Promise<string[]> {
   return [...new Set(names)];
 }
 
+// Skills some device records as committed to a repo at ref, so an entry for one still parses.
+async function repoSkillsAt(repo: string, ref: string): Promise<string[]> {
+  const files = (await must(repo, ["ls-tree", "--name-only", ref, `${DEVICES_DIR}/`])).stdout.split("\n").filter((p) => p.endsWith(".toml"));
+  const invs: Record<string, ReturnType<typeof parseInventory>> = {};
+  for (const p of files) {
+    const device = p.slice(DEVICES_DIR.length + 1, -".toml".length);
+    const text = await show(repo, `${ref}:${p}`);
+    try {
+      if (text !== null) invs[device] = parseInventory(device, text);
+    } catch {
+      continue;
+    }
+  }
+  return repoSkillNamesIn(invs);
+}
+
 interface Snapshot {
   root: string;
   paths: string[];
@@ -330,7 +346,7 @@ async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
   if (remoteText === null) return false;
 
   const library = [...new Set([...listLibrary(repo).keys(), ...(await libraryAt(repo, ref))])];
-  const shipped = repoSkillNames(repo);
+  const shipped = [...new Set([...repoSkillNames(repo), ...(await repoSkillsAt(repo, ref))])];
   const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t), undefined, shipped);
   let text = remoteText;
   const kept: FollowMove[] = [];
