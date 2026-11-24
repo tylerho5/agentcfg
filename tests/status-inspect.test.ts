@@ -1,6 +1,9 @@
+import { existsSync, mkdirSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { run } from "../src/cli.js";
 import { BASE_POLICY, setupCli, type Fixture } from "./helpers/cli-fixture.js";
+import { git } from "./helpers/git.js";
 
 let fx: Fixture;
 const cmd = (...argv: string[]) => run(argv, fx.deps);
@@ -69,4 +72,21 @@ describe("status reports a policy that fmt would change", () => {
     expect(fx.remotePolicy()).toMatch(/^pr  = \{\}\nrpr = \{\}$/m);
     expect(await unformatted()).toEqual([]);
   }, 120_000);
+});
+
+describe("status plans links the way sync does", () => {
+  it("keeps the user-scope fallback of a Claude-only skill whose checkout is only recorded as seen", async () => {
+    fx = setupCli('[skills]\npr = { agents = ["claude"], repos = ["github.com/acme/app"] }\n');
+    const dir = join(fx.home, "work", "app");
+    mkdirSync(join(dir, ".agents/skills"), { recursive: true });
+    mkdirSync(join(dir, ".claude"));
+    symlinkSync("../.agents/skills", join(dir, ".claude/skills"));
+    git(dir, "init", "-q", "-b", "main");
+    git(dir, "remote", "add", "origin", "git@github.com:acme/app.git");
+    await run(["hook", "sync", "--checkout", dir], { ...fx.deps, cwd: dir });
+    await cmd("sync");
+    expect(existsSync(join(fx.home, ".claude/skills/pr"))).toBe(true);
+    const out = json((await cmd("status", "--json")).stdout);
+    expect(out.unchanged.filter((u) => u.reason_code === "config_drift")).toEqual([]);
+  }, 60_000);
 });
