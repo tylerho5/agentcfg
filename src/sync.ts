@@ -499,9 +499,14 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       if (current.errors.length) return;
       const previous = readInventories(repo)[device.device]?.external ?? {};
       const { managed, aliases } = sourcePlugins(current.policy, state, ctx.env);
+      const kept: string[] = [];
       const inv = await discoverInventory(scoped, {
         env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile, managedPlugins: managed, sourceAliases: aliases, now,
+        policySkills: (current.policy.repoOnly ?? []).filter((i) => i.startsWith("skill:")).map((i) => i.slice(6)), onKept: (n) => kept.push(n),
       });
+      for (const n of new Set(kept)) {
+        out.needsYou.push({ reason_code: "repo_skill_gone", action: `No checkout on this device ships skill:${n} any more, but the policy still has an entry for it. Run ${NAME} revoke skill:${n} to remove it.` });
+      }
       if (writeInventory(repo, inv)) written.push(inventoryFile(device.device));
       const next = stripExternal(text);
       if (next === text || !accept(next)) return;

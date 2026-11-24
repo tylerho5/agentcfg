@@ -242,7 +242,7 @@ A repo can commit skills (`.agents/skills`, `.claude/skills`) and MCP servers (`
 | override | the agent uses your copy and the repo's is hidden | `give <item> --repo <r> [--agent <a>]` |
 | disable | the item is off for the agent in that repo | `deny <item> --repo <r> [--agent <a>]` |
 
-An item with no entry is left as the repo ships it. `--repo-copy` writes the target into the entry's `repo_copy` key, which takes the same `agents`, `repos` and `on` forms as any reach; `give` and `deny` take the target back out of it, `only` narrows it, and `revoke` drops it with the entry. `repo_copy` matters only in a repo that ships the item; elsewhere the reach decides.
+An item with no entry, and a retired skill, is left as the repo ships it. `--repo-copy` writes the target into the entry's `repo_copy` key, which takes the same `agents`, `repos` and `on` forms as any reach; `give` and `deny` take the target back out of it, `only` narrows it, and `revoke` drops it with the entry. `repo_copy` matters only in a repo that ships the item; elsewhere the reach decides.
 
 ```toml
 [skills]
@@ -250,7 +250,7 @@ pr       = { repo_copy = { agents = ["pi"], repos = ["github.com/acme/app"] } } 
 executing-plans = { agents = { except = ["codex"] } }   # a skill only repos ship: off for Codex in every repo that ships it
 ```
 
-A skill or server that only repos ship can have an entry too: it is on inside the entry's reach and off outside it, and agentcfg never writes a copy of it. Such a skill is known from the team-committed skills a device records in `devices/<device>.toml`, and a server from an `[mcp.<name>]` table with no `command` or `url`. The parser refuses `repo_copy` on a plugin, a source, a retired skill and an item only repos ship, and `give --repo-copy` refuses them as `repo_copy_not_applicable`.
+A skill or server that only repos ship can have an entry too: it is on inside the entry's reach and off outside it, and agentcfg never writes a copy of it. Such a skill is known from the team-committed skills a device records in `devices/<device>.toml`, and a server from an `[mcp.<name>]` table with no `command` or `url`. The parser refuses `repo_copy` on a plugin, a source, a retired skill and an item only repos ship, and `give --repo-copy` refuses them as `repo_copy_not_applicable`. When no checkout on this device ships such a skill any more, sync keeps its record in `devices/<device>.toml` so the entry still parses, and reports a Needs-you to run `agentcfg revoke skill:<name>`.
 
 How each agent applies the choice:
 

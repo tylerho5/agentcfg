@@ -23,7 +23,7 @@ Source files and line ranges followed:
   `off` everywhere else; an observed plugin is neither.
 - `src/policy/resolve.ts` `repoChoice`: for a repo that ships a skill in tracked files, `subscribe` where
   the entry's `repo_copy` reach holds the cell, otherwise `override` where the entry makes the skill
-  visible and `disable` where it does not; no choice for a skill with no entry. Section 11 takes the
+  visible and `disable` where it does not; no choice for a skill with no entry or a retired skill. Section 11 takes the
   `repo_copy` reach as its own argument, so the `Policy` structure above is unchanged.
 - `src/commands/sources.ts:178` `source off` writes the `nowhere()` reach.
 - `src/render/links.ts:296-320` the two placement strategies: an agent with a per-checkout hide
@@ -1004,47 +1004,57 @@ def copyHolds (p : Policy) (copy : Item → Option Reach) (i : Item) (a : Agent)
   | none => false
   | some rs => reaches p.groups rs a (.repo c)
 
-/-- `repoChoice(p, "skill:<i>", a, c, true)`. A retired skill has the `everywhere()` entry and is never
-visible, so it is off there. -/
+/-- `repoChoice(p, "skill:<i>", a, c, true)`. A retired skill has the `everywhere()` entry but no choice,
+so the repo's copy stays as the agent has it. -/
 def repoChoice (p : Policy) (copy : Item → Option Reach) (i : Item) (a : Agent) (c : Repo) : Option Choice :=
-  if (p.own i).isNone && !p.retired i then none
+  if (p.own i).isNone || p.retired i then none
   else if copyHolds p copy i a c then some .subscribe
   else if explain p i a (.repo c) then some .override
   else some .disable
 
 /-- An item with no entry has no choice: the repo's copy stays as the agent has it. -/
 theorem choice_unmanaged (p : Policy) (copy : Item → Option Reach) (i : Item) (a : Agent) (c : Repo)
-    (h : p.own i = none) (hr : p.retired i = false) : repoChoice p copy i a c = none := by
-  simp [repoChoice, h, hr]
+    (h : p.own i = none) : repoChoice p copy i a c = none := by
+  simp [repoChoice, h]
+
+/-- A retired skill has no choice either, so a repo's same-named copy is left alone. -/
+theorem choice_retired (p : Policy) (copy : Item → Option Reach) (i : Item) (a : Agent) (c : Repo)
+    (h : p.retired i = true) : repoChoice p copy i a c = none := by
+  simp [repoChoice, h]
 
 /-- With an entry, the repo's copy is used exactly where `repo_copy` reaches. -/
 theorem choice_subscribe_iff (p : Policy) (copy : Item → Option Reach) (i : Item) (a : Agent) (c : Repo)
-    (rs : Reach) (h : p.own i = some rs) :
+    (rs : Reach) (h : p.own i = some rs) (hr : p.retired i = false) :
     repoChoice p copy i a c = some .subscribe ↔ copyHolds p copy i a c = true := by
   unfold repoChoice
-  cases hc : copyHolds p copy i a c <;> cases he : explain p i a (.repo c) <;> simp [h, he]
+  cases hc : copyHolds p copy i a c <;> cases he : explain p i a (.repo c) <;> simp [h, hr, he]
 
 /-- Outside `repo_copy`, an entry overrides where the item is visible and disables everywhere else. -/
 theorem choice_outside_copy (p : Policy) (copy : Item → Option Reach) (i : Item) (a : Agent) (c : Repo)
-    (rs : Reach) (h : p.own i = some rs) (hc : copyHolds p copy i a c = false) :
+    (rs : Reach) (h : p.own i = some rs) (hr : p.retired i = false) (hc : copyHolds p copy i a c = false) :
     repoChoice p copy i a c = some (if explain p i a (.repo c) then .override else .disable) := by
   unfold repoChoice
-  cases he : explain p i a (.repo c) <;> simp [h, hc, he]
+  cases he : explain p i a (.repo c) <;> simp [h, hr, hc, he]
 
 private theorem choice_unmanaged.witness :
     ∃ (p : Policy), ∃ (copy : Item → Option Reach), ∃ (i : Item), ∃ (a : Agent), ∃ (c : Repo),
-      p.own i = none ∧ p.retired i = false :=
-  ⟨base, fun _ => none, .itA, .a0, .r0, rfl, rfl⟩
+      p.own i = none :=
+  ⟨base, fun _ => none, .itA, .a0, .r0, rfl⟩
+
+private theorem choice_retired.witness :
+    ∃ (p : Policy), ∃ (copy : Item → Option Reach), ∃ (i : Item), ∃ (a : Agent), ∃ (c : Repo),
+      p.retired i = true :=
+  ⟨{ base with retired := fun _ => true }, fun _ => none, .itA, .a0, .r0, rfl⟩
 
 private theorem choice_subscribe_iff.witness :
     ∃ (p : Policy), ∃ (copy : Item → Option Reach), ∃ (i : Item), ∃ (a : Agent), ∃ (c : Repo), ∃ (rs : Reach),
-      p.own i = some rs :=
-  ⟨ownA everywhere, fun _ => none, .itA, .a0, .r0, everywhere, rfl⟩
+      p.own i = some rs ∧ p.retired i = false :=
+  ⟨ownA everywhere, fun _ => none, .itA, .a0, .r0, everywhere, rfl, rfl⟩
 
 private theorem choice_outside_copy.witness :
     ∃ (p : Policy), ∃ (copy : Item → Option Reach), ∃ (i : Item), ∃ (a : Agent), ∃ (c : Repo), ∃ (rs : Reach),
-      p.own i = some rs ∧ copyHolds p copy i a c = false :=
-  ⟨ownA everywhere, fun _ => none, .itA, .a0, .r0, everywhere, rfl, rfl⟩
+      p.own i = some rs ∧ p.retired i = false ∧ copyHolds p copy i a c = false :=
+  ⟨ownA everywhere, fun _ => none, .itA, .a0, .r0, everywhere, rfl, rfl, rfl⟩
 
 /-! The choice vectors: `CHOICE` lines, in `tests/policy/choice-vectors.json`, which
 `tests/policy/choice-vectors.test.ts` runs through `parsePolicy` and `repoChoice`. -/
@@ -1069,7 +1079,9 @@ structure ChoiceVector where
 
 /-- The policy with each item's `repo_copy` written into its own entry. -/
 def choiceToml (p : Policy) (copy : Item → Option Reach) : String :=
-  let row (i : Item) : String := match p.own i with
+  let row (i : Item) : String :=
+    if p.retired i then i.tag ++ " = { lifecycle = \"retired\" }" ++ nl
+    else match p.own i with
     | none => ""
     | some rs =>
       let extra := match copy i with
@@ -1088,7 +1100,8 @@ def choiceVectors : List ChoiceVector := [
   ⟨"no-copy-visible", ownA a0Only, fun _ => none, .itA, .a0, .r0, some .override⟩,
   ⟨"no-copy-hidden", ownA a0Only, fun _ => none, .itA, .a1, .r0, some .disable⟩,
   ⟨"copy-wins-over-hidden", ownA a0Only, copyA [rect (.list [.a1]) .all], .itA, .a1, .r1, some .subscribe⟩,
-  ⟨"no-entry", base, fun _ => none, .itA, .a0, .r0, none⟩
+  ⟨"no-entry", base, fun _ => none, .itA, .a0, .r0, none⟩,
+  ⟨"retired", { ownA everywhere with retired := fun i => i == .itA }, fun _ => none, .itA, .a0, .r0, none⟩
 ]
 
 #guard choiceVectors.all fun v => repoChoice v.policy v.copy v.item v.agent v.repo == v.expected
