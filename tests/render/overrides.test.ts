@@ -71,18 +71,6 @@ const piFile = (dir = repo) => join(dir, ".pi/settings.json");
 const exclude = () => readFileSync(join(repo, ".git/info/exclude"), "utf8");
 
 describe("personal copy wins", () => {
-  it("reports stale owned entries in tracked settings even when other entries remain wanted", async () => {
-    library(["pr", "other"]);
-    repoCopy("pr");
-    repoCopy("other");
-    commitAll();
-    await run(everywhere(["pr", "other"]));
-    git(repo, "add", "-f", ".pi/settings.json");
-    git(repo, "commit", "-q", "-m", "track settings");
-    const { needsYou } = await run(everywhere(["other"]));
-    expect(needsYou.some((n) => n.reason_code === "cannot_enforce" && n.action.includes("pr"))).toBe(true);
-  });
-
   it("matches by repo folder name, not frontmatter name", async () => {
     library(["pr", "other"]);
     repoCopy("pr", "something-else");
@@ -147,15 +135,29 @@ describe("personal copy wins", () => {
     expect(readFileSync(codexFile, "utf8")).toBe(edited);
   });
 
-  it("refuses and reports when the repo tracks .pi/settings.json", async () => {
+  it("edits a tracked .pi/settings.json under skip-worktree when Pi trusts the repo", async () => {
+    library(["pr"]);
+    write(join(repo, ".agents/skills/pr/SKILL.md"), "---\nname: pr\n---\nteam\n");
+    write(piFile(), "{}\n");
+    commitAll();
+    write(join(home, ".pi/agent/trust.json"), JSON.stringify({ [repo]: true }));
+    const { needsYou } = await run(everywhere(["pr"]));
+    expect(needsYou).toEqual([]);
+    expect(json(piFile()).skills).toEqual(["!pr"]);
+    expect(git(repo, "ls-files", "-v", "--", ".pi/settings.json")).toMatch(/^S /);
+    expect(existsSync(codexFile)).toBe(true);
+  });
+
+  it("leaves a tracked .pi/settings.json alone when the repo copy matches the personal one", async () => {
     library(["pr"]);
     repoCopy("pr");
     write(piFile(), "{}\n");
     commitAll();
-    const { needsYou } = await run(everywhere(["pr"]));
-    expect(needsYou).toEqual([expect.objectContaining({ reason_code: "no_local_lever" })]);
+    write(join(home, ".pi/agent/trust.json"), JSON.stringify({ [repo]: true }));
+    const { needsYou, plan } = await run(everywhere(["pr"]));
+    expect(needsYou).toEqual([]);
+    expect(plan.unchanged.map((u) => u.reason_code)).toEqual(["identical_repo_copy"]);
     expect(readFileSync(piFile(), "utf8")).toBe("{}\n");
-    expect(existsSync(codexFile)).toBe(true);
   });
 
   it("the shared exclude block keeps link lines and override lines across both writers", async () => {

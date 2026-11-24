@@ -1,0 +1,176 @@
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { checkoutAt, type Device } from "../src/device.js";
+import { editFile } from "../src/fsedit.js";
+import { gitHook } from "../src/hooks/git.js";
+import { OverlayBusyError, overlayWriter, preflightOverlays, readOverlay, settleOverlays } from "../src/overlay.js";
+import { parsePolicy } from "../src/policy/parse.js";
+import { applyOverrides, planOverrides } from "../src/render/overrides.js";
+import { loadState, saveState } from "../src/state.js";
+import { git, tempDir } from "./helpers/git.js";
+import { makeUpstream, type Upstream } from "./helpers/upstream.js";
+
+const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
+const BASE = `{\n  "theme": "dark"\n}\n`;
+const POLICY = "[skills]\npr = {}\n";
+let saved: Record<string, string | undefined>;
+let home: string;
+let lib: string;
+let repo: string;
+let up: Upstream;
+
+const write = (path: string, text: string) => {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+};
+const trust = (...dirs: string[]) => write(join(home, ".pi/agent/trust.json"), JSON.stringify(Object.fromEntries(dirs.map((d) => [d, true]))));
+const piFile = (wt = repo) => join(wt, ".pi/settings.json");
+const read = (p: string) => readFileSync(p, "utf8");
+const flagged = (wt = repo) => git(wt, "ls-files", "-v", "--", ".pi/settings.json").startsWith("S ");
+const asIndex = (wt = repo) => git(wt, "hash-object", ".pi/settings.json") === git(wt, "rev-parse", ":.pi/settings.json");
+const device = (): Device => ({ device: "t", repo: lib, searchRoots: [join(home, "code")], linkKind: "symlink" });
+
+beforeEach(() => {
+  saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+  home = tempDir();
+  for (const k of ["CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"]) delete process.env[k];
+  Object.assign(process.env, { HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex"), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, "gitconfig") });
+  lib = join(home, "lib");
+  write(join(lib, "pr/SKILL.md"), "---\nname: pr\n---\nmine\n");
+  up = makeUpstream({ ".agents/skills/pr/SKILL.md": "---\nname: pr\n---\nteam\n", ".pi/settings.json": BASE });
+  repo = join(home, "code/app");
+  git(home, "clone", "-q", up.bare, repo);
+  trust(repo);
+});
+
+afterEach(() => {
+  for (const [k, v] of Object.entries(saved)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+// The order sync runs: preflight, plan and apply, settle.
+async function render(text = POLICY, at = repo) {
+  const { policy, errors } = parsePolicy(text, readdirSync(lib));
+  expect(errors).toEqual([]);
+  const state = loadState();
+  const all = () => true;
+  const pre = await preflightOverlays(state, all);
+  const plan = await planOverrides(policy, device(), await checkoutAt(at), state);
+  const res = await applyOverrides(plan.actions, state);
+  const end = await settleOverlays(state, all);
+  saveState(state);
+  return {
+    state,
+    needsYou: [...pre.needsYou, ...plan.needsYou, ...res.needsYou, ...end.needsYou],
+    unchanged: [...pre.unchanged, ...plan.unchanged, ...res.unchanged, ...end.unchanged],
+  };
+}
+
+const codes = (xs: { reason_code: string }[]) => xs.map((x) => x.reason_code);
+
+describe("overlay on a tracked file", () => {
+  it("edits a clean tracked file under skip-worktree and records the index blob", async () => {
+    const { state, needsYou } = await render();
+    expect(needsYou).toEqual([]);
+    expect(JSON.parse(read(piFile()))).toEqual({ theme: "dark", skills: ["!pr"] });
+    expect(flagged()).toBe(true);
+    expect(git(repo, "status", "--porcelain")).toBe("");
+    expect(readOverlay(state, piFile())?.base).toBe(git(repo, "rev-parse", ":.pi/settings.json"));
+  });
+
+  it.each([
+    ["an unstaged edit", () => write(piFile(), `${BASE} `)],
+    ["a staged edit", () => {
+      write(piFile(), `${BASE} `);
+      git(repo, "add", ".pi/settings.json");
+    }],
+  ])("refuses a file with %s", async (_, dirty) => {
+    dirty();
+    const before = read(piFile());
+    const { needsYou } = await render();
+    expect(codes(needsYou)).toEqual(["tracked_file_dirty"]);
+    expect(read(piFile())).toBe(before);
+    expect(flagged()).toBe(false);
+  });
+
+  it("refuses a worktree with sparse checkout", async () => {
+    git(repo, "config", "core.sparseCheckout", "true");
+    expect(codes((await render()).needsYou)).toEqual(["sparse_checkout"]);
+    expect(read(piFile())).toBe(BASE);
+  });
+
+  it("refuses a skip-worktree flag it did not set", async () => {
+    git(repo, "update-index", "--skip-worktree", "--", ".pi/settings.json");
+    expect(codes((await render()).needsYou)).toEqual(["skip_worktree_foreign"]);
+    expect(read(piFile())).toBe(BASE);
+  });
+
+  it("refuses when the agent does not trust the worktree", async () => {
+    trust();
+    expect(codes((await render()).needsYou)).toEqual(["pi_untrusted"]);
+    expect(flagged()).toBe(false);
+  });
+
+  it("does not see a clean file as dirty under core.autocrlf", async () => {
+    git(repo, "config", "core.autocrlf", "true");
+    rmSync(piFile());
+    git(repo, "checkout", "--", ".pi/settings.json");
+    expect(read(piFile())).toContain("\r\n");
+    expect((await render()).needsYou).toEqual([]);
+    expect(flagged()).toBe(true);
+  });
+
+  it("releases the file when the policy stops needing the entry", async () => {
+    await render();
+    const { state } = await render("");
+    expect(flagged()).toBe(false);
+    expect(asIndex()).toBe(true);
+    expect(readOverlay(state, piFile())).toBeNull();
+  });
+
+  it("leaves a hand edit to a flagged file alone", async () => {
+    await render();
+    const mine = read(piFile()).replace("dark", "light");
+    write(piFile(), mine);
+    expect(codes((await render()).needsYou)).toEqual(["overlay_hand_edited"]);
+    expect(read(piFile())).toBe(mine);
+  });
+
+  it("keeps one record per worktree, drops a removed one, and a new worktree gets its own", async () => {
+    write(join(home, ".config/agentcfg/device.toml"), `device = "t"\nrepo = ${JSON.stringify(lib)}\nsearch_roots = [${JSON.stringify(join(home, "code"))}]\n`);
+    write(join(lib, "agentcfg.toml"), POLICY);
+    await render();
+    const wt = join(home, "code/app-wt");
+    git(repo, "worktree", "add", "-q", "-b", "side", wt);
+    trust(repo, wt);
+    await gitHook(["0".repeat(40), git(wt, "rev-parse", "HEAD"), "1"], wt);
+    expect(flagged(wt)).toBe(true);
+    expect(readOverlay(loadState(), piFile(wt))).not.toBeNull();
+    git(repo, "worktree", "remove", "--force", wt);
+    const { state } = await render();
+    expect(readOverlay(state, piFile(wt))).toBeNull();
+    expect(readOverlay(state, piFile())).not.toBeNull();
+  });
+});
+
+describe("editFile with an overlay", () => {
+  it("refuses to delete a tracked file", async () => {
+    const state = loadState();
+    const write = overlayWriter(state, piFile(), { worktree: repo, rel: ".pi/settings.json", base: "x" });
+    await expect(editFile(piFile(), () => null, { overlay: write })).rejects.toThrow();
+    expect(read(piFile())).toBe(BASE);
+  });
+
+  it("writes nothing when git's index is locked", async () => {
+    writeFileSync(join(repo, ".git/index.lock"), "");
+    const state = loadState();
+    const write = overlayWriter(state, piFile(), { worktree: repo, rel: ".pi/settings.json", base: "x" });
+    await expect(editFile(piFile(), () => "{}\n", { overlay: write })).rejects.toBeInstanceOf(OverlayBusyError);
+    expect(read(piFile())).toBe(BASE);
+    expect(readOverlay(state, piFile())).toBeNull();
+    expect(readdirSync(join(repo, ".pi"))).toEqual(["settings.json"]);
+  });
+});

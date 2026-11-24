@@ -334,7 +334,7 @@ Exit codes: 0 done, 1 done but needs you, 2 refused (including a plan waiting fo
 
 - Permissions, model choices, auth tokens and Pi approvals.
 - Agent settings other than skills and MCP servers.
-- Git-tracked files outside the policy repo. Repo-level overrides go in git-excluded local files, and when a repo tracks the file that would be needed, agentcfg reports it and writes nothing.
+- Git-tracked files outside the policy repo, with one exception. A per-repo choice goes in a git-excluded local file when the agent has one. When the only file the agent reads is tracked (Pi's `.pi/settings.json`), agentcfg edits that file in place and marks it with `git update-index --skip-worktree`, so git ignores the change in that worktree. It does this only for a file with no uncommitted changes, in a worktree without sparse checkout, for an agent that trusts the folder, and only when the repo's copy of the skill differs from yours. Once the edit is no longer needed, agentcfg puts the repo's version back and clears the flag.
 - Anything in a native config file that agentcfg did not write, with one exception: an MCP server entry the policy turns off for every agent reading that file. agentcfg records a hash of each key or block it owns.
 - Plugin and package entries, except those a `[plugins]` or `[sources.<alias>]` entry names, those it created for a source, or those it was told to adopt (`adopt = true`).
 
