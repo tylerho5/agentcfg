@@ -127,6 +127,18 @@ describe("sync", () => {
     expect((await sync({ scope: "all", quiet: false }, a.deps())).status).toBe("no_change");
   });
 
+  it("renders the rest of the policy when it names a skill the library lacks", async () => {
+    const bare = remote("[skills]\ngone = {}\npr = {}\n", { "pr/SKILL.md": "---\nname: pr\ndescription: test\n---\n" });
+    const a = device("a", bare);
+    a.use();
+    const r = await sync({ scope: "all", quiet: false }, a.deps());
+    const codes = r.needsYou.map((n) => n.reason_code);
+    expect(codes).toContain("skill_missing");
+    expect(codes).not.toContain("policy_invalid");
+    expect(r.stages).toMatchObject({ render: "done", commit: "not_run" });
+    expect(linkTarget(join(a.home, ".agents/skills/pr"))).toBe(realpathSync(join(a.clone, "pr")));
+  });
+
   it("second sync reports no change", async () => {
     const bare = remote();
     const a = device("a", bare);
