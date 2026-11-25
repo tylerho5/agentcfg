@@ -25,9 +25,9 @@ import {
   claudeConfigFile, hiddenAt, hiddenLocations, MCP_FORMATS, mcpLocation, ownedAt, ownedLocations, pendingAddAt, removedAt,
   setHidden, setOwned, setPendingAdd, setRemoved, stampKey as stampOf, type FileKind, type McpFormat,
 } from "../surfaces.js";
-import { runGit } from "../git.js";
 import { gitPath, trackedPaths } from "../worktrees.js";
 import { deviceExternal } from "../inventory.js";
+import { shippedServers } from "../ships.js";
 import { applyConnectors, planConnectors, type ConnectorsAction } from "./connectors.js";
 import { deepestWorktree, inside, writeExclude, type ExcludeAction, type LinkScope } from "./links.js";
 import type { RenderOutcome } from "./outcome.js";
@@ -371,23 +371,9 @@ export async function planMcp(
   // The servers a repo's tracked project file defines, by agent and repo.
   const shipped = new Map<string, Set<string>>();
   for (const a of agents) {
-    const project = registry[a]!.mcp.project;
-    const fmt = MCP_FORMATS[registry[a]!.mcp.format];
-    if (!project || !fmt) continue;
     for (const co of checkouts.filter((c) => c.identity)) {
-      for (const b of fmt.project === "checkout" ? [co.path] : co.worktrees) {
-        const blob = await runGit(b, ["--literal-pathspecs", "show", `:${project}`]).catch(() => null);
-        if (blob?.status !== 0) continue;
-        const names = (() => {
-          try {
-            return fmt.kind === "codex" ? outsideRegion(blob.stdout) : Object.keys(readMcpJson(blob.stdout));
-          } catch {
-            return [];
-          }
-        })();
-        const key = `${a}\0${co.identity}`;
-        shipped.set(key, new Set([...(shipped.get(key) ?? []), ...names]));
-      }
+      const key = `${a}\0${co.identity}`;
+      shipped.set(key, new Set([...(shipped.get(key) ?? []), ...(await shippedServers(registry[a]!, co))]));
     }
   }
   // Where the policy picks the repo's own definition, agentcfg neither replaces nor turns off it, and writes none of its own.

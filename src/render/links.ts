@@ -170,6 +170,10 @@ export function repoSkillFolders(root: string): string[] {
   }
 }
 
+// The skills a repo's worktrees ship in the project roots this agent reads.
+export const shippedSkills = (def: AgentDef, worktrees: string[]): string[] =>
+  [...new Set(worktrees.flatMap((w) => def.skillRoots.project.flatMap((r) => repoSkillFolders(join(w, r.path)))))];
+
 const markerAction = (dir: string, m: ManualOnlyMarker) =>
   m.kind === "yaml"
     ? `Set ${m.key}: ${m.value} in ${join(dir, m.file)}.`
@@ -226,10 +230,7 @@ export async function planLinks(
   const shipsAt = new Map<string, Set<string>>();
   const ships = (a: string, repo: string): Set<string> => {
     const key = `${a}\0${repo}`;
-    if (!shipsAt.has(key)) {
-      const roots = registry[a]!.skillRoots.project.map((r) => r.path);
-      shipsAt.set(key, new Set(checkouts.filter((c) => c.identity === repo).flatMap((c) => c.worktrees.flatMap((w) => roots.flatMap((r) => repoSkillFolders(join(w, r)))))));
-    }
+    if (!shipsAt.has(key)) shipsAt.set(key, new Set(shippedSkills(registry[a]!, checkouts.filter((c) => c.identity === repo).flatMap((c) => c.worktrees))));
     return shipsAt.get(key)!;
   };
   // Where the agent uses the repo's own copy, it gets no link of yours. An agent with a skill lever is left out: its
