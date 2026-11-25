@@ -382,7 +382,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   let policy: Policy;
   if (parsed.errors.length) {
     // A rule naming a skill the remote has but this clone lacks must not stop render everywhere.
-    const names = parsed.errors.map((e) => /^unknown skill skill:(.+)$/.exec(e.message)?.[1]).filter((n): n is string => !!n);
+    const names = parsed.errors.map((e) => e.unknownSkill).filter((n): n is string => !!n);
     const fallback = names.length === parsed.errors.length ? parsePolicyAt(repo, text, names) : null;
     if (!fallback || fallback.errors.length) {
       out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${parsed.errors[0]!.message}); fix it, then sync again.` });

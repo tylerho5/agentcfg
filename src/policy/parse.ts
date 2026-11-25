@@ -402,7 +402,7 @@ export function parsePolicy(
       }
       continue;
     }
-    err(`skills.${name}`, `unknown skill ${name}; it is not in the library or any source`);
+    errors.push(new PolicyError(`unknown skill ${name}; it is not in the library or any source`, `skills.${name}`, name));
   }
   for (const [family, kind] of [["plugins", "a plugin"], ["sources", "a source"]] as const) {
     for (const [name, v] of Object.entries(tableOf(family))) if (isTable(v)) repoCopy(v, `${family}.${name}`, "", kind);
