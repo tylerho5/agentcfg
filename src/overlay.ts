@@ -327,12 +327,40 @@ const parkedNote = (file: string): Unchanged => ({
   reason: `${file} changed upstream, so ${NAME} took its edits out until you pull or merge the upstream change, and git pull can update the file`,
 });
 
-// After render: a file with no entry agentcfg owns goes back to the repo's version and loses its flag.
-export async function settleOverlays(state: State, inScope: (wt: string) => boolean): Promise<OverlayReport> {
+export type Unread = { why: "agent" } | { why: "trust"; agents: string[] };
+
+export interface SettleOptions {
+  unread?: (rec: Overlay) => Unread | null;
+  // A full sync reports an overlay in a checkout it did not scan, and leaves it as it is.
+  outside?: boolean;
+}
+
+const outsideNeed = (file: string, rec: Overlay): NeedsYou => ({
+  reason_code: "overlay_outside_roots",
+  action: `${file} still has ${NAME}'s edits hidden from git, but ${rec.worktree} is no longer under search_roots, so ${NAME} does not update them and git pull there can refuse while git status looks clean. Run ${NAME} park ${file} to take them out, or add the checkout to search_roots.`,
+});
+
+const releasedNote = (file: string, rec: Overlay, items: string[], u: Unread): Unchanged => ({
+  items, reason_code: "overlay_released",
+  reason: u.why === "agent"
+    ? `No agent in the policy reads ${file}, so ${NAME} took its edits out and git sees the repo's version`
+    : `${u.agents.join(", ")} does not trust ${rec.worktree}, so ${NAME} took its edits out of ${file} and git sees the repo's version; trust the project and sync again to bring them back`,
+});
+
+// After render: a file with no entry agentcfg owns, or one no planner reaches, goes back to the repo's version and loses its flag.
+export async function settleOverlays(state: State, inScope: (wt: string) => boolean, opts: SettleOptions = {}): Promise<OverlayReport> {
   const report: OverlayReport = { needsYou: [], unchanged: [] };
   for (const file of overlayFiles(state)) {
     const rec = readOverlay(state, file);
-    if (!rec || rec.parked || !inScope(rec.worktree) || ownedIn(state, file)) continue;
+    if (!rec || rec.parked) continue;
+    if (!inScope(rec.worktree)) {
+      if (opts.outside && existsSync(rec.worktree)) report.needsYou.push(outsideNeed(file, rec));
+      continue;
+    }
+    const unread = opts.unread?.(rec) ?? null;
+    if (!unread && ownedIn(state, file)) continue;
+    const items = ownedItems(state, file);
+    if (unread) dropEntries(state, file);
     if (!existsSync(rec.worktree) || !(await indexEntry(rec.worktree, rec.rel))) {
       putOverlay(state, file, null);
       continue;
@@ -341,6 +369,7 @@ export async function settleOverlays(state: State, inScope: (wt: string) => bool
     putOverlay(state, file, null);
     journal(file, "overlay", "released");
     if (!mine) report.needsYou.push({ reason_code: "overlay_hand_edited", action: `${file} changed after ${NAME} edited it; ${NAME} no longer needs the edit, so it let go of the file and git sees your version. Commit or discard it.` });
+    else if (unread) report.unchanged.push(releasedNote(file, rec, items, unread));
   }
   return report;
 }
@@ -350,7 +379,11 @@ export async function inspectOverlays(state: State, inScope: (wt: string) => boo
   const report: OverlayReport = { needsYou: [], unchanged: [] };
   for (const file of overlayFiles(state)) {
     const rec = readOverlay(state, file);
-    if (!rec || !inScope(rec.worktree) || !existsSync(rec.worktree)) continue;
+    if (!rec || !existsSync(rec.worktree)) continue;
+    if (!inScope(rec.worktree)) {
+      if (!rec.parked) report.needsYou.push(outsideNeed(file, rec));
+      continue;
+    }
     if (rec.parked) {
       report.unchanged.push({ items: [], reason_code: "overlay_parked", reason: `${file} is parked: ${NAME} took its edits out and puts them back ${rec.parked.why === "upstream" ? "after you pull or merge the upstream change" : "when HEAD moves"}, or after ${NAME} park --undo` });
       continue;

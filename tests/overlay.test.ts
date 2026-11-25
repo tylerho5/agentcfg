@@ -6,6 +6,7 @@ import { editFile } from "../src/fsedit.js";
 import { gitHook } from "../src/hooks/git.js";
 import { readJournal } from "../src/journal.js";
 import { inspectOverlays, OverlayBusyError, overlayWriter, parkOverlays, preflightOverlays, readOverlay, settleOverlays } from "../src/overlay.js";
+import { unreadOverlay } from "../src/overlay-readers.js";
 import { parsePolicy } from "../src/policy/parse.js";
 import { activeAgents, loadRegistry } from "../src/agents/registry.js";
 import { writeInventory, type DeviceInventory } from "../src/inventory.js";
@@ -486,6 +487,66 @@ repos = ["github.com/o/app"]
       await gitHook(["merge"], repo);
       expect(JSON.parse(read(mcpFile())).mcpServers).toEqual({ ctx: { command: "npx" }, other: { command: "o" } });
       expect(git(repo, "ls-files", "-v", "--", ".pi/mcp-adapter.json").startsWith("S ")).toBe(true);
+    });
+  });
+
+  describe("an overlay no planner reaches any more", () => {
+    // The order sync runs, with the release rule sync passes to settle.
+    const sync = async (text: string) => {
+      const { policy, errors } = parsePolicy(text, readdirSync(lib));
+      expect(errors).toEqual([]);
+      const state = loadState();
+      await preflightOverlays(state, () => true);
+      const plan = await planOverrides(policy, device(), await checkoutAt(repo), state);
+      await applyOverrides(plan.actions, state);
+      const mcp = await planMcp(policy, device(), repo, state);
+      await applyMcp(mcp.actions, state);
+      const registry = loadRegistry(policy);
+      const agents = activeAgents(policy).filter((a) => registry[a]);
+      const end = await settleOverlays(state, () => true, { unread: unreadOverlay(registry, agents, [await checkoutAt(repo)], process.env) });
+      saveState(state);
+      return { state, end };
+    };
+
+    it("takes the edits out when the worktree loses the agent's trust, and puts them back with it", async () => {
+      await sync(POLICY);
+      expect(flagged()).toBe(true);
+      trust();
+      const { state, end } = await sync(POLICY);
+      expect(flagged()).toBe(false);
+      expect(asIndex()).toBe(true);
+      expect(readOverlay(state, piFile())).toBeNull();
+      expect(codes(end.unchanged)).toEqual(["overlay_released"]);
+      expect(end.unchanged[0]!.items).toEqual(["skill:pr"]);
+      trust(repo);
+      await sync(POLICY);
+      expect(flagged()).toBe(true);
+    });
+
+    it("takes the edits out of a file only an agent that left the policy reads", async () => {
+      const mine = join(repo, ".mine/mcp.json");
+      up.commit({ ".mine/mcp.json": `{\n  "mcpServers": {}\n}\n` });
+      git(repo, "pull", "-q");
+      const withMine = `${POLICY}\n[agents.mine]\nextends = "pi"\nmcp = { file = ".mine/mcp.json" }\n\n[mcp.ctx]\ncommand = "npx"\nagents = ["mine"]\nrepos = ["github.com/o/app"]\n`;
+      await sync(withMine);
+      expect(JSON.parse(read(mine)).mcpServers).toEqual({ ctx: { command: "npx" } });
+      const { state, end } = await sync(POLICY);
+      expect(git(repo, "ls-files", "-v", "--", ".mine/mcp.json").startsWith("S ")).toBe(false);
+      expect(JSON.parse(read(mine)).mcpServers).toEqual({});
+      expect(readOverlay(state, mine)).toBeNull();
+      expect(Object.keys(state.hashes).filter((k) => k.includes(".mine"))).toEqual([]);
+      expect(end.unchanged.find((u) => u.reason_code === "overlay_released")!.reason).toContain("No agent in the policy reads");
+      expect(flagged()).toBe(true);
+    });
+
+    it("reports an overlay in a checkout outside the scan and leaves it as it is", async () => {
+      await render();
+      const state = loadState();
+      const end = await settleOverlays(state, () => false, { outside: true });
+      expect(codes(end.needsYou)).toEqual(["overlay_outside_roots"]);
+      expect(codes((await inspectOverlays(state, () => false)).needsYou)).toEqual(["overlay_outside_roots"]);
+      expect(flagged()).toBe(true);
+      expect(readOverlay(state, piFile())).not.toBeNull();
     });
   });
 
