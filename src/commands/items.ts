@@ -218,14 +218,19 @@ export function revoke(inv: Invocation, item: string): Promise<Result> {
     const ref = entryRef(item)!;
     const before = ws.policy.reach[item];
     const definition = ref.table === "mcp" || ref.table === "sources";
-    // For a skill, agents = [] resolves the same as no entry, so an entry that carries settings keeps them.
+    // For a skill, an entry that carries settings stays with agents = [] and repo_copy everywhere, so a repo's copy keeps loading.
     const settings = ref.table === "skills" ? Object.keys(ws.policy.skills[ref.key] ?? {}) : [];
     if (settings.length) {
       const off = nowhere();
+      const keep = noCopyOfYours(ws, item) ? null : everywhere();
+      const copyBefore = ws.policy.repoCopy?.[item];
       return {
         op: "revoke", summary: `Set ${entryName(ref)} to reach no agent, keeping its ${listText(settings)}`, items: [item], targets: [EVERYWHERE],
         entry: item,
-        edit: (text) => setRepoCopy(before && sameReach(off, before) ? text : setReach(text, item, off), item, null),
+        edit: (text) => {
+          const set = before && sameReach(off, before) ? text : setReach(text, item, off);
+          return sameReach(keep ?? undefined, copyBefore) ? set : setRepoCopy(set, item, keep);
+        },
         alreadyText: () => `${entryText(ws.policy, ref)}, so this revoke changes nothing. Nothing was written`,
       };
     }

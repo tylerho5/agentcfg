@@ -55,7 +55,7 @@ describe("revoke on a skill entry with settings", () => {
     start(withSettings('invocation = "manual", since = "2026-11-01"'));
     const r = await cmd("revoke", "skill:rpr", "--yes");
     expect(r.code).toBe(0);
-    expect(fx.remotePolicy()).toMatch(/^rpr = \{ invocation = "manual", since = "2026-11-01", agents = \[\] \}$/m);
+    expect(fx.remotePolicy()).toMatch(/^rpr = \{ invocation = "manual", since = "2026-11-01", agents = \[\], repo_copy = \{\} \}$/m);
     expect(json((await cmd("revoke", "skill:rpr", "--json")).stdout).status).toBe("no_change");
   });
 

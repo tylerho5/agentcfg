@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readCodexRegion } from "../../src/agents/codex.js";
 import { checkoutAt, type Device } from "../../src/device.js";
 import { parsePolicy } from "../../src/policy/parse.js";
+import { repoChoice } from "../../src/policy/resolve.js";
 import { applyLinks, planLinks } from "../../src/render/links.js";
 import { applyOverrides, planOverrides } from "../../src/render/overrides.js";
 import { loadState } from "../../src/state.js";
@@ -201,6 +202,21 @@ describe("personal copy wins", () => {
     const { needsYou, plan } = await run(text);
     expect(needsYou.filter((n) => n.reason_code === "cannot_enforce")).toHaveLength(1);
     expect(plan.actions.filter((a) => a.kind === "json" && JSON.stringify(a).includes('"pr"'))).toEqual([]);
+  });
+
+  it("leaves the repo's copy on after a revoke that keeps the skill's settings", async () => {
+    library(["pr"]);
+    write(join(repo, ".claude/skills/pr/SKILL.md"), "---\nname: pr\n---\nteam\n");
+    write(join(repo, ".agents/skills/pr/SKILL.md"), "---\nname: pr\n---\nteam\n");
+    commitAll();
+    write(join(home, ".pi/agent/trust.json"), JSON.stringify({ [repo]: true }));
+    const text = `[skills]\npr = { invocation = "manual", agents = [], repo_copy = {} }\n`;
+    const { policy, errors } = parsePolicy(text, readdirSync(lib));
+    expect(errors).toEqual([]);
+    expect(repoChoice(policy, "skill:pr", "claude", "github.com/o/app", true)).toBe("subscribe");
+    const { needsYou, plan } = await run(text);
+    expect(needsYou).toEqual([]);
+    expect(plan.actions.filter((a) => a.kind === "json")).toEqual([]);
   });
 
   it("does not report a tracked repo copy an agent without a lever is subscribed to", async () => {
