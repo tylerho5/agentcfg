@@ -5,7 +5,11 @@ import { loadRegistry } from "../../src/agents/registry.js";
 import { checkoutAt } from "../../src/device.js";
 import type { PluginEntry } from "../../src/inventory.js";
 import { parsePolicy } from "../../src/policy/parse.js";
+import { parkOverlays } from "../../src/overlay.js";
 import { pluginsAt } from "../../src/render/plugin-state.js";
+import { applyOverrides } from "../../src/render/overrides.js";
+import { planPlugins } from "../../src/render/plugins.js";
+import { loadState } from "../../src/state.js";
 import { git, tempDir } from "../helpers/git.js";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
@@ -64,7 +68,8 @@ it.each([
     files: { ".codex/config.toml": `[plugins."on@m"]\nenabled = false\n\n[plugins."off@m"]\nenabled = true\n` },
     commit: [".codex/config.toml"],
     user: { "on@m": false },
-    here: { "off@m": true },
+    // a clean tracked file agentcfg can edit under skip-worktree is not read-only
+    here: { "off@m": false },
   },
   {
     agent: "pi" as const,
@@ -86,4 +91,21 @@ it.each([
 
   expect(tracked(await pluginsAt({ ...args, checkout: null }))).toEqual(user);
   expect(tracked(await pluginsAt({ ...args, checkout: await checkoutAt(repo) }))).toEqual(here);
+});
+
+it("a parked tracked file keeps its tracked marker and shows the file's value, not the plan's", async () => {
+  write(join(repo, ".pi/settings.json"), JSON.stringify({ packages: ["npm:off"] }));
+  git(repo, "add", "-f", ".pi/settings.json");
+  git(repo, "commit", "-q", "-m", "team settings");
+  const { policy } = parsePolicy(`[plugins]\noff = { on = [{ agents = { except = ["pi"] } }, { agents = ["pi"], repos = { except = ["github.com/o/app"] } }] }\n`, []);
+  const registry = loadRegistry(policy);
+  const inventory = { device: "t", observedAt: "", plugins: [entry("pi", "npm:off", { name: "off" })], external: {} };
+  const checkout = await checkoutAt(repo);
+  const state = loadState();
+  const plan = await planPlugins({ policy, inventory, registry, agents: ["pi"], state, checkout });
+  await applyOverrides(plan.actions, state);
+  const at = async () => (await pluginsAt({ registry, agents: ["pi"], inventory, checkout, plan: { policy, state } })).pi?.get("npm:off");
+  expect(await at()).toBeUndefined();
+  await parkOverlays(state, () => true, false);
+  expect(await at()).toEqual({ tracked: true });
 });

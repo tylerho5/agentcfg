@@ -3,7 +3,7 @@ import { chmod, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { claudeCurrent, readClaudeMcp, runClaudeMcp } from "../agents/claude.js";
-import { CodexRegionError, codexMcpCodec, codexTrusted, readCodexMcp } from "../agents/codex.js";
+import { CodexRegionError, codexMcpCodec, codexMcpTables, codexTrusted, outsideRegion, readCodexMcp, removeCodexTables, setCodexMcpEnabled } from "../agents/codex.js";
 import type { Hashes, McpFileCodec, NativeServer, Servers } from "../agents/mcpserver.js";
 import { mapStrings, safeMessage, serverHash } from "../agents/mcpserver.js";
 import { renderOAuth } from "../agents/oauth.js";
@@ -13,9 +13,11 @@ import { activeAgents, envDir, loadRegistry, projectTrusted, type Env } from "..
 import { checkoutAt, discoverCheckouts, expandHome, type Checkout, type Device } from "../device.js";
 import { runCommand, type Runner } from "../exec.js";
 import { EditConflictError, editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
+import { setPath } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
-import { effective, explain } from "../policy/resolve.js";
+import { blobText, OverlayBusyError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
+import { effective, explain, repoChoice } from "../policy/resolve.js";
 import type { McpDef, Policy } from "../policy/types.js";
 import { getSecret } from "../secrets.js";
 import { saveState, type State } from "../state.js";
@@ -23,11 +25,13 @@ import {
   claudeConfigFile, hiddenAt, hiddenLocations, MCP_FORMATS, mcpLocation, ownedAt, ownedLocations, pendingAddAt, removedAt,
   setHidden, setOwned, setPendingAdd, setRemoved, stampKey as stampOf, type FileKind, type McpFormat,
 } from "../surfaces.js";
+import { runGit } from "../git.js";
 import { gitPath, trackedPaths } from "../worktrees.js";
 import { deviceExternal } from "../inventory.js";
 import { applyConnectors, planConnectors, type ConnectorsAction } from "./connectors.js";
-import { inside, writeExclude, type ExcludeAction, type LinkScope } from "./links.js";
+import { deepestWorktree, inside, writeExclude, type ExcludeAction, type LinkScope } from "./links.js";
 import type { RenderOutcome } from "./outcome.js";
+import type { Overlaid } from "./overrides.js";
 
 export { normalizeServer, serverHash, type NativeServer } from "../agents/mcpserver.js";
 export type { ConnectorsAction } from "./connectors.js";
@@ -50,6 +54,48 @@ export interface McpFileAction {
   release?: string[];
   // entries agentcfg did not write that the policy turns off for every agent reading this file
   strip?: string[];
+  // set when the repo tracks the file and agentcfg edits it under skip-worktree
+  overlay?: Overlaid;
+  // servers the repo's version of the file defines, turned off in place here
+  repoOff?: string[];
+  // servers the repo's version defines that the policy's definition replaces here
+  repoOver?: string[];
+}
+
+// The repo-defined servers agentcfg turned off in place in an overlaid file, by location.
+const OFF = "mcpoff:";
+const readOff = (state: State, loc: string): string[] => {
+  try {
+    return JSON.parse(state.keys[`${OFF}${loc}`] ?? "[]") as string[];
+  } catch {
+    return [];
+  }
+};
+const offLocations = (state: State) => Object.keys(state.keys).filter((k) => k.startsWith(OFF)).map((k) => k.slice(OFF.length));
+
+// The repo's own servers in an overlaid file: off in place, back to the repo's value, or the repo's definition put back
+// once the policy's replacement is gone.
+function repoEdits(a: McpFileAction, base: string, text: string, ownedOff: string[]): string {
+  const codex = a.kind === "codex";
+  const defs = (t: string) => (codex ? readCodexMcp(t) : readMcpJson(t)) as Record<string, Record<string, unknown> | undefined>;
+  const repo = defs(base);
+  let next = text;
+  const off = (n: string, v: unknown) => {
+    if (!defs(next)[n]) return;
+    if (codex) next = setCodexMcpEnabled(next, n, typeof v === "boolean" ? v : null);
+    else next = setPath(next, ["mcpServers", n, "disabled"], v === undefined ? undefined : v);
+  };
+  const repoNames = codex ? outsideRegion(base) : Object.keys(repo);
+  for (const n of repoNames.filter((x) => !defs(next)[x] && !(x in a.desired) && !(a.repoOver ?? []).includes(x))) {
+    if (!codex) next = setPath(next, ["mcpServers", n], repo[n]);
+    else {
+      const eol = next.includes("\r\n") ? "\r\n" : "\n";
+      next = `${next}${next === "" || next.endsWith("\n") ? "" : eol}${next === "" ? "" : eol}${codexMcpTables(base, n)}`;
+    }
+  }
+  for (const n of ownedOff.filter((x) => !(a.repoOff ?? []).includes(x))) off(n, codex ? repo[n]?.enabled : repo[n]?.disabled);
+  for (const n of a.repoOff ?? []) off(n, codex ? false : true);
+  return next;
 }
 
 export interface ClaudeMcpAction {
@@ -313,12 +359,40 @@ export async function planMcp(
   };
 
   const ignored = (a: string) => policy.agents[a]?.mcp?.ignore ?? [];
-  const wanted = (a: string, repo: string | null) => effective(policy, a, repo).mcp.filter((n) => !ignored(a).includes(n));
+  // A server only repos define is never written; its entry only turns the repo's definition on or off.
+  const wanted = (a: string, repo: string | null) =>
+    effective(policy, a, repo).mcp.filter((n) => !ignored(a).includes(n) && !policy.repoOnly?.includes(`mcp:${n}`));
   const userNames = Object.fromEntries(agents.map((a) => [a, wanted(a, null)])) as Record<string, string[]>;
   const checkouts: Checkout[] = scope === "all" ? await discoverCheckouts(device) : [await checkoutAt(scope)];
   const repoNames = Object.fromEntries(checkouts.map((co) => [
     co.path, Object.fromEntries(agents.map((a) => [a, wanted(a, co.identity)])),
   ])) as Record<string, Record<string, string[]>>;
+
+  // The servers a repo's tracked project file defines, by agent and repo.
+  const shipped = new Map<string, Set<string>>();
+  for (const a of agents) {
+    const project = registry[a]!.mcp.project;
+    const fmt = MCP_FORMATS[registry[a]!.mcp.format];
+    if (!project || !fmt) continue;
+    for (const co of checkouts.filter((c) => c.identity)) {
+      for (const b of fmt.project === "checkout" ? [co.path] : co.worktrees) {
+        const blob = await runGit(b, ["--literal-pathspecs", "show", `:${project}`]).catch(() => null);
+        if (blob?.status !== 0) continue;
+        const names = (() => {
+          try {
+            return fmt.kind === "codex" ? outsideRegion(blob.stdout) : Object.keys(readMcpJson(blob.stdout));
+          } catch {
+            return [];
+          }
+        })();
+        const key = `${a}\0${co.identity}`;
+        shipped.set(key, new Set([...(shipped.get(key) ?? []), ...names]));
+      }
+    }
+  }
+  // Where the policy picks the repo's own definition, agentcfg neither replaces nor turns off it, and writes none of its own.
+  const subscribed = (a: string, repo: string | null, n: string) =>
+    repo !== null && repoChoice(policy, `mcp:${n}`, a, repo, shipped.get(`${a}\0${repo}`)?.has(n) ?? false) === "subscribe";
 
   // A server visible at user scope but not in some checkout needs a per-checkout hide. An agent with a verified
   // lever keeps its user entry and hides it there. One without a lever keeps its user entry too: dropping it would
@@ -330,7 +404,7 @@ export async function planMcp(
     const repos = new Set<string>();
     for (const co of checkouts) {
       for (const n of user) {
-        if (repoNames[co.path]![a]!.includes(n)) continue;
+        if (repoNames[co.path]![a]!.includes(n) || subscribed(a, co.identity, n)) continue;
         hidden.add(n);
         repos.add(co.identity ?? co.path);
       }
@@ -346,7 +420,7 @@ export async function planMcp(
   for (const co of checkouts) {
     for (const a of agents) {
       const user = new Set(userNames[a]);
-      await place(a, repoNames[co.path]![a]!.filter((n) => !user.has(n)), co);
+      await place(a, repoNames[co.path]![a]!.filter((n) => (!user.has(n) || shipped.get(`${a}\0${co.identity}`)?.has(n)) && !subscribed(a, co.identity, n)), co);
     }
   }
 
@@ -358,13 +432,38 @@ export async function planMcp(
     const out: { co: Checkout; base: string; file: string; names: string[] }[] = [];
     for (const co of checkouts) {
       const user = userNames[agent]!;
-      const names = user.filter((n) => policy.mcp[n] && !repoNames[co.path]![agent]!.includes(n)).sort();
+      const names = user.filter((n) => policy.mcp[n] && !repoNames[co.path]![agent]!.includes(n) && !subscribed(agent, co.identity, n)).sort();
       if (!names.length) continue;
       const bases = lever.kind === "codex-mcp-enabled" ? [co.path] : co.worktrees;
       for (const b of bases) out.push({ co, base: b, file: join(b, project), names });
     }
     return out;
   };
+
+  // A project file that defines a server whose entry turns it off here, for an agent that reads that file.
+  for (const a of agents) {
+    const project = registry[a]?.mcp.project;
+    const fmt = MCP_FORMATS[registry[a]!.mcp.format];
+    if (!registry[a]?.mcpHide || !project || !fmt || fmt.kind === "claude") continue;
+    for (const co of checkouts) {
+      const on = new Set(effective(policy, a, co.identity).mcp);
+      for (const b of fmt.project === "checkout" ? [co.path] : co.worktrees) {
+        const file = join(b, project);
+        const text = await readOrNull(file).catch(() => null);
+        if (text === null) continue;
+        const defined = (() => {
+          try {
+            return fmt.kind === "codex" ? outsideRegion(text) : Object.keys(readMcpJson(text));
+          } catch {
+            return [];
+          }
+        })();
+        if (defined.some((n) => policy.reach[`mcp:${n}`] && !on.has(n) && !ignored(a).includes(n) && !subscribed(a, co.identity, n))) {
+          target({ action: { kind: fmt.kind as FileKind, file, scope: scopeOf(co), desired: {}, agent: a }, base: b, checkout: co });
+        }
+      }
+    }
+  }
 
   const hideByAgent = new Map(agents.map((a) => [a, hideFor(a)]));
   for (const [agent, hides] of hideByAgent) {
@@ -378,7 +477,7 @@ export async function planMcp(
   // A lever file agentcfg only ever hid entries in still needs a pass to clear them once the entry stops hiding them.
   const ownedLocs = ownedLocations(state);
   const userFiles = new Set(agents.flatMap((x) => (registry[x]!.mcp.user ? [expandHome(registry[x]!.mcp.user!)] : [])));
-  for (const loc of [...ownedLocs, ...hiddenLocations(state)]) {
+  for (const loc of [...new Set([...ownedLocs, ...hiddenLocations(state), ...offLocations(state)])]) {
     if (targets.has(loc)) continue;
     const [kind, ...rest] = loc.split(":");
     const path = rest.join(":");
@@ -416,7 +515,7 @@ export async function planMcp(
     }
     // A checkout that still exists but was not discovered this run (moved remote, outside the search roots) keeps its entries.
     if (!co && (scope !== "all" || !userLoc)) continue;
-    const base = co ? (kind === "claude" ? co.path : co.worktrees.find((w) => inside(w, path)) ?? co.path) : null;
+    const base = co ? (kind === "claude" ? co.path : deepestWorktree(co.worktrees, path) ?? co.path) : null;
     if (kind === "claude") {
       const cwd = path === "user" ? null : path.slice("local:".length);
       target({ action: claudeAction("claude", cwd, cwd ? `repo:${co?.identity ?? cwd}` : "user"), base, checkout: co ?? null });
@@ -547,36 +646,50 @@ export async function planMcp(
     const leverAgent = a.kind !== "claude" && base !== null
       ? agents.find((x) => registry[x]!.mcpHide && join(base, registry[x]!.mcp.project ?? "") === a.file)
       : undefined;
-    // An off entry agentcfg wrote stays in a tracked file until someone edits that file.
-    const staleHide = a.kind === "claude" ? [] : hideOwned.filter((n) => !(a.hide ?? []).includes(n));
-    if (a.kind !== "claude" && t.checkout && t.base && (items.length || wantHide.length || staleHide.length)) {
-      const tracked = await trackedPaths(t.base, [a.file]);
-      if (!tracked) {
-        need(`tracked\0${t.base}`, { reason_code: "tracked_check_failed", scope: a.scope, action: `git ls-files failed in ${t.base}; fix the checkout, then sync again.` });
+    // A tracked project file is edited under skip-worktree, or left alone with the reason.
+    let repoServers: string[] = [];
+    if (a.kind !== "claude" && t.checkout && t.base) {
+      const readers = readersOf(a, t.base);
+      const config = expandHome(registry.codex?.mcp.user ?? `${envDir(env, "CODEX_HOME", "~/.codex")}/config.toml`);
+      const trusted = a.kind === "codex"
+        ? codexTrusted((await readOrNull(config).catch(() => null)) ?? "", t.checkout.path)
+        : readers.every((x) => !registry[x]!.requiresProjectTrust || projectTrusted(registry[x]!, t.base!, env));
+      const gate = await overlayGate(t.base, a.file, state, trusted);
+      if (gate.kind === "refused") {
+        need(`overlay\0${a.file}`, { ...gate.needsYou, agent: leverAgent, scope: a.scope });
         continue;
       }
-      if (tracked.size) {
-        if (items.length) need(`tracked\0${a.file}`, { reason_code: "tracked_config", scope: a.scope, action: `${a.file} is tracked. ${NAME} will not write ${items.join(", ")} there; add them through repo review.` });
-        // Only entries still in the file are a gap; the rest are gone and the stored record is dropped.
-        const present = await readOrNull(a.file).then((t) => CODECS[a.kind].hidden(t)).catch(() => null);
-        const stillHidden = present === null ? staleHide : staleHide.filter((n) => present.includes(n));
-        if (stillHidden.length < staleHide.length) setHidden(state, loc, hideOwned.filter((n) => !staleHide.includes(n) || stillHidden.includes(n)));
-        if (stillHidden.length) {
-          need(`tracked-stale-hide\0${a.file}`, {
-            reason_code: "cannot_enforce", agent: leverAgent, scope: a.scope,
-            action: `${a.file} is tracked by git, so ${NAME} cannot clear the off entry it wrote for ${stillHidden.map((n) => `mcp:${n}`).join(", ")}. ${stillHidden.length === 1 ? "It stays" : "They stay"} hidden in ${a.scope} until the file stops being tracked or the policy changes.`,
-          });
-        }
-        if (wantHide.length) {
-          need(`tracked-hide\0${a.file}`, {
-            reason_code: "cannot_enforce", agent: leverAgent, scope: a.scope,
-            action: `${a.file} is tracked by git, so ${NAME} cannot hide ${wantHide.map((n) => `mcp:${n}`).join(", ")} in ${a.scope}. ${NAME} does not edit tracked files; the server stays visible in that repo until the policy or the file changes.`,
+      if (gate.kind === "parked") {
+        plan.unchanged.push({ items, reason_code: "overlay_parked", reason: parkedReason(a.file, gate.why) });
+        continue;
+      }
+      if (gate.kind === "skip") {
+        if (items.length || wantHide.length) {
+          need(`trust-tracked\0${a.file}`, {
+            reason_code: a.kind === "codex" ? "codex_untrusted" : "pi_untrusted", agent: leverAgent ?? readers[0], scope: a.scope,
+            action: `${a.kind === "codex" ? "Codex" : readers[0] ?? "The agent"} does not read ${a.file} until it trusts ${a.kind === "codex" ? t.checkout.path : t.base}, so ${NAME} left that tracked file alone. Trust the project there, then sync again.`,
           });
         }
         continue;
+      }
+      if (gate.kind === "overlay") {
+        a.overlay = { worktree: gate.worktree, rel: gate.rel, base: gate.base };
+        const base = (await blobText(gate.worktree, gate.base)) ?? "";
+        repoServers = a.kind === "codex" ? outsideRegion(base) : Object.keys(readMcpJson(base));
+        const ownedHere = ownedAt(state, loc);
+        const over = Object.keys(a.desired).filter((n) => repoServers.includes(n) && ownedHere[n] === undefined);
+        if (over.length) a.repoOver = over;
       }
     }
-    if (a.kind !== "claude" && t.checkout && t.base && (wantHide.length || hideOwned.length)) {
+    if (a.kind !== "claude" && a.overlay) {
+      // Under an overlay the repo's own definition is turned off in place, whoever wrote the file's current entry.
+      const readers = readersOf(a, t.base);
+      const offHere = (n: string) => !!policy.reach[`mcp:${n}`] &&
+        readers.every((x) => !ignored(x).includes(n) && !effective(policy, x, t.checkout?.identity ?? null).mcp.includes(n) && !subscribed(x, t.checkout?.identity ?? null, n));
+      const off = [...new Set([...wantHide.filter((n) => repoServers.includes(n)), ...repoServers.filter(offHere)])].sort();
+      a.hide = wantHide.filter((n) => !off.includes(n));
+      if (off.length) a.repoOff = off;
+    } else if (a.kind !== "claude" && t.checkout && t.base && (wantHide.length || hideOwned.length)) {
       // A definition the checkout makes itself, and agentcfg does not own, wins over a user-scope entry: the
       // per-checkout off switch cannot hide it, so report that instead of writing an "off" entry that does nothing.
       const ownedHere = ownedAt(state, loc);
@@ -632,13 +745,14 @@ export async function planMcp(
     const pendingHide = (a.kind === "claude" ? [] : (a.hide ?? []));
     const quiet = !pendingAddAt(state, loc).length && !r.set.length && !r.remove.length && !r.hand.length && !r.collide.length && !r.stuck.length && !r.move.length &&
       JSON.stringify(r.own) === JSON.stringify(Object.fromEntries(Object.entries(owned).sort())) &&
-      pendingHide.filter((n) => !hideOwned.includes(n)).length === 0 && hideOwned.filter((n) => !pendingHide.includes(n)).length === 0;
+      pendingHide.filter((n) => !hideOwned.includes(n)).length === 0 && hideOwned.filter((n) => !pendingHide.includes(n)).length === 0 &&
+      (a.kind === "claude" || (!a.repoOver?.length && JSON.stringify(a.repoOff ?? []) === JSON.stringify(readOff(state, locOf(a)))));
     if (quiet) {
       if (items.length) plan.unchanged.push({ items, reason_code: "in_sync", reason: `${where(a)} already matches ${NAME}.toml` });
       continue;
     }
     plan.actions.push(a);
-    if (a.kind !== "claude" && t.checkout) {
+    if (a.kind !== "claude" && t.checkout && !a.overlay) {
       const x = excludes.get(t.checkout.path) ?? { co: t.checkout, paths: [] };
       if (items.length || pendingHide.length) x.paths.push(a.file);
       excludes.set(t.checkout.path, x);
@@ -692,6 +806,10 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
     }
   };
   const fail = (path: string, e: unknown, agent = "all", scope = "user", item = "") => {
+    if (e instanceof OverlayBusyError) {
+      out.unchanged.push({ items: [], reason_code: "index_busy", reason: `git's index was busy, so ${NAME} wrote nothing to ${path}; the next sync tries again` });
+      return;
+    }
     const code = e instanceof TrackedCheckError ? "tracked_check_failed" : e instanceof TrackedPathError ? "tracked_config"
       : e instanceof EditConflictError ? "write_conflict"
       : e instanceof CodexRegionError ? "managed_field_changed"
@@ -767,6 +885,9 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
       const codec = CODECS[a.kind];
       const hideOwnedH = hiddenAt(state, loc);
       try {
+        const base = a.overlay ? await blobText(a.overlay.worktree, a.overlay.base) : null;
+        if (a.overlay && base === null) throw new Error(`could not read the repo's version of ${a.file}`);
+        const ownedOff = readOff(state, loc);
         let r: Reconcile | undefined;
         let current: Hashes = {};
         let blocked = false;
@@ -775,7 +896,11 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
         let move: string[] = [];
         let text: string | null = null;
         let strip: string[] = [];
-        await editFile(a.file, (cur) => {
+        await editFile(a.file, (given) => {
+          // A repo definition the policy replaces goes first, so the codec writes the policy's own in its place.
+          const over = a.repoOver ?? [];
+          const cur = !over.length || given === null ? given
+            : a.kind === "codex" ? removeCodexTables(given, over) : over.reduce((t, n) => setPath(t, ["mcpServers", n], undefined), given);
           text = cur;
           const v = codec.view(cur, owned, state.hashes[stampKey(a)], hiddenAt(state, loc));
           current = v.current;
@@ -791,8 +916,12 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
           written = blocked || !writes
             ? undefined
             : codec.write(cur, { desired: a.desired, set: r.set, remove: r.remove, own: r.own, hide: { set: hideSet, remove: hideRemove }, release: move, strip });
+          if (a.overlay && !blocked) {
+            const next = repoEdits(a, base!, written ?? cur ?? "", ownedOff);
+            written = next === given ? undefined : next;
+          }
           return written;
-        }, opts);
+        }, a.overlay ? { ...opts, overlay: overlayWriter(state, a.file, a.overlay) } : opts);
         await keepPrivate(a.file, written ?? text);
         if (blocked) {
           if (!r!.hand.length) {
@@ -808,6 +937,19 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
         }
         setOwned(state, loc, r!.own);
         if (!blocked) setHidden(state, loc, hidden);
+        if (!blocked && a.overlay) {
+          const off = a.repoOff ?? [];
+          if (off.length) state.keys[`${OFF}${loc}`] = JSON.stringify(off);
+          else delete state.keys[`${OFF}${loc}`];
+          for (const n of off.filter((x) => !ownedOff.includes(x))) {
+            out.changed.push({ operation: "mcp_hide", item: `mcp:${n}`, summary: `Turned the repo's mcp:${n} off in ${a.file}` });
+            out.outcomes.push({ item: `mcp:${n}`, agent: agentOf(a), scope: a.scope, layer: "config", before: "enabled", after: "disabled", state: "applied", file: a.file });
+          }
+          for (const n of ownedOff.filter((x) => !off.includes(x))) {
+            out.changed.push({ operation: "mcp_unhide", item: `mcp:${n}`, summary: `Put the repo's setting for mcp:${n} back in ${a.file}` });
+            out.outcomes.push({ item: `mcp:${n}`, agent: agentOf(a), scope: a.scope, layer: "config", before: "disabled", after: "enabled", state: "applied", file: a.file });
+          }
+        }
         if (Object.keys(r!.own).length === 0 && !hidden.length) delete state.keys[`exclude:${a.file}`];
         report(a, { ...r!, remove: [...r!.remove, ...strip] }, current);
         if (!blocked && written !== undefined) {

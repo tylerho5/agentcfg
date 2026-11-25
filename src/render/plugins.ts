@@ -9,8 +9,9 @@ import { agentLabel, type NeedsYou } from "../output.js";
 import { effective, sourceMode } from "../policy/resolve.js";
 import { parseItemId, type Policy } from "../policy/types.js";
 import { changedInCheckout } from "../sources/capture.js";
+import { overlayGate, parkedReason } from "../overlay.js";
 import type { State } from "../state.js";
-import { gitPath, trackedPaths } from "../worktrees.js";
+import { gitPath } from "../worktrees.js";
 import { PLUGIN_KEY, readOwned, type OverridePlan, type PluginWant } from "./overrides.js";
 import { cellAt } from "./plugin-state.js";
 import { names } from "../policy/reach.js";
@@ -139,31 +140,31 @@ export async function planPlugins(args: PluginPlanArgs): Promise<OverridePlan> {
     for (const wt of co.worktrees) {
       const file = join(wt, lever.checkout);
       if (!want.length && !readOwned(state, file, key).length) continue;
-      const tracked = await trackedPaths(wt, [file]);
-      if (!tracked) {
-        need({ reason_code: "tracked_check_failed", scope: scopeId, action: `git ls-files failed in ${wt}; fix the checkout, then sync again.` });
+      const trusted = lever.kind === "codex-plugins" ? codexTrusted(readText(expandHome(lever.user)), co.path) : !def.requiresProjectTrust || projectTrusted(def, wt, env);
+      const gate = await overlayGate(wt, file, state, trusted);
+      if (gate.kind === "refused") {
+        need({ ...gate.needsYou, agent: a, scope: scopeId });
         continue;
       }
-      if (tracked.size) {
-        const names = [...new Set(want.map((w) => w.item))];
-        need({
-          reason_code: "tracked_settings", agent: a, scope: scopeId,
-          action: `${file} is tracked by git; ${NAME} does not edit it. ${names.length ? `Set ${names.join(", ")} there through repo review.` : `Clear ${NAME}'s entries there through repo review.`}`,
-        });
+      if (gate.kind === "parked") {
+        plan.unchanged.push({ items: [], reason_code: "overlay_parked", reason: parkedReason(file, gate.why) });
         continue;
       }
-      const keep = changedInCheckout(state, lever.kind, file, want);
-      for (const w of want.filter((x) => keep.includes(x.id))) {
-        need({
-          reason_code: "plugin_changed_in_checkout", agent: a, scope: scopeId,
-          action: `${w.item} was changed in ${agentLabel(a)} in ${file} after ${NAME} turned it ${w.on ? "on" : "off"} there, so ${NAME} left it as it is. Change its entry to match, or set it back, then sync again.`,
+      if (gate.kind !== "skip") {
+        const keep = changedInCheckout(state, lever.kind, file, want);
+        for (const w of want.filter((x) => keep.includes(x.id))) {
+          need({
+            reason_code: "plugin_changed_in_checkout", agent: a, scope: scopeId,
+            action: `${w.item} was changed in ${agentLabel(a)} in ${file} after ${NAME} turned it ${w.on ? "on" : "off"} there, so ${NAME} left it as it is. Change its entry to match, or set it back, then sync again.`,
+          });
+        }
+        const overlay = gate.kind === "overlay" ? { worktree: gate.worktree, rel: gate.rel, base: gate.base } : undefined;
+        plan.actions.push({
+          kind: "plugin", lever: lever.kind, agent: a, scope: scopeId, file, checkout: true,
+          want: want.filter((w) => !keep.includes(w.id)), restore: [], drop: [], keep, items, ...(overlay ? { overlay } : {}),
         });
+        if (!overlay) written.push(file);
       }
-      plan.actions.push({
-        kind: "plugin", lever: lever.kind, agent: a, scope: scopeId, file, checkout: true,
-        want: want.filter((w) => !keep.includes(w.id)), restore: [], drop: [], keep, items,
-      });
-      written.push(file);
       if (!want.length) continue;
       const names = [...new Set(want.map((w) => w.item))].join(", ");
       if (lever.kind === "codex-plugins" && !codexSaid && !codexTrusted(readText(expandHome(lever.user)), co.path)) {

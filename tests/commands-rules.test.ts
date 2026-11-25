@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { run } from "../src/cli.js";
 import { loadWorkspace, type Workspace } from "../src/commands/common.js";
+import { parse } from "smol-toml";
 import { git } from "./helpers/git.js";
 import { BASE_POLICY, installClaudePlugin, setupCli, writeRemote, type Fixture } from "./helpers/cli-fixture.js";
 
@@ -54,7 +55,7 @@ describe("revoke on a skill entry with settings", () => {
     start(withSettings('invocation = "manual", since = "2026-11-01"'));
     const r = await cmd("revoke", "skill:rpr", "--yes");
     expect(r.code).toBe(0);
-    expect(fx.remotePolicy()).toMatch(/^rpr = \{ invocation = "manual", since = "2026-11-01", agents = \[\] \}$/m);
+    expect(fx.remotePolicy()).toMatch(/^rpr = \{ invocation = "manual", since = "2026-11-01", agents = \[\], repo_copy = \{\} \}$/m);
     expect(json((await cmd("revoke", "skill:rpr", "--json")).stdout).status).toBe("no_change");
   });
 
@@ -359,4 +360,31 @@ describe("a deny that takes the last scope out of an entry", () => {
     expect(r.code).toBeLessThan(2);
     expect(fx.remotePolicy()).toContain("rpr = { agents = [] }");
   });
+});
+
+describe("items a repo ships", () => {
+  const TEAM = `device = "mbp"\n\n[external."repo-skills:github.com/friend/side-project"]\nowner    = "repo team"\nagents   = ["codex", "pi"]\nscope    = "repo:github.com/friend/side-project"\nprovides = ["skill:pr", "skill:gh-stack"]\ncontrol  = "none"\n`;
+  const copy = () => (parse(fx.remotePolicy()) as { skills: Record<string, { repo_copy?: unknown }> }).skills.pr?.repo_copy;
+
+  it("give --repo-copy, only and deny edit repo_copy, and fmt keeps it as written", async () => {
+    start(BASE_POLICY, { "devices/mbp.toml": TEAM });
+    expect((await cmd("give", "skill:pr", "--agent", "pi", "--agent", "codex", "--repo", "side-project", "--repo-copy", "--yes")).code).toBeLessThan(2);
+    expect(copy()).toEqual({ agents: ["pi", "codex"], repos: ["side-project"] });
+    expect((await cmd("only", "skill:pr", "--agent", "pi", "--agent", "claude", "--yes")).code).toBeLessThan(2);
+    expect(copy()).toEqual({ agents: ["pi"], repos: ["side-project"] });
+    await cmd("fmt", "--yes");
+    expect(copy()).toEqual({ agents: ["pi"], repos: ["side-project"] });
+    expect(json((await cmd("fmt", "--json")).stdout).status).toBe("no_change");
+    expect((await cmd("deny", "skill:pr", "--agent", "pi", "--repo", "side-project", "--yes")).code).toBeLessThan(2);
+    expect(copy()).toBeUndefined();
+  }, 180_000);
+
+  it("deny applies to a skill only a repo ships, and --repo-copy is refused for it", async () => {
+    start(BASE_POLICY, { "devices/mbp.toml": TEAM });
+    const r = await cmd("deny", "skill:gh-stack", "--agent", "codex", "--repo", "side-project", "--yes", "--json");
+    expect(r.code).toBeLessThan(2);
+    expect(fx.remotePolicy()).toMatch(/^gh-stack = /m);
+    const refused = await cmd("give", "skill:gh-stack", "--repo", "side-project", "--repo-copy", "--json");
+    expect(json(refused.stdout).needs_you[0]!.reason_code).toBe("repo_copy_not_applicable");
+  }, 180_000);
 });

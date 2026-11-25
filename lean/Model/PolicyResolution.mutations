@@ -152,3 +152,15 @@ mutation exclude removes every skill
 mutation lever forgets the hide
 -   fun i => (userResolved p a i || repoResolved p a c i) && !(hideLever p a c i)
 +   fun i => userResolved p a i || repoResolved p a c i
+
+mutation repoChoice ignores repo_copy
+- else if copyHolds p copy i a c then some .subscribe
++ else if false then some .subscribe
+
+mutation repoChoice treats a skill with no entry as off
+-  if (p.own i).isNone || p.retired i then none
++  if false then none
+
+mutation repoChoice overrides where the skill is hidden
+-  else if explain p i a (.repo c) then some .override
++  else if true then some .override

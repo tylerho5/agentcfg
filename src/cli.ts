@@ -11,6 +11,7 @@ import { fmtCommand } from "./commands/fmt.js";
 import { groupCommand, reachCommand, revoke } from "./commands/items.js";
 import { explainCommand, exportPatchCommand, formatEvents, logCommand, matrixCommand, statusCommand, syncCommand } from "./commands/query.js";
 import { loginCommand, restoreCommand } from "./commands/login.js";
+import { parkCommand } from "./commands/park.js";
 import { adoptPath, newSkill, retire } from "./commands/skills.js";
 import { sourceAdd, sourceDiff, sourceRemove, sourceSetMode, sourceSwitch, sourceUpdate } from "./commands/sources.js";
 import { readStdin, sessionCwd } from "./hooks/antigravity.js";
@@ -63,10 +64,13 @@ const TARGET: CommandSpec["options"] = [
 
 const targets = (o: Opts) => ({ agent: o.agent as string[], repo: o.repo as string[] });
 
-const verb = (v: "give" | "only" | "deny"): Handler => (inv, [item], o) => reachCommand(inv, v, item!, targets(o));
+const verb = (v: "give" | "only" | "deny"): Handler => (inv, [item], o) => reachCommand(inv, v, item!, { ...targets(o), repoCopy: !!o.repoCopy });
 
 const COMMANDS: CommandSpec[] = [
-  { name: "give", args: "<item>", options: TARGET, description: "Widen an item's entry to agents in a scope", handler: verb("give") },
+  {
+    name: "give", args: "<item>", description: "Widen an item's entry to agents in a scope", handler: verb("give"),
+    options: [...TARGET!, ["--repo-copy", "Use the repo's own copy where a repo ships the item, instead of yours"]],
+  },
   { name: "only", args: "<item>", options: TARGET, description: "Narrow an item's entry to the named agents and scopes", handler: verb("only") },
   { name: "deny", args: "<item>", options: TARGET, description: "Take agents in a scope out of an item's entry", handler: verb("deny") },
   { name: "revoke", args: "<item>", description: "Remove an item's entry, which leaves the item unmanaged", handler: (inv, [item]) => revoke(inv, item!) },
@@ -102,6 +106,11 @@ const COMMANDS: CommandSpec[] = [
     },
   },
   { name: "status", description: "Check rendered config against the policy", handler: (inv) => statusCommand(inv) },
+  {
+    name: "park", args: "[files...]", options: [["--all", "Every overlay on this device"], ["--undo", "Let parked overlays return at the next sync"]],
+    description: "Take agentcfg's edits out of tracked files so git sees them again",
+    handler: (inv, files, o) => parkCommand(inv, files, { all: !!o.all, undo: !!o.undo }),
+  },
   {
     name: "login", args: "<server>", options: [["--agent <id>", "An agent; repeat for more", "list"], ["--no-browser", "Print the sign-in URL instead of opening a browser"]],
     description: "Sign an MCP server in for each agent it is given to", handler: (inv, [server], o) => loginCommand(inv, server!, { agent: o.agent as string[], noBrowser: o.browser === false }),
@@ -275,7 +284,7 @@ export async function run(argv: string[], deps: SyncDeps = {}): Promise<RunOutpu
     cmd.option("--json", "Print the result as JSON").option("--dry-run", "Show the planned effects and write nothing").option("--yes", "Confirm a plan");
     cmd.action(async (...params: unknown[]) => {
       const opts = cmd.opts();
-      const args = params.slice(0, cmd.registeredArguments.length).filter((a): a is string => typeof a === "string");
+      const args = params.slice(0, cmd.registeredArguments.length).flat().filter((a): a is string => typeof a === "string");
       if (!spec.handler) {
         stderr += `${NAME} ${spec.name}: not implemented yet\n`;
         code = 2;

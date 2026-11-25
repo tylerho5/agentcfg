@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { lstat, mkdir, readFile, readlink, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { activeAgents, loadRegistry, projectTrusted, type AgentDef, type Env, type ManualOnlyMarker } from "../agents/registry.js";
@@ -7,7 +7,7 @@ import { mergeExclude } from "../gitexclude.js";
 import { trackedStatus } from "../fsedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
-import { effective, explain, sourceMode, sourceReaches, sourcesOf } from "../policy/resolve.js";
+import { effective, explain, repoChoice, sourceMode, sourceReaches, sourcesOf } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
 import { sourceCatalog } from "../sources/catalog.js";
 import { saveState, type State } from "../state.js";
@@ -128,6 +128,8 @@ export const inside = (dir: string, p: string) => {
   const rel = relative(dir, p);
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 };
+export const deepestWorktree = (worktrees: string[], p: string): string | undefined =>
+  worktrees.filter((w) => inside(w, p)).sort((a, b) => b.length - a.length)[0];
 const posixRel = (dir: string, p: string) => relative(dir, p).split(sep).join("/");
 const andList = (xs: string[]) => (xs.length <= 2 ? xs.join(" and ") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
 
@@ -157,6 +159,15 @@ function hasMarker(dir: string, m: ManualOnlyMarker): boolean {
   if (m.kind === "yaml") return yamlGet(read(m.file), m.key) === m.value;
   const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(read("SKILL.md"));
   return fm !== null && yamlGet(fm[1]!, m.key) === m.value;
+}
+
+// The skill folders a checkout ships itself in one root: real folders holding SKILL.md, not agentcfg's links.
+export function repoSkillFolders(root: string): string[] {
+  try {
+    return readdirSync(root).filter((n) => lstatSync(join(root, n)).isDirectory() && existsSync(join(root, n, "SKILL.md"))).sort();
+  } catch {
+    return [];
+  }
 }
 
 const markerAction = (dir: string, m: ManualOnlyMarker) =>
@@ -211,12 +222,26 @@ export async function planLinks(
     return out;
   };
   const linkedAt = new Map<string, string[]>();
+  // Skills a checkout of the repo ships in a root the agent reads.
+  const shipsAt = new Map<string, Set<string>>();
+  const ships = (a: string, repo: string): Set<string> => {
+    const key = `${a}\0${repo}`;
+    if (!shipsAt.has(key)) {
+      const roots = registry[a]!.skillRoots.project.map((r) => r.path);
+      shipsAt.set(key, new Set(checkouts.filter((c) => c.identity === repo).flatMap((c) => c.worktrees.flatMap((w) => roots.flatMap((r) => repoSkillFolders(join(w, r)))))));
+    }
+    return shipsAt.get(key)!;
+  };
+  // Where the agent uses the repo's own copy, it gets no link of yours. An agent with a skill lever is left out: its
+  // lever is keyed by name and would hide the repo's copy too, so planOverrides reports that cell instead.
+  const subscribed = (a: string, repo: string | null, s: string) =>
+    repo !== null && !registry[a]!.skillHide && repoChoice(policy, `skill:${s}`, a, repo, ships(a, repo).has(s)) === "subscribe";
   const skillsFor = (a: string, repo: string | null): string[] => {
     const key = `${a}\0${repo}`;
     let out = linkedAt.get(key);
     if (!out) {
       const plugins = delivered(a, repo);
-      out = visibleFor(a, repo).filter((s) => !plugins.has(s));
+      out = visibleFor(a, repo).filter((s) => !plugins.has(s) && !subscribed(a, repo, s) && !policy.repoOnly?.includes(`skill:${s}`));
       linkedAt.set(key, out);
     }
     return out;
@@ -414,7 +439,7 @@ export async function planLinks(
   const readersSee = (p: string, skill: string): boolean => {
     const root = realish(dirname(p));
     for (const co of checkouts) {
-      const wt = co.worktrees.find((w) => inside(w, p));
+      const wt = deepestWorktree(co.worktrees, p);
       if (!wt) continue;
       const readers = agents.filter((a) => registry[a]!.skillRoots.project.some((r) => realish(join(wt, r.path)) === root));
       return readers.length > 0 && readers.every((a) => skillsFor(a, co.identity).includes(skill));
@@ -472,7 +497,10 @@ export async function planLinks(
         held.add(p);
         const skill = basename(p);
         const readers = agents.filter((a) => registry[a]!.skillRoots.project.some((r) => realish(join(wt, r.path)) === realish(dirname(p))));
-        if (readers.some((a) => !visibleFor(a, co.identity).includes(skill))) {
+        // An agent whose entry turns the repo's copy off hides it through its own lever (planOverrides); a subscribed or unmanaged copy is meant to stay.
+        const lever = (a: string) => !!(registry[a]!.hideRepoCopy || registry[a]!.skillHide);
+        const gap = (a: string) => !lever(a) && !!co.identity && repoChoice(policy, `skill:${skill}`, a, co.identity, true) === "disable";
+        if (readers.some((a) => !visibleFor(a, co.identity).includes(skill) && gap(a))) {
           plan.needsYou.push({
             reason_code: "cannot_enforce", scope: scopeId,
             action: `${p} is tracked by git, so ${NAME} cannot remove it, but its entry excludes skill:${skill} in this checkout. Remove it from the repo or change the entry.`,
@@ -608,9 +636,10 @@ export async function createDirLink(target: string, link: string, opts: LinkOpti
 
 export async function writeExclude(a: ExcludeAction, state: State, extra: string[] = []) {
   const kept = Object.keys(state.keys).filter((k) => k.startsWith("exclude:")).map((k) => k.slice(8));
-  const lines = [...Object.keys(state.links), ...kept, ...extra].flatMap((p) =>
-    a.worktrees.filter((w) => inside(w, p)).map((w) => `/${posixRel(w, p)}`),
-  );
+  const lines = [...Object.keys(state.links), ...kept, ...extra].flatMap((p) => {
+    const w = deepestWorktree(a.worktrees, p);
+    return w ? [`/${posixRel(w, p)}`] : [];
+  });
   let current = "";
   try {
     current = await readFile(a.file, "utf8");

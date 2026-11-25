@@ -103,7 +103,7 @@ describe("git post-checkout", () => {
 
     const first = await installGitHooks([repo], launch());
     expect(first.needsYou).toEqual([]);
-    expect(first.changed).toHaveLength(1);
+    expect(first.changed.map((c) => c.item)).toEqual(["git:post-checkout", "git:post-merge"]);
     expect(readFileSync(join(hooks, "post-checkout"), "utf8").startsWith(theirs)).toBe(true);
     expect(statSync(join(hooks, "post-checkout")).mode & 0o111).toBe(0o111);
     expect(existsSync(join(repo, ".git/hooks/post-checkout"))).toBe(false);

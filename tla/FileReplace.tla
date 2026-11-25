@@ -19,6 +19,8 @@
      4. Does a finished run ever leave its temp file behind?
      5. Does a replace happen when the transform asked for no change?
      6. Can a run loop forever instead of finishing or reporting a conflict?
+     7. With an overlay (EditOptions.overlay, src/overlay.ts), is a tracked
+        path ever replaced while its skip-worktree flag is not set, or deleted?
 
    Sources followed:
      src/fsedit.ts:26-35          anchorDir: the nearest ancestor that exists
@@ -200,8 +202,10 @@ EXTENDS Naturals
 \* AdvWrites: how many times the concurrent writer may rewrite the destination
 \* Fails: the failure sites that may throw
 \* CrashBudget: how many times a process may be killed
+\* Overlay: the caller passed EditOptions.overlay, which lets a tracked path
+\* through and sets its skip-worktree flag before the rename
 CONSTANTS Versions, ContentAtStart, ModeAtStart, Shape, GuardVerdict, AdvWrites,
-          Fails, CrashBudget
+          Fails, CrashBudget, Overlay
 
 Absent == "absent"
 Undefined == "undefined"
@@ -217,7 +221,7 @@ Contents == Versions \cup {Absent}
 Results == Contents \cup {Undefined}
 Destinations == Contents \cup {Torn}
 Verdicts == {"tracked", "untracked", "unknown"}
-Sites == {"tmpwrite", "chmod", "hook", "reread", "rename"}
+Sites == {"tmpwrite", "chmod", "hook", "reread", "flag", "rename"}
 Windows == {"before", "during", "after"}
 Phases == {"idle", "guard", "refused", "read", "transform", "nochange",
            "tmpwrite", "chmod", "hook", "reread", "cleanup", "rename",
@@ -234,13 +238,14 @@ ReadWindow == {"transform", "tmpwrite", "chmod", "hook", "delete-hook"}
 
 VARIABLES pc, attempt, dest, dMode, tmp, tMode, read, wanted, mode, confirmed,
           verdict, wrote, same, failedAt, lost, failHistory, advAt, advWrites,
-          crashes
+          crashes, flag
 
 file == <<dest, dMode, tmp, tMode>>
 locals == <<read, wanted, mode, confirmed>>
 marks == <<lost, failHistory, advAt>>
 adv == <<advWrites, crashes>>
-vars == <<pc, attempt, file, locals, verdict, wrote, same, failedAt, marks, adv>>
+vars == <<pc, attempt, file, locals, verdict, wrote, same, failedAt, marks, adv,
+          flag>>
 
 Init ==
   /\ pc = "idle"
@@ -262,6 +267,7 @@ Init ==
   /\ advAt = "none"
   /\ advWrites = AdvWrites
   /\ crashes = CrashBudget
+  /\ flag = FALSE
 
 \* ---- guards shared by several steps ---------------------------------------
 \* fsedit.ts:178: undefined keeps the file, and so does the content it already
@@ -295,17 +301,20 @@ Start ==
   /\ same' = FALSE
   /\ failedAt' = NoSite
   /\ UNCHANGED <<file, read, wanted, mode, verdict, lost, failHistory, advAt,
-                 adv>>
+                 adv, flag>>
 
 \* statusOf (fsedit.ts:171) or storeBlock (state.ts:28). A tracked or unknown
 \* verdict refuses the write before any attempt runs: the throw at
 \* fsedit.ts:172-173, assertWritableStore at 135-139, or the block saveState
 \* returns at state.ts:29.
+\* With an overlay, editFile lets a tracked edit through (src/overlay.ts).
+Passes(v) == v = "untracked" \/ (v = "tracked" /\ Overlay /\ Shape = "edit")
+
 CheckGuard ==
   /\ pc = "guard"
   /\ verdict' = GuardVerdict
-  /\ pc' = IF GuardVerdict = "untracked" THEN AfterGuard ELSE "refused"
-  /\ UNCHANGED <<file, locals, attempt, wrote, same, failedAt, marks, adv>>
+  /\ pc' = IF Passes(GuardVerdict) THEN AfterGuard ELSE "refused"
+  /\ UNCHANGED <<file, locals, attempt, wrote, same, failedAt, marks, adv, flag>>
 
 \* readOrNull (fsedit.ts:176) or, for the record, loadState's read
 \* (state.ts:16-24). The attempt's snapshot is the destination's content.
@@ -314,7 +323,7 @@ Read ==
   /\ read' = dest
   /\ pc' = "transform"
   /\ UNCHANGED <<file, wanted, mode, confirmed, verdict, attempt, wrote, same,
-                 failedAt, marks, adv>>
+                 failedAt, marks, adv, flag>>
 
 \* The caller's transform (fsedit.ts:177-178), which the environment supplies:
 \* undefined keeps the file, so does the content it already holds, null deletes
@@ -328,7 +337,7 @@ Transform ==
                 ELSE IF w = Absent THEN "delete-hook"
                 ELSE "tmpwrite"
   /\ UNCHANGED <<file, read, mode, confirmed, verdict, attempt, wrote, failedAt,
-                 marks, adv>>
+                 marks, adv, flag>>
 
 \* The replacement goes to a sibling temp file, never to the destination
 \* (fsedit.ts:185-189). mode captures the destination's mode before the temp
@@ -348,7 +357,7 @@ TmpWrite ==
         /\ tmp' = Absent
         /\ failedAt' = "tmpwrite"
   /\ UNCHANGED <<dest, dMode, read, wanted, confirmed, verdict, attempt, wrote,
-                 same, marks, adv>>
+                 same, marks, adv, flag>>
 
 \* saveState (state.ts:33-35) and writeAtomic (intake.ts:266-268) publish a
 \* document built in memory. Neither reads the destination and neither re-reads
@@ -370,7 +379,7 @@ StoreTmpWrite ==
         /\ tmp' = Absent
         /\ failedAt' = "tmpwrite"
   /\ UNCHANGED <<dest, dMode, read, wanted, mode, attempt, verdict, wrote, same,
-                 marks, adv>>
+                 marks, adv, flag>>
 
 \* chmod(tmp, mode & 0o7777) (fsedit.ts:190) keeps the destination's mode
 \* on the replacement. NoMode means stat failed and the call is skipped.
@@ -386,7 +395,7 @@ Chmod ==
         /\ tMode' = tMode
         /\ failedAt' = "chmod"
   /\ UNCHANGED <<dest, dMode, read, wanted, mode, confirmed, verdict, attempt,
-                 wrote, same, marks, adv>>
+                 wrote, same, marks, adv, flag>>
 
 \* beforeReplace (fsedit.ts:191), a caller hook that may throw after the temp
 \* file exists and before the destination is re-read.
@@ -400,7 +409,7 @@ Hook ==
         /\ tmp' = Absent
         /\ failedAt' = "hook"
   /\ UNCHANGED <<dest, dMode, tMode, read, wanted, mode, confirmed, verdict,
-                 attempt, wrote, same, marks, adv>>
+                 attempt, wrote, same, marks, adv, flag>>
 
 \* The re-read (fsedit.ts:192-195). confirmed records whether the destination
 \* still holds the content this attempt read; a mismatch abandons the attempt
@@ -417,7 +426,27 @@ Reread ==
         /\ tmp' = Absent
         /\ failedAt' = "reread"
   /\ UNCHANGED <<dest, dMode, tMode, read, wanted, mode, verdict, attempt, wrote,
-                 same, marks, adv>>
+                 same, marks, adv, flag>>
+
+\* The overlay step (src/overlay.ts overlayWriter): record the bytes, then
+\* git update-index --skip-worktree. A held index.lock fails it, and editFile
+\* removes the temp file and writes nothing.
+\* It runs at the rename phase, before Rename may fire.
+SetFlag ==
+  /\ pc = "rename"
+  /\ verdict = "tracked"
+  /\ ~flag
+  /\ \/ /\ pc' = "rename"
+        /\ flag' = TRUE
+        /\ tmp' = tmp
+        /\ failedAt' = failedAt
+     \/ /\ "flag" \in Fails
+        /\ pc' = "failed"
+        /\ flag' = flag
+        /\ tmp' = Absent
+        /\ failedAt' = "flag"
+  /\ UNCHANGED <<dest, dMode, tMode, read, wanted, mode, confirmed, verdict,
+                 attempt, wrote, same, marks, adv>>
 
 \* fsedit.ts:192-195 with 175 and 204: the abandoned attempt drops its temp file
 \* and the loop reads again while an attempt remains. The second mismatch is
@@ -428,14 +457,18 @@ Cleanup ==
   /\ pc' = IF RetryAgain THEN "read" ELSE "conflict"
   /\ tmp' = Absent
   /\ UNCHANGED <<dest, dMode, tMode, read, wanted, mode, confirmed, verdict,
-                 wrote, same, failedAt, marks, adv>>
+                 wrote, same, failedAt, marks, adv, flag>>
 
 \* rename(tmp, path) (fsedit.ts:196): the destination becomes the temp file's
 \* content and mode in one step, which is what keeps it atomic. lost records a
 \* publish that the re-read did not confirm; only a mutation reaches it. The
 \* failure branch is the shipped catch's cleanup of the temp file (198-200).
+\* A tracked destination is renamed over only once its flag is set.
+FlagReady == verdict # "tracked" \/ flag
+
 Rename ==
   /\ pc = "rename"
+  /\ FlagReady
   /\ \/ /\ pc' = "published"
         /\ dest' = tmp
         /\ dMode' = tMode
@@ -452,18 +485,18 @@ Rename ==
         /\ lost' = lost
         /\ failedAt' = "rename"
   /\ UNCHANGED <<tMode, read, wanted, mode, confirmed, verdict, attempt, same,
-                 failHistory, advAt, adv>>
+                 failHistory, advAt, adv, flag>>
 
 \* fsedit.ts:180-181: the null transform's hook, before the destination is
 \* re-read. No temp file exists on this branch, so a throw leaves none.
 DeleteHook ==
   /\ pc = "delete-hook"
-  /\ \/ /\ pc' = "delete-reread"
+  /\ \/ /\ pc' = IF verdict = "tracked" THEN "failed" ELSE "delete-reread"
         /\ failedAt' = failedAt
      \/ /\ "hook" \in Fails
         /\ pc' = "failed"
         /\ failedAt' = "hook"
-  /\ UNCHANGED <<file, locals, verdict, attempt, wrote, same, marks, adv>>
+  /\ UNCHANGED <<file, locals, verdict, attempt, wrote, same, marks, adv, flag>>
 
 \* fsedit.ts:181-182: the re-read and the rm. Deleting publishes no content, so
 \* a mismatch only costs a retry; the rm is the run's only change to the
@@ -490,7 +523,7 @@ DeleteReread ==
         /\ pc' = "failed"
         /\ failedAt' = "reread"
   /\ UNCHANGED <<dMode, tmp, tMode, read, wanted, mode, confirmed, verdict, same,
-                 marks, adv>>
+                 marks, adv, flag>>
 
 \* editFile returns (fsedit.ts:178,183,202,204) or saveState returns its block
 \* (state.ts:29); the caller may call again. failHistory is what the witness
@@ -500,7 +533,7 @@ Return ==
   /\ pc' = "idle"
   /\ failHistory' = (failHistory \/ pc = "failed")
   /\ UNCHANGED <<file, locals, verdict, attempt, wrote, same, failedAt, lost,
-                 advAt, adv>>
+                 advAt, adv, flag>>
 
 \* ---- between the writer's steps -------------------------------------------
 \* The concurrent external writer: the user in an editor, another process, or a
@@ -515,7 +548,7 @@ AdvWrite ==
   /\ dest' \in Contents \ {dest}
   /\ advAt' = Window
   /\ UNCHANGED <<pc, attempt, dMode, tmp, tMode, read, wanted, mode, confirmed,
-                 verdict, wrote, same, failedAt, lost, failHistory, crashes>>
+                 verdict, wrote, same, failedAt, lost, failHistory, crashes, flag>>
 
 \* A killed process. Whatever temp file it had stays on disk under this run's
 \* pid, for nobody to remove, which is why NoStrayTempOnFinish exempts it and
@@ -527,7 +560,7 @@ Crash ==
   /\ crashes' = crashes - 1
   /\ pc' = "crashed"
   /\ UNCHANGED <<attempt, file, locals, verdict, wrote, same, failedAt, lost,
-                 failHistory, advAt, advWrites>>
+                 failHistory, advAt, advWrites, flag>>
 
 \* The process is gone, so nothing in the run advances again and whatever the
 \* run left on disk, including a temp file, stays there. This is the state
@@ -537,7 +570,7 @@ Crashed ==
   /\ UNCHANGED vars
 
 Next == Start \/ CheckGuard \/ Read \/ Transform \/ TmpWrite \/ StoreTmpWrite \/
-        Chmod \/ Hook \/ Reread \/ Cleanup \/ Rename \/ DeleteHook \/
+        Chmod \/ Hook \/ Reread \/ SetFlag \/ Cleanup \/ Rename \/ DeleteHook \/
         DeleteReread \/ Return \/ AdvWrite \/ Crash \/ Crashed
 
 \* Weak fairness on every writer step. The concurrent writer and the crash get
@@ -545,7 +578,7 @@ Next == Start \/ CheckGuard \/ Read \/ Transform \/ TmpWrite \/ StoreTmpWrite \/
 Spec == Init /\ [][Next]_vars /\ WF_vars(Start) /\ WF_vars(CheckGuard) /\
         WF_vars(Read) /\ WF_vars(Transform) /\ WF_vars(TmpWrite) /\
         WF_vars(StoreTmpWrite) /\ WF_vars(Chmod) /\ WF_vars(Hook) /\
-        WF_vars(Reread) /\ WF_vars(Cleanup) /\ WF_vars(Rename) /\
+        WF_vars(Reread) /\ WF_vars(SetFlag) /\ WF_vars(Cleanup) /\ WF_vars(Rename) /\
         WF_vars(DeleteHook) /\ WF_vars(DeleteReread) /\ WF_vars(Return)
 
 \* ---- checks ---------------------------------------------------------------
@@ -569,6 +602,7 @@ TypeOK ==
   /\ advAt \in Windows \cup {"none"}
   /\ advWrites \in 0..AdvWrites
   /\ crashes \in 0..CrashBudget
+  /\ flag \in BOOLEAN
 
 \* 1. AtomicContent: the destination always holds one of the complete versions
 \* or is absent. A reader never sees a mix, because the replacement is written
@@ -588,7 +622,13 @@ NoLostUpdate == lost = FALSE
 \* changing the destination. fsedit.ts:172 throws TrackedPathError before any
 \* attempt, assertWritableStore (137-138) throws for a credential store, and
 \* storeBlock (130-131) hands saveState a block it returns instead of writing.
-TrackedNeverWritten == verdict = "tracked" => wrote = FALSE
+TrackedNeverWritten == (verdict = "tracked" /\ ~Overlay) => wrote = FALSE
+
+\* 8. OverlayOnlyFlagged: with an overlay, a tracked path is replaced only
+\* after its skip-worktree flag is set. The delete path never sets the flag, so a
+\* delete of a tracked file breaks it too; a later delete by the outside writer is
+\* not agentcfg's write.
+OverlayOnlyFlagged == (verdict = "tracked" /\ wrote) => flag
 
 \* 4. UnknownNeverWritten: an unknown verdict never results in a write either.
 \* classify (fsedit.ts:55-61) answers unknown for a missing git, a timeout, a
@@ -637,6 +677,9 @@ AdvAfterPublish == pc = "published" /\ advAt = "after"
 Deleted == pc = "deleted"
 \* a later run published after an earlier run failed
 RecoveredAfterFailure == pc = "published" /\ failHistory
+\* an overlay replaced a tracked file, and an overlay whose flag failed
+OverlayPublished == pc = "published" /\ verdict = "tracked"
+FlagFailed == pc = "failed" /\ failedAt = "flag"
 \* the destination was absent, so stat gave no mode and chmod was skipped
 \* (fsedit.ts:187,190)
 NoModeToKeep == pc = "chmod" /\ mode = NoMode

@@ -306,3 +306,29 @@ modes = { claude = "flat", pi = "flat", codex = "flat" }
     });
   });
 });
+
+describe("repo_copy", () => {
+  it("parses on a library skill and on a server with a definition", () => {
+    const { policy, errors } = parse(`[skills]\npr = { repo_copy = { agents = ["pi"], repos = ["github.com/o/r"] } }\n\n[mcp.x]\ncommand = "c"\nrepo_copy = { agents = ["pi"] }\n`);
+    expect(errors).toEqual([]);
+    expect(policy.repoCopy?.["skill:pr"]?.rects[0]?.repos).toEqual({ kind: "list", items: ["github.com/o/r"] });
+    expect(policy.repoCopy?.["mcp:x"]?.rects[0]?.agents).toEqual({ kind: "list", items: ["pi"] });
+  });
+
+  it.each([
+    ["a plugin", `[plugins]\nfoo = { repo_copy = {} }\n`, []],
+    ["a source", `[sources.s]\nrepo = "https://example.com/s"\nrepo_copy = {}\n`, []],
+    ["a retired skill", `[skills]\npr = { lifecycle = "retired", since = "2026-11-01", repo_copy = {} }\n`, []],
+    ["a skill only repos ship", `[skills]\nteam = { repo_copy = {} }\n`, ["team"]],
+    ["a server only repos define", `[mcp.gh]\nagents = ["codex"]\nrepo_copy = {}\n`, []],
+  ])("is rejected on %s", (_label, text, shipped) => {
+    const { errors } = parsePolicy(text, library, {}, undefined, shipped);
+    expect(errors.some((e) => e.message.includes("repo_copy"))).toBe(true);
+  });
+
+  it("accepts an entry for a skill a device records as committed to a repo", () => {
+    const { policy, errors } = parsePolicy(`[skills]\nteam = { agents = { except = ["codex"] } }\n`, library, {}, undefined, ["team"]);
+    expect(errors).toEqual([]);
+    expect(policy.repoOnly).toEqual(["skill:team"]);
+  });
+});

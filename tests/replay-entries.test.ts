@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { setReach } from "../src/policy/edit.js";
+import { setReach, setRepoCopy } from "../src/policy/edit.js";
 import { parsePolicy } from "../src/policy/parse.js";
 import { give, nowhere } from "../src/policy/reach.js";
 import { pull } from "../src/repo.js";
@@ -52,6 +52,19 @@ it("replay adds a new entry beside the remote's", async () => {
 
   expect((await pull(b)).state).not.toBe("diverged");
   expect(Object.keys(reach(b)).sort()).toEqual(["plugin:one", "plugin:two"]);
+}, 30_000);
+
+it("replay carries a repo_copy change onto the remote's edit of the same entry", async () => {
+  const root = tempDir();
+  const { a, b } = pair(root, "[mcp.x]\ncommand = \"c\"\nagents = \"all\"\n");
+  edit(a, (t) => setReach(t, "mcp:x", give(undefined, { agents: ["claude"], repos: null })), "limit mcp:x");
+  edit(b, (t) => setRepoCopy(t, "mcp:x", give(undefined, { agents: ["pi"], repos: null })), "use the repo copy of mcp:x");
+  git(a, "push", "-q");
+
+  expect((await pull(b)).state).not.toBe("diverged");
+  const { policy } = parsePolicy(readFileSync(file(b), "utf8"), []);
+  expect(policy.repoCopy?.["mcp:x"]).toEqual(give(undefined, { agents: ["pi"], repos: null }));
+  expect(policy.reach["mcp:x"]).toEqual(give(undefined, { agents: ["claude"], repos: null }));
 }, 30_000);
 
 it("an entry both sides changed parks the device and leaves both files as they are", async () => {
