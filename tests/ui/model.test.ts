@@ -133,3 +133,42 @@ it.each([
   const ws = workspace(text, { mac: [entry("claude", "loose@m", { skills: ["brainstorming"] })] });
   expect(await toggle(ws, project, item, agents)).toEqual(want);
 });
+
+it("a project whose repo ships the skill shows the repo choice and cycles on, repo, off", async () => {
+  const dir = join(home, "app");
+  for (const s of ["alpha", "beta"]) write(join(dir, ".agents/skills", s, "SKILL.md"), `---\nname: ${s}\n---\n`);
+  const co: Checkout = { path: dir, identity: APP.identity, worktrees: [dir] };
+  const ws = workspace(skills(`alpha = { repo_copy = { agents = ["pi"], repos = ["${APP.identity}"] } }\nbeta = { agents = ["claude"] }`), {}, [co]);
+  // Claude reads .claude/skills, where the repo ships nothing, so its cells switch on and off.
+  expect(states(await grid(ws, APP, "mac"))).toEqual({
+    "skill:alpha": { claude: "on", codex: "on", pi: "repo" },
+    "skill:beta": { claude: "on", codex: "off", pi: "off" },
+  });
+  const argv = async (item: string, agent: string) => ((await toggle(ws, APP, item, [agent])) as { argv: string[] }).argv;
+  const where = ["--repo", APP.identity!];
+  expect(await argv("skill:alpha", "codex")).toEqual(["give", "skill:alpha", "--agent", "codex", ...where, "--repo-copy"]);
+  expect(await argv("skill:alpha", "pi")).toEqual(["deny", "skill:alpha", "--agent", "pi", ...where]);
+  expect(await argv("skill:beta", "codex")).toEqual(["give", "skill:beta", "--agent", "codex", ...where]);
+  expect(await argv("skill:alpha", "claude")).toEqual(["deny", "skill:alpha", "--agent", "claude", ...where]);
+});
+
+it("a skill only repos ship cycles repo, off, read from the device's record when no checkout is here", async () => {
+  const ws = workspace("");
+  ws.policy = parsePolicy(skills('gh-stack = { agents = { except = ["codex"] } }'), ["alpha", "beta"], {}, undefined, ["gh-stack"]).policy;
+  ws.inventory.mac = { device: "mac", observedAt: "", plugins: [], external: {
+    [`repo-skills:${APP.identity}`]: { agents: ["codex", "pi"], provides: ["skill:gh-stack"] },
+  } };
+  expect(states(await grid(ws, APP, "mac"))["skill:gh-stack"]).toEqual({ claude: "on", codex: "off", pi: "repo" });
+  const argv = async (agent: string) => ((await toggle(ws, APP, "skill:gh-stack", [agent])) as { argv: string[] }).argv;
+  expect(await argv("pi")).toEqual(["deny", "skill:gh-stack", "--agent", "pi", "--repo", APP.identity]);
+  expect(await argv("codex")).toEqual(["give", "skill:gh-stack", "--agent", "codex", "--repo", APP.identity]);
+});
+
+it("a row toggle follows the cells whose repo ships the item", async () => {
+  const dir = join(home, "app");
+  write(join(dir, ".agents/skills/alpha/SKILL.md"), "---\nname: alpha\n---\n");
+  const co: Checkout = { path: dir, identity: APP.identity, worktrees: [dir] };
+  const ws = workspace(skills(`alpha = { repo_copy = { agents = ["codex", "pi"], repos = ["${APP.identity}"] } }`), {}, [co]);
+  // Claude's cell is on and does not cycle; Codex and Pi use the repo's copy, so the row goes off next.
+  expect(((await toggle(ws, APP, "skill:alpha", ALL)) as { argv: string[] }).argv).toEqual(["deny", "skill:alpha", "--repo", APP.identity]);
+});

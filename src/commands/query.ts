@@ -1,14 +1,17 @@
-import { externalFiles } from "../inventory.js";
+import { checkoutAt, type Checkout } from "../device.js";
+import { externalFiles, externalUnion } from "../inventory.js";
 import { formatLogLine, log, logResult, type LogLine } from "../journal.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import { agentLabel, type Effect, type Result } from "../output.js";
-import { explain, matrix, sourceMode, sourcesOf, type Explanation } from "../policy/resolve.js";
+import { explain, matrix, repoChoice, sourceMode, sourcesOf, type Explanation, type RepoChoice } from "../policy/resolve.js";
+import { parseItemId, USER_SCOPE } from "../policy/types.js";
 import { checkExport, exportPatch, resolveExport } from "../render/exports.js";
+import { shipsFor } from "../ships.js";
 import { planSync, status } from "../status.js";
 import { sync } from "../sync.js";
 import {
   checkAgents, checkItem, entryLocation, expandItems, externalOf, listText, loadWorkspace, note, refused, resolveRepo, resolvedState, result,
-  scopeLabel, usage, type Invocation, type Scope, type Workspace,
+  scopeLabel, seenRepos, usage, type Invocation, type Scope, type Workspace,
 } from "./common.js";
 
 const isWorkspace = (w: Workspace | Result): w is Workspace => "policy" in w;
@@ -39,6 +42,29 @@ function reason(ws: Workspace, item: string, agent: string, scope: Scope, e: Exp
   return text + externalNote(ws, item);
 }
 
+// The repo's checkouts the planners render: under the search roots, or one a session started in.
+async function checkoutsOf(ws: Workspace, repo: string): Promise<Checkout[]> {
+  const same = (id: string | null) => !!id && id.toLowerCase() === repo.toLowerCase();
+  const found = ws.checkouts.filter((c) => same(c.identity));
+  if (found.length) return found;
+  const seen = seenRepos().find(([id]) => same(id))?.[1];
+  const co = seen ? await checkoutAt(seen).catch(() => null) : null;
+  return co ? [co] : [];
+}
+
+const CHOICE: Record<RepoChoice, (agent: string) => string> = {
+  subscribe: (a) => `${a} uses the repo's copy there (subscribe)`,
+  override: (a) => `${a} uses yours there and the repo's is hidden (override)`,
+  disable: (a) => `it is off for ${a} there, the repo's copy too (disable)`,
+};
+
+function choiceText(ws: Workspace, item: string, agent: string, scope: Scope, choice: RepoChoice | null, e: Explanation): string {
+  const name = item.slice(item.indexOf(":") + 1);
+  const ships = `. ${scopeLabel(ws, scope.id)} ships its own ${name}, and `;
+  if (choice) return ships + CHOICE[choice](agentLabel(agent));
+  return ships + `${agentLabel(agent)} uses it as the repo ships it, since ${e.retired ? "a retired skill leaves the repo's copy alone" : "no entry names it"} (none)`;
+}
+
 async function scopeOf(ws: Workspace, repo?: string): Promise<Scope | Result> {
   if (!repo) return { id: "user", repo: null };
   const ref = await resolveRepo(ws, repo);
@@ -55,12 +81,19 @@ export async function explainCommand(inv: Invocation, item: string, f: { agent?:
   const agents = f.agent?.length ? f.agent : ws.agents;
   const effect: Effect[] = [];
   const groups = new Map<string, string[]>();
+  const repo = !scope.repo || scope.repo === USER_SCOPE || scope.repo.includes("*") || ws.policy.groups[scope.repo] ? null : scope.repo;
+  const checkouts = repo ? await checkoutsOf(ws, repo) : [];
+  const recorded = externalUnion(ws.inventory);
   for (const it of expandItems(ws.policy, [item])) {
+    const kind = parseItemId(it)?.kind;
     for (const agent of agents) {
       const e = explain(ws.policy, it, agent, scope.repo);
       const s = resolvedState(e);
       effect.push({ item: it, agent, scope: scope.id, layer: "policy", before: s, after: s, state: "unchanged" });
-      const why = reason(ws, it, agent, scope, e);
+      let why = reason(ws, it, agent, scope, e);
+      if (repo && (kind === "skill" || kind === "mcp") && (await shipsFor(ws.registry[agent]!, agent, repo, checkouts, recorded)).has(it)) {
+        why += choiceText(ws, it, agent, scope, repoChoice(ws.policy, it, agent, repo, true), e);
+      }
       groups.set(why, [...(groups.get(why) ?? []), agentLabel(agent)]);
     }
   }

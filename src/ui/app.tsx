@@ -15,12 +15,12 @@ export type CommandRunner = (cmd: Toggle, yes: boolean) => Promise<Result>;
 export function commandRunner(deps: SyncDeps): CommandRunner {
   return (cmd, yes) => {
     const inv: Invocation = { argv: yes ? [...cmd.argv, "--yes"] : cmd.argv, flags: { json: false, dryRun: false, yes }, deps };
-    const flags = { agent: cmd.agents, repo: cmd.repo ? [cmd.repo] : undefined };
+    const flags = { agent: cmd.agents, repo: cmd.repo ? [cmd.repo] : undefined, repoCopy: cmd.repoCopy };
     return reachCommand(inv, cmd.command, cmd.item, flags);
   };
 }
 
-const GLYPH: Record<Cell["state"], string> = { on: "on", observed: "on", off: "off", unset: "·", plugin: "(plg)", "n/a": "n/a" };
+const GLYPH: Record<Cell["state"], string> = { on: "on", observed: "on", off: "off", repo: "repo", unset: "·", plugin: "(plg)", "n/a": "n/a" };
 
 function glyph(c: Cell): string {
   const g = GLYPH[c.state];
