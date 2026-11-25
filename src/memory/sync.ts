@@ -330,6 +330,9 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
         for (const p of [...copied.changed, ...copied.conflicts]) copiedIn.add(p);
         for (const l of copied.linked) links.add(l);
         fellBack.push(...copied.conflicts);
+        for (const e of copied.emptied ?? []) {
+          needsYou.push(needs("memory_folder_emptied", `${e.folders.join(", ")} lost all ${e.files} memory files it had synced, so ${NAME} kept them in the clone and wrote them back instead of deleting them everywhere; to delete them, remove ${e.store}/${e.key} from ${clone} and run ${NAME} memory sync`, { agent: e.store, scope: e.folders[0] }));
+        }
       } catch (e) {
         skip(spec.id, `copy in failed: ${message(e)}`);
       }

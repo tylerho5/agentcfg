@@ -328,6 +328,8 @@ A memory folder whose project cannot be found for 10 minutes shows in `memory st
 folders = ["~/.claude/projects/-private-tmp-*/memory"]
 ```
 
+A file deleted from a memory folder is deleted on every device. When a project's folders lose every file they had synced (two or more) in one pass, agentcfg treats that as a lost folder instead: it keeps the clone's copies, writes them back, and reports `memory_folder_emptied` once. To delete such a project's memory everywhere, remove its folder from the memory repo and sync.
+
 `memory install` needs `install` to have run first. `agentcfg watch` runs the memory daemon, which syncs on change, on a poll and on wake. Session hooks also trigger a memory sync.
 
 To connect another agent's memory, add a `[stores.<id>]` spec to `memory.toml`. A custom store stays off until it has `enabled = true`, so run `memory check-store <id>` until it is clean, then add that line. The bundled `managing-agent-config` skill has a "Connecting a memory store" section an agent can follow.
