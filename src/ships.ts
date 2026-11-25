@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { outsideRegion } from "./agents/codex.js";
 import { readMcpJson } from "./agents/pi.js";
 import type { AgentDef } from "./agents/registry.js";
@@ -7,17 +9,38 @@ import { runGit } from "./git.js";
 import { shippedSkills } from "./render/links.js";
 import { MCP_FORMATS } from "./surfaces.js";
 
+// Project files as one plan reads them: each from disk and from the index at most once.
+export interface ProjectReads {
+  disk: (file: string) => Promise<string | null>;
+  index: (base: string, rel: string) => Promise<string | null>;
+}
+
+export function projectReads(): ProjectReads {
+  const disk = new Map<string, Promise<string | null>>();
+  const index = new Map<string, Promise<string | null>>();
+  const once = (m: Map<string, Promise<string | null>>, k: string, read: () => Promise<string | null>) => m.get(k) ?? m.set(k, read()).get(k)!;
+  return {
+    disk: (file) => once(disk, file, () => readFile(file, "utf8").catch(() => null)),
+    index: (base, rel) => once(index, join(base, rel), async () => {
+      const r = await runGit(base, ["--literal-pathspecs", "show", `:${rel}`]).catch(() => null);
+      return r?.status === 0 ? r.stdout : null;
+    }),
+  };
+}
+
 // The servers a checkout's tracked project file defines for this agent, as the index has them.
-export async function shippedServers(def: AgentDef, co: Checkout): Promise<string[]> {
+// A file missing from disk is skipped without a git spawn: the agent reads nothing there.
+export async function shippedServers(def: AgentDef, co: Checkout, reads: ProjectReads = projectReads()): Promise<string[]> {
   const project = def.mcp.project;
   const fmt = MCP_FORMATS[def.mcp.format];
   if (!project || !fmt || !co.identity) return [];
   const names = new Set<string>();
   for (const b of fmt.project === "checkout" ? [co.path] : co.worktrees) {
-    const blob = await runGit(b, ["--literal-pathspecs", "show", `:${project}`]).catch(() => null);
-    if (blob?.status !== 0) continue;
+    if ((await reads.disk(join(b, project))) === null) continue;
+    const blob = await reads.index(b, project);
+    if (blob === null) continue;
     try {
-      for (const n of fmt.kind === "codex" ? outsideRegion(blob.stdout) : Object.keys(readMcpJson(blob.stdout))) names.add(n);
+      for (const n of fmt.kind === "codex" ? outsideRegion(blob) : Object.keys(readMcpJson(blob))) names.add(n);
     } catch {
       continue;
     }

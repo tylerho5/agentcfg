@@ -27,7 +27,7 @@ import {
 } from "../surfaces.js";
 import { gitPath, trackedPaths } from "../worktrees.js";
 import { deviceExternal } from "../inventory.js";
-import { shippedServers } from "../ships.js";
+import { projectReads, shippedServers } from "../ships.js";
 import { applyConnectors, planConnectors, type ConnectorsAction } from "./connectors.js";
 import { deepestWorktree, inside, writeExclude, type ExcludeAction, type LinkScope } from "./links.js";
 import type { RenderOutcome } from "./outcome.js";
@@ -370,10 +370,11 @@ export async function planMcp(
 
   // The servers a repo's tracked project file defines, by agent and repo.
   const shipped = new Map<string, Set<string>>();
+  const reads = projectReads();
   for (const a of agents) {
     for (const co of checkouts.filter((c) => c.identity)) {
       const key = `${a}\0${co.identity}`;
-      shipped.set(key, new Set([...(shipped.get(key) ?? []), ...(await shippedServers(registry[a]!, co))]));
+      shipped.set(key, new Set([...(shipped.get(key) ?? []), ...(await shippedServers(registry[a]!, co, reads))]));
     }
   }
   // Where the policy picks the repo's own definition, agentcfg neither replaces nor turns off it, and writes none of its own.
@@ -435,7 +436,7 @@ export async function planMcp(
       const on = new Set(effective(policy, a, co.identity).mcp);
       for (const b of fmt.project === "checkout" ? [co.path] : co.worktrees) {
         const file = join(b, project);
-        const text = await readOrNull(file).catch(() => null);
+        const text = await reads.disk(file);
         if (text === null) continue;
         const defined = (() => {
           try {
