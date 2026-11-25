@@ -110,7 +110,8 @@ export interface Policy {
 }
 
 export class PolicyError extends Error {
-  constructor(message: string, readonly location: string) {
+  // unknownSkill names the skill when the error is that the policy names a skill nothing provides.
+  constructor(message: string, readonly location: string, readonly unknownSkill?: string) {
     super(message);
     this.name = "PolicyError";
   }
