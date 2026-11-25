@@ -28,7 +28,7 @@ import { planPlugins } from "./render/plugins.js";
 import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js";
 import { preflightOverlays, settleOverlays } from "./overlay.js";
 import { getSecret, setSecret } from "./secrets.js";
-import { loadState, saveState, type State } from "./state.js";
+import { loadState, saveState, seenCheckouts, type State } from "./state.js";
 import { clearRemoved } from "./surfaces.js";
 import { pinTree, pruneTrees } from "./sources/cache.js";
 import { captureNative, sourcePlugins } from "./sources/capture.js";
@@ -214,18 +214,6 @@ const samePath = (a: string, b: string) => (process.platform === "win32" ? a.toL
 // A home directory under git holds the user's own agent files, which a checkout render would overwrite.
 const isHome = (dir: string) => samePath(realOr(dir), realOr(homedir()));
 
-// Checkouts a session-hook sync ran in on this device, as identity → path.
-export function seenCheckouts(state: State): [string, string][] {
-  return Object.entries(state.keys).flatMap(([k, v]) => {
-    if (!k.startsWith("seen:")) return [];
-    try {
-      const path = (JSON.parse(v) as { path?: unknown } | null)?.path;
-      return typeof path === "string" ? [[k.slice("seen:".length), path] as [string, string]] : [];
-    } catch {
-      return [];
-    }
-  });
-}
 
 // Scope all renders the search_roots checkouts plus the starting checkout and every recorded one still on disk with its origin.
 export async function scopeCheckouts(ctx: Pick<Ctx, "opts" | "cwd">, device: Device, state: State, notes: Unchanged[]): Promise<{ scoped: Device; here: Checkout | null; needsYou: NeedsYou[] }> {
