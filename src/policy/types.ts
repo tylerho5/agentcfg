@@ -25,6 +25,8 @@ export interface Reach {
 
 export const USER_SCOPE = "user";
 export const REACH_KEYS = ["agents", "repos", "on"] as const;
+// Where a repo that ships the item in tracked files keeps its own copy instead of yours.
+export const REPO_COPY = "repo_copy";
 
 // client_secret names a credential in the device store, like an env name; it never holds the value.
 export interface OAuthDef {
@@ -101,6 +103,10 @@ export interface Policy {
   // one per entry, by item id; an item with no reach is unmanaged
   reach: Record<string, Reach>;
   exports: Record<string, Record<string, string>>;
+  // by item id: the cells, in repos that ship the item, that use the repo's copy
+  repoCopy?: Record<string, Reach>;
+  // item ids that only repos ship: a team-committed skill or a server with no command or url
+  repoOnly?: string[];
 }
 
 export class PolicyError extends Error {

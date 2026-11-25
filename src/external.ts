@@ -25,6 +25,9 @@ export interface ExternalOptions {
   managedPlugins?: Readonly<Record<string, readonly string[]>>;
   // plugin name -> aliases of the sources that plugin is a copy of
   sourceAliases?: Readonly<Record<string, readonly string[]>>;
+  // repo-only skill names the policy has entries for; a scan that stops finding one keeps its record and reports it through onKept
+  policySkills?: readonly string[];
+  onKept?: (skill: string) => void;
   now?: Date;
 }
 
@@ -53,12 +56,12 @@ export const CONTROLS = {
     state: "connected", next: `Change the connector in claude.ai, then run ${NAME} sync`,
   },
   repoSkills: {
-    text: "personal copy wins a name clash; otherwise none", allows: [], sourceKind: "team-committed skill",
+    text: "per agent and repo: your copy, the repo's copy, or off", allows: ["give", "deny", "only"], sourceKind: "team-committed skill",
     ownerAction: "Ask the repo owners to change the committed skill, or add a personal skill of the same name",
     state: "team-committed", next: `Change the committed copy in that repo, then run ${NAME} sync`,
   },
   repoMcp: {
-    text: "none", allows: [], sourceKind: "team-committed MCP server", ownerAction: "Ask the repo owners to change the committed .mcp.json",
+    text: "per agent and repo: on or off", allows: ["give", "deny", "only"], sourceKind: "team-committed MCP server", ownerAction: "Ask the repo owners to change the committed .mcp.json",
     state: "team-committed", next: `Change the committed .mcp.json in that repo, then run ${NAME} sync`,
   },
 } as const satisfies Record<string, ControlSpec>;
@@ -134,6 +137,14 @@ export function checkControl(
   }
   return null;
 }
+
+const parseOrNull = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+};
 
 const readJson = (file: string): unknown => {
   try {
@@ -365,7 +376,7 @@ function realOrNull(path: string): string | null {
   }
 }
 
-async function repos(env: Env, checkouts: Checkout[], previous: Record<string, Readonly<External>>, out: ExternalEntries) {
+async function repos(env: Env, checkouts: Checkout[], previous: Record<string, Readonly<External>>, out: ExternalEntries, opts: ExternalOptions) {
   const agents = Object.values(builtinAgents(env)).filter((a) => a.id !== "generic");
   const roots = [...new Set(agents.flatMap((a) => a.skillRoots.project.map((r) => r.path)))];
   const mcpFiles = [...new Set(agents.flatMap((a) => (a.mcp.project ? [a.mcp.project] : [])))];
@@ -389,7 +400,11 @@ async function repos(env: Env, checkouts: Checkout[], previous: Record<string, R
     for (const file of mcpFiles) {
       if (!(await tracked(c.path, [file])).includes(file)) continue;
       const s = slot(servers, c.identity);
-      for (const n of mcpServerNames(readJson(join(c.path, file)))) s.provides.add(`mcp:${n}`);
+      // A file agentcfg edits under skip-worktree is read as the index has it, so its edits never read as the team's.
+      const flagged = (await runGit(c.path, ["ls-files", "-v", "--", file]).catch(() => null))?.stdout.startsWith("S ");
+      const committed = flagged ? await runGit(c.path, ["show", `:${file}`]).catch(() => null) : null;
+      const doc = flagged ? (committed?.status === 0 ? parseOrNull(committed.stdout) : null) : readJson(join(c.path, file));
+      for (const n of mcpServerNames(doc)) s.provides.add(`mcp:${n}`);
       agents.filter((a) => a.mcp.project === file).forEach((a) => s.agents.add(a.id));
     }
   }
@@ -410,6 +425,15 @@ async function repos(env: Env, checkouts: Checkout[], previous: Record<string, R
     const id = /^repo-(?:skills|mcp):(.+)$/.exec(k)?.[1];
     if (id && !scanned.has(id)) out[k] = { ...v };
   }
+  // The policy entry would stop parsing and wedge sync if the record went, so it stays until `revoke` removes the entry.
+  const shipped = new Set(Object.entries(out).filter(([k]) => k.startsWith("repo-skills:")).flatMap(([, v]) => v.provides.filter((i) => i.startsWith("skill:"))));
+  for (const [k, v] of Object.entries(previous)) {
+    if (!k.startsWith("repo-skills:") || !scanned.has(k.slice("repo-skills:".length))) continue;
+    const gone = v.provides.filter((i) => i.startsWith("skill:") && opts.policySkills?.includes(i.slice(6)) && !shipped.has(i));
+    if (!gone.length) continue;
+    out[k] = { ...(out[k] ?? v), provides: uniq([...(out[k]?.provides ?? []), ...gone]) };
+    gone.forEach((i) => { shipped.add(i); opts.onKept?.(i.slice(6)); });
+  }
 }
 
 export async function discoverExternal(device: Device, opts: ExternalOptions = {}): Promise<ExternalEntries> {
@@ -424,7 +448,7 @@ export async function discoverExternal(device: Device, opts: ExternalOptions = {
   ), aliases);
   addPlugins(out, "codex", codexExternal(expandHome(envDir(env, "CODEX_HOME", join(homedir(), ".codex"))), skip("codex")), aliases);
   await connectors(opts.run ?? runCommand, opts.previous ?? {}, out);
-  await repos(env, opts.checkouts ?? (await discoverCheckouts(device)), opts.previous ?? {}, out);
+  await repos(env, opts.checkouts ?? (await discoverCheckouts(device)), opts.previous ?? {}, out, opts);
   return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 

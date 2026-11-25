@@ -16,18 +16,19 @@ import { runGit } from "./git.js";
 import { adopt, scanIntake, settled } from "./intake.js";
 import { BUNDLED_SKILL, ensureBundledSkill } from "./install.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
-import { agentLabel, exitCode, renderJson, renderText, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
+import { agentLabel, exitCode, renderJson, renderText, skippedResult, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
 import { stripExternal } from "./policy/edit.js";
 import type { Policy } from "./policy/types.js";
-import { classifyRemote, commitAndPush, dirtyPaths, ensureIgnore, fetchFailureAction, mergeMoves, pull, pushFailureAction, withLock, withMoves, type FollowMove, type PullState, type PushResult } from "./repo.js";
+import { classifyRemote, commitAndPush, dirtyPaths, ensureIgnore, fetchFailureAction, lockHolderPid, mergeMoves, pull, pushFailureAction, withLock, withMoves, type FollowMove, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
 import { applyOverrides, planOverrides, planUserOverrides, type OverrideAction } from "./render/overrides.js";
 import { pluginStates } from "./render/plugin-state.js";
 import { planPlugins } from "./render/plugins.js";
 import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js";
+import { preflightOverlays, settleOverlays } from "./overlay.js";
 import { getSecret, setSecret } from "./secrets.js";
-import { loadState, saveState, type State } from "./state.js";
+import { loadState, saveState, seenCheckouts, type State } from "./state.js";
 import { clearRemoved } from "./surfaces.js";
 import { pinTree, pruneTrees } from "./sources/cache.js";
 import { captureNative, sourcePlugins } from "./sources/capture.js";
@@ -213,18 +214,6 @@ const samePath = (a: string, b: string) => (process.platform === "win32" ? a.toL
 // A home directory under git holds the user's own agent files, which a checkout render would overwrite.
 const isHome = (dir: string) => samePath(realOr(dir), realOr(homedir()));
 
-// Checkouts a session-hook sync ran in on this device, as identity → path.
-export function seenCheckouts(state: State): [string, string][] {
-  return Object.entries(state.keys).flatMap(([k, v]) => {
-    if (!k.startsWith("seen:")) return [];
-    try {
-      const path = (JSON.parse(v) as { path?: unknown } | null)?.path;
-      return typeof path === "string" ? [[k.slice("seen:".length), path] as [string, string]] : [];
-    } catch {
-      return [];
-    }
-  });
-}
 
 // Scope all renders the search_roots checkouts plus the starting checkout and every recorded one still on disk with its origin.
 export async function scopeCheckouts(ctx: Pick<Ctx, "opts" | "cwd">, device: Device, state: State, notes: Unchanged[]): Promise<{ scoped: Device; here: Checkout | null; needsYou: NeedsYou[] }> {
@@ -256,6 +245,12 @@ export async function scopeCheckouts(ctx: Pick<Ctx, "opts" | "cwd">, device: Dev
   return { scoped: { ...device, searchRoots: [here.path] }, here, needsYou };
 }
 
+// What a dry run and status plan against: the scoped device and the checkouts found under it, as sync renders them.
+export async function planningInputs(ctx: Pick<Ctx, "opts" | "cwd">, device: Device, state: State, notes: Unchanged[]) {
+  const { scoped, here, needsYou } = await scopeCheckouts(ctx, device, state, notes);
+  return { scoped, here, needsYou, checkouts: await discoverCheckouts(scoped) };
+}
+
 function hereFilter(registry: Record<string, AgentDef>, agents: string[], scope: SyncOptions["scope"], here: Checkout | null) {
   if (scope === "all") return { link: () => true, mcp: () => true };
   const userDirs = new Set(agents.flatMap((a) => registry[a]!.skillRoots.user.map((r) => realOr(expandHome(r.path)))));
@@ -278,7 +273,7 @@ export async function sync(opts: SyncOptions, deps: SyncDeps = {}): Promise<Sync
     return { ...emptyResult(opts.quiet), changedText: "Nothing.", needsYou: [loaded.result as NeedsYou] };
   }
   const r = await withLock(() => syncLocked(opts, deps, loaded.device)).catch((e: unknown) => failed(opts.quiet, e));
-  if (r === "busy") return noteResult(opts.quiet, note("sync_busy", `Another ${NAME} sync is running; this one did nothing`));
+  if (r === "busy") return { ...emptyResult(opts.quiet), ...skippedResult("sync_busy", `${NAME} sync`, lockHolderPid()) };
   return r;
 }
 
@@ -490,11 +485,19 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     await stage("external", async () => {
       const current = parsePolicyAt(repo, text);
       if (current.errors.length) return;
-      const previous = readInventories(repo)[device.device]?.external ?? {};
+      const inventories = readInventories(repo);
+      const previous = inventories[device.device]?.external ?? {};
+      const elsewhere = new Set(Object.entries(inventories).filter(([d]) => d !== device.device)
+        .flatMap(([, i]) => Object.entries(i.external ?? {}).filter(([k]) => k.startsWith("repo-skills:")).flatMap(([, e]) => e.provides)));
       const { managed, aliases } = sourcePlugins(current.policy, state, ctx.env);
+      const kept: string[] = [];
       const inv = await discoverInventory(scoped, {
         env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile, managedPlugins: managed, sourceAliases: aliases, now,
+        policySkills: (current.policy.repoOnly ?? []).filter((i) => i.startsWith("skill:") && !elsewhere.has(i)).map((i) => i.slice(6)), onKept: (n) => kept.push(n),
       });
+      for (const n of new Set(kept)) {
+        out.needsYou.push({ reason_code: "repo_skill_gone", action: `No checkout on this device ships skill:${n} any more, but the policy still has an entry for it. Run ${NAME} revoke skill:${n} to remove it.` });
+      }
       if (writeInventory(repo, inv)) written.push(inventoryFile(device.device));
       const next = stripExternal(text);
       if (next === text || !accept(next)) return;
@@ -543,6 +546,15 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       out.render.push({ destination, agent, scope: "unknown", layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: "render_failed" });
     }
   };
+
+  // Overlays in checkouts this sync renders; a gone worktree's record is dropped whatever the scope.
+  const rendered = (wt: string) => checkouts.some((c) => c.worktrees.includes(wt));
+  await unit("all", async () => {
+    const pre = await preflightOverlays(state, rendered);
+    renderNeeds.push(...pre.needsYou);
+    notes.push(...pre.unchanged);
+    storeNote(out, saveState(state));
+  }, "overlays");
 
   const plugins = pluginStates(policy, scoped, state, ctx.env);
   await unit("all", async () => {
@@ -724,6 +736,13 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       }
     }
   });
+
+  await unit("all", async () => {
+    const end = await settleOverlays(state, rendered);
+    renderNeeds.push(...end.needsYou);
+    notes.push(...end.unchanged);
+    storeNote(out, saveState(state));
+  }, "overlays");
 
   const conflicted = (n: NeedsYou) =>
     DEDUPED.has(n.reason_code) && captureConflicts.some((c) => c.scope === n.scope && mentions(n.action, c.item));

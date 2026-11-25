@@ -234,6 +234,14 @@ describe("capture", () => {
     expect([out.needsYou.map((n) => n.reason_code), AGENTS.map((a) => visible(out.policy, "mcp:app", a, null))]).toEqual([codes, seen]);
   });
 
+  it.each([
+    ["searchKeywords", { searchKeywords: { search_messages: ["datadog", "search"] } }, false],
+    ["apiKey", { apiKey: "abc123" }, true],
+  ])("a native %s key is a credential", (_label, native, refused) => {
+    const out = toDef({ command: "node", args: ["srv.js"], ...native }, "/h", { agent: "pi" });
+    expect("code" in out && out.code === "capture_secret_inline").toBe(refused);
+  });
+
   it("maps a home path inside a flag to {home}", () => {
     expect(toDef({ command: "srv", args: ["--root=/h/x/y", "/c"] }, "/h")).toMatchObject({ def: { args: ["--root={home}/x/y", "/c"] } });
   });

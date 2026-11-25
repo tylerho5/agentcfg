@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { listLibrary } from "../device.js";
+import { repoSkillNames } from "../inventory.js";
 import { runGit } from "../git.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import type { NeedsYou, Unchanged } from "../output.js";
@@ -40,7 +41,7 @@ export function sourceSkillNames(text: string): Record<string, string[] | null> 
 }
 
 export function parsePolicyAt(repo: string, text: string, extra: string[] = []): { policy: Policy; errors: PolicyError[] } {
-  return parsePolicy(text, [...listLibrary(repo).keys(), ...extra], sourceSkillNames(text));
+  return parsePolicy(text, [...listLibrary(repo).keys(), ...extra], sourceSkillNames(text), undefined, repoSkillNames(repo));
 }
 
 // A pin counts as held while some branch of the bare clone still reaches it.

@@ -45,6 +45,16 @@ export const CODEX_OAUTH: OAuthSpec = {
   },
 };
 
+// Antigravity reads only a client id and secret; it picks its own loopback callback port and the provider's scopes.
+export const ANTIGRAVITY_OAUTH: OAuthSpec = {
+  fields: {
+    client_id: one(["oauth", "clientId"], "string"),
+    callback_port: [],
+    scopes: [],
+    client_secret: one(["oauth", "clientSecret"], "secret"),
+  },
+};
+
 const FIELDS = ["client_id", "callback_port", "scopes", "client_secret"] as const;
 const PORT_URL = /^http:\/\/localhost:(\d{1,5})\/callback$/;
 const isPort = (v: unknown): v is number => Number.isInteger(v) && (v as number) > 0 && (v as number) < 65536;

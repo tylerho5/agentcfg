@@ -180,6 +180,8 @@ export interface EditOptions {
   encoding?: BufferEncoding;
   // For tests and callers that resolve git themselves.
   gitBin?: string;
+  // Lets a tracked path through: runs after the re-read, before the rename, and must set the skip-worktree flag or throw.
+  overlay?: (next: string) => Promise<void>;
 }
 
 // undefined keeps the file, null deletes it. Re-reads before replacing and retries once if the file moved underneath.
@@ -187,7 +189,8 @@ export interface EditOptions {
 export async function editFile(given: string, transform: Transform, opts: EditOptions = {}): Promise<boolean> {
   const path = await resolveWritePath(given);
   const status = await statusOf(path, opts.gitBin ?? "git");
-  if (status === "tracked") throw new TrackedPathError(given);
+  const overlay = status === "tracked" ? opts.overlay : undefined;
+  if (status === "tracked" && !overlay) throw new TrackedPathError(given);
   if (status === "unknown") throw new TrackedCheckError(given, "git is unavailable or failed");
   const encoding = opts.encoding ?? "utf8";
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -195,6 +198,7 @@ export async function editFile(given: string, transform: Transform, opts: EditOp
     const next = transform(current);
     if (next === undefined || next === current) return false;
     if (next === null) {
+      if (overlay) throw new TrackedPathError(given);
       await opts.beforeReplace?.(path);
       if ((await readOrNull(path, encoding)) !== current) continue;
       await rm(path, { force: true });
@@ -211,6 +215,7 @@ export async function editFile(given: string, transform: Transform, opts: EditOp
         await rm(tmp, { force: true });
         continue;
       }
+      await overlay?.(next);
       await rename(tmp, path);
     } catch (e) {
       // A failed write must not leave the new content beside the destination.

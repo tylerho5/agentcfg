@@ -44,3 +44,16 @@ export function saveState(state: State): NeedsYou | null {
   }
   return null;
 }
+
+// Checkouts a session-hook sync ran in on this device, as identity → path.
+export function seenCheckouts(state: State): [string, string][] {
+  return Object.entries(state.keys).flatMap(([k, v]) => {
+    if (!k.startsWith("seen:")) return [];
+    try {
+      const path = (JSON.parse(v) as { path?: unknown } | null)?.path;
+      return typeof path === "string" ? [[k.slice("seen:".length), path] as [string, string]] : [];
+    } catch {
+      return [];
+    }
+  });
+}
