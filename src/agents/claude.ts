@@ -16,6 +16,8 @@ export const claude = (env: Env): AgentDef => ({
     kind: "claude-skill-overrides", file: ".claude/settings.local.json", key: "skillOverrides",
     user: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/settings.json`,
   },
+  // disabledMcpjsonServers in the local settings rejects a .mcp.json server even when the project settings approve it.
+  mcpjsonHide: { kind: "claude-mcpjson-disabled", file: ".claude/settings.local.json", key: "disabledMcpjsonServers", source: ".mcp.json" },
   pluginToggle: {
     kind: "json-map",
     user: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/settings.json`,
@@ -31,6 +33,7 @@ export const claude = (env: Env): AgentDef => ({
   nativeInstall: {
     kind: "claude-plugin",
     installed: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/plugins/installed_plugins.json`,
+    marketplaces: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/plugins/known_marketplaces.json`,
     settings: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/settings.json`,
   },
   instructions: {

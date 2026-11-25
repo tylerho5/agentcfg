@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { commitAndPush } from "../src/repo.js";
@@ -57,4 +57,22 @@ it("a rejected push still replays agentcfg's own conflicting commits", async () 
   const remoteText = git(bare, "show", "main:agentcfg.toml");
   expect(remoteText).toContain("yy = {}");
   expect(remoteText).toContain("xx = {}");
+}, 30_000);
+
+it("a replay parses a remote policy entry for a repo skill only the remote's devices file records", async () => {
+  const root = tempDir();
+  const { bare, a, b } = pair(root);
+  writeFileSync(join(b, "agentcfg.toml"), give("yy"));
+  git(b, "commit", "-qam", "agentcfg: give plugin:yy");
+  mkdirSync(join(a, "devices"), { recursive: true });
+  writeFileSync(join(a, "devices/other.toml"), `device = "other"\n\n[external."repo-skills:github.com/acme/app"]\nagents = ["claude"]\nprovides = ["skill:gh-stack"]\n`);
+  writeFileSync(join(a, "agentcfg.toml"), `${SEED}\n[skills]\ngh-stack = {}\n`);
+  git(a, "add", "-A");
+  git(a, "commit", "-qm", "other device ships gh-stack");
+  git(a, "push", "-q");
+
+  writeFileSync(join(b, "agentcfg.toml"), give("yy", "xx"));
+  const res = await commitAndPush(b, "agentcfg: give plugin:xx", ["agentcfg.toml"]);
+  expect(res.pushed).toBe(true);
+  expect(git(bare, "show", "main:agentcfg.toml")).toContain("gh-stack = {}");
 }, 30_000);

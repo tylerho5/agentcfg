@@ -1,21 +1,24 @@
-import { lstatSync, readdirSync, existsSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   CodexRegionError, codexPartHash, codexRawPartHash, disabledOutsideRegion, PLUGINS_PART, pluginsBody, readCodexPlugins, readCodexRegion,
   replaceCodexPart, setCodexPluginEnabled, SKILLS_PART, skillsConfigBody,
 } from "../agents/codex.js";
-import { activeAgents, loadRegistry, type AgentDef, type Env, type PluginToggleLever } from "../agents/registry.js";
+import { activeAgents, loadRegistry, projectTrusted, type AgentDef, type Env, type PluginToggleLever } from "../agents/registry.js";
+import { readMcpJson } from "../agents/pi.js";
 import { expandHome, listLibrary, type Checkout, type Device } from "../device.js";
 import { editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { setMember, setPath } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
-import { effective } from "../policy/resolve.js";
+import { effective, repoChoice } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
+import { blobText, OverlayBusyError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
 import { saveState, type State } from "../state.js";
-import { gitPath, trackedPaths } from "../worktrees.js";
-import { fallbackLinks, inside, realish, writeExclude, type ExcludeAction } from "./links.js";
+import { mcpLocation, ownedAt } from "../surfaces.js";
+import { gitPath } from "../worktrees.js";
+import { fallbackLinks, inside, realish, repoSkillFolders, writeExclude, type ExcludeAction } from "./links.js";
 import type { RenderOutcome } from "./outcome.js";
 import { pluginSkills, pluginStates, type PluginStates } from "./plugin-state.js";
 
@@ -35,6 +38,16 @@ export interface JsonOverride {
   agent: string;
   // map entries written "on" instead of "off"
   on?: string[];
+  // set when the file is tracked and agentcfg edits it under skip-worktree
+  overlay?: Overlaid;
+  // the kind of item each entry names; skill when absent
+  item?: "mcp";
+}
+
+export interface Overlaid {
+  worktree: string;
+  rel: string;
+  base: string;
 }
 
 export interface CodexOverride {
@@ -67,6 +80,7 @@ export interface PluginAction {
   drop: string[];
   keep: string[];
   items: Record<string, string>;
+  overlay?: Overlaid;
 }
 
 export type OverrideAction = JsonOverride | CodexOverride | PluginAction | ExcludeAction;
@@ -123,6 +137,22 @@ function duplicateFolders(root: string, visible: Set<string>): string[] {
   return names.filter((n) => visible.has(n) && realDir(join(root, n)) && existsSync(join(root, n, "SKILL.md"))).sort();
 }
 
+// Two skill folders with the same files and bytes; a repo copy like that needs no hiding.
+function sameTree(a: string, b: string): boolean {
+  try {
+    const ea = readdirSync(a, { withFileTypes: true }).filter((e) => !e.name.startsWith(".")).sort((x, y) => x.name.localeCompare(y.name));
+    const eb = readdirSync(b, { withFileTypes: true }).filter((e) => !e.name.startsWith(".")).sort((x, y) => x.name.localeCompare(y.name));
+    if (ea.map((e) => e.name).join("/") !== eb.map((e) => e.name).join("/")) return false;
+    return ea.every((e, i) => {
+      const [pa, pb] = [join(a, e.name), join(b, eb[i]!.name)];
+      if (e.isDirectory() !== eb[i]!.isDirectory()) return false;
+      return e.isDirectory() ? sameTree(pa, pb) : readFileSync(pa).equals(readFileSync(pb));
+    });
+  } catch {
+    return false;
+  }
+}
+
 // Skills linked at the agent's user scope as the fallback for a checkout whose skill folder is shared with other agents.
 // The user settings turn them off and each checkout that sees them turns them back on.
 function soloAtUser(def: AgentDef, state: State): string[] {
@@ -154,6 +184,8 @@ export async function planOverrides(
     new Set([...effective(policy, a, co.identity).skills, ...effective(policy, a, null).skills].filter((s) => library.has(s)));
 
   const userVisible = (a: string) => new Set(effective(policy, a, null).skills);
+  // What the entry asks for the repo's own copy of a skill the checkout ships.
+  const choice = (a: string, s: string) => (co.identity ? repoChoice(policy, `skill:${s}`, a, co.identity, true) : null);
   const hideable = (a: string, wt: string, folders: string[]): string[] => {
     const def = registry[a]!;
     const placed = (f: string) =>
@@ -200,32 +232,58 @@ export async function planOverrides(
       .filter((n) => atUser.has(n) && existsSync(join(root, n)));
   };
 
-  interface Want { file: string; key: string; shape: "list" | "map"; entries: Set<string>; hide: Set<string>; on: Set<string>; tracked: string; agent: string }
+  // off: entries that turn a repo's copy off, which no identical-copy rule drops
+  interface Want { file: string; key: string; shape: "list" | "map"; entries: Set<string>; hide: Set<string>; on: Set<string>; off: Set<string>; tracked: string; agent: string; wt: string; item?: "mcp" }
   const wants = new Map<string, Want>();
-  const want = (file: string, key: string, shape: Want["shape"], tracked: string, agent: string): Want => {
+  const want = (file: string, key: string, shape: Want["shape"], tracked: string, agent: string, wt: string, item?: "mcp"): Want => {
     const id = `${file}\0${key}`;
-    if (!wants.has(id)) wants.set(id, { file, key, shape, entries: new Set(), hide: new Set(), on: new Set(), tracked, agent });
+    if (!wants.has(id)) wants.set(id, { file, key, shape, entries: new Set(), hide: new Set(), on: new Set(), off: new Set(), tracked, agent, wt, ...(item ? { item } : {}) });
     return wants.get(id)!;
+  };
+  // Servers the checkout's own .mcp.json defines that the policy turns off for the agent here; agentcfg's own entries excluded.
+  const repoMcpOff = (a: string, wt: string, source: string): string[] => {
+    const file = join(wt, source);
+    let names: string[];
+    try {
+      names = Object.keys(readMcpJson(readFileSync(file, "utf8")));
+    } catch {
+      return [];
+    }
+    const mine = ownedAt(state, mcpLocation("json", file));
+    const on = new Set(effective(policy, a, co.identity).mcp);
+    return names.filter((n) => policy.reach[`mcp:${n}`] && !on.has(n) && mine[n] === undefined && (co.identity === null || repoChoice(policy, `mcp:${n}`, a, co.identity, true) === "disable"));
   };
 
   for (const wt of co.worktrees) {
     for (const a of agents) {
       const def = registry[a]!;
       const hide = def.hideRepoCopy;
+      const families = def.skillRoots.project.filter((r) => r.kind === "family").map((r) => join(wt, r.path));
+      const kept = (f: string) => choice(a, f) !== "subscribe";
       if (hide?.kind === "pi-settings-filter") {
-        const dups = def.skillRoots.project
-          .filter((r) => r.kind === "family")
-          .flatMap((r) => [...duplicateFolders(join(wt, r.path), visible(a)), ...ownedFolders(a, join(wt, r.path))]);
-        const w = want(join(wt, hide.file), hide.key, "list", "no_local_lever", a);
+        const dups = families.flatMap((root) => [...duplicateFolders(root, visible(a)), ...ownedFolders(a, root)]).filter(kept);
+        const off = families.flatMap(repoSkillFolders).filter((f) => choice(a, f) === "disable");
+        const w = want(join(wt, hide.file), hide.key, "list", "no_local_lever", a, wt);
         for (const f of hideable(a, wt, [...new Set(dups)])) w.entries.add(`!${f}`);
+        for (const f of off) {
+          w.entries.add(`!${f}`);
+          w.off.add(`!${f}`);
+        }
       } else if (hide?.kind === "codex-skills-config") {
-        for (const r of def.skillRoots.project.filter((x) => x.kind === "family")) {
-          for (const f of hideable(a, wt, duplicateFolders(join(wt, r.path), visible(a)))) codexEntries.push(join(wt, r.path, f, "SKILL.md"));
+        for (const root of families) {
+          const off = repoSkillFolders(root).filter((f) => choice(a, f) === "disable");
+          for (const f of [...hideable(a, wt, duplicateFolders(root, visible(a)).filter(kept)), ...off]) codexEntries.push(join(root, f, "SKILL.md"));
         }
       }
+      if (def.mcpjsonHide) {
+        const w = want(join(wt, def.mcpjsonHide.file), def.mcpjsonHide.key, "list", "cannot_enforce", a, wt, "mcp");
+        for (const n of repoMcpOff(a, wt, def.mcpjsonHide.source)) w.entries.add(n);
+      }
       if (def.skillHide) {
-        const w = want(join(wt, def.skillHide.file), def.skillHide.key, "map", "cannot_enforce", a);
-        for (const n of hidden(a)) {
+        const w = want(join(wt, def.skillHide.file), def.skillHide.key, "map", "cannot_enforce", a, wt);
+        // "off" is keyed by name, so a subscribed skill the checkout ships stays out of the list or it turns the repo's copy off.
+        const shipped = new Set(def.skillRoots.project.flatMap((r) => repoSkillFolders(join(wt, r.path))));
+        for (const n of hidden(a).filter((h) => !(shipped.has(h) && choice(a, h) === "subscribe"))) {
           w.entries.add(n);
           w.hide.add(n);
         }
@@ -233,52 +291,77 @@ export async function planOverrides(
           w.entries.add(n);
           w.on.add(n);
         }
+        // skillOverrides is keyed by name: "off" turns every copy off, and nothing prefers the repo's copy over yours.
+        for (const r of def.skillRoots.project) {
+          for (const f of repoSkillFolders(join(wt, r.path))) {
+            const c = choice(a, f);
+            if (c === "disable") {
+              w.entries.add(f);
+              w.hide.add(f);
+              continue;
+            }
+            if (c !== "subscribe" || !library.has(f) || !userVisible(a).has(f) || sameTree(join(wt, r.path, f), library.get(f)!)) continue;
+            plan.needsYou.push({
+              reason_code: "cannot_enforce", agent: a, scope: scopeId,
+              action: `${a} loads both copies of ${f} in ${wt} and has no way to prefer the repo's. Turn yours off for ${a} there with ${NAME} deny skill:${f} --agent ${a} --repo ${co.identity}, which also turns the repo's off, or leave both on.`,
+            });
+          }
+        }
       }
     }
   }
 
   for (const wt of co.worktrees) {
     for (const w of wants.values()) {
-      if (!inside(wt, w.file)) continue;
-      const entries = [...w.entries].sort();
+      if (w.wt !== wt) continue;
+      let entries = [...w.entries].sort();
       if (entries.length === 0 && readOwned(state, w.file, w.key).length === 0) continue;
-      const tracked = await trackedPaths(wt, [w.file]);
-      if (!tracked) {
-        plan.needsYou.push({ reason_code: "tracked_check_failed", scope: scopeId, action: `git ls-files failed in ${wt}; fix the checkout, then sync again.` });
+      const def = registry[w.agent]!;
+      const gate = await overlayGate(wt, w.file, state, !def.requiresProjectTrust || projectTrusted(def, wt, env));
+      if (gate.kind === "refused") {
+        plan.needsYou.push({ ...gate.needsYou, agent: w.agent, scope: scopeId });
         continue;
       }
-      if (tracked.size) {
-        // An entry agentcfg wrote stays in a tracked file until someone edits that file, so an entry that no
-        // longer wants it is an enforcement gap, not a change the next sync can make.
-        // Entries already gone from the file are not a gap; the stored record of them is dropped.
-        const owned = readOwned(state, w.file, w.key);
-        const present = await readEntries(w.file, w.key);
-        if (present && owned.some((e) => !present.includes(e))) writeOwned(state, w.file, w.key, owned.filter((e) => present.includes(e)));
-        const stale = owned.filter((entry) => !entries.includes(entry) && (present === null || present.includes(entry)));
-        if (entries.length || stale.length) {
-          const names = (stale.length ? stale : entries).map((e) => e.replace(/^!/, "")).join(", ");
-          plan.needsYou.push({
-            reason_code: w.hide.size || stale.length ? "cannot_enforce" : w.tracked, scope: scopeId,
-            action: stale.length
-              ? `${w.file} is tracked by git, so ${NAME} cannot clear ${names} there. ${names} stays as it is in this repo until the file stops being tracked or the policy changes.`
-              : w.tracked === "no_local_lever"
-                ? `${w.file} is tracked by git, so Pi has no local way to hide the repo copy of ${names}. ${NAME} does not edit tracked files; remove the repo copy through repo review.`
-                : `${w.file} is tracked by git, so ${NAME} cannot hide ${names} in this repo. ${names} stays visible there until the file stops being tracked or the policy changes.`,
+      if (gate.kind === "parked") {
+        plan.unchanged.push({ items: [], reason_code: "overlay_parked", reason: parkedReason(w.file, gate.why) });
+        continue;
+      }
+      if ((gate.kind === "overlay" || gate.kind === "skip") && w.shape === "list" && !w.item) {
+        // A repo copy identical to the personal one needs no edit to a tracked file.
+        const copies = (e: string) => def.skillRoots.project.filter((r) => r.kind === "family").map((r) => join(wt, r.path, e.replace(/^!/, "")));
+        const same = entries.filter((e) => {
+          if (w.off.has(e)) return false;
+          const mine = library.get(e.replace(/^!/, ""));
+          return !!mine && copies(e).some((c) => existsSync(c) && sameTree(c, mine));
+        });
+        for (const e of same) {
+          plan.unchanged.push({
+            items: [`skill:${e.slice(1)}`], reason_code: "identical_repo_copy",
+            reason: `The repo copy of ${e.slice(1)} in ${wt} matches yours, so ${NAME} does not edit the tracked ${w.file}; ${w.agent} loads one of the two`,
           });
         }
-        if (stale.length && entries.length) {
-          const names = entries.map((e) => e.replace(/^!/, "")).join(", ");
+        entries = entries.filter((e) => !same.includes(e));
+        if (entries.length === 0 && (gate.kind === "skip" || readOwned(state, w.file, w.key).length === 0)) continue;
+      }
+      if (gate.kind === "skip") {
+        if (entries.length) {
           plan.needsYou.push({
-            reason_code: w.hide.size ? "cannot_enforce" : w.tracked, scope: scopeId,
-            action: `${w.file} is tracked by git; ${NAME} cannot update ${names} there. Review the entries in the repo.`,
+            reason_code: "pi_untrusted", agent: w.agent, scope: scopeId,
+            action: `${w.agent} will not load project resources from ${wt} until you trust that folder. Open ${w.agent} there and answer Trust, or start it with --approve.`,
           });
         }
+        continue;
+      }
+      if (gate.kind === "overlay") {
+        const on = entries.filter((e) => w.on.has(e));
+        const overlay = { worktree: gate.worktree, rel: gate.rel, base: gate.base };
+        plan.actions.push({ kind: "json", file: w.file, key: w.key, shape: w.shape, entries, tracked: w.tracked, scope: scopeId, agent: w.agent, overlay, ...(on.length ? { on } : {}), ...(w.item ? { item: w.item } : {}) });
         continue;
       }
       sawJson = true;
       jsonFiles.push(w.file);
       const on = entries.filter((e) => w.on.has(e));
-      plan.actions.push({ kind: "json", file: w.file, key: w.key, shape: w.shape, entries, tracked: w.tracked, scope: scopeId, agent: w.agent, ...(on.length ? { on } : {}) });
+      plan.actions.push({ kind: "json", file: w.file, key: w.key, shape: w.shape, entries, tracked: w.tracked, scope: scopeId, agent: w.agent, ...(on.length ? { on } : {}), ...(w.item ? { item: w.item } : {}) });
     }
   }
 
@@ -369,6 +452,8 @@ interface JsonEdit {
 }
 
 function editJson(a: JsonOverride, owned: string[], ownedOn: string[]): JsonEdit {
+  // A tracked file is never deleted: the key goes, and settle puts the repo's bytes back.
+  const mayDelete = !a.overlay;
   const edit: JsonEdit = { transform: () => undefined, owned, on: ownedOn, hand: [], prior: {}, flipped: [] };
   edit.transform = (cur) => {
     let obj: Record<string, unknown> = {};
@@ -407,7 +492,7 @@ function editJson(a: JsonOverride, owned: string[], ownedOn: string[]): JsonEdit
     }
     if (JSON.stringify(had) === JSON.stringify(next)) return undefined;
     const rest = Object.keys(obj).filter((k) => k !== a.key);
-    if (next === undefined && rest.length === 0) return cur === null || owned.length === 0 ? undefined : null;
+    if (next === undefined && rest.length === 0 && mayDelete) return cur === null || owned.length === 0 ? undefined : null;
     if (cur === null || cur.trim() === "") return `${JSON.stringify({ [a.key]: next }, null, 2)}\n`;
     return setMember(cur, a.key, next);
   };
@@ -417,7 +502,9 @@ function editJson(a: JsonOverride, owned: string[], ownedOn: string[]): JsonEdit
 export async function applyOverrides(actions: OverrideAction[], state: State): Promise<OverrideResult> {
   const out: OverrideResult = { changed: [], needsYou: [], unchanged: [], outcomes: [] };
   const fail = (path: string, e: unknown, agent = "all", scope = "user") => {
-    if (e instanceof TrackedCheckError) {
+    if (e instanceof OverlayBusyError) {
+      out.unchanged.push({ items: [], reason_code: "index_busy", reason: `git's index was busy, so ${NAME} wrote nothing to ${path}; the next sync tries again` });
+    } else if (e instanceof TrackedCheckError) {
       out.needsYou.push({ reason_code: "tracked_check_failed", action: `${path}: git could not check tracked status; nothing was written. Fix the checkout, then sync again.` });
     } else if (e instanceof TrackedPathError) {
       out.needsYou.push({ reason_code: "tracked_path", action: `${path} is tracked by git; ${NAME} never writes tracked paths.` });
@@ -428,17 +515,17 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
     }
   };
   // An "on" entry shows a skill the user settings turn off, so it reports the opposite direction.
-  const report = (file: string, agent: string, before: string[], after: string[], scope: string, on: (e: string) => boolean = () => false) => {
+  const report = (file: string, agent: string, before: string[], after: string[], scope: string, on: (e: string) => boolean = () => false, kind = "skill") => {
     const way = (e: string, b: string, x: string) => (on(e) ? [x, b] : [b, x]);
     for (const e of after.filter((x) => !before.includes(x))) {
       const [b, x] = way(e, "shown", "hidden");
-      out.changed.push({ operation: "override", item: `skill:${folderOf(e)}`, summary: on(e) ? `Set ${e} on in ${file}` : `Set ${e} in ${file}` });
-      out.outcomes.push({ item: `skill:${folderOf(e)}`, agent, scope, layer: "config", before: b!, after: x!, state: "applied", file });
+      out.changed.push({ operation: "override", item: `${kind}:${folderOf(e)}`, summary: on(e) ? `Set ${e} on in ${file}` : `Set ${e} in ${file}` });
+      out.outcomes.push({ item: `${kind}:${folderOf(e)}`, agent, scope, layer: "config", before: b!, after: x!, state: "applied", file });
     }
     for (const e of before.filter((x) => !after.includes(x))) {
       const [b, x] = way(e, "hidden", "shown");
-      out.changed.push({ operation: "unoverride", item: `skill:${folderOf(e)}`, summary: `Removed ${e} from ${file}` });
-      out.outcomes.push({ item: `skill:${folderOf(e)}`, agent, scope, layer: "config", before: b!, after: x!, state: "applied", file });
+      out.changed.push({ operation: "unoverride", item: `${kind}:${folderOf(e)}`, summary: `Removed ${e} from ${file}` });
+      out.outcomes.push({ item: `${kind}:${folderOf(e)}`, agent, scope, layer: "config", before: b!, after: x!, state: "applied", file });
     }
   };
 
@@ -472,11 +559,11 @@ export async function applyOverrides(actions: OverrideAction[], state: State): P
         try {
           const owned = readOwned(state, a.file, a.key);
           const edit = editJson(a, owned, readOwned(state, a.file, onKey(a.key)));
-          await editFile(a.file, edit.transform);
+          await editFile(a.file, edit.transform, a.overlay ? { overlay: overlayWriter(state, a.file, a.overlay) } : {});
           writeOwned(state, a.file, a.key, edit.owned, edit.on);
           if (!ownsAny(state, a.file)) delete state.keys[`exclude:${a.file}`];
           const before = owned.filter((e) => !edit.flipped.includes(e));
-          report(a.file, a.agent, before, edit.owned, a.scope, (e) => (edit.owned.includes(e) ? a.on?.includes(e) ?? false : edit.prior[e] === "on"));
+          report(a.file, a.agent, before, edit.owned, a.scope, (e) => (edit.owned.includes(e) ? a.on?.includes(e) ?? false : edit.prior[e] === "on"), a.item);
           if (edit.hand.length) {
             out.needsYou.push({
               reason_code: "hand_edited",
@@ -639,25 +726,36 @@ async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideR
   let hand: PluginWant[] = [];
   let handEdited = false;
   const hashKey = `codex:${a.file}:${PLUGINS_PART}`;
+  // Under an overlay an entry the repo's version has is the repo's: agentcfg may change it, and undo copies it back.
+  const baseText = a.overlay ? await blobText(a.overlay.worktree, a.overlay.base) : null;
+  if (a.overlay && baseText === null) throw new Error(`could not read the repo's version of ${a.file}`);
+  // codex entries agentcfg sets in place, outside its region
+  let placed: PluginWant[] = [];
   // An entry the file already had, and agentcfg did not write, stays the user's.
-  const claim = (present: boolean, w: PluginWant, equal: boolean) => {
-    if (owned.includes(w.id) || !present) mine.push(w);
+  const claim = (present: boolean, w: PluginWant, equal: boolean, repos = false) => {
+    if (owned.includes(w.id) || !present || repos) mine.push(w);
     else if (!equal) hand.push(w);
   };
   await editFile(a.file, (cur) => {
     mine = [];
     hand = [];
+    placed = [];
     if (a.lever === "codex-plugins") {
-      const raw = cur ?? "";
+      let raw = cur ?? "";
       const part = readCodexRegion(raw)[PLUGINS_PART];
       const inPart = part === undefined ? {} : readCodexPlugins(part);
       const all = readCodexPlugins(raw);
-      before = new Map(owned.map((id) => [id, bool(inPart[id]?.enabled)]));
+      const baseDoc = baseText === null ? {} : readCodexPlugins(baseText);
+      const repos = (id: string) => id in baseDoc && !(id in inPart);
+      before = new Map(owned.map((id) => [id, bool((a.overlay ? all : inPart)[id]?.enabled)]));
       for (const w of a.want) {
         const outside = w.id in all && !(w.id in inPart);
         if (!outside) mine.push(w);
+        else if (repos(w.id)) placed.push(w);
         else if (bool(all[w.id]!.enabled) !== w.on) hand.push(w);
       }
+      for (const id of owned) if (!wanted.has(id) && !keep.includes(id) && repos(id)) raw = setCodexPluginEnabled(raw, id, bool(baseDoc[id]!.enabled));
+      for (const w of placed) raw = setCodexPluginEnabled(raw, w.id, w.on);
       const body = pluginsBody(mine);
       const stamp = state.hashes[hashKey];
       if (part !== undefined && codexPartHash(part) !== stamp && codexRawPartHash(part) !== stamp) {
@@ -665,36 +763,53 @@ async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideR
         return undefined;
       }
       const next = replaceCodexPart(raw, PLUGINS_PART, body);
-      return next.trim() === "" && cur !== null ? null : next;
+      return next.trim() === "" && cur !== null && !a.overlay ? null : next;
     }
     const { base, doc } = objectDoc(cur);
+    const baseDoc = baseText === null ? {} : objectDoc(baseText).doc;
+    const mayRemove = !a.overlay && (owned.length > 0 || cur === null);
     if (a.lever === "json-map") {
       const had = doc[key];
       if (had !== undefined && !isObj(had)) throw new Error(`${key} is not an object`);
       const map: Record<string, unknown> = { ...(had ?? {}) };
+      const repoMap = isObj(baseDoc[key]) ? (baseDoc[key] as Record<string, unknown>) : {};
       before = new Map(owned.map((id) => [id, bool(map[id])]));
-      for (const id of owned) if (!wanted.has(id) && !keep.includes(id)) delete map[id];
-      for (const w of a.want) claim(w.id in map, w, map[w.id] === w.on);
+      for (const id of owned) {
+        if (wanted.has(id) || keep.includes(id)) continue;
+        if (id in repoMap) map[id] = repoMap[id];
+        else delete map[id];
+      }
+      for (const w of a.want) claim(w.id in map, w, map[w.id] === w.on, w.id in repoMap);
       for (const w of mine) map[w.id] = w.on;
       if (JSON.stringify(had ?? {}) === JSON.stringify(map)) return undefined;
-      return withMember(cur, base, doc, key, Object.keys(map).length ? map : undefined, owned.length > 0 || cur === null);
+      return withMember(cur, base, doc, key, Object.keys(map).length ? map : undefined, mayRemove);
     }
     const had = doc[key];
     if (had !== undefined && !Array.isArray(had)) throw new Error(`${key} is not an array`);
     let list: unknown[] = [...((had as unknown[] | undefined) ?? [])];
-    before = new Map(owned.map((id) => [id, list.some((e) => piSource(e) === id) ? false : null]));
-    list = list.filter((e) => !(owned.includes(piSource(e) ?? "") && !wanted.has(piSource(e)!) && !keep.includes(piSource(e)!)));
+    const repoList = Array.isArray(baseDoc[key]) ? (baseDoc[key] as unknown[]) : [];
+    const repoEntry = (id: string) => repoList.find((e) => piSource(e) === id);
+    before = new Map(owned.map((id) => {
+      const e = list.find((x) => piSource(x) === id);
+      return [id, e === undefined ? null : a.overlay ? !isPiOff(e, id) : false];
+    }));
+    list = list.flatMap((e) => {
+      const id = piSource(e) ?? "";
+      if (!owned.includes(id) || wanted.has(id) || keep.includes(id)) return [e];
+      const repo = repoEntry(id);
+      return repo === undefined ? [] : [repo];
+    });
     for (const w of a.want) {
       const i = list.findIndex((e) => piSource(e) === w.id);
       const off = i >= 0 && isPiOff(list[i], w.id);
-      claim(i >= 0, w, off);
+      claim(i >= 0, w, off, repoEntry(w.id) !== undefined);
       if (!mine.includes(w) || off) continue;
       if (i >= 0) list[i] = piOff(w.id);
       else list.push(piOff(w.id));
     }
     if (JSON.stringify(had ?? []) === JSON.stringify(list)) return undefined;
-    return withMember(cur, base, doc, key, list.length ? list : undefined, owned.length > 0 || cur === null);
-  });
+    return withMember(cur, base, doc, key, list.length ? list : undefined, mayRemove);
+  }, a.overlay ? { overlay: overlayWriter(state, a.file, a.overlay) } : {});
   if (handEdited) {
     out.needsYou.push({
       reason_code: "hand_edited", agent: a.agent, scope: a.scope,
@@ -702,14 +817,15 @@ async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideR
     });
     return;
   }
-  const now = mine.map((w) => w.id);
+  const region = mine.map((w) => w.id);
+  const now = [...region, ...placed.map((w) => w.id)];
   writeOwned(state, a.file, key, [...now, ...keep]);
   const prev = readWrote(state, a.file);
-  const wrote = Object.fromEntries([...keep.filter((id) => id in prev).map((id) => [id, prev[id]!]), ...mine.map((w) => [w.id, w.on])]);
+  const wrote = Object.fromEntries([...keep.filter((id) => id in prev).map((id) => [id, prev[id]!]), ...[...mine, ...placed].map((w) => [w.id, w.on])]);
   if (Object.keys(wrote).length) state.keys[wroteKey(a.file)] = JSON.stringify(wrote);
   else delete state.keys[wroteKey(a.file)];
   if (a.lever === "codex-plugins") {
-    if (now.length) state.hashes[hashKey] = codexPartHash(pluginsBody(mine));
+    if (region.length) state.hashes[hashKey] = codexPartHash(pluginsBody(mine));
     else delete state.hashes[hashKey];
   }
   if (!ownsAny(state, a.file)) delete state.keys[`exclude:${a.file}`];

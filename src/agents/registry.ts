@@ -20,12 +20,14 @@ export type ManualOnlyMarker =
 // An agent without one for a kind is demoted to per-checkout rendering for that kind instead.
 // `user` holds the user-scope settings that hide a skill linked only for some checkouts everywhere else.
 export type SkillHideLever = { kind: "claude-skill-overrides"; file: string; key: string; user: string };
+// Turns off, in one checkout, a server the repo's own .mcp.json defines.
+export type McpjsonHideLever = { kind: "claude-mcpjson-disabled"; file: string; key: string; source: string };
 export type McpHideLever =
   | { kind: "codex-mcp-enabled"; file: string }
   | { kind: "pi-mcp-disabled"; file: string };
 // Where the agent records its own plugin or package installs, for native-mode sources.
 export type NativeLever =
-  | { kind: "claude-plugin"; installed: string; settings: string }
+  | { kind: "claude-plugin"; installed: string; settings: string; marketplaces: string }
   | { kind: "codex-plugin"; config: string }
   | { kind: "pi-package"; settings: string };
 
@@ -48,6 +50,7 @@ export interface AgentDef {
   hideRepoCopy?: { kind: string; file: string; key: string; match: string };
   skillHide?: SkillHideLever;
   mcpHide?: McpHideLever;
+  mcpjsonHide?: McpjsonHideLever;
   nativeInstall?: NativeLever;
   pluginToggle?: PluginToggleLever;
   manualOnly?: ManualOnlyMarker;

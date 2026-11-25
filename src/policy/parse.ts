@@ -3,7 +3,7 @@ import { builtinAgents } from "../agents/registry.js";
 import { POLICY_FILE } from "../name.js";
 import { everyScope, everywhere, reachesAgent } from "./reach.js";
 import {
-  BUILTIN_AGENT_IDS, MCP_COMMON_KEYS, NATIVE_AGENTS, PolicyError, REACH_KEYS, USER_SCOPE, emptyPolicy,
+  BUILTIN_AGENT_IDS, MCP_COMMON_KEYS, NATIVE_AGENTS, PolicyError, REACH_KEYS, REPO_COPY, USER_SCOPE, emptyPolicy,
   type AgentDef, type Axis, type McpDef, type OAuthDef, type Policy, type Reach, type Rect, type SkillSettings, type SourceDef,
   type SourceMode,
 } from "./types.js";
@@ -36,12 +36,15 @@ const URL_LIKE = /^[a-z][a-z0-9+.-]*:\/\//i;
 // Names that mark a credential. Shared with the repo-URL redaction in `install.ts` so a name the classifier
 // knows is never printed.
 export const CREDENTIAL_WORDS = ["token", "key", "secret", "password", "auth", "credential", "cookie"];
-const SECRET_WORD = new RegExp(CREDENTIAL_WORDS.join("|"), "i");
 const AUTH_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie)$/i;
 
 const opaqueSegment = (seg: string) => seg.length >= 20 && /[A-Za-z]/.test(seg) && /\d/.test(seg);
 
-const credentialName = (name: string) => SECRET_WORD.test(name) || AUTH_HEADER.test(name);
+// A name is credential-marked when one of its words ends in a credential word, so `apiKey`, `x-api-key` and
+// `client_secret` count and `searchKeywords`, `keystore` and `author` do not.
+const CREDENTIAL_WORD_END = new RegExp(`(?:${CREDENTIAL_WORDS.join("|")}|authorization)s?$`, "i");
+const credentialName = (name: string) =>
+  AUTH_HEADER.test(name) || name.split(/[_.\-\s]+|(?<=[a-z0-9])(?=[A-Z])/).some((w) => CREDENTIAL_WORD_END.test(w));
 
 // "name=value" pairs whose name is credential-marked, in a query string or a fragment.
 const credentialParams = (text: string): boolean =>
@@ -94,7 +97,7 @@ const headerCredential = (value: string): boolean => {
 };
 
 const flagCredential = (name: string, value: string | undefined): boolean => {
-  if (SECRET_WORD.test(name) && value !== undefined && value !== "") return true;
+  if (credentialName(name) && value !== undefined && value !== "") return true;
   if (value === undefined) return false;
   if (/^headers?$/i.test(name)) return headerCredential(value) || urlCredential(value) || assignmentCredential(value);
   return urlCredential(value) || assignmentCredential(value);
@@ -213,6 +216,8 @@ const pluginToggleAgents = (): ReadonlySet<string> =>
 export function parsePolicy(
   text: string, libraryNames: string[], sourceSkills: Record<string, string[] | null> = {},
   pluginToggles: ReadonlySet<string> = pluginToggleAgents(),
+  // skills a committed devices/*.toml records as shipped by some repo
+  repoSkills: string[] = [],
 ): { policy: Policy; errors: PolicyError[] } {
   const policy = emptyPolicy();
   const errors: PolicyError[] = [];
@@ -228,6 +233,13 @@ export function parsePolicy(
 
   checkPaths(doc, "", err);
   const library = new Set(libraryNames);
+  const repoCopy = (v: Table, loc: string, item: string, why: string | null) => {
+    if (v[REPO_COPY] === undefined) return;
+    if (why) { err(loc, `${REPO_COPY} does not apply to ${why}: there is no copy of yours to choose between`); return; }
+    if (!isTable(v[REPO_COPY])) { err(`${loc}.${REPO_COPY}`, "expected an inline table with agents and repos, or on"); return; }
+    const r = readReach(v[REPO_COPY] as Table, `${loc}.${REPO_COPY}`, policy.groups, err);
+    if (r) (policy.repoCopy ??= {})[item] = r;
+  };
 
   const tableOf = (key: string) => {
     const v = doc[key];
@@ -262,6 +274,7 @@ export function parsePolicy(
     }
     policy.skills[name] = s;
     if (s.lifecycle === "retired") {
+      repoCopy(v, loc, `skill:${name}`, "a retired skill");
       const keys = REACH_KEYS.filter((k) => v[k] !== undefined);
       if (keys.length) err(loc, `a retired skill takes no ${keys.join(" or ")}; remove ${keys.length === 1 ? "it" : "them"} or bring the skill back`);
       policy.reach[`skill:${name}`] = everywhere();
@@ -269,6 +282,7 @@ export function parsePolicy(
     }
     const reach = readReach(v, loc, policy.groups, err);
     if (reach) policy.reach[`skill:${name}`] = reach;
+    repoCopy(v, loc, `skill:${name}`, null);
   }
 
   for (const [name, v] of Object.entries(tableOf("mcp"))) {
@@ -300,6 +314,9 @@ export function parsePolicy(
     }
     if (inlineCredential(d)) err(loc, "contains a credential value; reference it through an env var name instead");
     policy.mcp[name] = d;
+    const repoDefined = command === undefined && url === undefined;
+    if (repoDefined) (policy.repoOnly ??= []).push(`mcp:${name}`);
+    repoCopy(v, loc, `mcp:${name}`, repoDefined ? "a server only repos define" : null);
     const reach = readReach(v, loc, policy.groups, err);
     if (!reach) continue;
     if (sensitive && reach.rects.some((r) => !(r.agents.kind === "list" && !r.agents.items.length) && wideRepos(r.repos, policy.groups))) {
@@ -374,9 +391,21 @@ export function parsePolicy(
   }
 
   const sourceKnown = (name: string) => Object.values(policy.sources).some((d) => d.skills === null || d.skills.includes(name));
+  const shipped = new Set(repoSkills);
   for (const [name, s] of Object.entries(policy.skills)) {
     if (s.lifecycle === "retired" || name.includes(":") || library.has(name) || sourceKnown(name)) continue;
+    if (shipped.has(name)) {
+      (policy.repoOnly ??= []).push(`skill:${name}`);
+      if (policy.repoCopy?.[`skill:${name}`]) {
+        delete policy.repoCopy[`skill:${name}`];
+        err(`skills.${name}`, `${REPO_COPY} does not apply to a skill only repos ship: there is no copy of yours to choose between`);
+      }
+      continue;
+    }
     err(`skills.${name}`, `unknown skill ${name}; it is not in the library or any source`);
+  }
+  for (const [family, kind] of [["plugins", "a plugin"], ["sources", "a source"]] as const) {
+    for (const [name, v] of Object.entries(tableOf(family))) if (isTable(v)) repoCopy(v, `${family}.${name}`, "", kind);
   }
 
   return { policy, errors };

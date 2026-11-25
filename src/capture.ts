@@ -8,6 +8,7 @@ import { editFile } from "./fsedit.js";
 import { readOwned } from "./render/overrides.js";
 import { activeAgents, loadRegistry, type Env } from "./agents/registry.js";
 import { discoverCheckouts, listLibrary, type Checkout, type Device } from "./device.js";
+import { repoSkillNames } from "./inventory.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, type Change, type Effect, type NeedsYou } from "./output.js";
 import { defineItem, setReach } from "./policy/edit.js";
@@ -201,7 +202,8 @@ export async function readSurface(s: Surface, needsYou: NeedsYou[]): Promise<{ s
 export async function capture(device: Device, policyText: string, opts: CaptureOptions): Promise<CaptureResult> {
   const out: CaptureResult = { text: policyText, changes: [], effects: [], conflicts: [], needsYou: [], refused: false };
   const library = opts.libraryNames ?? [...listLibrary(device.repo).keys()];
-  const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t));
+  const shipped = repoSkillNames(device.repo);
+  const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t), undefined, shipped);
   const first = parse(policyText);
   if (first.errors.length) {
     out.refused = true;

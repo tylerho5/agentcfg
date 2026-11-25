@@ -78,9 +78,10 @@ Every `oauth` field is optional. `client_secret`, like each `env` entry, is the 
 |---|---|
 | Claude Code | `"oauth": { "clientId", "callbackPort", "scopes": "a b" }`. The client secret goes through `claude mcp add-json --client-secret` and never appears in `~/.claude.json`. `oauth = {}` writes no `oauth` key. |
 | Pi | `"auth": "oauth"` and `"oauth": { "clientId", "clientSecret", "redirectUri": "http://localhost:<port>/callback", "scope": "a b" }`. |
+| Antigravity | `"oauth": { "clientId", "clientSecret" }`. Antigravity has no setting for the callback port or scopes. |
 | Codex | `scopes = [...]` and `oauth = { client_id, client_secret, callback_port, callback_url = "http://localhost:<port>/callback" }` on the server table. |
 
-Codex and Pi read a client secret only from their own config file, and Codex reads it again on every token refresh, so the value is written there. agentcfg makes a file that holds one readable by its owner only (macOS and Linux). Codex also ignores the per-server `callback_url` and sends `127.0.0.1` as the redirect host, which a provider that registered `localhost` rejects. `agentcfg login <server>` signs a server in for each agent it is given to and passes Codex the `localhost` callback for that login. Codex adds a fixed path after `/callback`, so a provider that requires an exact redirect match (Asana) needs that full URL registered as well.
+Antigravity, Codex and Pi read a client secret only from their own config file, and Codex reads it again on every token refresh, so the value is written there. agentcfg makes a file that holds one readable by its owner only (macOS and Linux). Codex also ignores the per-server `callback_url` and sends `127.0.0.1` as the redirect host, which a provider that registered `localhost` rejects. `agentcfg login <server>` signs a server in for each agent it is given to and passes Codex the `localhost` callback for that login. Codex adds a fixed path after `/callback`, so a provider that requires an exact redirect match (Asana) needs that full URL registered as well.
 
 Settings that only one agent has go in a `native.<agent>` table, which is merged into that agent's entry and no other:
 
@@ -99,7 +100,7 @@ A server entry agentcfg did not write is removed when the policy turns that serv
 
 A server removed inside an agent stays removed on that device only: agentcfg leaves it off for that agent there, reports it once under Needs you (`removed_locally`), and changes neither `agentcfg.toml` nor any other device. `agentcfg restore <server> [--agent <id>]` brings it back, as does adding it back in the agent; a later edit that takes the server off for that agent also ends the record. To turn a server off everywhere, use `agentcfg deny`. Logins survive agentcfg's own rewrites: each agent keys a stored login by the server's name and URL, so only a change to those signs an agent out.
 
-Claude Code has no per-repo switch for a user-scope server. When an entry excludes a server in one repo, agentcfg keeps Claude's user entry, so repos it has not discovered keep the server, and reports `cannot_enforce` for that repo. Codex and Pi turn the server off in that repo.
+Claude Code has no per-repo switch for a user-scope server. When an entry excludes a server in one repo, agentcfg keeps Claude's user entry, so repos it has not discovered keep the server, and reports `cannot_enforce` for that repo. Codex and Pi turn the server off in that repo. A server the repo's own `.mcp.json` defines is turned off for Claude there through `disabledMcpjsonServers` in `.claude/settings.local.json`. When a repo's tracked Codex or Pi project file defines a server itself, agentcfg turns that definition off in place (`enabled = false`, `"disabled": true`) or replaces it with the policy's definition, under skip-worktree, and puts the repo's version back when the policy stops asking for it.
 
 A server the agent manages itself goes on that agent's ignore list. `agentcfg ignore mcp:node_repl --agent codex` adds it, and `agentcfg unignore mcp:node_repl --agent codex` takes it off:
 
@@ -114,7 +115,7 @@ Capture skips an ignored server for that agent, and render neither writes nor re
 
 | Command | What it does |
 |---|---|
-| `give <item>` | Widen an item's entry to the named agents and scopes |
+| `give <item>` | Widen an item's entry to the named agents and scopes; with `--repo-copy`, use the repo's own copy there instead |
 | `only <item>` | Narrow an item's entry to the named agents and scopes |
 | `deny <item>` | Take the named agents and scopes out of an item's entry |
 | `revoke <item>` | Remove an item's entry, which leaves the item unmanaged; for an MCP server or a source this removes its definition |
@@ -135,6 +136,7 @@ Capture skips an ignored server for that agent, and render neither writes nor re
 | `login <server>` | Sign an MCP server in for each agent it is given to (`--agent`, `--no-browser`) |
 | `restore <server>` | Bring back an MCP server an agent removed on this device (`--agent`) |
 | `status` | Check rendered config against the policy |
+| `park [<file>...]` | Take agentcfg's edits out of tracked files in this worktree, the named files, or every one with `--all`; `--undo` lets them return at the next sync |
 | `explain <item>` | Explain why an item resolves the way it does |
 | `matrix` | Show every item by agent and scope (`--repo` or `--agent`) |
 | `log [--since <date>]` | Show recent events |
@@ -192,7 +194,7 @@ Claude plugins, Codex plugins and Pi packages are items named `plugin:<name>`, w
 agentcfg deny plugin:superpowers --agent codex --repo melodi-worker
 ```
 
-A plugin with no entry is left as the agent has it and shows as `observed`. A plugin with an entry is on where the entry reaches and off everywhere else. The example above writes `superpowers = { on = [...] }`, on everywhere except for Codex in that repo, and turns the plugin off in that repo's checkouts for Codex. Per-repo reach writes an untracked project file: `.claude/settings.local.json` for Claude, `.codex/config.toml` for Codex, `.pi/settings.json` for Pi. Pi per-repo entries can only turn a package off. Codex and Pi load project entries only for a project you have trusted, so until then agentcfg reports `codex_untrusted` or `pi_untrusted` and the plugin stays as it is.
+A plugin with no entry is left as the agent has it and shows as `observed`. A plugin with an entry is on where the entry reaches and off everywhere else. The example above writes `superpowers = { on = [...] }`, on everywhere except for Codex in that repo, and turns the plugin off in that repo's checkouts for Codex. Per-repo reach writes a project file: `.claude/settings.local.json` for Claude, `.codex/config.toml` for Codex, `.pi/settings.json` for Pi. When the repo tracks that file, agentcfg edits it under skip-worktree (see [Tracked files agentcfg edits](#tracked-files-agentcfg-edits)), and a plugin table or package entry the repo has is turned off in place; undoing the edit puts the repo's entry back. Pi per-repo entries can only turn a package off. Codex and Pi load project entries only for a project you have trusted, so until then agentcfg reports `codex_untrusted` or `pi_untrusted` and the plugin stays as it is.
 
 Use `plugin:<name>@<marketplace>` only when two marketplaces provide the same name to one agent; the short form is then refused as `ambiguous_plugin`. A plugin that is a native-mode source install stays under its source, so `plugin:<name>` refuses and `source:<alias>` takes the edit, including `deny source:<alias> --agent <a> --repo <r>` for agents that have a plugin switch. `skill:<plugin>:<skill>` items are read-only; deny the plugin instead.
 
@@ -215,7 +217,7 @@ Each device's sync writes what it observes (plugins and packages with the skills
 | `tab` | Move between the project list and the grid |
 | `q` | Quit |
 
-A cell shows `on`, `off`, `·` (the item has no entry), `(plg)` (a plugin delivers the skill) or `n/a` (no device has that plugin installed for the agent). A dim `on` is a plugin with no entry, left as installed. `·R` marks a read-only cell and `·T` a cell that a tracked project file sets. `n/a` cells are read-only, and `a` leaves them out.
+A cell shows `on`, `off`, `·` (the item has no entry), `(plg)` (a plugin delivers the skill) or `n/a` (no device has that plugin installed for the agent). A dim `on` is a plugin with no entry, left as installed. `·R` marks a read-only cell and `·T` a cell that a tracked project file sets and agentcfg cannot edit there (the file has uncommitted changes, for example). `n/a` cells are read-only, and `a` leaves them out.
 
 `+ add path…` opens a project by typed path. Other devices are view-only. A retired skill's cells, and cells agentcfg cannot enforce, are read-only. A change is written to agent config at once for user scope, for checkouts under `search_roots`, and for every checkout an agent session has started in on this device. A checkout no session has started in yet is written by the sync that the first session there runs, which can finish after that session has read its config; to write it sooner, run `agentcfg sync --here` in it. Agents read the change at their next session start, except that Claude picks up changes live.
 
@@ -224,11 +226,58 @@ A cell shows `on`, `off`, `·` (the item has no entry), `(plg)` (a plugin delive
 A sync pulls the repo, adopts new skill folders, captures native changes, commits and pushes, then renders links and settings for each agent. It runs from four triggers:
 
 - Claude, Codex and Antigravity session hooks and a Pi extension, which start a quiet sync in the background and return at once. The sync also renders the checkout the session started in, even outside `search_roots`, and records it so every later sync renders it too. agentcfg installs no git hook there.
-- A `post-checkout` git hook in checkouts under `search_roots`, which puts skills in place for new worktrees.
+- A `post-checkout` git hook in checkouts under `search_roots`, which puts skills in place for new worktrees, and a `post-merge` hook that puts back edits to tracked files after a merge pull.
 - A timer every 20 minutes (launchd on macOS, systemd user timer on Linux, Task Scheduler on Windows).
 - A file watcher that waits for a changed folder to settle.
 
 A lock keeps runs from overlapping. If the pull cannot proceed (dirty, ahead or diverged clone, or offline), the last good state stays and `status` reports why. Hooks print nothing (the Antigravity hook prints the `{}` reply agy reads) and always exit 0, so a broken sync never stops an agent from starting. A new skill folder in an agent's user skills directory is moved into the library after it has been untouched for 10 minutes.
+
+## Items a repo ships
+
+A repo can commit skills (`.agents/skills`, `.claude/skills`) and MCP servers (`.mcp.json`, `.codex/config.toml`, `.pi/mcp-adapter.json`) of its own. For each such item, agent and repo you choose one of three:
+
+| Choice | Meaning | Command |
+|---|---|---|
+| subscribe | the agent uses the repo's copy | none for an item with no entry; `give <item> --repo <r> [--agent <a>] --repo-copy` for one that has an entry |
+| override | the agent uses your copy and the repo's is hidden | `give <item> --repo <r> [--agent <a>]` |
+| disable | the item is off for the agent in that repo | `deny <item> --repo <r> [--agent <a>]` |
+
+An item with no entry, and a retired skill, is left as the repo ships it. `--repo-copy` writes the target into the entry's `repo_copy` key, which takes the same `agents`, `repos` and `on` forms as any reach; `give` and `deny` take the target back out of it, `only` narrows it, and `revoke` drops it with the entry. `repo_copy` matters only in a repo that ships the item; elsewhere the reach decides.
+
+```toml
+[skills]
+pr       = { repo_copy = { agents = ["pi"], repos = ["github.com/acme/app"] } }   # Pi uses the repo's pr there
+gh-stack = { agents = { except = ["codex"] } }   # a skill only repos ship: off for Codex in every repo that ships it
+```
+
+A skill or server that only repos ship can have an entry too: it is on inside the entry's reach and off outside it, and agentcfg never writes a copy of it. Such a skill is known from the team-committed skills a device records in `devices/<device>.toml`, and a server from an `[mcp.<name>]` table with no `command` or `url`. The parser refuses `repo_copy` on a plugin, a source, a retired skill and an item only repos ship, and `give --repo-copy` refuses them as `repo_copy_not_applicable`. When no checkout on this device ships such a skill any more, sync keeps its record in `devices/<device>.toml` so the entry still parses, and reports a Needs-you to run `agentcfg revoke skill:<name>`.
+
+How each agent applies the choice:
+
+| Item | Agent | override | disable |
+|---|---|---|---|
+| Skill | Pi | `"!<name>"` in `.pi/settings.json` `skills` | the same |
+| Skill | Codex | `[[skills.config]]` with the repo copy's path and `enabled = false` in `~/.codex/config.toml` | the same |
+| Skill | Claude | both copies load | `skillOverrides` `"off"` in `.claude/settings.local.json`, which turns every copy off |
+| Server | Claude | a local-scope entry in `~/.claude.json` | `disabledMcpjsonServers` in `.claude/settings.local.json` |
+| Server | Codex, Pi | the repo's definition replaced in place | `enabled = false` or `"disabled": true` on the repo's definition |
+
+For subscribe, Pi and Codex get no link of yours in that repo. Claude loads a same-named skill from user scope and from the project, and `skillOverrides` is keyed by name, so a Claude subscribe whose copies differ is reported as `cannot_enforce`. A repo copy that is byte-identical to yours is left alone (`identical_repo_copy`); Pi warns once per session that it kept the first of two same-named skills. Plugins have subscribe and disable only.
+
+## Tracked files agentcfg edits
+
+When a choice for one repo can only go in a file the repo tracks, agentcfg edits that file and runs `git update-index --skip-worktree` on it, so `git status` stays clean and the edit cannot be committed by accident. Each worktree has its own flag. `status` lists these files under Unchanged (`tracked_overlay`), and `agentcfg log` shows each time agentcfg set, parked or released one.
+
+agentcfg leaves a tracked file alone, and says why under Needs you, when it has uncommitted changes (`tracked_file_dirty`), when the worktree uses sparse checkout (`sparse_checkout`), when something other than agentcfg set the flag (`skip_worktree_foreign`), or when you edited the file after agentcfg did (`overlay_hand_edited`). It never overwrites your edit.
+
+git refuses a pull, checkout, rebase or reset that would change a flagged file, with "Your local changes to the following files would be overwritten" while `git status` shows nothing. When a fetch shows that upstream changed the file, the next sync parks it: agentcfg puts the repo's version back and clears the flag, and `status` reports `overlay_blocks_pull` until then. To get past the refusal:
+
+```sh
+agentcfg sync --here    # or: agentcfg park
+git pull
+```
+
+A file parked because upstream changed it gets agentcfg's edit back at the first sync after you pull or merge that change. A file you parked with `agentcfg park` gets it back at the first sync after `HEAD` moves. `agentcfg park --undo` returns either one. The `post-merge` hook runs that sync for the checkout right after a merge pull. `git pull --rebase` does not run `post-merge`, so after a rebase pull the edit comes back at the next sync or session hook. `park` keeps the content of a file you edited by hand, so git shows your change. Before you check out a branch that changes the file, run `agentcfg park` first. `git ls-files -v | grep '^S'` lists every flagged file in a worktree. Run `agentcfg park --all` before you remove agentcfg from a device.
 
 ## Memory sync
 
@@ -327,15 +376,15 @@ Needs you: Nothing.
 Next: Nothing.
 ```
 
-Exit codes: 0 done, 1 done but needs you, 2 refused (including a plan waiting for `--yes`), 3 conflict.
+Exit codes: 0 done, 1 done but needs you, 2 refused (including a plan waiting for `--yes`, and a sync or memory sync skipped because another one holds the lock, which prints one `Sync skipped.` line), 3 conflict. The background hook, watcher and timer always exit 0.
 
-`--json` prints one object with the keys `status` (`applied`, `planned`, `no_change`, `refused` or `conflict`), `changed`, `effect`, `unchanged`, `needs_you`, `next`, `commit` and `pushed`.
+`--json` prints one object with the keys `status` (`applied`, `planned`, `no_change`, `refused` or `conflict`), `changed`, `effect`, `unchanged`, `needs_you`, `next`, `commit` and `pushed`. A skipped sync has status `refused` and adds `skipped` with `reason_code`, `reason` and the holder's `pid`.
 
 ## What it never touches
 
 - Permissions, model choices, auth tokens and Pi approvals.
 - Agent settings other than skills and MCP servers.
-- Git-tracked files outside the policy repo. Repo-level overrides go in git-excluded local files, and when a repo tracks the file that would be needed, agentcfg reports it and writes nothing.
+- Git-tracked files outside the policy repo, with one exception. A per-repo choice goes in a git-excluded local file when the agent has one. When the only file the agent reads is tracked (Pi's `.pi/settings.json`, Codex's `.codex/config.toml`, a Pi or Codex project MCP file), agentcfg edits that file in place and marks it with `git update-index --skip-worktree`, so git ignores the change in that worktree. It does this only for a file with no uncommitted changes, in a worktree without sparse checkout, for an agent that trusts the folder, and, for a skill override, only when the repo's copy differs from yours. Once the edit is no longer needed, agentcfg puts the repo's version back and clears the flag. `status` lists each such file, and `agentcfg park` takes the edits out. See [Tracked files agentcfg edits](#tracked-files-agentcfg-edits).
 - Anything in a native config file that agentcfg did not write, with one exception: an MCP server entry the policy turns off for every agent reading that file. agentcfg records a hash of each key or block it owns.
 - Plugin and package entries, except those a `[plugins]` or `[sources.<alias>]` entry names, those it created for a source, or those it was told to adopt (`adopt = true`).
 

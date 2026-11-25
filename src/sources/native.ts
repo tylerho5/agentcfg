@@ -162,6 +162,15 @@ export function observeNative(lever: NativeLever, key: string): { present: boole
   return { present, enabled: present };
 }
 
+// A record that cannot be read says nothing, so the CLI still gets to decide.
+function marketplacePresent(lever: Exclude<NativeLever, { kind: "pi-package" }>, name: string): boolean {
+  if (lever.kind === "claude-plugin") {
+    return !parses(lever.marketplaces, JSON.parse) || Object.hasOwn(readJsonObject(lever.marketplaces), name);
+  }
+  if (!parses(lever.config, parseToml)) return true;
+  return Object.hasOwn(asRecord(asRecord(parseToml(readText(lever.config) ?? "")).marketplaces), name);
+}
+
 const status = (o: { present: boolean; enabled: boolean }) => (!o.present ? "absent" : o.enabled ? "enabled" : "disabled");
 
 export function pluginName(lever: NativeLever, tree: string, alias: string): string | null {
@@ -387,7 +396,7 @@ async function applyCli(
     }
     case "remove":
       if (observeNative(lever, a.key).present) await step([...spec.uninstall, a.key]);
-      await step(["plugin", "marketplace", "remove", marketName(a.alias)]);
+      if (marketplacePresent(lever, marketName(a.alias))) await step(["plugin", "marketplace", "remove", marketName(a.alias)]);
       delete state.keys[ownedKey(a.alias, a.agent)];
       return `Removed ${a.key} and the ${marketName(a.alias)} marketplace`;
     case "restore":

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readCodexRegion } from "../../src/agents/codex.js";
 import { checkoutAt, type Device } from "../../src/device.js";
 import { parsePolicy } from "../../src/policy/parse.js";
+import { repoChoice } from "../../src/policy/resolve.js";
 import { applyLinks, planLinks } from "../../src/render/links.js";
 import { applyOverrides, planOverrides } from "../../src/render/overrides.js";
 import { loadState } from "../../src/state.js";
@@ -71,18 +72,6 @@ const piFile = (dir = repo) => join(dir, ".pi/settings.json");
 const exclude = () => readFileSync(join(repo, ".git/info/exclude"), "utf8");
 
 describe("personal copy wins", () => {
-  it("reports stale owned entries in tracked settings even when other entries remain wanted", async () => {
-    library(["pr", "other"]);
-    repoCopy("pr");
-    repoCopy("other");
-    commitAll();
-    await run(everywhere(["pr", "other"]));
-    git(repo, "add", "-f", ".pi/settings.json");
-    git(repo, "commit", "-q", "-m", "track settings");
-    const { needsYou } = await run(everywhere(["other"]));
-    expect(needsYou.some((n) => n.reason_code === "cannot_enforce" && n.action.includes("pr"))).toBe(true);
-  });
-
   it("matches by repo folder name, not frontmatter name", async () => {
     library(["pr", "other"]);
     repoCopy("pr", "something-else");
@@ -147,15 +136,112 @@ describe("personal copy wins", () => {
     expect(readFileSync(codexFile, "utf8")).toBe(edited);
   });
 
-  it("refuses and reports when the repo tracks .pi/settings.json", async () => {
+  it("edits a tracked .pi/settings.json under skip-worktree when Pi trusts the repo", async () => {
+    library(["pr"]);
+    write(join(repo, ".agents/skills/pr/SKILL.md"), "---\nname: pr\n---\nteam\n");
+    write(piFile(), "{}\n");
+    commitAll();
+    write(join(home, ".pi/agent/trust.json"), JSON.stringify({ [repo]: true }));
+    const { needsYou } = await run(everywhere(["pr"]));
+    expect(needsYou).toEqual([]);
+    expect(json(piFile()).skills).toEqual(["!pr"]);
+    expect(git(repo, "ls-files", "-v", "--", ".pi/settings.json")).toMatch(/^S /);
+    expect(existsSync(codexFile)).toBe(true);
+  });
+
+  it("turns off a server the repo's tracked .mcp.json defines through Claude's local settings", async () => {
+    library(["pr"]);
+    write(join(repo, ".mcp.json"), JSON.stringify({ mcpServers: { probe: { command: "node" } } }));
+    commitAll();
+    const { needsYou } = await run(`[mcp.probe]\ncommand = "node"\nagents = ["pi"]\n`);
+    expect(needsYou).toEqual([]);
+    expect(json(join(repo, ".claude/settings.local.json")).disabledMcpjsonServers).toEqual(["probe"]);
+    expect(exclude()).toContain("/.claude/settings.local.json");
+  });
+
+  it("uses the repo's copy where repo_copy reaches: no hide, and no link of yours for Pi", async () => {
+    library(["pr"]);
+    write(join(repo, ".agents/skills/pr/SKILL.md"), "---\nname: pr\n---\nteam\n");
+    commitAll();
+    write(join(home, ".pi/agent/trust.json"), JSON.stringify({ [repo]: true }));
+    const text = `[skills]\npr = { agents = ["pi"], repo_copy = { agents = ["pi"], repos = ${HERE} } }\n`;
+    const { needsYou, plan } = await run(text);
+    expect(needsYou).toEqual([]);
+    expect(plan.actions.filter((a) => a.kind === "json")).toEqual([]);
+    const { policy } = parsePolicy(text, readdirSync(lib));
+    const links = await planLinks(policy, device(), "all", loadState());
+    expect(links.actions.filter((a) => a.kind === "link" && a.skill === "pr")).toEqual([]);
+  });
+
+  it("does not report a tracked repo copy that every reading agent with a lever turns off", async () => {
+    library(["pr"]);
+    write(join(repo, ".agents/skills/pr/SKILL.md"), "---\nname: pr\n---\nteam\n");
+    commitAll();
+    const state = loadState();
+    state.links[join(repo, ".agents/skills/pr")] = join(lib, "pr");
+    const { policy } = parsePolicy(`[skills]\npr = { agents = ["antigravity", "claude"] }\n`, readdirSync(lib));
+    await planLinks(policy, device(), "all", state);
+    const again = await planLinks(policy, device(), "all", state);
+    expect(again.needsYou.filter((n) => n.reason_code === "cannot_enforce")).toEqual([]);
+  });
+
+  it("leaves a server the repo's .mcp.json defines on for Claude where repo_copy reaches Claude", async () => {
+    library(["pr"]);
+    write(join(repo, ".mcp.json"), JSON.stringify({ mcpServers: { probe: { command: "node" } } }));
+    commitAll();
+    const { needsYou } = await run(`[mcp.probe]\ncommand = "node"\nagents = ["pi"]\nrepo_copy = { agents = ["claude"], repos = ${HERE} }\n`);
+    expect(needsYou).toEqual([]);
+    expect(existsSync(join(repo, ".claude/settings.local.json"))).toBe(false);
+  });
+
+  it("keeps a subscribed Claude skill out of skillOverrides when its reach leaves the repo", async () => {
+    library(["pr"]);
+    write(join(repo, ".claude/skills/pr/SKILL.md"), "---\nname: pr\n---\nteam\n");
+    commitAll();
+    const text = `[skills]\npr = { agents = ["claude"], repos = { except = ${HERE} }, repo_copy = { agents = ["claude"], repos = ${HERE} } }\n`;
+    const { needsYou, plan } = await run(text);
+    expect(needsYou.filter((n) => n.reason_code === "cannot_enforce")).toHaveLength(1);
+    expect(plan.actions.filter((a) => a.kind === "json" && JSON.stringify(a).includes('"pr"'))).toEqual([]);
+  });
+
+  it("leaves the repo's copy on after a revoke that keeps the skill's settings", async () => {
+    library(["pr"]);
+    write(join(repo, ".claude/skills/pr/SKILL.md"), "---\nname: pr\n---\nteam\n");
+    write(join(repo, ".agents/skills/pr/SKILL.md"), "---\nname: pr\n---\nteam\n");
+    commitAll();
+    write(join(home, ".pi/agent/trust.json"), JSON.stringify({ [repo]: true }));
+    const text = `[skills]\npr = { invocation = "manual", agents = [], repo_copy = {} }\n`;
+    const { policy, errors } = parsePolicy(text, readdirSync(lib));
+    expect(errors).toEqual([]);
+    expect(repoChoice(policy, "skill:pr", "claude", "github.com/o/app", true)).toBe("subscribe");
+    const { needsYou, plan } = await run(text);
+    expect(needsYou).toEqual([]);
+    expect(plan.actions.filter((a) => a.kind === "json")).toEqual([]);
+  });
+
+  it("does not report a tracked repo copy an agent without a lever is subscribed to", async () => {
+    library(["pr"]);
+    write(join(repo, ".agents/skills/pr/SKILL.md"), "---\nname: pr\n---\nteam\n");
+    commitAll();
+    const state = loadState();
+    state.links[join(repo, ".agents/skills/pr")] = join(lib, "pr");
+    const { policy, errors } = parsePolicy(`[skills]\npr = { agents = ["claude"], repo_copy = { agents = ["antigravity"], repos = ${HERE} } }\n`, readdirSync(lib));
+    expect(errors).toEqual([]);
+    await planLinks(policy, device(), "all", state);
+    const again = await planLinks(policy, device(), "all", state);
+    expect(again.needsYou.filter((n) => n.reason_code === "cannot_enforce")).toEqual([]);
+  });
+
+  it("leaves a tracked .pi/settings.json alone when the repo copy matches the personal one", async () => {
     library(["pr"]);
     repoCopy("pr");
     write(piFile(), "{}\n");
     commitAll();
-    const { needsYou } = await run(everywhere(["pr"]));
-    expect(needsYou).toEqual([expect.objectContaining({ reason_code: "no_local_lever" })]);
+    write(join(home, ".pi/agent/trust.json"), JSON.stringify({ [repo]: true }));
+    const { needsYou, plan } = await run(everywhere(["pr"]));
+    expect(needsYou).toEqual([]);
+    expect(plan.unchanged.map((u) => u.reason_code)).toEqual(["identical_repo_copy"]);
     expect(readFileSync(piFile(), "utf8")).toBe("{}\n");
-    expect(existsSync(codexFile)).toBe(true);
   });
 
   it("the shared exclude block keeps link lines and override lines across both writers", async () => {

@@ -5,13 +5,14 @@ import { dirname, isAbsolute, join } from "node:path";
 import type { Env } from "../agents/registry.js";
 import { needs, note, result } from "../commands/common.js";
 import { discoverCheckouts, type Checkout, type Device } from "../device.js";
+import { loadState, seenCheckouts } from "../state.js";
 import { runCommand, type Runner } from "../exec.js";
 import { failure, runGit, type GitResult } from "../git.js";
 import { appendJournal, utc, type JournalEvent } from "../journal.js";
 import { NAME } from "../name.js";
-import type { Change, NeedsYou, Result, Unchanged } from "../output.js";
+import { skippedResult, type Change, type NeedsYou, type Result, type Unchanged } from "../output.js";
 import { redactUrl } from "../redact.js";
-import { classifyRemote, remoteReasonLine, withLock } from "../repo.js";
+import { classifyRemote, lockHolderPid, remoteReasonLine, withLock } from "../repo.js";
 import type { SyncDeps } from "../sync.js";
 import { centralUrl, hubNetworkEnv, isHubUnreachable, mirrorDivergedAction } from "./central.js";
 import type { MemoryConfig } from "./config.js";
@@ -148,6 +149,8 @@ interface Checkouts {
   at: number;
   list: () => Promise<Checkout[]>;
   keys: () => Promise<Map<string, string>>;
+  // checkouts a session-hook sync recorded on this device, keyed like `keys`
+  recorded: () => Promise<Map<string, string>>;
 }
 const checkouts = new Map<string, Checkouts>();
 
@@ -157,16 +160,27 @@ function cachedCheckouts(device: Device, home: string, nowMs: number): { found: 
   if (hit && nowMs - hit.at < CHECKOUTS_TTL_MS) return { found: hit, fresh: false };
   let list: Promise<Checkout[]> | undefined;
   let keys: Promise<Map<string, string>> | undefined;
+  let recorded: Promise<Map<string, string>> | undefined;
+  const keyed = async (paths: string[]) => {
+    const out = new Map<string, string>();
+    for (const p of paths) {
+      const key = await projectKey(p, home).catch(() => null);
+      if (key !== null && !out.has(key)) out.set(key, p);
+    }
+    return out;
+  };
   const found: Checkouts = {
     at: nowMs,
     list: () => (list ??= discoverCheckouts(device).catch(() => [])),
-    keys: () => (keys ??= (async () => {
-      const out = new Map<string, string>();
-      for (const c of await found.list()) {
-        const key = await projectKey(c.path, home).catch(() => null);
-        if (key !== null && !out.has(key)) out.set(key, c.path);
+    keys: () => (keys ??= (async () => keyed((await found.list()).map((c) => c.path)))()),
+    recorded: () => (recorded ??= (async () => {
+      let seen: string[] = [];
+      try {
+        seen = seenCheckouts(loadState()).map(([, p]) => p).filter((p) => existsSync(p));
+      } catch {
+        // an unreadable render state leaves only the search_roots checkouts
       }
-      return out;
+      return keyed(seen);
     })()),
   };
   checkouts.set(home, found);
@@ -179,7 +193,8 @@ function locator(cfg: MemoryConfig, env: Env, home: string, { found, fresh }: Re
   const locate = async (_store: string, key: string): Promise<string | null> => {
     const parts = key.split("/");
     if (parts.includes("..")) return null;
-    if (parts[0] !== "home") return usable((await found.keys()).get(key) ?? null);
+    // render also uses checkouts that session hooks recorded, which search_roots may not cover
+    if (parts[0] !== "home") return usable((await found.keys()).get(key) ?? (await found.recorded()).get(key) ?? null);
     const p = join(home, ...parts.slice(1));
     return usable(existsSync(p) ? p : null);
   };
@@ -565,6 +580,6 @@ export async function memorySync(deps: MemorySyncDeps = {}): Promise<Result> {
   if (!isReady(ready)) return ready;
   const r = await withLock(() => pass(ready, deps), { name: "memory.lock" }).catch((e: unknown) =>
     result("no_change", { changedText: "Nothing.", needsYou: [needs("memory_sync_failed", `Memory sync failed: ${message(e)}; fix it, then run ${NAME} memory sync`)] }));
-  if (r === "busy") return result("no_change", { changedText: "Nothing.", unchanged: [note("memory_sync_busy", "Another memory sync is running; this one did nothing")] });
+  if (r === "busy") return skippedResult("memory_sync_busy", "memory sync", lockHolderPid({ name: "memory.lock" }));
   return r;
 }

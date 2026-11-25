@@ -192,6 +192,16 @@ describe("skill links", () => {
     expect(loadState().links).toEqual({});
   });
 
+  it("raises no skill_missing for a skill only repos ship", async () => {
+    library(["pr"]);
+    checkout("code/alpha", "git@github.com:o/alpha.git");
+    const text = `[skills]\ngh-stack = { agents = { except = ["codex"] } }\n`;
+    const { policy, errors } = parsePolicy(text, readdirSync(lib), {}, undefined, ["gh-stack"]);
+    expect(errors).toEqual([]);
+    const plan = await planLinks(policy, device(), "all", loadState());
+    expect(plan.needsYou.map((n) => n.reason_code)).not.toContain("skill_missing");
+  });
+
   it("never links a git-tracked path", async () => {
     library(["a"]);
     const repo = checkout("code/alpha", "git@github.com:o/alpha.git");

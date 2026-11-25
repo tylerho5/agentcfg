@@ -8,39 +8,50 @@ import { EditConflictError, editFile, TrackedCheckError, TrackedPathError } from
 import { runGit } from "../git.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import type { NeedsYou } from "../output.js";
-import { applyLinks, inside, planLinks } from "../render/links.js";
+import { applyLinks, deepestWorktree, inside, planLinks } from "../render/links.js";
+import { overlayFiles, preflightOverlays, readOverlay, settleOverlays } from "../overlay.js";
+import { activeAgents, loadRegistry } from "../agents/registry.js";
 import { applyOverrides, planOverrides } from "../render/overrides.js";
+import { pluginStates } from "../render/plugin-state.js";
+import { planPlugins } from "../render/plugins.js";
+import { applyMcp, planMcp } from "../render/mcp.js";
 import { withLock } from "../repo.js";
-import { loadState } from "../state.js";
+import { loadState, saveState } from "../state.js";
 import { gitPath } from "../worktrees.js";
 import { emptyStep, launchCommand, quotePath, type Launch, type Spawner, type Step } from "./launch.js";
 import { parsePolicyAt } from "../sources/catalog.js";
 
 export const POST_CHECKOUT = "post-checkout";
+// After a pull or merge, puts back the overlays a moved HEAD unparks.
+export const POST_MERGE = "post-merge";
+const HOOKS = [POST_CHECKOUT, POST_MERGE] as const;
+type Hook = (typeof HOOKS)[number];
 export const LOCK_WAIT_MS = 5_000;
 export const HOOK_WAIT_MS = 2_000;
-const BEGIN = `# >>> ${NAME} ${POST_CHECKOUT} >>>`;
-const END = `# <<< ${NAME} ${POST_CHECKOUT} <<<`;
+const begin = (hook: Hook) => `# >>> ${NAME} ${hook} >>>`;
+const end = (hook: Hook) => `# <<< ${NAME} ${hook} <<<`;
+const hookArgs = (hook: Hook) => (hook === POST_CHECKOUT ? ['"$1"', '"$2"', '"$3"'] : ["merge"]);
 const RC = `${NAME.replace(/\W/g, "_")}_rc`;
 const SH = /^#!\s*(\S*\/)?(env\s+)?(sh|bash|dash|zsh|ksh)\b/;
 const ESCAPES = /^\s*(exit|exec|\.|source)(\s|$)/m;
 
-export function postCheckoutBlock(l: Launch, platform: NodeJS.Platform = process.platform): string {
+export function postCheckoutBlock(l: Launch, platform: NodeJS.Platform = process.platform, hook: Hook = POST_CHECKOUT): string {
   return [
-    BEGIN,
+    begin(hook),
     `${RC}=$?`,
-    `if [ "$3" = "1" ] && [ -f ${quotePath(l.cli, platform)} ]; then`,
-    `  ${launchCommand(l, ["hook", "git", '"$1"', '"$2"', '"$3"'], platform)} </dev/null >/dev/null 2>&1 || true`,
+    `if ${hook === POST_CHECKOUT ? '[ "$3" = "1" ] && ' : ""}[ -f ${quotePath(l.cli, platform)} ]; then`,
+    `  ${launchCommand(l, ["hook", "git", ...hookArgs(hook)], platform)} </dev/null >/dev/null 2>&1 || true`,
     "fi",
     `exit $${RC}`,
-    END,
+    end(hook),
   ].join("\n");
 }
 
 // null: an existing hook agentcfg cannot safely chain into (not sh, exits early, or sources a hook manager's script).
-export function chainPostCheckout(current: string | null, block: string): string | null {
+export function chainPostCheckout(current: string | null, block: string, hook: Hook = POST_CHECKOUT): string | null {
   if (current === null || current.trim() === "") return `#!/bin/sh\n${block}\n`;
-  const b = current.indexOf(BEGIN);
+  const END = end(hook);
+  const b = current.indexOf(begin(hook));
   const e = current.indexOf(END);
   const has = b >= 0 && e > b;
   const theirs = has ? current.slice(0, b) + current.slice(e + END.length) : current;
@@ -53,13 +64,25 @@ export function chainPostCheckout(current: string | null, block: string): string
 
 export async function installGitHook(hooksDir: string, l: Launch, platform: NodeJS.Platform = process.platform): Promise<Step> {
   const step = emptyStep();
-  const file = join(hooksDir, POST_CHECKOUT);
-  const block = postCheckoutBlock(l, platform);
+  for (const hook of HOOKS) {
+    const s = await installOne(hooksDir, hook, l, platform);
+    step.changed.push(...s.changed);
+    step.needsYou.push(...s.needsYou);
+    // A post-checkout that cannot be chained belongs to a hook manager; its post-merge is that manager's too.
+    if (s.needsYou.length) break;
+  }
+  return step;
+}
+
+async function installOne(hooksDir: string, hook: Hook, l: Launch, platform: NodeJS.Platform): Promise<Step> {
+  const step = emptyStep();
+  const file = join(hooksDir, hook);
+  const block = postCheckoutBlock(l, platform, hook);
   let created = false;
   let refused = false;
   try {
     const wrote = await editFile(file, (current) => {
-      const next = chainPostCheckout(current, block);
+      const next = chainPostCheckout(current, block, hook);
       created = current === null;
       refused = next === null;
       return next ?? undefined;
@@ -67,23 +90,23 @@ export async function installGitHook(hooksDir: string, l: Launch, platform: Node
     if (refused) {
       step.needsYou.push({
         reason_code: "git_hook_unchainable",
-        action: unchainable(file, l, platform),
+        action: unchainable(file, l, platform, hook),
       });
     } else if (wrote) {
       await chmod(file, created ? 0o755 : ((await stat(file)).mode & 0o7777) | 0o111);
-      step.changed.push({ operation: "hook", item: `git:${POST_CHECKOUT}`, summary: `${created ? "Installed" : "Updated"} the ${POST_CHECKOUT} hook in ${file}` });
+      step.changed.push({ operation: "hook", item: `git:${hook}`, summary: `${created ? "Installed" : "Updated"} the ${hook} hook in ${file}` });
     }
   } catch (e) {
     if (!(e instanceof TrackedPathError || e instanceof TrackedCheckError || e instanceof EditConflictError || (e as NodeJS.ErrnoException).code)) throw e;
     const why = e instanceof TrackedPathError ? "it is tracked by git" : (e as Error).message;
-    step.needsYou.push({ reason_code: "git_hook_failed", action: `Could not install the ${POST_CHECKOUT} hook in ${file} (${why}); new worktrees there get skills on the next sync.` });
+    step.needsYou.push({ reason_code: "git_hook_failed", action: `Could not install the ${hook} hook in ${file} (${why}); new worktrees there get skills on the next sync.` });
   }
   return step;
 }
 
-const unchainable = (where: string, l: Launch, platform: NodeJS.Platform) =>
+const unchainable = (where: string, l: Launch, platform: NodeJS.Platform, hook: Hook = POST_CHECKOUT) =>
   `${where} cannot be extended safely (not a plain sh script, it exits early, or it hands off to a hook manager such as husky); ` +
-  `add this line to the hook script that actually runs (for husky, .husky/${POST_CHECKOUT}): ${launchCommand(l, ["hook", "git", '"$1"', '"$2"', '"$3"'], platform)} || true`;
+  `add this line to the hook script that actually runs (for husky, .husky/${hook}): ${launchCommand(l, ["hook", "git", ...hookArgs(hook)], platform)} || true`;
 
 interface HookDirs {
   dirs: string[];
@@ -129,8 +152,8 @@ export async function ensureGitHooks(checkouts: string[], l: Launch, platform: N
   const found = await hookDirs(checkouts, l, platform);
   out.push(...found.needsYou.filter((n) => n.reason_code === "git_hook_failed"));
   for (const dir of found.dirs) {
-    const text = await readFile(join(dir, POST_CHECKOUT), "utf8").catch(() => null);
-    if (text?.includes(BEGIN)) continue;
+    const texts = await Promise.all(HOOKS.map((h) => readFile(join(dir, h), "utf8").catch(() => null)));
+    if (texts.every((t, i) => t?.includes(begin(HOOKS[i]!)))) continue;
     const s = await installGitHook(dir, l, platform);
     out.push(...s.needsYou.filter((n) => n.reason_code !== "git_hook_unchainable"));
   }
@@ -160,17 +183,57 @@ export async function renderWorktree(cwd: string, env: Env = process.env, lockWa
       const links = await planLinks(parsed.policy, device, wt, state, env);
       await applyLinks(links.actions.filter((a) => a.kind === "exclude" || inside(wt, a.path)), state, { prefer: device.linkKind });
       const co = await checkoutAt(wt);
-      const over = await planOverrides(parsed.policy, device, co, state, env);
-      await applyOverrides(over.actions.filter((a) => a.kind !== "json" || inside(wt, a.file)), state);
+      const here = (w: string) => sameDir(w, wt);
+      // A file belongs to the deepest worktree holding it, so a primary worktree never writes into a nested one.
+      const mine = (file: string) => {
+        const w = deepestWorktree(co.worktrees, file);
+        return !!w && here(w);
+      };
+      await preflightOverlays(state, here);
+      const plugins = pluginStates(parsed.policy, device, state, env);
+      const over = await planOverrides(parsed.policy, device, co, state, env, plugins);
+      await applyOverrides(over.actions.filter((a) => a.kind !== "json" || mine(a.file)), state);
+      const registry = loadRegistry(parsed.policy, env);
+      const agents = activeAgents(parsed.policy).filter((a) => registry[a]);
+      const plug = await planPlugins({ policy: parsed.policy, inventory: plugins.inventory, registry, agents, state, checkout: co, env });
+      await applyOverrides(plug.actions.filter((a) => a.kind === "plugin" && a.checkout && mine(a.file)), state);
+      const mcp = await planMcp(parsed.policy, device, wt, state, { env });
+      await applyMcp(mcp.actions.filter((a) => (a.kind === "json" || a.kind === "codex") && a.scope !== "user" && mine(a.file)), state);
+      await settleOverlays(state, here);
+      saveState(state);
     });
     if (r !== "busy" || Date.now() > deadline) return;
     await sleep(200);
   }
 }
 
-// Acts on a branch checkout from a null previous HEAD: what `git worktree add` passes.
+const sameDir = (a: string, b: string) => {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
+  }
+};
+
+// Every pull in every checkout runs post-merge; only a worktree with an overlay record needs the render.
+async function hasOverlay(cwd: string): Promise<boolean> {
+  try {
+    const top = await runGit(cwd, ["rev-parse", "--show-toplevel"]);
+    if (top.status !== 0) return false;
+    const state = loadState();
+    return overlayFiles(state).some((f) => {
+      const rec = readOverlay(state, f);
+      return !!rec && sameDir(rec.worktree, top.stdout);
+    });
+  } catch {
+    return false;
+  }
+}
+
+// Acts on a branch checkout from a null previous HEAD (what `git worktree add` passes), and on post-merge.
 export async function gitHook(args: string[], cwd: string, env: Env = process.env, lockWaitMs = LOCK_WAIT_MS): Promise<void> {
-  if (args[2] !== "1" || !/^0+$/.test(args[0] ?? "")) return;
+  if (args[0] !== "merge" && (args[2] !== "1" || !/^0+$/.test(args[0] ?? ""))) return;
+  if (args[0] === "merge" && !(await hasOverlay(cwd))) return;
   await renderWorktree(cwd, env, lockWaitMs).catch(() => undefined);
 }
 

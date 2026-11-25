@@ -4,6 +4,8 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Runner } from "../../src/exec.js";
 import { NAME } from "../../src/name.js";
+import { exitCode, renderText } from "../../src/output.js";
+import { machineId } from "../../src/repo.js";
 import { centralUrl } from "../../src/memory/central.js";
 import { parseMemoryConfig } from "../../src/memory/config.js";
 import { loadMemoryState, saveMemoryState } from "../../src/memory/state.js";
@@ -255,6 +257,21 @@ describe("memorySync", { timeout: 30_000 }, () => {
     };
   }
 
+  it("a memory sync skipped on a held lock reports one skipped line and is refused", async () => {
+    const bare = join(root, "central.git").replace(/\\/g, "/");
+    bareRepo("central", remoteToml(bare));
+    const a = device("a", bare);
+    const pid = process.ppid;
+    put(join(a.home, ".config", NAME, "memory.lock"), JSON.stringify({ pid, machine: machineId(), at: Date.now(), owner: "other" }));
+
+    const r = await a.sync();
+    expect(r.status).toBe("refused");
+    expect(r.skipped).toEqual({ reason_code: "memory_sync_busy", reason: expect.stringContaining(`pid ${pid}`), pid });
+    expect(renderText(r)).toBe(`Sync skipped. Another memory sync (pid ${pid}) holds the lock, so nothing was checked or changed.
+`);
+    expect(exitCode(r)).toBe(2);
+  });
+
   it("a device that joins after memory exists receives it, and its own memory reaches the others", async () => {
     const { a, claudeA, joinB } = lateJoin({ "z.md": fact("z") });
     const { b, claudeB } = await joinB();
@@ -389,6 +406,17 @@ describe("memorySync", { timeout: 30_000 }, () => {
     b.project("proj");
     await b.sync();
     expect(read(join(claudeNative(b, "proj"), "x.md"))).toBe(fact("x"));
+  });
+
+  it("a project with no memory folder yet is restored into a checkout session hooks recorded, with no search_roots", async () => {
+    const { a, b } = pair();
+    const origin = (p: string) => (g(p, "init", "-q"), g(p, "remote", "add", "origin", "git@github.com:o/proj.git"), p);
+    put(join(a.claude(origin(a.project("proj"))), "a.md"), fact("a"));
+    await a.sync();
+    const projB = origin(b.project("proj"));
+    put(join(b.home, ".config", NAME, "owned.json"), JSON.stringify({ keys: { "seen:github.com/o/proj": JSON.stringify({ path: projB }) } }));
+    await b.sync();
+    expect(read(join(claudeNative(b, "proj"), "a.md"))).toBe(fact("a"));
   });
 
   it("a project that gains the other device's remote is re-keyed there, and both devices converge", async () => {
