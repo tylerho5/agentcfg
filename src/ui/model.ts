@@ -1,15 +1,17 @@
 import { basename } from "node:path";
 import { checkoutAt, type Checkout } from "../device.js";
 import { knownItems, seenRepos, type Workspace } from "../commands/common.js";
+import { shipsFor } from "../ships.js";
 import { normalizeRemote } from "../identity.js";
 import { installsOf, nativeSourceOf, type DeviceInventory, type PluginEntry } from "../inventory.js";
 import { agentLabel } from "../output.js";
-import { expandItems, explain, literalRepos, sourceMode } from "../policy/resolve.js";
+import { expandItems, explain, literalRepos, repoChoice, sourceMode, type RepoChoice } from "../policy/resolve.js";
 import { parseItemId, type Policy } from "../policy/types.js";
 import { cellAt, pluginsAt, pluginSkills, type PluginState } from "../render/plugin-state.js";
 
-export type CellState = "on" | "off" | "unset" | "plugin" | "observed" | "n/a";
-export interface Cell { state: CellState; readOnly: null | { reason: string }; tracked: boolean }
+export type CellState = "on" | "off" | "repo" | "unset" | "plugin" | "observed" | "n/a";
+// ships: the project's repo ships the item for this agent, so a toggle cycles on (yours), repo (the repo's copy), off.
+export interface Cell { state: CellState; readOnly: null | { reason: string }; tracked: boolean; ships?: true }
 export interface Row { item: string; group: "plugin" | "mcp" | "skill"; cells: Record<string, Cell> }
 // identity null is user scope
 export interface Project { name: string; identity: string | null; path: string | null }
@@ -20,6 +22,7 @@ export interface Invocation {
   item: string;
   agents?: string[];
   repo?: string;
+  repoCopy?: true;
   argv: string[];
 }
 
@@ -58,6 +61,8 @@ interface Context {
   inventory: DeviceInventory;
   on: PluginState;
   viewOnly: boolean;
+  // The skill and MCP items the project's repo ships, by agent.
+  ships: Record<string, Set<string>>;
 }
 
 async function checkoutOf(ws: Workspace, project: Project): Promise<Checkout | null> {
@@ -72,7 +77,10 @@ async function context(ws: Workspace, project: Project, device: string): Promise
   const inventory = ws.inventory[device] ?? { device, observedAt: "", plugins: [], external: {} };
   const checkout = viewOnly ? null : await checkoutOf(ws, project);
   const on = await pluginsAt({ registry: ws.registry, agents: ws.agents, inventory, checkout });
-  return { ws, repo: project.identity, inventory, on, viewOnly };
+  const repo = project.identity;
+  const ships = Object.fromEntries(await Promise.all(ws.agents.map(async (a) =>
+    [a, repo ? await shipsFor(ws.registry[a]!, a, repo, checkout ? [checkout] : [], inventory.external) : new Set<string>()] as const)));
+  return { ws, repo, inventory, on, viewOnly, ships };
 }
 
 const isPluginGroup = (item: string) => ["plugin", "source"].includes(parseItemId(item)?.kind ?? "");
@@ -107,6 +115,8 @@ function leverReason(ctx: Context, item: string, agent: string, found: PluginEnt
   return null;
 }
 
+const CHOICE_STATE: Record<RepoChoice, CellState> = { subscribe: "repo", override: "on", disable: "off" };
+
 function cell(ctx: Context, item: string, agent: string): Cell {
   const ro = (reason: string | null) => (ctx.viewOnly ? { reason: "view-only: another device" } : reason === null ? null : { reason });
   const p = ctx.ws.policy;
@@ -126,6 +136,8 @@ function cell(ctx: Context, item: string, agent: string): Cell {
   const by = parsed.kind === "skill" ? pluginSkills(ctx.inventory, agent, ctx.on[agent]).get(parsed.name) : undefined;
   if (by?.length) return { state: "plugin", readOnly: ro(`delivered by ${by.map((b) => b.label).join(", ")}`), tracked: false };
   const e = explain(p, item, agent, ctx.repo);
+  const choice = ctx.repo && ctx.ships[agent]?.has(item) ? repoChoice(p, item, agent, ctx.repo, true) : null;
+  if (choice) return { state: CHOICE_STATE[choice], readOnly: ro(null), tracked: false, ships: true };
   return { state: e.visible ? "on" : e.entry ? "off" : "unset", readOnly: ro(e.retired ? "retired" : null), tracked: false };
 }
 
@@ -159,6 +171,18 @@ const ON: ReadonlySet<CellState> = new Set(["on", "observed", "plugin"]);
 export const repoArg = (ws: Workspace, project: Project) =>
   project.identity && project.path && !ws.repos.some((r) => key(r.identity) === key(project.identity!)) ? project.path : project.identity;
 
+// A cell in a repo that ships the item cycles on, repo, off; an item only repos ship has no copy of yours, so repo, off.
+// A row with such cells follows them, and goes to the start of the cycle when they differ. Other cells switch on and off.
+function nextState(p: Policy, item: string, cells: Cell[]): "on" | "repo" | "off" {
+  const shipping = cells.filter((c) => c.ships);
+  const same = shipping.every((c) => c.state === shipping[0]?.state) ? shipping[0]?.state : null;
+  if (shipping.length) {
+    if (p.repoOnly?.includes(item)) return same === "repo" ? "off" : "repo";
+    return same === "on" ? "repo" : same === "repo" ? "off" : "on";
+  }
+  return cells.every((c) => ON.has(c.state)) ? "off" : "on";
+}
+
 export async function toggle(ws: Workspace, project: Project, item: string, agents: string[]): Promise<Invocation | Refusal> {
   const ctx = await context(ws, project, ws.device.device);
   const have = agents.filter((a) => cell(ctx, item, a).state !== "n/a");
@@ -166,12 +190,14 @@ export async function toggle(ws: Workspace, project: Project, item: string, agen
   const cells = agents.map((a) => cell(ctx, item, a));
   const locked = cells.find((c) => c.readOnly)?.readOnly;
   if (locked) return { refused: true, reason: locked.reason };
-  const turnOn = !cells.every((c) => ON.has(c.state));
+  const next = nextState(ws.policy, item, cells);
   const all = ws.agents.length === new Set(agents).size && ws.agents.every((a) => agents.includes(a));
   // User scope stands for every scope, as the user-scope column always has.
   const repo = repoArg(ws, project);
   const scope = { ...(all ? {} : { agents: [...agents] }), ...(repo ? { repo } : {}) };
   const flags = [...(scope.agents ?? []).flatMap((a) => ["--agent", a]), ...(scope.repo ? ["--repo", scope.repo] : [])];
-  const command = turnOn ? "give" : "deny";
-  return { command, item, ...scope, argv: [command, item, ...flags] };
+  const command = next === "off" ? "deny" : "give";
+  // An item only repos ship is the repo's copy wherever its entry reaches, so a plain give turns it to repo.
+  const copy = next === "repo" && !ws.policy.repoOnly?.includes(item) ? { repoCopy: true as const } : {};
+  return { command, item, ...scope, ...copy, argv: [command, item, ...flags, ...(copy.repoCopy ? ["--repo-copy"] : [])] };
 }

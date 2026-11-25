@@ -137,7 +137,7 @@ Capture skips an ignored server for that agent, and render neither writes nor re
 | `restore <server>` | Bring back an MCP server an agent removed on this device (`--agent`) |
 | `status` | Check rendered config against the policy |
 | `park [<file>...]` | Take agentcfg's edits out of tracked files in this worktree, the named files, or every one with `--all`; `--undo` lets them return at the next sync |
-| `explain <item>` | Explain why an item resolves the way it does |
+| `explain <item>` | Explain why an item resolves the way it does, and, with `--repo`, the repo choice where that repo ships the item |
 | `matrix` | Show every item by agent and scope (`--repo` or `--agent`) |
 | `log [--since <date>]` | Show recent events |
 | `import [--force]` | Write a first policy from this machine's current state |
@@ -217,7 +217,9 @@ Each device's sync writes what it observes (plugins and packages with the skills
 | `tab` | Move between the project list and the grid |
 | `q` | Quit |
 
-A cell shows `on`, `off`, `·` (the item has no entry), `(plg)` (a plugin delivers the skill) or `n/a` (no device has that plugin installed for the agent). A dim `on` is a plugin with no entry, left as installed. `·R` marks a read-only cell and `·T` a cell that a tracked project file sets and agentcfg cannot edit there (the file has uncommitted changes, for example). `n/a` cells are read-only, and `a` leaves them out.
+A cell shows `on`, `off`, `repo` (the agent uses the repo's own copy), `·` (the item has no entry), `(plg)` (a plugin delivers the skill) or `n/a` (no device has that plugin installed for the agent). A dim `on` is a plugin with no entry, left as installed. `·R` marks a read-only cell and `·T` a cell that a tracked project file sets and agentcfg cannot edit there (the file has uncommitted changes, for example). `n/a` cells are read-only, and `a` leaves them out.
+
+In a project whose repo ships the item (see [Items a repo ships](#items-a-repo-ships)), `space` cycles a cell `on` (override), `repo` (subscribe), `off` (disable), running `give`, `give --repo-copy` and `deny`. An item only repos ship cycles `repo` and `off`. agentcfg learns what a repo ships from its checkout on this device, or from the device's record in `devices/<device>.toml` when no checkout is here. `a` follows the cells that cycle, and when they hold different values it sends them all to the start of the cycle, `on`, or `repo` for an item only repos ship.
 
 `+ add path…` opens a project by typed path. Other devices are view-only. A retired skill's cells, and cells agentcfg cannot enforce, are read-only. A change is written to agent config at once for user scope, for checkouts under `search_roots`, and for every checkout an agent session has started in on this device. A checkout no session has started in yet is written by the sync that the first session there runs, which can finish after that session has read its config; to write it sooner, run `agentcfg sync --here` in it. Agents read the change at their next session start, except that Claude picks up changes live.
 
