@@ -27,6 +27,7 @@ import { pluginStates } from "./render/plugin-state.js";
 import { planPlugins } from "./render/plugins.js";
 import { appendJournal, journalFile, utc, type JournalEvent } from "./journal.js";
 import { preflightOverlays, settleOverlays } from "./overlay.js";
+import { unreadOverlay } from "./overlay-readers.js";
 import { getSecret, setSecret } from "./secrets.js";
 import { loadState, saveState, seenCheckouts, type State } from "./state.js";
 import { clearRemoved } from "./surfaces.js";
@@ -389,9 +390,11 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   const registry = loadRegistry(policy, ctx.env);
   const agents = activeAgents(policy).filter((a) => registry[a]);
   let checkouts: Checkout[] = [];
+  let discovered = true;
   try {
     checkouts = await discoverCheckouts(scoped);
   } catch (e) {
+    discovered = false;
     out.needsYou.push({ reason_code: "discovery_failed", action: `Could not list the checkouts under ${scoped.searchRoots.join(", ")} (${safeMessage(e)}); repo scopes were skipped.` });
   }
   const now = ctx.now();
@@ -738,7 +741,10 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   });
 
   await unit("all", async () => {
-    const end = await settleOverlays(state, rendered);
+    const end = await settleOverlays(state, rendered, {
+      unread: unreadOverlay(registry, agents, checkouts, ctx.env),
+      outside: ctx.opts.scope === "all" && discovered,
+    });
     renderNeeds.push(...end.needsYou);
     notes.push(...end.unchanged);
     storeNote(out, saveState(state));
