@@ -1,0 +1,8 @@
+{"name":"copy-holds","policy":"[skills]\nitA = { repo_copy = { agents = [\"a0\"], repos = [\"github.com/o/r0\"] } }\n","item":"skill:itA","agent":"a0","repo":"github.com/o/r0","choice":"subscribe"}
+{"name":"copy-other-agent","policy":"[skills]\nitA = { repo_copy = { agents = [\"a0\"], repos = [\"github.com/o/r0\"] } }\n","item":"skill:itA","agent":"a1","repo":"github.com/o/r0","choice":"override"}
+{"name":"copy-other-repo","policy":"[skills]\nitA = { repo_copy = { agents = [\"a0\"], repos = [\"github.com/o/r0\"] } }\n","item":"skill:itA","agent":"a0","repo":"github.com/o/r1","choice":"override"}
+{"name":"no-copy-visible","policy":"[skills]\nitA = { agents = [\"a0\"] }\n","item":"skill:itA","agent":"a0","repo":"github.com/o/r0","choice":"override"}
+{"name":"no-copy-hidden","policy":"[skills]\nitA = { agents = [\"a0\"] }\n","item":"skill:itA","agent":"a1","repo":"github.com/o/r0","choice":"disable"}
+{"name":"copy-wins-over-hidden","policy":"[skills]\nitA = { agents = [\"a0\"], repo_copy = { agents = [\"a1\"] } }\n","item":"skill:itA","agent":"a1","repo":"github.com/o/r1","choice":"subscribe"}
+{"name":"no-entry","policy":"","item":"skill:itA","agent":"a0","repo":"github.com/o/r0","choice":"none"}
+{"name":"retired","policy":"[skills]\nitA = { lifecycle = \"retired\" }\n","item":"skill:itA","agent":"a0","repo":"github.com/o/r0","choice":"none"}

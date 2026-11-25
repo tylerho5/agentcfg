@@ -7,10 +7,11 @@ import { checkoutAt } from "../../src/device.js";
 import type { DeviceInventory, PluginEntry } from "../../src/inventory.js";
 import type { NeedsYou, Unchanged } from "../../src/output.js";
 import { parsePolicy } from "../../src/policy/parse.js";
+import { settleOverlays } from "../../src/overlay.js";
 import { applyOverrides } from "../../src/render/overrides.js";
 import type { RenderOutcome } from "../../src/render/outcome.js";
 import { planPlugins } from "../../src/render/plugins.js";
-import { loadState } from "../../src/state.js";
+import { loadState, saveState } from "../../src/state.js";
 import { git, tempDir } from "../helpers/git.js";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
@@ -82,6 +83,8 @@ async function render(text: string, inv: DeviceInventory) {
     out.unchanged.push(...plan.unchanged, ...res.unchanged);
     out.outcomes.push(...res.outcomes);
   }
+  out.needsYou.push(...(await settleOverlays(state, () => true)).needsYou);
+  saveState(state);
   return out;
 }
 
@@ -175,16 +178,34 @@ describe.each(LEVERS)("$agent plugin toggle", (lever) => {
   });
 });
 
-it("a tracked checkout file is refused in its worktree and the other worktree is still written", async () => {
+const flagged = (wt: string, rel: string) => git(wt, "ls-files", "-v", "--", rel).startsWith("S ");
+
+it("a tracked checkout file is edited under skip-worktree in its worktree and written plainly in the other", async () => {
   const tracked = join(repo, ".claude/settings.local.json");
   write(tracked, "{}\n");
   git(repo, "add", "-f", ".claude/settings.local.json");
   git(repo, "commit", "-q", "-m", "track");
   const r = await render(foo(offFor("claude", REPO)), inventory([plugin("claude", "foo@m1")]));
-  expect(read(tracked)).toBe("{}\n");
-  expect(r.needsYou).toContainEqual(expect.objectContaining({ reason_code: "tracked_settings", agent: "claude", scope: `repo:${REPO}` }));
-  expect(r.needsYou.find((n) => n.reason_code === "tracked_settings")!.action).toContain(tracked);
+  expect(r.needsYou).toEqual([]);
+  expect(jsonAt(tracked)).toEqual({ enabledPlugins: { "foo@m1": false } });
+  expect(flagged(repo, ".claude/settings.local.json")).toBe(true);
   expect(jsonAt(join(side, ".claude/settings.local.json"))).toEqual({ enabledPlugins: { "foo@m1": false } });
+});
+
+it("a deny turns a repo's own Codex plugin table off in place, and release restores the file byte for byte", async () => {
+  const rel = ".codex/config.toml";
+  const team = `model = "m"\n\n[plugins."foo@m1"]\nenabled = true\n`;
+  write(join(repo, rel), team);
+  git(repo, "add", "-f", rel);
+  git(repo, "commit", "-q", "-m", "team codex");
+  const inv = inventory([plugin("codex", "foo@m1", { scope: "project", projects: [repo] })]);
+  const r = await render(foo(offFor("codex", REPO)), inv);
+  expect(r.needsYou).toEqual([]);
+  expect(read(join(repo, rel))).toBe(`model = "m"\n\n[plugins."foo@m1"]\nenabled = false\n`);
+  expect(flagged(repo, rel)).toBe(true);
+  await render("", inv);
+  expect(read(join(repo, rel))).toBe(team);
+  expect(flagged(repo, rel)).toBe(false);
 });
 
 it("a plugin gone from this device clears its checkout entries and does not restore the user value", async () => {

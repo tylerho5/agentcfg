@@ -9,6 +9,7 @@ import { externalLabel, externalUnion, readInventories } from "./inventory.js";
 import { scanIntake } from "./intake.js";
 import { readJournal } from "./journal.js";
 import { NAME, POLICY_FILE } from "./name.js";
+import { inspectOverlays } from "./overlay.js";
 import { agentLabel, type Effect, type NeedsYou, type Result, type Unchanged } from "./output.js";
 import { fmtPolicy } from "./policy/edit.js";
 import { everywhere, sameReach } from "./policy/reach.js";
@@ -226,11 +227,14 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
       for (const entry of a.entries) {
         const on = a.kind === "json" && a.on?.includes(entry);
         const [seen, now] = checked(wait, on ? HIDDEN : SHOWN, on ? SHOWN : HIDDEN);
-        out.effect.push({ item: `skill:${entry}`, agent, scope: `repo:${co.identity ?? co.path}`, layer: "config", before: seen, after: now, state: "unchanged" });
+        out.effect.push({ item: `${a.kind === "json" ? a.item ?? "skill" : "skill"}:${entry}`, agent, scope: `repo:${co.identity ?? co.path}`, layer: "config", before: seen, after: now, state: "unchanged" });
       }
       if (wait) drift.push(`${a.file} needs its overrides updated`);
     }
   }
+  const overlays = await inspectOverlays(state, (wt) => checkouts.some((c) => c.worktrees.includes(wt)));
+  out.needsYou.push(...overlays.needsYou);
+  out.unchanged.push(...overlays.unchanged);
   const exports = await planExports(policy, listLibrary(repo), checkouts);
   out.needsYou.push(...exports.needsYou);
   for (const x of exports.states) {

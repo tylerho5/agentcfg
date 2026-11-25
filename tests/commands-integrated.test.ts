@@ -75,12 +75,9 @@ afterEach(() => fx?.restore());
 
 it("refuses an unenforceable repo deny before writing its policy", async () => {
   fx = setupCli(`${BILLING}[mcp.ctx]\ncommand = "ctx"\n`);
-  mkdirSync(join(fx.billing, ".codex"), { recursive: true });
-  writeFileSync(join(fx.billing, ".codex/config.toml"), "# team config\n");
-  git(fx.billing, "add", "-A");
-  git(fx.billing, "commit", "-qm", "team config");
   const before = fx.policy();
-  const result = await run(["deny", "mcp:ctx", "--agent", "codex", "--repo", "billing", "--yes", "--json"], fx.deps);
+  // Claude has no per-repo off switch for a user-scope server.
+  const result = await run(["deny", "mcp:ctx", "--agent", "claude", "--repo", "billing", "--yes", "--json"], fx.deps);
   expect(result.code).toBe(2);
   const output = JSON.parse(result.stdout);
   expect(output.status).toBe("refused");

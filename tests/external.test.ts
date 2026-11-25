@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { checkoutAt, type Device } from "../src/device.js";
 import { checkControl, discoverExternal, discoverInventory, parseConnectors, type Ask, type ExternalOptions } from "../src/external.js";
 import type { PluginEntry } from "../src/inventory.js";
+import { parsePolicy } from "../src/policy/parse.js";
 import { git, initRepo, tempDir } from "./helpers/git.js";
 
 const put = (path: string, text: string) => {
@@ -101,9 +102,44 @@ describe("discoverExternal", () => {
     expect(all["repo-skills:github.com/acme/app"]).toMatchObject({
       scope: "repo:github.com/acme/app",
       provides: ["skill:lint", "skill:pr"],
-      control: "personal copy wins a name clash; otherwise none",
+      control: "per agent and repo: your copy, the repo's copy, or off",
     });
-    expect(all["repo-mcp:github.com/acme/app"]).toMatchObject({ agents: ["claude"], provides: ["mcp:db"], control: "none" });
+    expect(all["repo-mcp:github.com/acme/app"]).toMatchObject({ agents: ["claude"], provides: ["mcp:db"], control: "per agent and repo: on or off" });
+  });
+
+  it("keeps a repo skill the scan no longer finds while the policy has an entry for it, so the entry still parses", async () => {
+    const id = "repo-skills:github.com/acme/app";
+    const previous = { [id]: { owner: "repo team", agents: ["claude"], scope: "repo:github.com/acme/app", provides: ["skill:executing-plans", "skill:pr"], control: "x" } };
+    const checkouts = [await checkoutAt(repoPath)];
+    const kept: string[] = [];
+    const all = await discoverExternal(device, { ...opts, checkouts, previous, policySkills: ["executing-plans"], onKept: (n) => kept.push(n) });
+    expect(all[id]!.provides).toEqual(["skill:executing-plans", "skill:lint", "skill:pr"]);
+    expect(kept).toEqual(["executing-plans"]);
+    const shipped = all[id]!.provides.map((i) => i.slice("skill:".length));
+    expect(parsePolicy("[skills]\nexecuting-plans = {}\n", [], {}, undefined, shipped).errors).toEqual([]);
+    const dropped = await discoverExternal(device, { ...opts, checkouts, previous });
+    expect(dropped[id]!.provides).toEqual(["skill:lint", "skill:pr"]);
+  });
+
+  it("does not report a repo skill gone for a checkout this scan did not cover", async () => {
+    const id = "repo-skills:github.com/acme/other";
+    const previous = { [id]: { owner: "repo team", agents: ["claude"], scope: "repo:github.com/acme/other", provides: ["skill:executing-plans"], control: "x" } };
+    const kept: string[] = [];
+    const all = await discoverExternal(device, { ...opts, checkouts: [await checkoutAt(repoPath)], previous, policySkills: ["executing-plans"], onKept: (n) => kept.push(n) });
+    expect(kept).toEqual([]);
+    expect(all[id]!.provides).toEqual(["skill:executing-plans"]);
+  });
+
+  it("does not report a repo skill gone while another scanned repo still ships it", async () => {
+    const other = initRepo({ origin: "git@github.com:acme/other.git" });
+    put(join(other, ".claude/skills/executing-plans/SKILL.md"), "x");
+    git(other, "add", ".claude/skills/executing-plans");
+    git(other, "commit", "-q", "-m", "team files");
+    const previous = { "repo-skills:github.com/acme/app": { owner: "repo team", agents: ["claude"], scope: "repo:github.com/acme/app", provides: ["skill:executing-plans"], control: "x" } };
+    const kept: string[] = [];
+    const all = await discoverExternal(device, { ...opts, checkouts: [await checkoutAt(repoPath), await checkoutAt(other)], previous, policySkills: ["executing-plans"], onKept: (n) => kept.push(n) });
+    expect(kept).toEqual([]);
+    expect(all["repo-skills:github.com/acme/app"]!.provides).toEqual(["skill:lint", "skill:pr"]);
   });
 
   describe("repo skills behind .claude/skills", () => {
@@ -243,8 +279,9 @@ describe("checkControl", () => {
   it.each([
     ["give", "skill:org-skills:executing-plans", true],
     ["only", "skill:org-skills:executing-plans", true],
-    ["deny", "skill:pr", true],
-    ["deny", "mcp:db", true],
+    // items a repo ships take give, deny and only
+    ["deny", "skill:pr", false],
+    ["deny", "mcp:db", false],
     ["deny", "mcp:claude.ai Gmail", true],
     ["deny", "skill:own", false],
     ["give", "source:superpowers", false],
