@@ -17,6 +17,11 @@ export function samePath(a: string, b: string): boolean {
   return x === y;
 }
 
+export function isWithin(root: string, path: string): boolean {
+  const [r, p] = fold(slashes(root).replace(/\/+$/, ""), slashes(path).replace(/\/+$/, ""));
+  return p === r || p.startsWith(`${r}/`);
+}
+
 const BAD_SEGMENT = /^\.{1,2}$|[<>:"|?*\\\x00-\x1f]|[. ]$|^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i;
 const validKey = (key: string) => key.split("/").every((s) => s !== "" && !BAD_SEGMENT.test(s));
 

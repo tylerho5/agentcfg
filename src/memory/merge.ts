@@ -52,7 +52,21 @@ export interface ConflictInput {
   theirsTime: string;
 }
 
-export type Resolution = { kind: "merged"; text: string } | { kind: "deleted" } | { kind: "fallback"; reason: string };
+export type Resolution = { kind: "merged"; text: string } | { kind: "fallback"; reason: string };
+
+export interface FallbackDecision {
+  kept: string | null;
+  displaced: { content: string; device: string } | null;
+}
+
+// The one conflict policy: a side that deleted never saw the other side's edit, so a live edit always survives a delete.
+export function decideFallback(input: ConflictInput): FallbackDecision {
+  if (input.ours === null) return { kept: input.theirs, displaced: null };
+  if (input.theirs === null) return { kept: input.ours, displaced: null };
+  return preferOurs(Date.parse(input.oursTime), Date.parse(input.theirsTime), input.oursDevice, input.theirsDevice)
+    ? { kept: input.ours, displaced: { content: input.theirs, device: input.theirsDevice } }
+    : { kept: input.theirs, displaced: { content: input.ours, device: input.oursDevice } };
+}
 
 const DEFAULT_INDEX = "MEMORY.md";
 const LIST_LINE = /^\s*[-*]\s/;
@@ -66,6 +80,11 @@ const targetOf = (line: string): string | null => {
 export function mergeIndex(ours: string, theirs: string, existing: Set<string>): string {
   const lines = (s: string) => s.replace(/\n+$/, "").split("\n");
   const seen = new Set(lines(ours));
+  const seenTargets = new Set<string>();
+  for (const line of lines(ours)) {
+    const target = LIST_LINE.test(line) ? targetOf(line) : null;
+    if (target) seenTargets.add(target);
+  }
   const out: string[] = [];
   const add = (line: string) => {
     if (LIST_LINE.test(line)) {
@@ -79,6 +98,10 @@ export function mergeIndex(ours: string, theirs: string, existing: Set<string>):
   for (const line of lines(theirs)) {
     if (line.trim() === "" || seen.has(line)) continue;
     seen.add(line);
+    if (LIST_LINE.test(line)) {
+      const target = targetOf(line);
+      if (target && seenTargets.has(target)) continue;
+    }
     add(line);
   }
   while (out.length && out[out.length - 1]!.trim() === "") out.pop();
@@ -186,6 +209,18 @@ export async function mergeFetched(
       else fellBack.push(await keepOurs(clone, path, ours, theirs, theirsSha));
     }
     for (const { path, sides } of facts) {
+      // A modify/delete conflict means the deleting side never saw the edit, so the edit stays and no resolver runs.
+      if (sides[1] === null || sides[2] === null) {
+        const live = sides[1] ?? sides[2];
+        if (live === null) await git(clone, ["rm", "-q", "--force", "--", path]);
+        else {
+          mkdirSync(dirname(at(clone, path)), { recursive: true });
+          writeFileSync(at(clone, path), live);
+          await git(clone, ["add", "--", path]);
+        }
+        resolved.push(path);
+        continue;
+      }
       const [ours, theirs] = await Promise.all([lastCommit(clone, "HEAD", path), lastCommit(clone, theirsSha, path)]);
       const input: ConflictInput = {
         ...split(path),
@@ -198,12 +233,12 @@ export async function mergeFetched(
         theirsTime: theirs.time,
       };
       const res = await resolve(input);
-      if (res.kind === "deleted") await git(clone, ["rm", "-q", "--force", "--", path]);
-      else if (res.kind === "merged") {
+      if (res.kind === "merged") {
         writeFileSync(at(clone, path), res.text);
         await git(clone, ["add", "--", path]);
       } else {
-        fellBack.push(fallback(input));
+        const copy = fallback(input);
+        if (copy) fellBack.push(copy);
         await git(clone, ["add", "-A"]);
         continue;
       }
