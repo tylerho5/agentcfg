@@ -134,8 +134,8 @@ export function forgetManifest(state: MemoryState, spec: Pick<StoreSpec, "id" | 
 }
 
 export function conflictPath(clone: string, store: string, key: string, file: string, device: string, now: Date): string {
-  const who = device.replace(/[^A-Za-z0-9._-]/g, "-").replace(/\.{2,}/g, "-") || "unknown";
-  const stem = `${[".conflicts", store, ...(key ? [key] : []), file.replace(/\.md$/, "")].join("/")}.${who}.${stamp(now)}`;
+  const who = device.replace(/[^A-Za-z0-9_-]/g, "-") || "unknown";
+  const stem = `${[".conflicts", store, ...(key ? [key] : []), file].join("/")}.${who}.${stamp(now)}`;
   let rel = `${stem}.md`;
   for (let n = 2; existsSync(at(clone, rel)); n++) rel = `${stem}.${n}.md`;
   return rel;
@@ -176,6 +176,9 @@ export interface Collision {
   native: string | null;
   nativeTime: number | null;
   clone: string;
+  // set when the clone side is another local holder's edit, not the synced clone history
+  theirsDevice?: string;
+  theirsTime?: number;
 }
 
 // A project folder, or an instruction file missing from some or all of its holders, which copy in did not read as deletions.
@@ -185,6 +188,7 @@ export interface Emptied {
   folders: string[];
   files: number;
   file?: string;
+  clonePath?: string;
 }
 
 // Fewer synced files than this can all be deleted by hand, so they sync as deletions.
@@ -205,6 +209,7 @@ export async function copyIn(
     conflicts.push(path);
   };
   const resolve = collide ?? (async (c: Collision) => {
+    if (c.native === null) return c.clone;
     fileConflict(c.store, c.key, c.file, c.clone);
     return c.native;
   });
@@ -225,7 +230,9 @@ export async function copyIn(
           continue;
         }
       }
-      for (const rel of [...rels].sort()) {
+      // The folder index merges last, after fact additions and deletions have landed in the clone.
+      const indexLast = (r: string) => (spec.kind === "folders" && r === spec.index ? 1 : 0);
+      for (const rel of [...rels].sort((a, b) => indexLast(a) - indexLast(b) || (a < b ? -1 : a > b ? 1 : 0))) {
         if (skip(spec, rel)) continue;
         // a file store placement where git tracks the name takes no part, so its copy can't read as a deletion
         const holders = spec.kind === "files" ? folders.filter((f) => f.names?.includes(rel)) : folders;
@@ -238,7 +245,7 @@ export async function copyIn(
           continue;
         }
         const cloneHash = sha(cloneFile);
-        const setClone = async (native: Buffer | null, nativeTime: number | null, bases: (string | undefined)[], natives: string[]) => {
+        const setClone = async (native: Buffer | null, nativeTime: number | null, bases: (string | undefined)[], natives: (string | null)[]) => {
           let keep: Buffer | null = native;
           let merged = false;
           if (cloneHash !== null && !bases.includes(cloneHash)) {
@@ -248,7 +255,7 @@ export async function copyIn(
               const baseHash = bases.find((b): b is string => b !== undefined);
               const baseBuf = baseHash && history?.readVersion ? await history.readVersion(cloneRel, baseHash) : null;
               const baseText = baseBuf !== null && isText(baseBuf) ? baseBuf.toString("utf8") : null;
-              if (spec.kind === "files" && baseText !== null && native !== null) {
+              if (!(spec.kind === "folders" && rel === spec.index) && baseText !== null && native !== null) {
                 const m = await merge3(baseText, native.toString("utf8"), cloneData.toString("utf8"));
                 if (m.ok) {
                   keep = Buffer.from(m.text);
@@ -268,9 +275,7 @@ export async function copyIn(
           if (keepHash !== cloneHash) {
             if (keep === null) rmSync(cloneFile);
             else writeAtomic(cloneFile, keep);
-            if (spec.kind === "files" && keep !== null) {
-              history?.onEditTime?.(cloneRel, merged ? now.getTime() : (nativeTime ?? now.getTime()));
-            }
+            if (keep !== null) history?.onEditTime?.(cloneRel, merged ? now.getTime() : (nativeTime ?? now.getTime()));
           } else if (natives.every((h) => h === keepHash)) return;
           changed.push(cloneRel);
         };
@@ -278,6 +283,7 @@ export async function copyIn(
           const file = nativeAt(spec, folder, rel);
           return { file, hash: sha(file) };
         });
+        const holderHashes = versions.map((v) => v.hash);
         const present = versions.filter((v) => v.hash !== null);
         if (present.length === 0) {
           const bases = versions.map((v) => state.manifest[v.file]);
@@ -285,10 +291,10 @@ export async function copyIn(
           for (const v of versions) delete state.manifest[v.file];
           // A missing user instruction file is restored from the clone rather than deleted everywhere.
           if (spec.kind === "files" && spec.scope === "user" && cloneHash !== null) {
-            emptied.push({ store: spec.id, key, folders: holders.map((f) => f.folder), files: 1, file: toNativeRel(rel) });
+            emptied.push({ store: spec.id, key, folders: holders.map((f) => f.folder), files: 1, file: toNativeRel(rel), clonePath: cloneRel });
             continue;
           }
-          await setClone(null, null, bases, []);
+          await setClone(null, null, bases, holderHashes);
           continue;
         }
         for (const v of present) if (v.hash === cloneHash) state.manifest[v.file] = v.hash!;
@@ -297,18 +303,19 @@ export async function copyIn(
           .map((v) => ({ ...v, hash: v.hash!, mtime: mtime(v.file) }))
           .sort((x, y) => y.mtime - x.mtime);
 
-        // With no manifest base, a native copy of a version the clone has since deleted is stale unless it was written after the deletion.
-        const unbased = cloneHash === null ? edits.filter((v) => state.manifest[v.file] === undefined) : [];
-        const deletedAt = unbased.length && history ? await history.lastChanged(cloneRel) : null;
-        if (deletedAt !== null) {
+        // With no manifest base, a native copy of a version the clone already had is stale unless it was written after the clone's latest change.
+        const unbased = edits.filter((v) => state.manifest[v.file] === undefined);
+        const cloneChangedAt = unbased.length && history ? await history.lastChanged(cloneRel) : null;
+        if (cloneChangedAt !== null) {
           const stale: typeof unbased = [];
           for (const v of unbased) {
-            if (!isNewer(v.mtime, deletedAt) && (await history!.hadVersion(cloneRel, readFileSync(v.file)))) stale.push(v);
+            if (!isNewer(v.mtime, cloneChangedAt) && (await history!.hadVersion(cloneRel, readFileSync(v.file)))) stale.push(v);
           }
           const filed = new Set<string>();
           for (const v of stale) {
             state.manifest[v.file] = v.hash;
-            if (!filed.has(v.hash)) fileConflict(spec.id, key, rel, readFileSync(v.file));
+            // A live clone fast-forwards the stale native copy in copy out; a deleted one archives the native copy.
+            if (cloneHash === null && !filed.has(v.hash)) fileConflict(spec.id, key, rel, readFileSync(v.file));
             filed.add(v.hash);
           }
           if (stale.length) changed.push(cloneRel);
@@ -321,22 +328,22 @@ export async function copyIn(
             // A project file missing from only some holders (a cleaned worktree) is restored there, not deleted from the rest.
             if (spec.kind === "files" && spec.scope === "project" && cloneHash !== null) {
               for (const v of deleted) delete state.manifest[v.file];
-              emptied.push({ store: spec.id, key, folders: deleted.map((v) => holders[versions.indexOf(v)]!.folder), files: 1, file: toNativeRel(rel) });
+              emptied.push({ store: spec.id, key, folders: deleted.map((v) => holders[versions.indexOf(v)]!.folder), files: 1, file: toNativeRel(rel), clonePath: cloneRel });
               continue;
             }
             const bases = deleted.map((v) => state.manifest[v.file]);
             for (const v of deleted) delete state.manifest[v.file];
-            await setClone(null, null, bases, []);
+            await setClone(null, null, bases, holderHashes);
           }
           continue;
         }
         const [winner, ...rest] = edits;
         const bases = edits.map((v) => state.manifest[v.file]);
         if (spec.kind === "folders" && rel === spec.index && rest.length) {
-          const names = new Set([at(clone, `${spec.id}/${key}`), ...holders.map((f) => f.folder)].flatMap(namesIn));
+          const names = new Set(namesIn(at(clone, `${spec.id}/${key}`)));
           const merged = rest.reduce((acc, v) => mergeIndex(acc, readFileSync(v.file, "utf8"), names), readFileSync(winner!.file, "utf8"));
-          await setClone(Buffer.from(merged), winner!.mtime, bases, edits.map((v) => v.hash));
-        } else if (spec.kind === "files" && rest.length) {
+          await setClone(Buffer.from(merged), winner!.mtime, bases, holderHashes);
+        } else if (rest.length) {
           let acc = readFileSync(winner!.file);
           let mergedAny = false;
           const winnerBase = state.manifest[winner!.file];
@@ -347,25 +354,33 @@ export async function copyIn(
             if (filed.has(v.hash)) continue;
             filed.add(v.hash);
             const data = readFileSync(v.file);
-            if (baseText !== null && state.manifest[v.file] === winnerBase && isText(acc) && isText(data)) {
-              const m = await merge3(baseText, acc.toString("utf8"), data.toString("utf8"));
+            const sharedBase = baseText !== null && state.manifest[v.file] === winnerBase ? baseText : null;
+            if (sharedBase !== null && isText(acc) && isText(data)) {
+              const m = await merge3(sharedBase, acc.toString("utf8"), data.toString("utf8"));
               if (m.ok) {
                 acc = Buffer.from(m.text);
                 mergedAny = true;
                 continue;
               }
             }
+            if (spec.kind === "folders" && collide && isText(acc) && isText(data)) {
+              const prevText = acc.toString("utf8");
+              const kept = await resolve({
+                store: spec.id, key, file: rel, ...(sharedBase !== null ? { base: sharedBase } : {}),
+                native: prevText, nativeTime: winner!.mtime, clone: data.toString("utf8"),
+                theirsDevice: device, theirsTime: v.mtime,
+              });
+              if (kept !== null) {
+                if (kept !== prevText) mergedAny = true;
+                acc = Buffer.from(kept);
+                continue;
+              }
+            }
             fileConflict(spec.id, key, rel, data);
           }
-          await setClone(acc, mergedAny ? now.getTime() : winner!.mtime, [winnerBase], edits.map((v) => v.hash));
+          await setClone(acc, mergedAny ? now.getTime() : winner!.mtime, [winnerBase], holderHashes);
         } else {
-          await setClone(readFileSync(winner!.file), winner!.mtime, [state.manifest[winner!.file]], edits.map((v) => v.hash));
-          const filed = new Set([winner!.hash]);
-          for (const v of rest) {
-            if (filed.has(v.hash)) continue;
-            filed.add(v.hash);
-            fileConflict(spec.id, key, rel, readFileSync(v.file));
-          }
+          await setClone(readFileSync(winner!.file), winner!.mtime, [state.manifest[winner!.file]], holderHashes);
         }
         for (const v of edits) state.manifest[v.file] = v.hash;
       }

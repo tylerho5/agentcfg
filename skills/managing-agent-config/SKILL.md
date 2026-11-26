@@ -7,7 +7,7 @@ description: Use when the user asks to add, remove, limit, or explain a skill or
 
 `agentcfg` owns every agent's skills and MCP servers on this device. It keeps one policy file, `agentcfg.toml`, in the user's skills repo and writes each agent's own files from it.
 
-Do not edit `~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`, `~/.codex/config.toml`, `~/.pi/agent/mcp-adapter.json`, `~/.gemini/config/mcp_config.json`, skill folders under `.claude/skills`, `.agents/skills` or `~/.gemini/config/skills`, or `agentcfg.toml` by hand. Do not run `claude mcp add`, `claude mcp remove`, `pi mcp add` or `agy mcp add`; removing a server inside an agent turns it off for that agent on this device until `agentcfg restore` brings it back. Run the matching `agentcfg` command instead, then report its output to the user.
+Do not edit `~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`, `~/.codex/config.toml`, `~/.pi/agent/mcp-adapter.json`, `~/.gemini/config/mcp_config.json`, skill folders under `.claude/skills`, `.agents/skills` or `~/.gemini/config/skills`, or `agentcfg.toml` by hand. Do not edit or delete files in the memory repo (`~/agent-memory`) by hand either: settle a conflict copy with `agentcfg memory conflicts resolve` and delete synced memory or instruction files with `agentcfg memory rm`. Do not run `claude mcp add`, `claude mcp remove`, `pi mcp add` or `agy mcp add`; removing a server inside an agent turns it off for that agent on this device until `agentcfg restore` brings it back. Run the matching `agentcfg` command instead, then report its output to the user.
 
 ## Commands
 
@@ -32,6 +32,8 @@ Do not edit `~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`, `~/.codex/
 | "Bring Asana back to Claude" (removed on this device) | `agentcfg restore mcp:asana --agent claude` |
 | "Asana says it needs authentication" | `agentcfg login asana` (tell the user to run it, since sign-in opens a browser and may prompt; `--agent <id>` for one agent) |
 | "Sync Cursor's .cursorrules or Gemini's GEMINI.md across devices" | `agentcfg memory instructions add <id> [--user-dir <dir> --user-file <file>] [--project-file <file>]` (`list`, `remove <id>`, or `--disabled` to turn off) |
+| "Memory sync says there are conflict copies" | `agentcfg memory conflicts list`, then `agentcfg memory conflicts show <path>` for each, then `agentcfg memory conflicts resolve <path> --keep live`, `--keep copy` or `--from <merged-file>` (`--from -` reads stdin) |
+| "Delete this memory file" or "stop syncing this project's memory" or "remove this synced instruction file" | `agentcfg memory rm <store>/<key>/<file>` for a file, `agentcfg memory rm <store>/<key>` for a project folder (show the plan, then rerun with `--yes`); the deletion syncs to every device |
 | "Turn Superpowers off" | `agentcfg source off superpowers`, show the plan, then rerun with `--yes` |
 | "What changed upstream in pstack?" | `agentcfg source diff pstack` |
 | "Take the new pstack" | `agentcfg source update pstack` |

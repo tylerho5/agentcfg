@@ -508,7 +508,7 @@ describe("memorySync", { timeout: 30_000 }, () => {
     });
   });
 
-  it("an edit made after a fallback kept the other device's deletion stays in place", async () => {
+  it("a deletion that races the other device's edit loses to the edit, and a later edit stays in place", async () => {
     const { a, b } = pair();
     const fallback: Runner = async () => ({ status: 1, stdout: "", stderr: "" });
     const ca = a.claude(a.project("proj"));
@@ -521,7 +521,8 @@ describe("memorySync", { timeout: 30_000 }, () => {
     rmSync(join(ca, "x.md"));
     const later = Date.now() + 60_000;
     await a.sync({ run: fallback, now: () => new Date(later) });
-    expect(g(a.clone, "ls-files", ".conflicts")).toMatch(/proj\/x\.b\./);
+    expect(g(a.clone, "ls-files", ".conflicts")).toBe("");
+    expect(read(join(ca, "x.md"))).toBe(fact("edit b1"));
 
     put(join(cb, "x.md"), fact("edit b2"));
     await b.sync({ run: fallback, now: () => new Date(later + 60_000) });

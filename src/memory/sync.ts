@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import type { Env } from "../agents/registry.js";
-import { needs, note, result } from "../commands/common.js";
+import { needs, note, quoteArg, result } from "../commands/common.js";
 import { checkoutAt, discoverCheckouts, type Checkout, type Device } from "../device.js";
 import { loadState, seenCheckouts } from "../state.js";
 import { runCommand, type Runner } from "../exec.js";
@@ -21,7 +21,7 @@ import { conflictPath, copyIn, copyOut, forgetManifest, type Collision } from ".
 import { discover } from "./discover.js";
 import { fileHooks, registeredInstructions } from "./files.js";
 import { isExcluded, projectKey, samePath } from "./keys.js";
-import { mergeFetched, mergeIndex, preferOurs, type ConflictInput, type Resolution } from "./merge.js";
+import { decideFallback, mergeFetched, mergeIndex, type ConflictInput, type Resolution } from "./merge.js";
 import { isReady, memoryReady, type MemoryReady } from "./ready.js";
 import { applyFallback, resolveConflict } from "./resolver.js";
 import { loadMemoryState, saveMemoryState } from "./state.js";
@@ -42,6 +42,7 @@ const MIRROR_TIMEOUT_MS = 15_000;
 const MIRROR_RETRY_MS = 60_000;
 const MIRROR_RETRY_MAX_MS = 30 * 60_000;
 const MIRROR_REMOTE = "mirror";
+const ADD_CHUNK = 200;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // Instruction files are agent behavior, not facts: a conflict keeps the newer side and files the other as a conflict copy.
@@ -119,16 +120,21 @@ export async function identify(clone: string, device: string): Promise<void> {
   await must(clone, ["reset", "-q", "--hard"]);
 }
 
-// Stamp each instruction edit with its file mtime so an offline machine syncing later cannot beat a newer edit.
+// Stamp each edit with its file mtime so an offline machine syncing later cannot beat a newer edit.
+// Edits sharing a second share a commit, so a bulk import is one commit and edits at distinct times keep their own dates.
 async function commitTimed(clone: string, editTimes: Map<string, number>, nowMs: number, msg: string): Promise<void> {
+  const buckets = new Map<number, string[]>();
   for (const [rel, mtimeMs] of editTimes) {
     if (mtimeMs <= 0) continue;
-    await must(clone, ["add", "--", rel]);
-    const staged = await runGit(clone, ["diff", "--cached", "--quiet", "--", rel]);
+    const authorSec = Math.floor(Math.min(mtimeMs, nowMs) / 1000);
+    buckets.set(authorSec, [...(buckets.get(authorSec) ?? []), rel]);
+  }
+  for (const [authorSec, rels] of [...buckets].sort((a, b) => a[0] - b[0])) {
+    for (let i = 0; i < rels.length; i += ADD_CHUNK) await must(clone, ["add", "--", ...rels.slice(i, i + ADD_CHUNK)]);
+    const staged = await runGit(clone, ["diff", "--cached", "--quiet"]);
     if (staged.status === 0) continue;
     if (staged.status !== 1) throw failure(["diff"], staged);
-    const authorSec = Math.floor(Math.min(mtimeMs, nowMs) / 1000);
-    const r = await runGit(clone, ["commit", "-q", "--no-verify", "-m", msg, "--", rel], {
+    const r = await runGit(clone, ["commit", "-q", "--no-verify", "-m", msg], {
       configIdentity: true,
       env: { GIT_AUTHOR_DATE: `${authorSec} +0000` },
     });
@@ -164,13 +170,6 @@ async function pointRemote(clone: string, name: string, url: string): Promise<vo
 async function sshCommand(clone: string): Promise<string | null> {
   const r = await runGit(clone, ["config", "--get", "core.sshCommand"]);
   return r.status === 0 && r.stdout ? r.stdout : null;
-}
-
-function fileConflict(clone: string, c: Collision, device: string, now: Date): string {
-  const rel = conflictPath(clone, c.store, c.key, c.file, device, now);
-  mkdirSync(dirname(at(clone, rel)), { recursive: true });
-  writeFileSync(at(clone, rel), c.clone);
-  return rel;
 }
 
 const CHECKOUTS_TTL_MS = 5 * 60_000;
@@ -320,6 +319,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
   let failed: string | null = null;
   let offline = false;
   let onMirror = false;
+  let checkpointBlocked = false;
   const storeErrors = new Map<string, string[]>();
   const unchecked = new Map<string, string>();
   const skip = (id: string, error: string) => storeErrors.set(id, [...(storeErrors.get(id) ?? []), error]);
@@ -347,30 +347,37 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     const collide = async (c: Collision): Promise<string | null> => {
       const spec = specs.find((s) => s.id === c.store);
       if (spec?.kind === "folders" && c.file === spec.index) {
-        const dirs = [
-          at(clone, `${c.store}/${c.key}`),
-          ...Object.values(state.folders).filter((f) => f.store === c.store && f.key === c.key && f.status === "mapped").map((f) => f.folder),
-        ];
-        return mergeIndex(c.native ?? "", c.clone, new Set(dirs.flatMap(filesIn)));
+        // Fact files copy in before the index, so the clone folder already lists every fact that should stay.
+        return mergeIndex(c.native ?? "", c.clone, new Set(filesIn(at(clone, `${c.store}/${c.key}`))));
       }
-      const last = await runGit(clone, ["log", "-1", "--format=%an|%aI", "--", `${c.store}/${c.key}/${c.file}`]);
-      const cut = last.stdout.lastIndexOf("|");
-      const known = last.status === 0 && cut > 0;
-      const theirsTime = known ? last.stdout.slice(cut + 1) : now().toISOString();
+      // A native delete never saw the clone's edit, so the edit stays.
+      if (c.native === null) return c.clone;
+      let theirsDevice = c.theirsDevice;
+      let theirsTime = c.theirsTime !== undefined ? new Date(c.theirsTime).toISOString() : undefined;
+      if (theirsDevice === undefined || theirsTime === undefined) {
+        const last = await runGit(clone, ["log", "-1", "--format=%an|%aI", "--", `${c.store}/${c.key}/${c.file}`]);
+        const cut = last.stdout.lastIndexOf("|");
+        const known = last.status === 0 && cut > 0;
+        theirsDevice ??= known ? last.stdout.slice(0, cut) : "unknown";
+        // A clone file with no history is not newer than the native edit.
+        theirsTime ??= known ? last.stdout.slice(cut + 1) : new Date(0).toISOString();
+      }
       const input: ConflictInput = {
         store: c.store, key: c.key, file: c.file, base: c.base ?? null, ours: c.native, theirs: c.clone,
-        oursDevice: self, theirsDevice: known ? last.stdout.slice(0, cut) : "unknown",
-        oursTime: new Date(c.nativeTime ?? now().getTime()).toISOString(), theirsTime,
+        oursDevice: self, theirsDevice,
+        oursTime: new Date(c.nativeTime ?? now().getTime()).toISOString(),
+        theirsTime,
       };
       const res = spec?.kind === "files" ? NO_RESOLVER : await resolveConflict(input, cfg.resolver, run);
       if (res.kind === "merged") return res.text;
-      if (res.kind === "deleted") return null;
-      if (c.native === null || c.nativeTime === null || !known || preferOurs(c.nativeTime, Date.parse(theirsTime), self, input.theirsDevice)) {
-        fellBack.push(fileConflict(clone, c, input.theirsDevice, now()));
-        return c.native;
+      const decision = decideFallback(input);
+      if (decision.displaced !== null) {
+        const rel = conflictPath(clone, c.store, c.key, c.file, decision.displaced.device, now());
+        mkdirSync(dirname(at(clone, rel)), { recursive: true });
+        writeFileSync(at(clone, rel), decision.displaced.content);
+        fellBack.push(rel);
       }
-      fellBack.push(fileConflict(clone, { ...c, clone: c.native }, self, now()));
-      return c.clone;
+      return decision.kept;
     };
     const lastChanged = async (path: string) => {
       const r = await runGit(clone, ["log", "-1", "--format=%aI", "--", path]);
@@ -405,9 +412,9 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
         fellBack.push(...copied.conflicts);
         for (const e of copied.emptied ?? []) {
           if (e.file) {
-            needsYou.push(needs("instruction_file_emptied", `${e.folders.join(", ")} lost ${e.file}, so ${NAME} kept it in the clone and wrote it back instead of deleting it from the other copies and devices; to delete it, remove ${e.store}/${e.key}/${e.file} from ${clone} and run ${NAME} memory sync`, { agent: e.store, scope: e.folders[0] }));
+            needsYou.push(needs("instruction_file_emptied", `${e.folders.join(", ")} lost ${e.file}, so ${NAME} kept it in the clone and wrote it back instead of deleting it from the other copies and devices; to delete it everywhere, run ${NAME} memory rm ${quoteArg(e.clonePath ?? `${e.store}/${e.key}/${e.file}`)}`, { agent: e.store, scope: e.folders[0] }));
           } else {
-            needsYou.push(needs("memory_folder_emptied", `${e.folders.join(", ")} lost all ${e.files} memory files it had synced, so ${NAME} kept them in the clone and wrote them back instead of deleting them everywhere; to delete them, remove ${e.store}/${e.key} from ${clone} and run ${NAME} memory sync`, { agent: e.store, scope: e.folders[0] }));
+            needsYou.push(needs("memory_folder_emptied", `${e.folders.join(", ")} lost all ${e.files} memory files it had synced, so ${NAME} kept them in the clone and wrote them back instead of deleting them everywhere; to delete them everywhere, run ${NAME} memory rm ${quoteArg(`${e.store}/${e.key}`)} --yes`, { agent: e.store, scope: e.folders[0] }));
           }
         }
       } catch (e) {
@@ -416,6 +423,16 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     }
     await commitTimed(clone, editTimes, now().getTime(), `${NAME}: memory from ${self}`);
     await commitAll(clone, `${NAME}: memory from ${self}`);
+    // Copy in has moved the manifest and committed the clone, so persist the pair before the network exchange can be interrupted.
+    try {
+      const blocked = saveMemoryState(state);
+      if (blocked) {
+        needsYou.push(blocked);
+        checkpointBlocked = true;
+      }
+    } catch {
+      // the end-of-pass save reports a write failure
+    }
     const localHead = await head(clone);
 
     await pointRemote(clone, "origin", centralUrl(cfg, self, env));
@@ -484,7 +501,8 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
           try {
             m = await mergeFetched(clone, mirrorMain, resolveWith, fallbackWith, indexes);
           } catch (e) {
-            return diverged(url, remoteReasonLine(message(e)));
+            await recoverMerge(clone).catch(() => undefined);
+            return mirrorBackoff(message(e));
           }
           delete state.mirrorDiverged;
           mirrorMerged += commits;
@@ -639,9 +657,11 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
     const instrConflicts = fellBack.filter((p) => fileStoreIds.has(p.split("/")[1] ?? ""));
     const memoryConflicts = fellBack.filter((p) => !fileStoreIds.has(p.split("/")[1] ?? ""));
     if (instrConflicts.length) {
-      needsYou.push(needs("instruction_conflict", `Conflicting edits to instruction files could not be merged; kept the newer edit and saved the other version at ${instrConflicts.map((p) => at(clone, p)).join(", ")}. Review the diff, keep what you want, then delete the conflict copy`));
+      needsYou.push(needs("instruction_conflict", `Conflicting edits to instruction files could not be merged; kept the newer edit and saved the other version at ${instrConflicts.join(", ")}. Review each with ${NAME} memory conflicts show <path>, then run ${NAME} memory conflicts resolve <path> --keep live|copy|--from <file>`));
     }
-    if (memoryConflicts.length) unchanged.push(note("memory_conflict_copy", `Conflicting memory was kept as conflict copies: ${memoryConflicts.join(", ")}`, memoryConflicts));
+    if (memoryConflicts.length) {
+      needsYou.push(needs("memory_conflict_copy", `Conflicting memory edits could not be merged; kept the newer edit and saved the other version at ${memoryConflicts.join(", ")}. Review each with ${NAME} memory conflicts show <path>, then run ${NAME} memory conflicts resolve <path> --keep live|copy|--from <file>`));
+    }
 
     if (ex.state === "ok" && isHub && cfg.mirror && !cfg.mirrorFallback) {
       const main = await head(bare, "refs/heads/main");
@@ -664,7 +684,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
 
   try {
     const blocked = saveMemoryState(state);
-    if (blocked) needsYou.push(blocked);
+    if (blocked && !checkpointBlocked) needsYou.push(blocked);
   } catch (e) {
     failed ??= `could not save ${state.file} (${message(e)})`;
   }

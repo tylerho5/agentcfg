@@ -308,7 +308,7 @@ command   = ["claude", "-p", "--model", "haiku", "--setting-sources", "", "--str
 timeout_s = 90
 ```
 
-Every project's Claude memory syncs by default. To keep work repos out, list them in `[exclude].paths` (for example `~/code/<employer>/**`); entries add to the built-in scratch and temp exclusions.
+Every project's Claude memory syncs by default. To keep work repos out, list them in `[exclude].paths` (for example `~/code/<employer>/**`); entries add to the built-in scratch and temp exclusions (`/tmp`, `/private/tmp`, `/var/folders`, `/private/var/folders` and the Windows temp folder).
 
 The hub pushes to `mirror` with `git push --mirror`, which overwrites the mirror's refs. Treat the mirror as a backup and do not push to it from elsewhere. With `mirror_fallback = true` this changes: the mirror is a second meeting point. It needs `central = "device:<name>"` and a mirror URL with no username or token, since every device uses it.
 
@@ -325,6 +325,8 @@ To move to a different hub or to a git remote, change `central` in `memory.toml`
 | `memory status` | Show stores, held memory, unresolved folders and conflict copies (exit 1 when any need you) |
 | `memory check-store <id>` | Show how one store's spec resolves its folders, and write nothing. `--config <path>` checks a `memory.toml` before `memory install` |
 | `memory instructions list\|add\|remove` | List, register (`--user-dir`, `--user-file`, `--project-file`, `--disabled`) or remove proprietary instruction files in `memory.toml` |
+| `memory conflicts list\|show\|resolve` | List conflict copies with the live file each was displaced from, show one against its live file as a diff, or settle one with `--keep live`, `--keep copy` or `--from <file>` (`-` reads stdin). `resolve` writes the result, removes the copy, commits and syncs |
+| `memory rm <path>` | Remove a synced memory file or project folder (a clone-relative path such as `claude/<key>/<file>` or `user-instructions/claude/CLAUDE.md`) and sync the deletion to every device. A folder needs `--yes`; `.conflicts`, `.git`, `memory.toml` and a whole store are refused |
 
 A memory folder whose project cannot be found for 10 minutes shows in `memory status`. Delete the folder, or list it in `memory.toml` so it is never resolved:
 
@@ -333,13 +335,13 @@ A memory folder whose project cannot be found for 10 minutes shows in `memory st
 folders = ["~/.claude/projects/-private-tmp-*/memory"]
 ```
 
-A file deleted from a memory folder is deleted on every device. When a project's folders lose every file they had synced (two or more) in one pass, agentcfg treats that as a lost folder instead: it keeps the clone's copies, writes them back, and reports `memory_folder_emptied` once. To delete such a project's memory everywhere, remove its folder from the memory repo and sync.
+A file deleted from a memory folder is deleted on every device, unless another device edited it before it saw the deletion: the edit wins and the file comes back everywhere, with no model call and no conflict copy. When a project's folders lose every file they had synced (two or more) in one pass, agentcfg treats that as a lost folder instead: it keeps the clone's copies, writes them back, and reports `memory_folder_emptied` once. To delete such a project's memory everywhere, run `agentcfg memory rm <store>/<key> --yes`. Never edit or delete files inside the memory repo by hand.
 
 `memory install` needs `install` to have run first. `agentcfg watch` runs the memory daemon, which syncs on change, on a poll and on wake. Session hooks also trigger a memory sync.
 
 To connect another agent's memory, add a `[stores.<id>]` spec to `memory.toml`. A custom store stays off until it has `enabled = true`, so run `memory check-store <id>` until it is clean, then add that line. The bundled `managing-agent-config` skill has a "Connecting a memory store" section an agent can follow.
 
-When two devices change the same fact, the resolver command (Claude Code by default) merges the two versions. Index files (`MEMORY.md`) merge line by line, with no model call. If it fails, times out or returns something that is not valid memory markdown, the newer version stays in place and the other is saved under `.conflicts/<store>/<key>/` in the clone. `memory status` lists those copies.
+When two devices change the same fact, the resolver command (Claude Code by default) merges the two versions. Index files (`MEMORY.md`) merge line by line, with no model call. If it fails, times out or returns something that is not valid memory markdown, the newer version stays in place and the other is saved in the clone as `.conflicts/<store>/<key>/<file>.<device>.<UTC time>.md`, where `<file>` keeps its own name and extension. `memory status` lists those copies, and a sync reports each one under Needs you (`memory_conflict_copy`) with its path, so a conflict is never hidden. The resolver never deletes a fact. Run `agentcfg memory conflicts list` to see the copies, `agentcfg memory conflicts show <path>` for the diff against the live file, and `agentcfg memory conflicts resolve <path> --keep live|copy|--from <file>` to settle one on every device.
 
 ### Instruction files
 
@@ -352,11 +354,11 @@ Memory sync also carries agent instruction files, through two built-in stores th
 
 A file syncs only while git does not track it on that device. A tracked file already travels with its repo, so agentcfg neither copies it in nor writes over it. If git cannot answer for a checkout, its files are left alone and `memory sync` reports `memory_tracked_check_failed`. A file that is a symlink (such as `CLAUDE.md -> AGENTS.md`) is skipped.
 
-When git starts tracking a file that synced before, the last synced copy stays in the memory repo, because another device may still keep its copy untracked. Delete it from the memory repo by hand once no device needs it.
+When git starts tracking a file that synced before, the last synced copy stays in the memory repo, because another device may still keep its copy untracked. Run `agentcfg memory rm <store>/<key>/<file>` once no device needs it.
 
 Before agentcfg creates a project file that did not exist, it adds the file's path to a `# agentcfg-memory` block in the repo's `info/exclude`. The file then stays out of `git status`, and a later pull that brings a tracked version can replace it. To commit such a file, use `git add -f`. agentcfg never removes lines from that block.
 
-Conflicting edits to an instruction file skip the resolver: the newer version stays and the other is saved under `.conflicts/`. `memory check-store project-instructions` lists, for each checkout, the files that sync and the ones git tracks.
+Conflicting edits to an instruction file skip the resolver: the newer version stays and the other is saved under `.conflicts/`; settle it with `memory conflicts resolve`. `memory check-store project-instructions` lists, for each checkout, the files that sync and the ones git tracks.
 
 Either store can be turned off in `memory.toml`. Their tables take only `enabled`:
 

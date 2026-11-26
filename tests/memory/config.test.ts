@@ -28,7 +28,7 @@ index      = "MEMORY.md"
 exclude    = [".consolidate-lock", "dreams.jsonl"]
 
 [exclude]
-paths = ["~/.t3/scratch/**", "/tmp/**", "/private/tmp/**", "%TEMP%/**"]
+paths = ["~/.t3/scratch/**", "/tmp/**", "/private/tmp/**", "/var/folders/**", "/private/var/folders/**", "%TEMP%/**"]
 folders = ["~/.claude/projects/-private-tmp-*/memory"]
 
 [resolver]
@@ -63,7 +63,7 @@ describe("memory.toml", () => {
       exclude: [".consolidate-lock", "dreams.jsonl"],
       enabled: false,
     });
-    expect(c.excludePaths).toEqual(["~/.t3/scratch/**", "/tmp/**", "/private/tmp/**", "%TEMP%/**"]);
+    expect(c.excludePaths).toEqual(["~/.t3/scratch/**", "/tmp/**", "/private/tmp/**", "/var/folders/**", "/private/var/folders/**", "%TEMP%/**"]);
     expect(c.excludeFolders).toEqual(["~/.claude/projects/-private-tmp-*/memory"]);
     expect(c.resolver?.command.slice(0, 2)).toEqual(["pi", "-p"]);
     expect(c.resolver?.timeoutS).toBe(90);
@@ -79,8 +79,8 @@ describe("memory.toml", () => {
   });
 
   it.each([
-    ['["~/work/**"]', ["~/.t3/scratch/**", "/tmp/**", "/private/tmp/**", "%TEMP%/**", "~/work/**"]],
-    ['["~/work/**", "!/tmp/**"]', ["~/.t3/scratch/**", "/private/tmp/**", "%TEMP%/**", "~/work/**"]],
+    ['["~/work/**"]', ["~/.t3/scratch/**", "/tmp/**", "/private/tmp/**", "/var/folders/**", "/private/var/folders/**", "%TEMP%/**", "~/work/**"]],
+    ['["~/work/**", "!/tmp/**"]', ["~/.t3/scratch/**", "/private/tmp/**", "/var/folders/**", "/private/var/folders/**", "%TEMP%/**", "~/work/**"]],
   ])("[exclude].paths %s adds to the defaults, and ! drops one", (paths, want) => {
     expect(parseMemoryConfig(`central = "remote:x"\n[exclude]\npaths = ${paths}`).excludePaths).toEqual(want);
   });
