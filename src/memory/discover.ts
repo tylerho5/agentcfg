@@ -7,7 +7,7 @@ import type { NeedsYou } from "../output.js";
 import type { MemoryConfig } from "./config.js";
 import { forgetFolder } from "./copy.js";
 import { candidates, instructionConflicts, nativeOf, placements, untracked } from "./files.js";
-import { isExcluded, projectKey } from "./keys.js";
+import { isExcluded, isWithin, projectKey } from "./keys.js";
 import { expandPath, type FileStoreSpec, type FolderStoreSpec, type StoreSpec } from "./spec.js";
 import type { FolderEntry, MemoryState } from "./state.js";
 import { cachedRoot, listFolders, newPass, projectOf, type DiscoverPass } from "./strategies.js";
@@ -136,6 +136,7 @@ export async function discover(
     if (!spec.enabled) continue;
     try {
       let next: Record<string, FolderEntry>;
+      let storeRoot: string | null = null;
       if (spec.kind === "files") {
         const found = spec.scope === "project" ? await checkouts() : [];
         next = await fileEntries(spec, state, cfg, env, home, found, now, pass, result.unchecked);
@@ -145,9 +146,15 @@ export async function discover(
           result.skipped.push({ id: spec.id, error: `store root ${root} does not exist`, absent: true });
           continue;
         }
+        storeRoot = normalize(root);
         next = await folderEntries(spec, state, cfg, env, home, now, pass);
       }
-      for (const id of Object.keys(state.folders)) if (state.folders[id]!.store === spec.id) delete state.folders[id];
+      // A folder store's root can change between runs (CLAUDE_CONFIG_DIR), so folders mapped under another root stay while they exist.
+      for (const [id, f] of Object.entries(state.folders)) {
+        if (f.store !== spec.id) continue;
+        if (storeRoot !== null && !isWithin(storeRoot, f.folder) && existsSync(f.folder)) continue;
+        delete state.folders[id];
+      }
       Object.assign(state.folders, next);
       result.stores[spec.id] = Object.values(next);
     } catch (e) {

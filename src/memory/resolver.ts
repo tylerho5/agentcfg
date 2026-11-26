@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import type { Runner } from "../exec.js";
 import type { MemoryConfig } from "./config.js";
 import { conflictPath } from "./copy.js";
-import { preferOurs, type ConflictInput, type Resolution } from "./merge.js";
+import { decideFallback, type ConflictInput, type Resolution } from "./merge.js";
 import { RESOLVER_PROMPT } from "./resolver-prompt.js";
 
 // claude -p flags: --setting-sources "" (no user/project/local settings or hooks), --strict-mcp-config (no MCP servers), --no-session-persistence, --disable-slash-commands, --tools "" (no tools)
@@ -26,6 +26,11 @@ function valid(text: string, input: ConflictInput): boolean {
 }
 
 export async function resolveConflict(input: ConflictInput, cfg: MemoryConfig["resolver"], run: Runner): Promise<Resolution> {
+  // A side that deleted never saw the other side's edit, so the live edit stands and no model is asked.
+  if (input.ours === null || input.theirs === null) {
+    const live = input.ours ?? input.theirs;
+    return live === null ? { kind: "fallback", reason: "both sides deleted" } : { kind: "merged", text: live };
+  }
   if (!cfg) return { kind: "fallback", reason: "no resolver configured" };
   const [cmd, ...args] = cfg.command;
   const stdin = `${RESOLVER_PROMPT}\n\n\`\`\`json\n${JSON.stringify(input, null, 2)}\n\`\`\`\n`;
@@ -51,11 +56,7 @@ export async function resolveConflict(input: ConflictInput, cfg: MemoryConfig["r
     }
   }
   let text = out.trim();
-  if (text === "DELETE") {
-    return input.ours === null || input.theirs === null
-      ? { kind: "deleted" }
-      : { kind: "fallback", reason: "resolver replied DELETE but neither side deleted the fact" };
-  }
+  if (text === "DELETE") return { kind: "fallback", reason: "resolver replied DELETE, which is not allowed" };
   const fenced = FENCED.exec(text);
   if (fenced) text = fenced[1]!;
   else text = out;
@@ -66,19 +67,15 @@ export async function resolveConflict(input: ConflictInput, cfg: MemoryConfig["r
 
 export function applyFallback(clone: string, input: ConflictInput, _device: string, now: Date): string {
   const at = (rel: string) => join(clone, ...rel.split("/"));
-  const time = (iso: string) => Date.parse(iso);
-  const oursNewer = preferOurs(time(input.oursTime), time(input.theirsTime), input.oursDevice, input.theirsDevice);
-  const [kept, other, otherDevice] = oursNewer
-    ? [input.ours, input.theirs, input.theirsDevice]
-    : [input.theirs, input.ours, input.oursDevice];
+  const { kept, displaced } = decideFallback(input);
   const path = [input.store, ...(input.key ? input.key.split("/") : []), input.file].join("/");
   mkdirSync(dirname(at(path)), { recursive: true });
   if (kept === null) rmSync(at(path), { force: true });
   else writeFileSync(at(path), kept);
-  if (other === null) return "";
+  if (displaced === null) return "";
 
-  const rel = conflictPath(clone, input.store, input.key, input.file, otherDevice, now);
+  const rel = conflictPath(clone, input.store, input.key, input.file, displaced.device, now);
   mkdirSync(dirname(at(rel)), { recursive: true });
-  writeFileSync(at(rel), other);
+  writeFileSync(at(rel), displaced.content);
   return rel;
 }
