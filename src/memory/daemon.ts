@@ -2,6 +2,7 @@ import { existsSync, statSync, watch as fsWatch, type FSWatcher } from "node:fs"
 import { relative } from "node:path";
 import type { Env } from "../agents/registry.js";
 import type { MemoryConfig } from "./config.js";
+import { registeredInstructions, toNativeRel, userDirs } from "./files.js";
 import { matchGlob } from "./glob.js";
 import { expandPath, type FolderStoreSpec } from "./spec.js";
 import { listFolders } from "./strategies.js";
@@ -93,44 +94,72 @@ export function startMemoryDaemon(opts: MemoryDaemonOptions): { close: () => voi
     debounce = setTimer(() => void trigger(), cfg.timing.pushDebounceMs);
   };
 
-  const attach = (path: string, recursive: boolean, base: string, spec: FolderStoreSpec, root: string) => {
-    if (watchers.has(path)) return;
+  const attach = (key: string, path: string, recursive: boolean, match: (name: string | null) => boolean) => {
+    if (watchers.has(key)) return;
     try {
       const w = watch(path, { recursive, persistent: true }, (_e, name) => {
-        const rel = name ? relative(root, `${base}/${name}`.replace(/\\/g, "/")) : null;
-        if (counts(spec, root, rel)) onChange();
+        if (match(name ? name.toString() : null)) onChange();
       });
       w.on("error", () => {
         w.close();
-        watchers.delete(path);
+        watchers.delete(key);
       });
-      watchers.set(path, w);
+      watchers.set(key, w);
     } catch {
       // picked up on the next poll tick
     }
   };
   const refresh = () => {
     const want = new Set<string>();
+    const fold = (n: string) => ((opts.platform ?? process.platform) === "win32" ? n.toLowerCase() : n);
+    const userWatched = new Map<string, Set<string>>();
     for (const spec of cfg.stores) {
-      if (!spec.enabled || spec.kind !== "folders") continue;
+      if (!spec.enabled) continue;
+      if (spec.kind === "files") {
+        if (spec.scope !== "user") continue;
+        for (const u of userDirs(env, registeredInstructions(cfg.instructions, undefined, env))) {
+          if (!isDir(u.dir)) continue;
+          const allowed = userWatched.get(u.dir) ?? new Set<string>();
+          for (const n of u.names) allowed.add(fold(toNativeRel(n).split("/")[0]!));
+          userWatched.set(u.dir, allowed);
+        }
+        continue;
+      }
       try {
         const root = expandPath(spec.root, {}, env);
         if (!existsSync(root)) continue;
-        want.add(root);
-        attach(root, !linux, root, spec, root);
+        const rootKey = `folder:${root}`;
+        want.add(rootKey);
+        attach(rootKey, root, !linux, (name) => {
+          const rel = name ? relative(root, `${root}/${name}`.replace(/\\/g, "/")) : null;
+          return counts(spec, root, rel);
+        });
         if (!linux) continue;
         for (const folder of listFolders(spec, env)) {
-          want.add(folder);
-          attach(folder, false, folder, spec, root);
+          const key = `folder:${folder}`;
+          want.add(key);
+          attach(key, folder, false, (name) => {
+            const rel = name ? relative(root, `${folder}/${name}`.replace(/\\/g, "/")) : null;
+            return counts(spec, root, rel);
+          });
         }
       } catch {
         // retried on the next poll tick
       }
     }
-    for (const [path, w] of watchers) {
-      if (want.has(path)) continue;
+    for (const [dir, allowed] of userWatched) {
+      const key = `files:${dir}`;
+      want.add(key);
+      attach(key, dir, false, (name) => {
+        if (name === null) return true;
+        const base = name.replace(/\\/g, "/").split("/")[0]!;
+        return !TEMP.test(base) && allowed.has(fold(base));
+      });
+    }
+    for (const [key, w] of watchers) {
+      if (want.has(key)) continue;
       w.close();
-      watchers.delete(path);
+      watchers.delete(key);
     }
   };
 

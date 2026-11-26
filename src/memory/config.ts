@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { CLAUDE_SPEC } from "./claude.js";
 import { FILE_STORES } from "./files.js";
-import { parseFileStore, parseStore, type StoreSpec } from "./spec.js";
+import { parseFileStore, parseInstructionSpec, parseStore, type InstructionSpec, type StoreSpec } from "./spec.js";
 
 export interface MemoryConfig {
   central: { kind: "device"; device: string } | { kind: "remote"; url: string };
@@ -11,6 +11,7 @@ export interface MemoryConfig {
   mirrorFallback?: { pollSeconds: number };
   devices: Record<string, { ssh?: string; bareRepo?: string }>;
   stores: StoreSpec[];
+  instructions?: Record<string, InstructionSpec>;
   storeErrors: { id: string; error: string }[];
   excludePaths: string[];
   excludeFolders: string[];
@@ -68,6 +69,18 @@ export function parseMemoryConfig(text: string): MemoryConfig {
     else attempt(spec.id, () => parseFileStore(spec, tables[spec.id]));
   }
 
+  const instructions: Record<string, InstructionSpec> = {};
+  if (t.instructions !== undefined) {
+    if (!isTable(t.instructions)) throw new Error("memory.toml: [instructions] must be a table");
+    for (const [id, table] of Object.entries(t.instructions)) {
+      try {
+        instructions[id] = parseInstructionSpec(id, table);
+      } catch (e) {
+        storeErrors.push({ id: `instructions.${id}`, error: (e as Error).message });
+      }
+    }
+  }
+
   const listed = isTable(t.exclude) && isStrings(t.exclude.paths) ? t.exclude.paths : [];
   const dropped = new Set(listed.filter((p) => p.startsWith("!")).map((p) => p.slice(1)));
   const exclude = [...new Set([...DEFAULT_EXCLUDE_PATHS, ...listed])].filter((p) => !p.startsWith("!") && !dropped.has(p));
@@ -93,6 +106,7 @@ export function parseMemoryConfig(text: string): MemoryConfig {
     ...(fallback ? { mirrorFallback: { pollSeconds: num(timing.mirror_poll_seconds, 60) } } : {}),
     devices,
     stores,
+    instructions,
     storeErrors,
     excludePaths: exclude,
     excludeFolders,

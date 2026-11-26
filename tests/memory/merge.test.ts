@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { mergeFetched, mergeIndex, type ConflictInput, type Resolution } from "../../src/memory/merge.js";
+import { merge3, mergeFetched, mergeIndex, preferOurs, type ConflictInput, type Resolution } from "../../src/memory/merge.js";
 import { tempDir } from "../helpers/git.js";
 
 const g = (cwd: string, ...args: string[]) =>
@@ -11,6 +11,22 @@ const g = (cwd: string, ...args: string[]) =>
     encoding: "utf8",
     env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
   }).trim();
+
+describe("merge3 and preferOurs", () => {
+  it("merges non-overlapping line edits and reports false on overlapping conflicts", async () => {
+    const base = "a\nb\nc\nd\ne\n";
+    expect(await merge3(base, "A\nb\nc\nd\ne\n", "a\nb\nc\nd\nE\n")).toEqual({ ok: true, text: "A\nb\nc\nd\nE\n" });
+    expect(await merge3(base, "A1\nb\nc\nd\ne\n", "A2\nb\nc\nd\ne\n")).toEqual({ ok: false });
+  });
+
+  it("orders timestamps at one-second resolution and breaks ties deterministically by device", () => {
+    expect(preferOurs(2000, 1000, "a", "z")).toBe(true);
+    expect(preferOurs(1000, 2000, "z", "a")).toBe(false);
+    expect(preferOurs(1500, 1900, "win", "mac")).toBe(true);
+    expect(preferOurs(1500, 1900, "mac", "win")).toBe(false);
+    expect(preferOurs(NaN, 1000, "z", "a")).toBe(false);
+  });
+});
 
 describe("mergeIndex", () => {
   it.each([

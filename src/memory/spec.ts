@@ -29,11 +29,17 @@ export interface FolderStoreSpec {
 
 export type FileStoreId = "user-instructions" | "project-instructions";
 
-// A fixed allowlist of files per placement, taken from the agent registry rather than from TOML.
+// A built-in file store's allowlist comes from the agent registry plus any user-registered [instructions.<id>] entries.
 export interface FileStoreSpec {
   kind: "files";
   id: FileStoreId;
   scope: "user" | "project";
+  enabled: boolean;
+}
+
+export interface InstructionSpec {
+  user?: { dir: string; files: string[] };
+  project?: string[];
   enabled: boolean;
 }
 
@@ -128,11 +134,57 @@ export function parseStore(id: string, table: unknown, base?: FolderStoreSpec): 
   return spec;
 }
 
-// A built-in file store's files and rules come from the registry, so its table can only switch it on or off.
+// A built-in file store's files and rules come from the registry and [instructions.*], so its table only switches it on or off.
 export function parseFileStore(base: FileStoreSpec, table: unknown): FileStoreSpec {
   if (!isTable(table)) throw new Error("store must be a table");
   const extra = Object.keys(table).filter((k) => k !== "enabled");
   if (extra.length) throw new Error(`${base.id} is built in and takes only enabled, not ${extra.join(", ")}`);
   if (table.enabled !== undefined && typeof table.enabled !== "boolean") throw new Error("enabled must be a boolean");
   return { ...base, enabled: (table.enabled as boolean | undefined) ?? base.enabled };
+}
+
+const INSTRUCTION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+function parseRelFiles(v: unknown, label: string): string[] {
+  if (!isStrings(v) || v.length === 0) throw new Error(`${label} must be a non-empty array of relative file paths`);
+  const out: string[] = [];
+  for (const raw of v) {
+    const rel = raw.replace(/\\/g, "/");
+    if (!rel || rel.startsWith("/") || /^[A-Za-z]:/.test(rel) || rel.startsWith("~") || rel.startsWith("{home}")) {
+      throw new Error(`${label} entry "${raw}" must be a relative path`);
+    }
+    const parts = rel.split("/");
+    if (parts.some((p) => p === "" || p === "." || p === "..") || parts[0] === ".git") {
+      throw new Error(`${label} entry "${raw}" is not a valid relative file path`);
+    }
+    if (!out.includes(rel)) out.push(rel);
+  }
+  return out;
+}
+
+export function parseInstructionSpec(id: string, table: unknown, allowEnabled = true): InstructionSpec {
+  if (!INSTRUCTION_ID.test(id)) throw new Error(`instructions.${id}: id must start with a letter or digit and use only letters, digits, ., _ or -`);
+  if (!isTable(table)) throw new Error("instruction entry must be a table");
+  const allowed = allowEnabled ? ["user", "project", "enabled"] : ["user", "project"];
+  const extra = Object.keys(table).filter((k) => !allowed.includes(k));
+  if (extra.length) throw new Error(`unknown key ${extra.join(", ")}; use ${allowed.join(", ")}`);
+  if (allowEnabled && table.enabled !== undefined && typeof table.enabled !== "boolean") throw new Error("enabled must be a boolean");
+  const enabled = allowEnabled ? ((table.enabled as boolean | undefined) ?? true) : true;
+
+  let user: { dir: string; files: string[] } | undefined;
+  if (table.user !== undefined) {
+    if (!isTable(table.user)) throw new Error("user must be a table with dir and files");
+    const extraUser = Object.keys(table.user).filter((k) => k !== "dir" && k !== "files");
+    if (extraUser.length) throw new Error(`user has unknown key ${extraUser.join(", ")}; use dir and files`);
+    const dir = str(table.user, "dir");
+    const files = parseRelFiles(table.user.files, "user.files");
+    user = { dir, files };
+  }
+
+  let project: string[] | undefined;
+  if (table.project !== undefined) project = parseRelFiles(table.project, "project");
+  if (enabled && user === undefined && project === undefined) {
+    throw new Error("expected user, project, or both");
+  }
+  return { ...(user ? { user } : {}), ...(project ? { project } : {}), enabled };
 }
