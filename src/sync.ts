@@ -49,6 +49,8 @@ export interface SyncDeps {
   env?: Env;
   managedSettingsFile?: string;
   launch?: Launch;
+  // Content a command reads from stdin, in place of the process's own.
+  stdin?: Buffer | string;
 }
 
 export interface SyncOptions {

@@ -1,10 +1,10 @@
-import { existsSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
 import type { Env } from "../agents/registry.js";
 import { needs, note, result } from "../commands/common.js";
 import { NAME } from "../name.js";
 import type { Effect, NeedsYou, Result } from "../output.js";
 import type { SyncDeps } from "../sync.js";
+import { listConflictPaths } from "./conflicts.js";
 import { centralUrl, mirrorDivergedAction } from "./central.js";
 import { unresolvedNeedsYou } from "./discover.js";
 import { isReady, memoryReady } from "./ready.js";
@@ -24,19 +24,6 @@ export interface MemoryStatus extends Result {
   pending: { store: string; folder: string }[];
   held: string[];
   conflicts: string[];
-}
-
-function conflictCopies(clone: string): string[] {
-  const out: string[] = [];
-  const walk = (rel: string) => {
-    for (const e of readdirSync(join(clone, ...rel.split("/")), { withFileTypes: true })) {
-      const path = `${rel}/${e.name}`;
-      if (e.isDirectory()) walk(path);
-      else out.push(path);
-    }
-  };
-  if (existsSync(join(clone, ".conflicts"))) walk(".conflicts");
-  return out.sort();
 }
 
 export async function memoryStatus(deps: SyncDeps = {}): Promise<MemoryStatus | Result> {
@@ -60,11 +47,11 @@ export async function memoryStatus(deps: SyncDeps = {}): Promise<MemoryStatus | 
 
   const unresolved = unresolvedNeedsYou(state, now);
   const pending = unresolved.map((n) => ({ store: n.agent!, folder: n.scope! }));
-  const conflicts = conflictCopies(repo);
+  const conflicts = listConflictPaths(repo);
 
   const needsYou: NeedsYou[] = [...unresolved];
   if (conflicts.length) {
-    needsYou.push(needs("memory_conflict_copies", `${conflicts.length} conflict cop${conflicts.length === 1 ? "y" : "ies"} in ${join(repo, ".conflicts")}; compare each with the live fact, keep what you want, then delete the copy`));
+    needsYou.push(needs("memory_conflict_copies", `${conflicts.length} conflict cop${conflicts.length === 1 ? "y" : "ies"}; run ${NAME} memory conflicts list, then ${NAME} memory conflicts resolve <path> --keep live|copy|--from <file> for each`));
   }
 
   if (state.mirrorDiverged && cfg.mirror && cfg.mirrorFallback && cfg.central.kind === "device") {
