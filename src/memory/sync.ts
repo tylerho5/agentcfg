@@ -405,7 +405,7 @@ async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
         fellBack.push(...copied.conflicts);
         for (const e of copied.emptied ?? []) {
           if (e.file) {
-            needsYou.push(needs("instruction_file_emptied", `${e.folders.join(", ")} lost ${e.file}, so ${NAME} kept it in the clone and wrote it back instead of deleting it everywhere; to delete it, remove ${e.store}/${e.key}/${e.file} from ${clone} and run ${NAME} memory sync`, { agent: e.store, scope: e.folders[0] }));
+            needsYou.push(needs("instruction_file_emptied", `${e.folders.join(", ")} lost ${e.file}, so ${NAME} kept it in the clone and wrote it back instead of deleting it from the other copies and devices; to delete it, remove ${e.store}/${e.key}/${e.file} from ${clone} and run ${NAME} memory sync`, { agent: e.store, scope: e.folders[0] }));
           } else {
             needsYou.push(needs("memory_folder_emptied", `${e.folders.join(", ")} lost all ${e.files} memory files it had synced, so ${NAME} kept them in the clone and wrote them back instead of deleting them everywhere; to delete them, remove ${e.store}/${e.key} from ${clone} and run ${NAME} memory sync`, { agent: e.store, scope: e.folders[0] }));
           }
