@@ -127,6 +127,35 @@ describe("memory.toml", () => {
       `project = { strategy = "jsonl-field", files = "f", field = "cwd", ${extra} }\n`;
     expect(parseMemoryConfig(text).storeErrors[0]?.error).toMatch(/project/);
   });
+
+  it("parses custom [instructions.<id>] entries and reports bad ones without failing the config", () => {
+    const text = `central = "device:a"
+[instructions.gemini-cli]
+user = { dir = "{env:GEMINI_HOME|~/.gemini}", files = ["GEMINI.md"] }
+project = ["GEMINI.md", ".gemini\\\\local.md"]
+
+[instructions.cursor]
+project = [".cursorrules"]
+
+[instructions.antigravity]
+enabled = false
+
+[instructions.bad-path]
+project = ["../escape.md"]
+
+[instructions.empty]
+`;
+    const c = parseMemoryConfig(text);
+    expect(c.instructions).toEqual({
+      "gemini-cli": { user: { dir: "{env:GEMINI_HOME|~/.gemini}", files: ["GEMINI.md"] }, project: ["GEMINI.md", ".gemini/local.md"], enabled: true },
+      cursor: { project: [".cursorrules"], enabled: true },
+      antigravity: { enabled: false },
+    });
+    expect(c.storeErrors).toEqual([
+      { id: "instructions.bad-path", error: expect.stringContaining("relative file path") },
+      { id: "instructions.empty", error: expect.stringContaining("user, project") },
+    ]);
+  });
 });
 
 describe("expandPath", () => {

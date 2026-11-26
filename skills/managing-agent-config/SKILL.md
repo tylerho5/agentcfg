@@ -31,6 +31,7 @@ Do not edit `~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`, `~/.codex/
 | "Is everything in sync?" | `agentcfg status` |
 | "Bring Asana back to Claude" (removed on this device) | `agentcfg restore mcp:asana --agent claude` |
 | "Asana says it needs authentication" | `agentcfg login asana` (tell the user to run it, since sign-in opens a browser and may prompt; `--agent <id>` for one agent) |
+| "Sync Cursor's .cursorrules or Gemini's GEMINI.md across devices" | `agentcfg memory instructions add <id> [--user-dir <dir> --user-file <file>] [--project-file <file>]` (`list`, `remove <id>`, or `--disabled` to turn off) |
 | "Turn Superpowers off" | `agentcfg source off superpowers`, show the plan, then rerun with `--yes` |
 | "What changed upstream in pstack?" | `agentcfg source diff pstack` |
 | "Take the new pstack" | `agentcfg source update pstack` |
@@ -49,7 +50,7 @@ Each command prints five lines: Changed, Effect, Unchanged, Needs you, Next. Exi
 
 ## Connecting a memory store
 
-Claude Code's memory syncs with no setup, and so do instruction files (`CLAUDE.md`, `AGENTS.md` and their local overrides) through the built-in `user-instructions` and `project-instructions` stores, which take no spec. Any other agent's memory is a store spec: a `[stores.<id>]` table in `memory.toml` at the root of the user's memory repo. Edit that file by hand. A spec answers five questions:
+Claude Code's memory syncs with no setup, and so do instruction files (`CLAUDE.md`, `AGENTS.md` and their local overrides) through the built-in `user-instructions` and `project-instructions` stores. To register another agent's proprietary instruction files (such as `GEMINI.md` or `.cursorrules`), run `agentcfg memory instructions add <id> [--user-dir <dir> --user-file <file>] [--project-file <file>]` (or `list` / `remove <id>` / `--disabled`), then verify with `agentcfg memory check-store user-instructions` or `project-instructions`. Any other agent's memory is a store spec: a `[stores.<id>]` table in `memory.toml` at the root of the user's memory repo. Edit that file by hand. A spec answers five questions:
 
 - `root`: where the store's folders live, e.g. `"{env:PI_CODING_AGENT_DIR|~/.pi/agent}/memory"`. `~` and `{env:NAME|fallback}` expand.
 - `folders`: which paths under the root are one project's memory folder (`*`, or `*/memory`).

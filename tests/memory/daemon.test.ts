@@ -239,4 +239,55 @@ describe("memory daemon watchers", () => {
     await h.advance(2000);
     d.close();
   });
+
+  it("watches user-instructions directories and ignores unrelated or temp files", async () => {
+    const h = harness("darwin");
+    const claudeDir = join(root, ".claude");
+    mkdirSync(claudeDir, { recursive: true });
+    let n = 0;
+    const c: MemoryConfig = {
+      ...cfg(join(root, "missing")),
+      stores: [{ kind: "files", id: "user-instructions", scope: "user", enabled: true }],
+    };
+    const d = start(h, async () => { n++; }, c);
+    const w = h.watchers.find((x) => x.path === claudeDir);
+    expect(w).toBeDefined();
+    expect(w!.recursive).toBe(false);
+
+    w!.emit("settings.json");
+    w!.emit(".CLAUDE.md.agentcfg-123.tmp");
+    await h.advance(2500);
+    expect(n).toBe(0);
+
+    w!.emit("CLAUDE.md");
+    await h.advance(2000);
+    expect(n).toBe(1);
+    d.close();
+  });
+
+  it("watches user-registered custom [instructions.<id>] directories", async () => {
+    const h = harness("darwin");
+    const customDir = join(root, ".my-agent");
+    mkdirSync(customDir, { recursive: true });
+    let n = 0;
+    const c: MemoryConfig = {
+      ...cfg(join(root, "missing")),
+      stores: [{ kind: "files", id: "user-instructions", scope: "user", enabled: true }],
+      instructions: {
+        "my-agent": { user: { dir: "~/.my-agent", files: ["MY_RULES.md"] }, enabled: true },
+      },
+    };
+    const d = start(h, async () => { n++; }, c);
+    const w = h.watchers.find((x) => x.path === customDir);
+    expect(w).toBeDefined();
+
+    w!.emit("other.md");
+    await h.advance(2500);
+    expect(n).toBe(0);
+
+    w!.emit("MY_RULES.md");
+    await h.advance(2000);
+    expect(n).toBe(1);
+    d.close();
+  });
 });

@@ -1,14 +1,15 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, normalize } from "node:path";
 import type { Env } from "../agents/registry.js";
 import { needs, note, refused, result } from "../commands/common.js";
 import { NAME } from "../name.js";
 import type { Effect, NeedsYou, Result } from "../output.js";
-import { discoverCheckouts } from "../device.js";
+import { checkoutAt, discoverCheckouts } from "../device.js";
+import { loadState, seenCheckouts } from "../state.js";
 import { readDevice, type SyncDeps } from "../sync.js";
 import { parseMemoryConfig, type MemoryConfig } from "./config.js";
-import { checkFileStore, type CheckedPlacement } from "./files.js";
-import { projectKey, projectRoot } from "./keys.js";
+import { checkFileStore, registeredInstructions, type CheckedPlacement } from "./files.js";
+import { projectKey, projectRoot, samePath } from "./keys.js";
 import type { FileStoreSpec } from "./spec.js";
 import { isReady, memoryReady } from "./ready.js";
 import { folderFor, listFolders, projectOf } from "./strategies.js";
@@ -26,9 +27,24 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 type Checked = Result & { folders?: CheckedFolder[] | CheckedPlacement[] };
 
 async function checkFiles(spec: FileStoreSpec, cfg: MemoryConfig, env: Env): Promise<Checked> {
-  const loaded = spec.scope === "project" ? readDevice() : null;
-  const checkouts = loaded && "device" in loaded ? await discoverCheckouts(loaded.device).catch(() => []) : [];
-  const folders = await checkFileStore(spec, cfg, env, checkouts);
+  const loaded = readDevice();
+  const device = "device" in loaded ? loaded.device : null;
+  const checkouts = spec.scope === "project" && device ? [...(await discoverCheckouts(device).catch(() => []))] : [];
+  if (spec.scope === "project") {
+    let seen: string[] = [];
+    try {
+      seen = seenCheckouts(loadState()).map(([, p]) => p).filter((p) => existsSync(p));
+    } catch {
+      seen = [];
+    }
+    for (const p of seen) {
+      if (checkouts.some((c) => samePath(c.path, p) || c.worktrees.some((w) => samePath(w, p)))) continue;
+      const co = await checkoutAt(p).catch(() => null);
+      if (co && !checkouts.some((c) => samePath(c.path, co.path))) checkouts.push(co);
+    }
+  }
+  const effectiveCfg: MemoryConfig = { ...cfg, instructions: registeredInstructions(cfg.instructions, device?.repo ?? "") };
+  const folders = await checkFileStore(spec, effectiveCfg, env, checkouts);
   const list = (names: string[]) => names.join(", ") || "nothing";
   const effect: Effect[] = folders.map((p) => ({
     item: p.folder, agent: spec.id, scope: "memory folder", layer: "memory", before: "-", state: "unchanged",

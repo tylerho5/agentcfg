@@ -21,6 +21,7 @@ import { watchMain } from "./hooks/watch.js";
 import { installDevice } from "./install.js";
 import { checkStore } from "./memory/check.js";
 import { memoryInstall } from "./memory/install.js";
+import { memoryInstructionsAdd, memoryInstructionsList, memoryInstructionsRemove } from "./memory/instructions.js";
 import { isReady, memoryReady } from "./memory/ready.js";
 import { memoryStatus, type MemoryStatus } from "./memory/status.js";
 import { memorySync } from "./memory/sync.js";
@@ -209,6 +210,44 @@ const COMMANDS: CommandSpec[] = [
           const { folders, ...result } = await checkStore(id!, inv.deps, o.config as string | undefined);
           return { result, json: folders ? { folders } : {} };
         },
+      },
+      {
+        name: "instructions",
+        description: "Manage registered instruction files synced across devices",
+        subcommands: [
+          {
+            name: "list",
+            description: "List built-in and user-registered instruction file definitions",
+            handler: async (inv) => {
+              const { instructions, ...result } = await memoryInstructionsList(inv.deps);
+              return { result, json: instructions ? { instructions } : {} };
+            },
+          },
+          {
+            name: "add",
+            args: "<id>",
+            description: "Register or update an agent's proprietary instruction files in memory.toml",
+            options: [
+              ["--user-dir <dir>", "User-scope folder template (~, {home}, or {env:NAME|fallback})"],
+              ["--user-file <file>", "User-scope relative file inside --user-dir; repeat for more", "list"],
+              ["--project-file <file>", "Project-scope relative file inside each checkout; repeat for more", "list"],
+              ["--disabled", "Disable instruction syncing for this agent id"],
+            ],
+            handler: (inv, [id], o) => memoryInstructionsAdd(id!, {
+              userDir: o.userDir as string | undefined,
+              userFiles: o.userFile as string[],
+              projectFiles: o.projectFile as string[],
+              disabled: !!o.disabled,
+              dryRun: inv.flags.dryRun,
+            }, inv.deps),
+          },
+          {
+            name: "remove",
+            args: "<id>",
+            description: "Remove a [instructions.<id>] entry from memory.toml",
+            handler: (inv, [id]) => memoryInstructionsRemove(id!, { dryRun: inv.flags.dryRun }, inv.deps),
+          },
+        ],
       },
     ],
   },

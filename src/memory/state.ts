@@ -31,6 +31,8 @@ export interface MemoryState {
   mirrorDiverged?: { at: string; reason: string };
   copiedHead: Record<string, string>;
   copyOutFailures: Record<string, Record<string, number>>;
+  // Clone paths that copyOut skipped or failed on, retried on the next pass even if HEAD did not move.
+  pendingCopyOut?: Record<string, string[]>;
 }
 
 export const memoryStateFile = () => join(configDir(), "memory.json");
@@ -56,6 +58,7 @@ export function loadMemoryState(file = memoryStateFile()): MemoryState {
     ...(raw.mirrorDiverged !== undefined ? { mirrorDiverged: raw.mirrorDiverged } : {}),
     copyOutFailures: raw.copyOutFailures ?? {},
     copiedHead: raw.copiedHead ?? {},
+    ...(raw.pendingCopyOut !== undefined ? { pendingCopyOut: raw.pendingCopyOut } : {}),
   };
 }
 

@@ -1,8 +1,43 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { failure, gitEnv, runGit } from "../git.js";
 import { conflictPath } from "./copy.js";
+
+// Compare two edit times at one-second resolution (matching git commit timestamps).
+// Equal timestamps break ties deterministically by device name so both sides agree.
+export function preferOurs(oursMs: number, theirsMs: number, oursDevice: string, theirsDevice: string): boolean {
+  const a = Number.isFinite(oursMs) ? Math.floor(oursMs / 1000) : -Infinity;
+  const b = Number.isFinite(theirsMs) ? Math.floor(theirsMs / 1000) : -Infinity;
+  if (a !== b) return a > b;
+  return oursDevice >= theirsDevice;
+}
+
+// Three-way line merge via git merge-file; returns ok: false on overlapping hunks or git errors.
+export async function merge3(base: string, ours: string, theirs: string): Promise<{ ok: true; text: string } | { ok: false }> {
+  const dir = mkdtempSync(join(tmpdir(), "agentcfg-merge3-"));
+  const [fOurs, fBase, fTheirs] = [join(dir, "ours"), join(dir, "base"), join(dir, "theirs")];
+  try {
+    writeFileSync(fOurs, ours, "utf8");
+    writeFileSync(fBase, base, "utf8");
+    writeFileSync(fTheirs, theirs, "utf8");
+    return await new Promise((resolve) => {
+      execFile(
+        "git",
+        ["merge-file", "-p", "--quiet", fOurs, fBase, fTheirs],
+        { cwd: dir, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024, env: gitEnv() },
+        (err, stdout) => resolve(err ? { ok: false } : { ok: true, text: stdout }),
+      );
+    });
+  } finally {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // temp cleanup failure is harmless
+    }
+  }
+}
 
 export interface ConflictInput {
   store: string;

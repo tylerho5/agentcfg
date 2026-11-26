@@ -5,7 +5,7 @@ import type { Env } from "../agents/registry.js";
 import { nativeOf, toNativeRel, type FileHooks } from "./files.js";
 import { matchGlob } from "./glob.js";
 import { samePath } from "./keys.js";
-import { isText, mergeIndex } from "./merge.js";
+import { isText, merge3, mergeIndex } from "./merge.js";
 import type { StoreSpec } from "./spec.js";
 import type { FolderEntry, MemoryState } from "./state.js";
 import { folderFor } from "./strategies.js";
@@ -94,6 +94,12 @@ function writeAtomic(file: string, data: Buffer, expect?: string | null): boolea
   return true;
 }
 
+function removeAtomic(file: string, expect: string | null): boolean {
+  if (sha(file) !== expect) return false;
+  rmSync(file);
+  return true;
+}
+
 const stamp = (now: Date) => now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 const mtime = (file: string) => {
   try {
@@ -158,23 +164,27 @@ export function successorOf(clone: string, store: string, key: string): string |
 export interface CloneHistory {
   lastChanged: (cloneRel: string) => Promise<number | null>;
   hadVersion: (cloneRel: string, data: Buffer) => Promise<boolean>;
+  readVersion?: (cloneRel: string, sha256: string) => Promise<Buffer | null>;
+  onEditTime?: (cloneRel: string, mtimeMs: number) => void;
 }
 
 export interface Collision {
   store: string;
   key: string;
   file: string;
+  base?: string | null;
   native: string | null;
   nativeTime: number | null;
   clone: string;
 }
 
-// A project folder that lost every synced file, which copy in did not read as deletions.
+// A project folder (or user instruction file) that lost synced file(s), which copy in did not read as deletions.
 export interface Emptied {
   store: string;
   key: string;
   folders: string[];
   files: number;
+  file?: string;
 }
 
 // Fewer synced files than this can all be deleted by hand, so they sync as deletions.
@@ -230,20 +240,37 @@ export async function copyIn(
         const cloneHash = sha(cloneFile);
         const setClone = async (native: Buffer | null, nativeTime: number | null, bases: (string | undefined)[], natives: string[]) => {
           let keep: Buffer | null = native;
+          let merged = false;
           if (cloneHash !== null && !bases.includes(cloneHash)) {
             const cloneData = readFileSync(cloneFile);
             if (!isText(native) || !isText(cloneData)) fileConflict(spec.id, key, rel, cloneData);
             else {
-              const kept = await resolve({
-                store: spec.id, key, file: rel, native: native?.toString("utf8") ?? null, nativeTime, clone: cloneData.toString("utf8"),
-              });
-              keep = kept === null ? null : Buffer.from(kept);
+              const baseHash = bases.find((b): b is string => b !== undefined);
+              const baseBuf = baseHash && history?.readVersion ? await history.readVersion(cloneRel, baseHash) : null;
+              const baseText = baseBuf !== null && isText(baseBuf) ? baseBuf.toString("utf8") : null;
+              if (spec.kind === "files" && baseText !== null && native !== null) {
+                const m = await merge3(baseText, native.toString("utf8"), cloneData.toString("utf8"));
+                if (m.ok) {
+                  keep = Buffer.from(m.text);
+                  merged = true;
+                }
+              }
+              if (!merged) {
+                const kept = await resolve({
+                  store: spec.id, key, file: rel, ...(baseText !== null ? { base: baseText } : {}),
+                  native: native?.toString("utf8") ?? null, nativeTime, clone: cloneData.toString("utf8"),
+                });
+                keep = kept === null ? null : Buffer.from(kept);
+              }
             }
           }
           const keepHash = keep === null ? null : hashOf(keep);
           if (keepHash !== cloneHash) {
             if (keep === null) rmSync(cloneFile);
             else writeAtomic(cloneFile, keep);
+            if (spec.kind === "files" && keep !== null) {
+              history?.onEditTime?.(cloneRel, merged ? now.getTime() : (nativeTime ?? now.getTime()));
+            }
           } else if (natives.every((h) => h === keepHash)) return;
           changed.push(cloneRel);
         };
@@ -256,6 +283,11 @@ export async function copyIn(
           const bases = versions.map((v) => state.manifest[v.file]);
           if (bases.every((b) => b === undefined)) continue;
           for (const v of versions) delete state.manifest[v.file];
+          // A missing user instruction file is restored from the clone rather than deleted everywhere.
+          if (spec.kind === "files" && spec.scope === "user" && cloneHash !== null) {
+            emptied.push({ store: spec.id, key, folders: holders.map((f) => f.folder), files: 1, file: toNativeRel(rel) });
+            continue;
+          }
           await setClone(null, null, bases, []);
           continue;
         }
@@ -298,6 +330,28 @@ export async function copyIn(
           const names = new Set([at(clone, `${spec.id}/${key}`), ...holders.map((f) => f.folder)].flatMap(namesIn));
           const merged = rest.reduce((acc, v) => mergeIndex(acc, readFileSync(v.file, "utf8"), names), readFileSync(winner!.file, "utf8"));
           await setClone(Buffer.from(merged), winner!.mtime, bases, edits.map((v) => v.hash));
+        } else if (spec.kind === "files" && rest.length) {
+          let acc = readFileSync(winner!.file);
+          let mergedAny = false;
+          const winnerBase = state.manifest[winner!.file];
+          const baseBuf = winnerBase && history?.readVersion ? await history.readVersion(cloneRel, winnerBase) : null;
+          const baseText = baseBuf !== null && isText(baseBuf) ? baseBuf.toString("utf8") : null;
+          const filed = new Set([winner!.hash]);
+          for (const v of rest) {
+            if (filed.has(v.hash)) continue;
+            filed.add(v.hash);
+            const data = readFileSync(v.file);
+            if (baseText !== null && state.manifest[v.file] === winnerBase && isText(acc) && isText(data)) {
+              const m = await merge3(baseText, acc.toString("utf8"), data.toString("utf8"));
+              if (m.ok) {
+                acc = Buffer.from(m.text);
+                mergedAny = true;
+                continue;
+              }
+            }
+            fileConflict(spec.id, key, rel, data);
+          }
+          await setClone(acc, mergedAny ? now.getTime() : winner!.mtime, [winnerBase], edits.map((v) => v.hash));
         } else {
           await setClone(readFileSync(winner!.file), winner!.mtime, [state.manifest[winner!.file]], edits.map((v) => v.hash));
           const filed = new Set([winner!.hash]);
@@ -330,7 +384,7 @@ export interface KeyMismatch {
 
 export async function copyOut(
   clone: string, changed: string[], specs: StoreSpec[], state: MemoryState, env: Env,
-  locate: (store: string, key: string) => Promise<string | null>,
+  locate: (store: string, key: string) => Promise<string | string[] | null>,
   retryHeld: (key: string) => boolean = () => true,
   files?: FileHooks,
 ): Promise<{
@@ -388,6 +442,18 @@ export async function copyOut(
       const found = await keyOf(path.slice(spec.id.length + 1));
       if (found) add(found.key, found.rel);
     }
+    // File stores reconcile every clone slot and manifest entry directly so skipped/unchecked passes never wedge convergence.
+    if (spec.kind === "files") {
+      for (const path of filesUnder(storeDir, (r) => links.add(at(storeDir, r)))) {
+        const found = await keyOf(path);
+        if (found) add(found.key, found.rel);
+      }
+      for (const [key, folders] of mapped) {
+        for (const f of folders) {
+          for (const n of f.names ?? []) if (state.manifest[nativeOf(f.folder, n)] !== undefined) add(key, n);
+        }
+      }
+    }
     for (const key of heldKeys) if (!todo.has(key) && retryHeld(key)) todo.set(key, new Set());
     for (const [key, folders] of mapped) {
       if (!todo.has(key) && folders.some((f) => f.rekeyed || !hasManifest(state, spec, f))) todo.set(key, new Set());
@@ -404,30 +470,37 @@ export async function copyOut(
         state.held = state.held.filter((h) => h !== heldId);
         continue;
       }
-      if (folders.length === 0) {
-        const root = await locate(spec.id, key);
-        if (root === null) {
+      const addedFolders = new Set<string>();
+      if (folders.length === 0 || (spec.kind === "files" && spec.scope === "project")) {
+        const foundRoot = await locate(spec.id, key);
+        const roots = foundRoot === null ? [] : Array.isArray(foundRoot) ? foundRoot : [foundRoot];
+        if (folders.length === 0 && roots.length === 0) {
           hold();
           held.push(heldId);
           continue;
         }
-        const target = normalize(spec.kind === "files" ? root : await folderFor(spec, root, env));
-        const prior = Object.values(state.folders).find((f) => f.store === spec.id && samePath(f.folder, target));
-        if (prior?.status === "mapped" && prior.key !== null && prior.key !== key) {
-          hold();
-          mismatch({ key, folder: prior.folder, other: prior.key });
-          continue;
+        for (const root of roots) {
+          const target = normalize(spec.kind === "files" ? root : await folderFor(spec, root, env));
+          if (folders.some((f) => samePath(f.folder, target))) continue;
+          const prior = Object.values(state.folders).find((f) => f.store === spec.id && samePath(f.folder, target));
+          if (prior?.status === "mapped" && prior.key !== null && prior.key !== key) {
+            hold();
+            mismatch({ key, folder: prior.folder, other: prior.key });
+            continue;
+          }
+          const folder = prior?.folder ?? target;
+          mkdirSync(folder, { recursive: true });
+          const entry: FolderEntry = { store: spec.id, folder, key, status: "mapped", firstSeen: new Date().toISOString(), project: root };
+          state.folders[`${spec.id}:${folder}`] = entry;
+          folders = [...folders, entry];
+          addedFolders.add(folder);
         }
-        const folder = prior?.folder ?? target;
-        mkdirSync(folder, { recursive: true });
-        const entry: FolderEntry = { store: spec.id, folder, key, status: "mapped", firstSeen: new Date().toISOString(), project: root };
-        state.folders[`${spec.id}:${folder}`] = entry;
-        folders = [entry];
+        if (folders.length === 0) continue;
         mapped.set(key, folders);
         known.add(key);
       }
       if (whole) state.held = state.held.filter((h) => h !== heldId);
-      const fresh = new Set(folders.filter((f) => whole || f.rekeyed || !hasManifest(state, spec, f)).map((f) => f.folder));
+      const fresh = new Set([...addedFolders, ...folders.filter((f) => whole || f.rekeyed || !hasManifest(state, spec, f)).map((f) => f.folder)]);
       const all = new Set(rels);
       if (fresh.size > 0) for (const p of await ownFiles(key)) all.add(p);
       const writable = new Map<string, Set<string>>();
@@ -459,8 +532,12 @@ export async function copyOut(
             skipped.push(file);
           } else {
             try {
-              if (cloneHash === null) rmSync(file);
-              else {
+              if (cloneHash === null) {
+                if (!removeAtomic(file, hash)) {
+                  skipped.push(file);
+                  continue;
+                }
+              } else {
                 if (hash === null) await files?.beforeCreate(entry, rel);
                 if (!writeAtomic(file, readFileSync(cloneFile), hash)) {
                   skipped.push(file);
