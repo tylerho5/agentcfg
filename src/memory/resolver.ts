@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import type { Runner } from "../exec.js";
 import type { MemoryConfig } from "./config.js";
 import { conflictPath } from "./copy.js";
-import type { ConflictInput, Resolution } from "./merge.js";
+import { preferOurs, type ConflictInput, type Resolution } from "./merge.js";
 import { RESOLVER_PROMPT } from "./resolver-prompt.js";
 
 // claude -p flags: --setting-sources "" (no user/project/local settings or hooks), --strict-mcp-config (no MCP servers), --no-session-persistence, --disable-slash-commands, --tools "" (no tools)
@@ -66,8 +66,8 @@ export async function resolveConflict(input: ConflictInput, cfg: MemoryConfig["r
 
 export function applyFallback(clone: string, input: ConflictInput, _device: string, now: Date): string {
   const at = (rel: string) => join(clone, ...rel.split("/"));
-  const time = (iso: string) => new Date(iso).getTime() || -Infinity;
-  const oursNewer = time(input.oursTime) >= time(input.theirsTime);
+  const time = (iso: string) => Date.parse(iso);
+  const oursNewer = preferOurs(time(input.oursTime), time(input.theirsTime), input.oursDevice, input.theirsDevice);
   const [kept, other, otherDevice] = oursNewer
     ? [input.ours, input.theirs, input.theirsDevice]
     : [input.theirs, input.ours, input.oursDevice];

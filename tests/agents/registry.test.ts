@@ -37,4 +37,19 @@ describe("agent registry", () => {
     expect(reg.claude!.connectors).toBe("off");
     expect(reg.claude!.skillRoots).toEqual(builtinAgents({}).claude!.skillRoots);
   });
+
+  it("loads user-registered instructions from [agents.<id>.instructions]", () => {
+    const text = `
+[agents.cursor]
+extends = "generic"
+instructions = { user = { dir = "{home}/.cursor", files = ["rules.md"] }, project = [".cursorrules", ".cursor/rules/local.mdc"] }
+`;
+    const { policy, errors } = parsePolicy(text, []);
+    expect(errors).toEqual([]);
+    const reg = loadRegistry(policy, {});
+    expect(reg.cursor!.instructions).toEqual({
+      user: { dir: "{home}/.cursor", files: ["rules.md"] },
+      project: [".cursorrules", ".cursor/rules/local.mdc"],
+    });
+  });
 });

@@ -5,7 +5,7 @@ import type { Checkout } from "../../src/device.js";
 import { parseMemoryConfig, type MemoryConfig } from "../../src/memory/config.js";
 import { copyIn, copyOut } from "../../src/memory/copy.js";
 import { discover } from "../../src/memory/discover.js";
-import { fileHooks, PROJECT_INSTRUCTIONS, USER_INSTRUCTIONS } from "../../src/memory/files.js";
+import { fileHooks, instructionConflicts, placements, PROJECT_INSTRUCTIONS, USER_INSTRUCTIONS } from "../../src/memory/files.js";
 import type { FileStoreSpec } from "../../src/memory/spec.js";
 import { loadMemoryState, type MemoryState } from "../../src/memory/state.js";
 import { git, tempDir } from "../helpers/git.js";
@@ -78,6 +78,45 @@ describe("user instructions", () => {
     const out = await copyOut(clone, ["user-instructions/claude/CLAUDE.md", "user-instructions/codex/AGENTS.md"], [USER_INSTRUCTIONS], state, env, nowhere, undefined, hooks(USER_INSTRUCTIONS));
     expect(read(join(claudeDir, "CLAUDE.md"))).toBe("claude");
     expect(out.held).toEqual(["user-instructions/codex"]);
+  });
+});
+
+describe("registered user dir shared with another entry", () => {
+  const rules = { "claude-rules": { user: { dir: "~/.claude", files: ["RULES.md"] }, enabled: true } };
+
+  it("keeps the built-in placement, drops the later one, and reports it by id", async () => {
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    put(join(home, ".claude", "CLAUDE.md"), "claude");
+    put(join(home, ".claude", "RULES.md"), "rules");
+
+    expect(placements(USER_INSTRUCTIONS, env, [], rules).map((p) => [p.folder, p.key])).toEqual([[join(home, ".claude"), "claude"]]);
+    const [conflict] = instructionConflicts(env, rules);
+    expect(conflict).toMatchObject({ id: "instructions.claude-rules" });
+    expect(conflict!.error).toContain("already used by claude");
+    expect(conflict!.error).toContain("CLAUDE.md");
+
+    const r = await discover({ ...cfg, stores: [USER_INSTRUCTIONS], instructions: rules }, state, env, NOW);
+    expect(r.stores["user-instructions"]!.map((f) => [f.key, f.names])).toEqual([["claude", ["CLAUDE.md"]]]);
+    expect(r.skipped.map((s) => s.id)).toContain("instructions.claude-rules");
+  });
+
+  it("lets the first of two registered entries on one dir keep it", () => {
+    const extra = {
+      a: { user: { dir: "~", files: ["A.md"] }, enabled: true },
+      b: { user: { dir: "~/", files: ["B.md"] }, enabled: true },
+    };
+    mkdirSync(home, { recursive: true });
+    expect(placements(USER_INSTRUCTIONS, env, [], extra).filter((p) => p.folder === join(home)).map((p) => p.key)).toEqual(["a"]);
+    expect(instructionConflicts(env, extra).map((c) => c.id)).toEqual(["instructions.b"]);
+  });
+
+  it("a built-in whose dir an override moves onto another agent's dir falls back to its own", () => {
+    const extra = { claude: { user: { dir: "~/.codex", files: ["CLAUDE.md"] }, enabled: true } };
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    const keys = placements(USER_INSTRUCTIONS, env, [], extra).map((p) => [p.folder, p.key]);
+    expect(keys).toEqual(expect.arrayContaining([[join(home, ".claude"), "claude"], [join(home, ".codex"), "codex"]]));
+    expect(instructionConflicts(env, extra).map((c) => c.id)).toEqual(["instructions.claude"]);
   });
 });
 

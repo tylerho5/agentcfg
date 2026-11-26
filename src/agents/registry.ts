@@ -89,6 +89,11 @@ export function loadRegistry(policy: Policy, env: Env = process.env): Record<str
     if (entry.connectors !== undefined) def.connectors = entry.connectors;
     if (entry.mcp?.file !== undefined) def.mcp.project = entry.mcp.file;
     if (entry.mcp?.format !== undefined) def.mcp.format = entry.mcp.format;
+    if (entry.instructions !== undefined) {
+      const user = entry.instructions.user ?? def.instructions?.user;
+      const project = entry.instructions.project ?? def.instructions?.project ?? [];
+      def.instructions = { ...(user ? { user } : {}), project };
+    }
     reg[id] = def;
   }
   return reg;

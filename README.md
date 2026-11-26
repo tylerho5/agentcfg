@@ -324,6 +324,7 @@ To move to a different hub or to a git remote, change `central` in `memory.toml`
 | `memory sync` | Run one pass: copy in, pull, merge, push, copy out |
 | `memory status` | Show stores, held memory, unresolved folders and conflict copies (exit 1 when any need you) |
 | `memory check-store <id>` | Show how one store's spec resolves its folders, and write nothing. `--config <path>` checks a `memory.toml` before `memory install` |
+| `memory instructions list\|add\|remove` | List, register (`--user-dir`, `--user-file`, `--project-file`, `--disabled`) or remove proprietary instruction files in `memory.toml` |
 
 A memory folder whose project cannot be found for 10 minutes shows in `memory status`. Delete the folder, or list it in `memory.toml` so it is never resolved:
 
@@ -364,7 +365,29 @@ Either store can be turned off in `memory.toml`. Their tables take only `enabled
 enabled = false
 ```
 
-`[exclude].paths` keeps checkouts out, as it does for memory. Linked worktrees, project folders that are not git checkouts, and instruction files in subdirectories do not sync.
+To sync another agent's proprietary instruction files (or override a built-in agent's list), run `agentcfg memory instructions add` (or add `[instructions.<id>]` to `memory.toml`, or set `instructions` on `[agents.<id>]` in `agentcfg.toml`):
+
+```sh
+agentcfg memory instructions add gemini-cli --user-dir '{env:GEMINI_HOME|~/.gemini}' --user-file GEMINI.md --project-file GEMINI.md
+agentcfg memory instructions add cursor --project-file .cursorrules --project-file .cursor/rules/local.mdc
+agentcfg memory instructions list
+agentcfg memory instructions remove cursor
+```
+
+Both `memory.toml` (`[instructions.<id>]`) and `agentcfg.toml` (`[agents.<id>.instructions]`) take `user = { dir, files }` (`~`, `{home}` and `{env:NAME|fallback}` expand in `memory.toml`, `{home}` in `agentcfg.toml`) and `project = [...]` (relative paths inside each checkout). `--disabled` (or `enabled = false` in `memory.toml`) disables an agent's instruction files:
+
+```toml
+[instructions.gemini-cli]
+user    = { dir = "{env:GEMINI_HOME|~/.gemini}", files = ["GEMINI.md"] }
+project = ["GEMINI.md"]
+
+[instructions.cursor]
+project = [".cursorrules", ".cursor/rules/local.mdc"]
+```
+
+Run `agentcfg memory check-store user-instructions` or `agentcfg memory check-store project-instructions` to verify what each placement syncs before syncing.
+
+`[exclude].paths` keeps checkouts out, as it does for memory. Project instruction files sync across `search_roots` checkouts, session-recorded checkouts, and their linked worktrees. Project folders that are not git checkouts do not sync.
 
 ## Output
 
