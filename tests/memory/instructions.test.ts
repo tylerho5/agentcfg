@@ -306,6 +306,47 @@ describe("instruction file sync (first-principles invariants)", { timeout: 30_00
     expect(read(join(wt, "CLAUDE.local.md"))).toBe(want);
   });
 
+  it("restores a project instruction file deleted from one linked worktree instead of deleting it everywhere", async () => {
+    const { mac, win } = pair();
+    const KEY = "github.com/o/cleaned";
+    const setup = (d: Dev) => {
+      const main = join(d.home, "repos", "cleaned");
+      mkdirSync(main, { recursive: true });
+      git(main, "init", "-q", "-b", "main");
+      git(main, "commit", "-q", "--allow-empty", "-m", "init");
+      git(main, "remote", "add", "origin", `https://${KEY}.git`);
+      const wt = join(d.home, "worktrees", "cleaned-wt");
+      git(main, "worktree", "add", "-q", "-b", "feat", wt);
+      put(join(d.home, ".config", NAME, "owned.json"), JSON.stringify({ keys: { [`seen:${KEY}`]: JSON.stringify({ path: main }) } }));
+      return { main, wt };
+    };
+    const m = setup(mac);
+    const w = setup(win);
+    put(join(m.main, "CLAUDE.local.md"), "keep me\n");
+    await mac.sync();
+    await win.sync();
+    expect(read(join(w.wt, "CLAUDE.local.md"))).toBe("keep me\n");
+
+    // A `git clean -fdx` in a throwaway worktree removes the excluded file there only.
+    rmSync(join(m.wt, "CLAUDE.local.md"));
+    const r = await mac.sync();
+    expect(codes(r)).toEqual(["instruction_file_emptied"]);
+    expect(read(join(m.wt, "CLAUDE.local.md"))).toBe("keep me\n");
+    expect(read(join(m.main, "CLAUDE.local.md"))).toBe("keep me\n");
+
+    expect((await win.sync()).needsYou).toEqual([]);
+    expect(read(join(w.main, "CLAUDE.local.md"))).toBe("keep me\n");
+    expect(read(join(w.wt, "CLAUDE.local.md"))).toBe("keep me\n");
+
+    // Removing it from every holder on the device is still a deliberate deletion.
+    rmSync(join(m.main, "CLAUDE.local.md"));
+    rmSync(join(m.wt, "CLAUDE.local.md"));
+    expect((await mac.sync()).needsYou).toEqual([]);
+    await win.sync();
+    expect(read(join(w.main, "CLAUDE.local.md"))).toBeNull();
+    expect(read(join(w.wt, "CLAUDE.local.md"))).toBeNull();
+  });
+
   it("syncs user-registered proprietary instruction files from memory.toml [instructions.<id>]", async () => {
     const customToml = `
 [instructions.acme]

@@ -178,7 +178,7 @@ export interface Collision {
   clone: string;
 }
 
-// A project folder (or user instruction file) that lost synced file(s), which copy in did not read as deletions.
+// A project folder, or an instruction file missing from some or all of its holders, which copy in did not read as deletions.
 export interface Emptied {
   store: string;
   key: string;
@@ -318,6 +318,12 @@ export async function copyIn(
         if (edits.length === 0) {
           const deleted = versions.filter((v) => v.hash === null && state.manifest[v.file] !== undefined);
           if (deleted.length && present.every((v) => v.hash === state.manifest[v.file])) {
+            // A project file missing from only some holders (a cleaned worktree) is restored there, not deleted from the rest.
+            if (spec.kind === "files" && spec.scope === "project" && cloneHash !== null) {
+              for (const v of deleted) delete state.manifest[v.file];
+              emptied.push({ store: spec.id, key, folders: deleted.map((v) => holders[versions.indexOf(v)]!.folder), files: 1, file: toNativeRel(rel) });
+              continue;
+            }
             const bases = deleted.map((v) => state.manifest[v.file]);
             for (const v of deleted) delete state.manifest[v.file];
             await setClone(null, null, bases, []);
