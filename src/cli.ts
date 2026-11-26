@@ -20,6 +20,7 @@ import { CHECKOUT_FLAG, installedLaunch, spawnDetached } from "./hooks/launch.js
 import { watchMain } from "./hooks/watch.js";
 import { installDevice } from "./install.js";
 import { checkStore } from "./memory/check.js";
+import { memoryConflictsList, memoryConflictsResolve, memoryConflictsShow, memoryRm } from "./memory/conflicts.js";
 import { memoryInstall } from "./memory/install.js";
 import { memoryInstructionsAdd, memoryInstructionsList, memoryInstructionsRemove } from "./memory/instructions.js";
 import { isReady, memoryReady } from "./memory/ready.js";
@@ -210,6 +211,35 @@ const COMMANDS: CommandSpec[] = [
           const { folders, ...result } = await checkStore(id!, inv.deps, o.config as string | undefined);
           return { result, json: folders ? { folders } : {} };
         },
+      },
+      {
+        name: "conflicts",
+        description: "Inspect and settle memory conflict copies",
+        subcommands: [
+          {
+            name: "list", description: "List conflict copies and the live file each one was displaced from",
+            handler: async (inv) => {
+              const { conflicts, ...result } = await memoryConflictsList(inv.deps);
+              return { result, json: conflicts ? { conflicts } : {} };
+            },
+          },
+          {
+            name: "show", args: "<conflict>", description: "Show a conflict copy against its live file",
+            handler: async (inv, [conflict]) => {
+              const value = await memoryConflictsShow(conflict!, inv.deps);
+              return "result" in value ? { result: value.result, lines: value.lines, json: value.json } : value;
+            },
+          },
+          {
+            name: "resolve", args: "<conflict>", description: "Settle a conflict copy: keep the live file or the copy, or write merged content, then sync",
+            options: [["--keep <side>", "Keep live or copy"], ["--from <file>", "Write merged content from a file, or - for stdin"]],
+            handler: (inv, [conflict], o) => memoryConflictsResolve(conflict!, { keep: o.keep as string | undefined, from: o.from as string | undefined, dryRun: inv.flags.dryRun }, inv.deps),
+          },
+        ],
+      },
+      {
+        name: "rm", args: "<path>", description: "Remove a synced memory file or project folder from the memory repo and sync the deletion everywhere",
+        handler: (inv, [path]) => memoryRm(path!, { dryRun: inv.flags.dryRun, yes: inv.flags.yes }, inv.deps),
       },
       {
         name: "instructions",

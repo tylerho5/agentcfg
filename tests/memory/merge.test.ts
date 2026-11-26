@@ -75,7 +75,7 @@ describe("mergeFetched", () => {
     g(a, "fetch", "-q", "origin");
     return mergeFetched(a, "origin/main", resolve, fallback);
   };
-  const never = vi.fn(async (): Promise<Resolution> => ({ kind: "deleted" }));
+  const never = vi.fn(async (): Promise<Resolution> => ({ kind: "fallback", reason: "unused" }));
 
   beforeEach(() => {
     never.mockClear();
@@ -136,16 +136,16 @@ describe("mergeFetched", () => {
     expect(g(a, "status", "--porcelain")).toBe("");
   });
 
-  it("passes null for a side that deleted the fact, and honours a deleted resolution", async () => {
+  it("keeps an edit over a concurrent delete without asking the resolver", async () => {
     put(a, `${dir}/fact.md`, "ours\n");
     commit(a, "a edit");
     g(b, "rm", "-q", `${dir}/fact.md`);
     commit(b, "b delete", true);
-    const resolve = vi.fn(async (): Promise<Resolution> => ({ kind: "deleted" }));
-    await merge(resolve);
-    const input = (resolve.mock.calls[0] as unknown as [ConflictInput])[0];
-    expect(input).toMatchObject({ ours: "ours\n", theirs: null, theirsDevice: "b" });
-    expect(existsSync(join(a, dir, "fact.md"))).toBe(false);
+    const r = await merge(never);
+    expect(never).not.toHaveBeenCalled();
+    expect(readFileSync(join(a, dir, "fact.md"), "utf8")).toBe("ours\n");
+    expect(r.resolved).toEqual([`${dir}/fact.md`]);
+    expect(r.fellBack).toEqual([]);
     expect(g(a, "status", "--porcelain")).toBe("");
   });
 

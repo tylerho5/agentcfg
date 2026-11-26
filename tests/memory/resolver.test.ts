@@ -26,9 +26,10 @@ describe("resolveConflict", () => {
   it.each([
     ["a valid file", ok(FACT), { kind: "merged", text: FACT }],
     ["a fenced file", ok("```markdown\n" + FACT + "```\n"), { kind: "merged", text: FACT }],
-    ["DELETE when ours deleted", ok("DELETE\n"), { kind: "deleted" }, { ours: null }],
-    ["DELETE when theirs deleted", ok("DELETE\n"), { kind: "deleted" }, { theirs: null }],
-    ["DELETE when both sides edited", ok("DELETE\n"), { kind: "fallback" }],
+    ["DELETE when both sides edited", ok("DELETE\n"), { kind: "fallback", reason: "resolver replied DELETE, which is not allowed" }],
+    ["a deleted ours keeps theirs without running the command", ok("DELETE\n"), { kind: "merged", text: "---\nname: pref\n---\nother\n" }, { ours: null }],
+    ["a deleted theirs keeps ours without running the command", ok("DELETE\n"), { kind: "merged", text: FACT }, { theirs: null }],
+    ["both sides deleted", ok("DELETE\n"), { kind: "fallback", reason: "both sides deleted" }, { ours: null, theirs: null }],
     ["a sentence before the frontmatter", ok("Here is the merged file:\n" + FACT), { kind: "fallback" }],
     ["frontmatter without a name", ok("---\ndescription: d\n---\nbody\n"), { kind: "fallback" }],
     ["empty output", ok("  \n"), { kind: "fallback" }],
@@ -79,7 +80,7 @@ describe("applyFallback", () => {
   it("keeps the newer side in place and files the other", () => {
     const rel = applyFallback(clone, input, "pro", now);
     expect(readFileSync(path("claude", "proj", "pref.md"), "utf8")).toBe(input.theirs);
-    expect(rel).toBe(".conflicts/claude/proj/pref.pro.20261107T153000Z.md");
+    expect(rel).toBe(".conflicts/claude/proj/pref.md.pro.20261107T153000Z.md");
     expect(readFileSync(path(...rel.split("/")), "utf8")).toBe(input.ours);
   });
 
@@ -100,10 +101,11 @@ describe("applyFallback", () => {
     expect(readFileSync(path("claude", "proj", "pref.md"), "utf8")).toBe(input[kept as "ours" | "theirs"]);
   });
 
-  it("removes the file when the newer side deleted it and files the other", () => {
-    const rel = applyFallback(clone, { ...input, theirs: null }, "pro", now);
-    expect(existsSync(path("claude", "proj", "pref.md"))).toBe(false);
-    expect(readFileSync(path(...rel.split("/")), "utf8")).toBe(input.ours);
+  it("keeps the edit when the newer side deleted the file, and files nothing", () => {
+    const rel = applyFallback(clone, { ...input, theirs: null, theirsTime: "2026-11-08T00:00:00+00:00" }, "pro", now);
+    expect(rel).toBe("");
+    expect(readFileSync(path("claude", "proj", "pref.md"), "utf8")).toBe(input.ours);
+    expect(existsSync(path(".conflicts"))).toBe(false);
   });
 
   it("files nothing when the older side deleted the file", () => {

@@ -67,7 +67,7 @@ describe("copyIn", () => {
 });
 
 describe("copyIn collisions", () => {
-  const conflict = (n = "") => `.conflicts/pi/home/a/MEMORY.laptop.20261107T153000Z${n}.md`;
+  const conflict = (n = "") => `.conflicts/pi/home/a/MEMORY.md.laptop.20261107T153000Z${n}.md`;
   async function synced(...names: string[]) {
     const folders = names.map((n) => mapFolder(n));
     put(cloneFile("MEMORY.md"), "one");
@@ -85,11 +85,6 @@ describe("copyIn collisions", () => {
       put(cloneFile("MEMORY.md"), "remote");
       put(join(mapFolder("a"), "MEMORY.md"), "local");
     }, "local", { [conflict()]: "remote" }],
-    ["a native deletion over a remote edit", async () => {
-      const [a] = await synced("a");
-      put(cloneFile("MEMORY.md"), "remote");
-      rmSync(join(a!, "MEMORY.md"));
-    }, null, { [conflict()]: "remote" }],
     ["two folders' index edits over a remote edit", async () => {
       const [a, a2] = await synced("a", "a2");
       put(cloneFile("MEMORY.md"), "remote");
@@ -145,7 +140,7 @@ describe("copyIn collisions", () => {
       hadVersion: async (_rel: string, data: Buffer) => data.toString() === "old",
     };
     const out = await copyIn(clone, [spec], state, NOW, "laptop", undefined, history);
-    expect(out.conflicts).toEqual(kept === null ? [".conflicts/pi/home/a/x.laptop.20261107T153000Z.md"] : []);
+    expect(out.conflicts).toEqual(kept === null ? [".conflicts/pi/home/a/x.md.laptop.20261107T153000Z.md"] : []);
     expect(read(cloneFile("x.md"))).toBe(kept);
     await copyOut(clone, out.changed, [spec], state, env, nowhere);
     expect(read(join(folder, "x.md"))).toBe(kept);
@@ -225,7 +220,7 @@ describe("copyOut", () => {
   });
 
   it.each([
-    ["a fact keeps the newer edit and files the other under .conflicts", "x.md", "newer", { ".conflicts/pi/home/a/x.laptop.20261107T153000Z.md": "older" }],
+    ["a fact keeps the newer edit and files the other under .conflicts", "x.md", "newer", { ".conflicts/pi/home/a/x.md.laptop.20261107T153000Z.md": "older" }],
     ["the index merges both edits line by line", "MEMORY.md", "newer\nolder\n", {}],
   ])("two native folders for one key both receive copy out, and on diverging edits %s", async (_n, file, kept, filed) => {
     const a = mapFolder("a");
@@ -279,7 +274,7 @@ describe("copyOut", () => {
     put(join(clone, "pi/home/b/x.md"), "clone");
     put(join(clone, "pi/home/b/y.md"), "y");
 
-    const filed = { ".conflicts/pi/home/b/x.laptop.20261107T153000Z.md": "clone" };
+    const filed = { ".conflicts/pi/home/b/x.md.laptop.20261107T153000Z.md": "clone" };
     expect(await copyIn(clone, [spec], state, NOW, "laptop")).toEqual({ changed: ["pi/home/b/x.md", "pi/home/b/z.md"], conflicts: Object.keys(filed), linked: [] });
     const out = await copyOut(clone, [], [spec], state, env, nowhere);
     expect(out.written).toEqual([join(folder, "y.md")]);
@@ -304,7 +299,7 @@ describe("copyOut", () => {
 describe("clone paths", () => {
   it("a conflict copy's device part cannot leave its folder", () => {
     const rel = conflictPath(clone, "pi", "home/a", "x.md", "../../a\\b/..", NOW);
-    expect(rel).toMatch(/^\.conflicts\/pi\/home\/a\/x\.[^/\\]+\.20261107T153000Z\.md$/);
+    expect(rel).toMatch(/^\.conflicts\/pi\/home\/a\/x\.md\.[^/\\.]+\.20261107T153000Z\.md$/);
     expect(rel).not.toContain("..");
   });
 

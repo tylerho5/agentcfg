@@ -27,7 +27,7 @@ const num = (v: unknown, fallback: number) => (typeof v === "number" && Number.i
 
 export const hasUserinfo = (url: string): boolean => /^https?:\/\/[^/@?#]*@/i.test(url);
 
-export const DEFAULT_EXCLUDE_PATHS = ["~/.t3/scratch/**", "/tmp/**", "/private/tmp/**", "%TEMP%/**"];
+export const DEFAULT_EXCLUDE_PATHS = ["~/.t3/scratch/**", "/tmp/**", "/private/tmp/**", "/var/folders/**", "/private/var/folders/**", "%TEMP%/**"];
 
 function parseCentral(v: unknown): MemoryConfig["central"] {
   const m = typeof v === "string" ? /^(device|remote):(.+)$/.exec(v) : null;
