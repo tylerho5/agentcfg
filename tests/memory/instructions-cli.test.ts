@@ -168,6 +168,16 @@ describe("agentcfg memory instructions CLI", { timeout: 30_000 }, () => {
     expect(listAfterDisable.instructions.find((r) => r.id === "antigravity")?.enabled).toBe(false);
   });
 
+  it("refuses a user dir another entry already holds and points to extending it", async () => {
+    const { mac } = setupPair();
+    const before = read(join(mac.clone, "memory.toml"));
+    const r = await mac.cli(["memory", "instructions", "add", "claude-rules", "--user-dir", "~/.claude", "--user-file", "RULES.md", "--json"]);
+    expect(r.code).not.toBe(0);
+    expect(r.stdout).toContain("already used by claude");
+    expect(r.stdout).toContain("CLAUDE.md");
+    expect(read(join(mac.clone, "memory.toml"))).toBe(before);
+  });
+
   it("refuses malformed options or unsafe paths before touching memory.toml", async () => {
     const { mac } = setupPair();
     const before = read(join(mac.clone, "memory.toml"));
