@@ -1,5 +1,6 @@
 import { parse as parseToml } from "smol-toml";
 import { builtinAgents } from "../agents/registry.js";
+import { parseInstructionSpec } from "../memory/spec.js";
 import { POLICY_FILE } from "../name.js";
 import { everyScope, everywhere, reachesAgent } from "./reach.js";
 import {
@@ -342,7 +343,7 @@ export function parsePolicy(
   for (const [name, v] of Object.entries(tableOf("agents"))) {
     const loc = `agents.${name}`;
     if (!isTable(v)) { err(loc, "expected a table"); continue; }
-    const { extends: _e, connectors: _c, mcp, ...extra } = v;
+    const { extends: _e, connectors: _c, mcp, instructions, ...extra } = v;
     const a: AgentDef = { extra };
     const ext = field(v, "extends", "string", loc, err);
     const connectors = field(v, "connectors", "string", loc, err);
@@ -358,6 +359,17 @@ export function parsePolicy(
         if (format !== undefined) a.mcp.format = format;
         if (ignore !== undefined) a.mcp.ignore = ignore;
       } else err(loc, "mcp must be a table");
+    }
+    if (instructions !== undefined) {
+      try {
+        const parsed = parseInstructionSpec(name, instructions, false);
+        a.instructions = {
+          ...(parsed.user ? { user: parsed.user } : {}),
+          ...(parsed.project ? { project: parsed.project } : {}),
+        };
+      } catch (e) {
+        err(`${loc}.instructions`, (e as Error).message);
+      }
     }
     if (!a.extends && !(BUILTIN_AGENT_IDS as readonly string[]).includes(name)) {
       err(loc, `unknown agent "${name}"; set extends = "generic" to define a new one`);

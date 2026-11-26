@@ -71,20 +71,22 @@ async function fileEntries(
   unchecked: Discovery["unchecked"],
 ): Promise<Record<string, FolderEntry>> {
   const next: Record<string, FolderEntry> = {};
-  for (const { folder, key: fixed } of placements(spec, env, checkouts)) {
+  const extra = cfg.instructions ?? {};
+  for (const { folder, key: fixed, project: mainRoot } of placements(spec, env, checkouts, extra)) {
     const id = `${spec.id}:${folder}`;
     const prior = state.folders[id];
-    const names = candidates(spec, { folder, key: fixed ?? null }, state, env);
+    const names = candidates(spec, { folder, key: fixed ?? null }, state, env, extra);
     const base = { store: spec.id, folder, firstSeen: prior?.firstSeen ?? now.toISOString(), lastChecked: now.toISOString() };
+    const keyRoot = mainRoot ?? folder;
     let entry: FolderEntry;
     if (fixed !== undefined) entry = { ...base, key: fixed, status: "mapped" };
     else if (prior?.status === "mapped" && prior.project !== undefined) {
       entry = recent(prior, now) ? prior : await recheck(spec, { ...prior, project: prior.project }, state, cfg, env, home, now, pass);
     } else if (prior !== undefined && recent(prior, now)) entry = prior;
     else if (names.length || prior) {
-      const key = await keyFor(folder, cfg, env, home, pass).catch(() => undefined);
+      const key = isExcluded(folder, cfg.excludePaths, env) ? null : await keyFor(keyRoot, cfg, env, home, pass).catch(() => undefined);
       if (key === undefined) continue;
-      entry = { ...base, key, status: key === null ? "excluded" : "mapped", project: folder };
+      entry = { ...base, key, status: key === null ? "excluded" : "mapped", project: keyRoot };
     } else continue;
     if (entry.status === "mapped") {
       const free = await untracked(folder, names);
