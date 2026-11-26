@@ -6,7 +6,7 @@ import type { Checkout } from "../device.js";
 import type { NeedsYou } from "../output.js";
 import type { MemoryConfig } from "./config.js";
 import { forgetFolder } from "./copy.js";
-import { candidates, nativeOf, placements, untracked } from "./files.js";
+import { candidates, instructionConflicts, nativeOf, placements, untracked } from "./files.js";
 import { isExcluded, projectKey } from "./keys.js";
 import { expandPath, type FileStoreSpec, type FolderStoreSpec, type StoreSpec } from "./spec.js";
 import type { FolderEntry, MemoryState } from "./state.js";
@@ -129,6 +129,7 @@ export async function discover(
 ): Promise<Discovery> {
   const home = env.HOME ?? env.USERPROFILE ?? homedir();
   const result: Discovery = { stores: {}, skipped: [...cfg.storeErrors], unchecked: [] };
+  if (cfg.stores.some((s) => s.enabled && s.kind === "files")) result.skipped.push(...instructionConflicts(env, cfg.instructions ?? {}));
   const pass = newPass();
 
   for (const spec of cfg.stores) {

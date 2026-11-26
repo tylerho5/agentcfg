@@ -8,7 +8,7 @@ import { skippedResult, type Change, type Effect, type Result } from "../output.
 import { lockHolderPid, withLock } from "../repo.js";
 import type { SyncDeps } from "../sync.js";
 import { parseMemoryConfig } from "./config.js";
-import { registeredInstructions } from "./files.js";
+import { instructionConflicts, registeredInstructions } from "./files.js";
 import { isReady, memoryReady } from "./ready.js";
 import { parseInstructionSpec, type InstructionSpec } from "./spec.js";
 import { identify, memorySync, type MemorySyncDeps } from "./sync.js";
@@ -200,6 +200,7 @@ export async function memoryInstructionsAdd(
   const ready = memoryReady();
   if (!isReady(ready)) return ready;
   const { repo, device } = ready;
+  const env: Env = deps.env ?? process.env;
 
   const userDir = opts.userDir;
   const userFiles = opts.userFiles ?? [];
@@ -247,6 +248,16 @@ export async function memoryInstructionsAdd(
       unchanged: `memory.toml was not changed. ${err.error}`,
       needs: `Fix the instruction options for ${id}`,
       next: `Run ${NAME} memory instructions add --help`,
+    });
+  }
+
+  const clash = instructionConflicts(env, registeredInstructions({ ...(beforeCfg.instructions ?? {}), [id]: spec }, device.repo, env))
+    .find((c) => c.id === `instructions.${id}`);
+  if (clash) {
+    return refused("invalid_instruction_spec", {
+      unchanged: `memory.toml was not changed. ${clash.error}`,
+      needs: `Extend the existing entry instead of adding ${id} on the same directory`,
+      next: `Run ${NAME} memory instructions list`,
     });
   }
 

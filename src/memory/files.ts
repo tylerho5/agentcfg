@@ -65,14 +65,18 @@ export function registeredInstructions(
   return out;
 }
 
-function instructionEntries(env: Env, extra: Record<string, InstructionSpec> = {}): InstructionEntry[] {
-  const map = new Map<string, InstructionEntry>();
+type Ranked = InstructionEntry & { rank: number; base?: { dir: string; files: string[] } };
+
+// Built-in claims on a dir outrank registered ones; among registered entries the earlier one (policy, then memory.toml) wins.
+function resolveInstructions(env: Env, extra: Record<string, InstructionSpec>): { entries: InstructionEntry[]; conflicts: { id: string; error: string }[] } {
+  const map = new Map<string, Ranked>();
   for (const a of Object.values(builtinAgents(env))) {
     if (!a.instructions) continue;
     map.set(a.id, {
       key: a.id,
       ...(a.instructions.user ? { user: a.instructions.user } : {}),
       project: a.instructions.project,
+      rank: 0,
     });
   }
   for (const [id, spec] of Object.entries(extra)) {
@@ -83,10 +87,46 @@ function instructionEntries(env: Env, extra: Record<string, InstructionSpec> = {
     const prior = map.get(id);
     const user = spec.user ?? prior?.user;
     const project = spec.project ?? prior?.project ?? [];
-    map.set(id, { key: id, ...(user ? { user } : {}), project });
+    map.set(id, {
+      key: id, ...(user ? { user } : {}), project,
+      rank: spec.user ? 1 : prior?.rank ?? 1,
+      ...(spec.user && prior?.user ? { base: prior.user } : {}),
+    });
   }
-  return [...map.values()];
+
+  // Two entries on one dir would share a folder id downstream and the later one would overwrite the earlier, so the loser's user placement is dropped.
+  const dirOf = (u: { dir: string }) => normalize(expandPath(u.dir, {}, env));
+  const owners: { dir: string; id: string; user: { dir: string; files: string[] } }[] = [];
+  const conflicts: { id: string; error: string }[] = [];
+  const claim = (e: Ranked, user: { dir: string; files: string[] }) => {
+    const hit = owners.find((o) => samePath(o.dir, dirOf(user)));
+    if (!hit) {
+      owners.push({ dir: dirOf(user), id: e.key, user });
+      return true;
+    }
+    if (user === e.user) {
+      conflicts.push({
+        id: `instructions.${e.key}`,
+        error: `user.dir ${user.dir} is already used by ${hit.id}; add the file to [instructions.${hit.id}] instead (its user.files replaces the list, so keep ${hit.user.files.join(", ")} and add the new file)`,
+      });
+    }
+    return false;
+  };
+  for (const e of [...map.values()].sort((a, b) => a.rank - b.rank)) {
+    if (!e.user || claim(e, e.user)) continue;
+    if (e.base && claim(e, e.base)) e.user = e.base;
+    else delete e.user;
+  }
+  return { entries: [...map.values()].map(({ key, user, project }) => ({ key, ...(user ? { user } : {}), project })), conflicts };
 }
+
+function instructionEntries(env: Env, extra: Record<string, InstructionSpec> = {}): InstructionEntry[] {
+  return resolveInstructions(env, extra).entries;
+}
+
+// Registered entries whose user.dir another entry already holds; reported as store errors by id `instructions.<id>`.
+export const instructionConflicts = (env: Env, extra: Record<string, InstructionSpec> = {}): { id: string; error: string }[] =>
+  resolveInstructions(env, extra).conflicts;
 
 export function userDirs(env: Env, extra: Record<string, InstructionSpec> = {}): { key: string; dir: string; names: string[] }[] {
   return instructionEntries(env, extra).flatMap((a) =>
