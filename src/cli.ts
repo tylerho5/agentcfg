@@ -68,6 +68,21 @@ const targets = (o: Opts) => ({ agent: o.agent as string[], repo: o.repo as stri
 
 const verb = (v: "give" | "only" | "deny"): Handler => (inv, [item], o) => reachCommand(inv, v, item!, { ...targets(o), repoCopy: !!o.repoCopy });
 
+// Each background trigger is off until its flag is given; --no-<flag> turns it back off.
+const TRIGGER_FLAGS: CommandSpec["options"] = [
+  ["--timer", "Sync every 20 minutes in the background"],
+  ["--no-timer", "Remove the 20-minute background sync"],
+  ["--watch", "Run the watcher: sync on config and skill edits and soon after a remote push"],
+  ["--no-watch", "Stop and remove the watcher"],
+  ["--git-hooks", "Add post-checkout and post-merge hooks to checkouts under search_roots"],
+  ["--no-git-hooks", "Remove agentcfg's post-checkout and post-merge hooks"],
+];
+
+const installHandler: Handler = (inv, [url], o) => installDevice({
+  repoUrl: url!, dryRun: inv.flags.dryRun,
+  triggers: { timer: o.timer as boolean | undefined, watch: o.watch as boolean | undefined, gitHooks: o.gitHooks as boolean | undefined },
+}, inv.deps);
+
 const COMMANDS: CommandSpec[] = [
   {
     name: "give", args: "<item>", description: "Widen an item's entry to agents in a scope", handler: verb("give"),
@@ -85,7 +100,7 @@ const COMMANDS: CommandSpec[] = [
   { name: "new", args: "<skill>", options: TARGET, description: "Create a skill in the library", handler: (inv, [name], o) => newSkill(inv, name!, targets(o)) },
   { name: "adopt", args: "<path>", description: "Adopt a skill folder into the library", handler: (inv, [path]) => adoptPath(inv, path!) },
   { name: "retire", args: "<skill>", description: "Retire a skill and remove its managed links", handler: (inv, [name]) => retire(inv, name!) },
-  { name: "install", args: "<repo-url>", description: "Set up this device from your skills repo", handler: (inv, [url]) => installDevice({ repoUrl: url!, dryRun: inv.flags.dryRun }, inv.deps) },
+  { name: "install", args: "<repo-url>", description: "Set up this device from your skills repo", options: TRIGGER_FLAGS, handler: installHandler },
   {
     name: "group",
     description: "Manage named repo groups that entries can name in repos",
@@ -140,7 +155,7 @@ const COMMANDS: CommandSpec[] = [
     name: "import", options: [["--force", "Replace an existing policy file"]],
     description: "Write a first policy from this machine's current state", handler: (inv, _a, o) => importCommand(inv, !!o.force),
   },
-  { name: "install-device", args: "<repo-url>", description: "Set up this device from your skills repo", handler: (inv, [url]) => installDevice({ repoUrl: url!, dryRun: inv.flags.dryRun }, inv.deps) },
+  { name: "install-device", args: "<repo-url>", description: "Set up this device from your skills repo", options: TRIGGER_FLAGS, handler: installHandler },
   {
     name: "source",
     description: "Manage upstream skill sources",

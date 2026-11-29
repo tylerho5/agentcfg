@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { listLibrary, loadDevice } from "../src/device.js";
+import { listLibrary, loadDevice, withTopLevel, withTriggers } from "../src/device.js";
 import { tempDir } from "./helpers/git.js";
 
 let saved: [string | undefined, string | undefined];
@@ -25,7 +25,26 @@ describe("device", () => {
       `device = "mac"\nrepo = "{home}/skills"\nsearch_roots = ["~/code", "/srv/dev"]\n`);
     expect(loadDevice()).toEqual({
       device: "mac", repo: join(home, "skills"), searchRoots: [join(home, "code"), resolve("/srv/dev")], linkKind: "symlink",
+      triggers: { timer: true, watch: true, gitHooks: true },
     });
+  });
+
+  it("reads [triggers], with a key left out as off and a file without the table as all on", () => {
+    mkdirSync(join(home, ".config/agentcfg"), { recursive: true });
+    const file = join(home, ".config/agentcfg/device.toml");
+    writeFileSync(file, `device = "mac"\nrepo = "~/skills"\n\n[triggers]\nwatch = true\n`);
+    expect(loadDevice().triggers).toEqual({ timer: false, watch: true, gitHooks: false });
+    writeFileSync(file, `device = "mac"\nrepo = "~/skills"\n\n[triggers]\nwatch = "yes"\n`);
+    expect(() => loadDevice()).toThrow(/triggers\.watch must be true or false/);
+  });
+
+  it("rewrites [triggers] in place and keeps top-level keys above it", () => {
+    const text = withTriggers(`device = "mac"\nrepo = "~/skills"\n\n[triggers]\ntimer = true\n`, { timer: false, watch: true, gitHooks: false });
+    expect(text).toBe(`device = "mac"\nrepo = "~/skills"\n\n[triggers]\ntimer     = false\nwatch     = true\ngit_hooks = false\n`);
+    const withMemory = withTopLevel(text, `memory_repo = "~/agent-memory"`);
+    mkdirSync(join(home, ".config/agentcfg"), { recursive: true });
+    writeFileSync(join(home, ".config/agentcfg/device.toml"), withMemory);
+    expect(loadDevice()).toMatchObject({ memoryRepo: join(home, "agent-memory"), triggers: { timer: false, watch: true, gitHooks: false } });
   });
 
   it("lists top-level and installed/<author> skills; a top-level name wins", () => {

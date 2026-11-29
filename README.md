@@ -8,7 +8,15 @@ agentcfg keeps one policy file, `agentcfg.toml`, in a git repo of your skills an
 npm i -g agentcfg && agentcfg install <repo-url>
 ```
 
-`<repo-url>` is the git repo that holds your skills and `agentcfg.toml`. `install` clones it, writes the device file, installs the agent and git hooks, schedules the sync timer and starts the watcher. `agentcfg import` writes a first policy file from the skills and MCP servers already on the machine. Node 20 or later is required.
+`<repo-url>` is the git repo that holds your skills and `agentcfg.toml`. `install` clones it, writes the device file, installs the agent session hooks and runs a first sync. Nothing else runs in the background unless you ask for it:
+
+| Flag | Adds |
+|---|---|
+| `--timer` | A sync every 20 minutes |
+| `--watch` | The watcher, which syncs after a config or skill edit and soon after another device pushes |
+| `--git-hooks` | `post-checkout` and `post-merge` hooks in checkouts under `search_roots` |
+
+`install --no-timer`, `--no-watch` and `--no-git-hooks` remove what the flag added. The choice is kept in the `[triggers]` table of `~/.config/agentcfg/device.toml`, so running `install` again without a flag keeps it. A device file from before `[triggers]` existed counts as all three on. `agentcfg import` writes a first policy file from the skills and MCP servers already on the machine. Node 20 or later is required.
 
 To install from a checkout, run `npm run package` and install the tarball it writes. The version in `package.json` is the release version; a build from any commit without the matching `v<version>` tag gets `<version>-dev.<commit count>.g<short sha>`, so each commit is a new version to npm and to the bundled `managing-agent-config` skill. `agentcfg --version` prints it.
 
@@ -225,12 +233,12 @@ In a project whose repo ships the item (see [Items a repo ships](#items-a-repo-s
 
 ## How sync runs
 
-A sync pulls the repo, adopts new skill folders, captures native changes, commits and pushes, then renders links and settings for each agent. It runs from four triggers:
+A sync pulls the repo, adopts new skill folders, captures native changes, commits and pushes, then renders links and settings for each agent. It runs when you run `agentcfg sync` or a command that changes the policy, and from the triggers below. The session hooks are always installed; the others only with their `install` flag:
 
 - Claude, Codex and Antigravity session hooks and a Pi extension, which start a quiet sync in the background and return at once. The sync also renders the checkout the session started in, even outside `search_roots`, and records it so every later sync renders it too. agentcfg installs no git hook there.
-- A `post-checkout` git hook in checkouts under `search_roots`, which puts skills in place for new worktrees, and a `post-merge` hook that puts back edits to tracked files after a merge pull.
-- A timer every 20 minutes (launchd on macOS, systemd user timer on Linux, Task Scheduler on Windows).
-- A file watcher that waits for a changed folder to settle. The same process checks the remote every 30 seconds with `git ls-remote` and syncs when it moved, backing off to 10 minutes while the remote cannot be reached, and syncs once an edit inside the library has been still for a minute.
+- `--git-hooks`: a `post-checkout` git hook in checkouts under `search_roots`, which puts skills in place for new worktrees, and a `post-merge` hook that puts back edits to tracked files after a merge pull.
+- `--timer`: a timer every 20 minutes (launchd on macOS, systemd user timer on Linux, Task Scheduler on Windows).
+- `--watch`: a file watcher that waits for a changed folder to settle. The same process checks the remote every 30 seconds with `git ls-remote` and syncs when it moved, backing off to 10 minutes while the remote cannot be reached, and syncs once an edit inside the library has been still for a minute.
 
 A lock keeps runs from overlapping. If the pull cannot proceed (dirty, ahead or diverged clone, or offline), the last good state stays and `status` reports why. Hooks print nothing (the Antigravity hook prints the `{}` reply agy reads) and always exit 0, so a broken sync never stops an agent from starting. A new skill folder in an agent's user skills directory is moved into the library after it has been untouched for 10 minutes. An edit inside a library skill folder is committed and pushed once it has been untouched for a minute; a sync commits only the files it wrote itself, so an edit still in progress waits.
 
@@ -320,7 +328,7 @@ To move to a different hub or to a git remote, change `central` in `memory.toml`
 
 | Command | What it does |
 |---|---|
-| `memory install <repo-url>` | Clone the repo to `~/agent-memory`, add this device to `memory.toml`, set up the hub if this device is one, run a first sync and restart the watcher |
+| `memory install <repo-url>` | Clone the repo to `~/agent-memory`, add this device to `memory.toml`, set up the hub if this device is one, run a first sync and restart the watcher when `--watch` is on |
 | `memory sync` | Run one pass: copy in, pull, merge, push, copy out |
 | `memory status` | Show stores, held memory, unresolved folders and conflict copies (exit 1 when any need you) |
 | `memory check-store <id>` | Show how one store's spec resolves its folders, and write nothing. `--config <path>` checks a `memory.toml` before `memory install` |
@@ -421,7 +429,7 @@ Secrets are referenced by name in the policy: environment variable names under `
 
 ## Platforms
 
-macOS, Linux and Windows. Links to skill folders are symlinks. On Windows agentcfg creates a directory symlink with the unprivileged-create flag, falls back to a junction, and keeps the previous state if both fail. The Windows watcher is a scheduled task that relaunches itself, so to stop it for good run `schtasks /End /TN agentcfg-watch`, then `schtasks /Delete /TN agentcfg-watch /F`, then `taskkill /PID <pid> /F` with the pid in `%USERPROFILE%\.config\agentcfg\watch.pid` in case the node process outlived the loop. Device-specific data lives in `~/.config/agentcfg/device.toml` and is never synced.
+macOS, Linux and Windows. Links to skill folders are symlinks. On Windows agentcfg creates a directory symlink with the unprivileged-create flag, falls back to a junction, and keeps the previous state if both fail. The Windows watcher is a scheduled task that relaunches itself; `agentcfg install <repo-url> --no-watch` ends the task, deletes it and stops its node process. Device-specific data lives in `~/.config/agentcfg/device.toml` and is never synced.
 
 ## License
 
