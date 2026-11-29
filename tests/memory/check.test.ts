@@ -116,7 +116,7 @@ describe("memory check-store", () => {
   });
 
   it("refuses with the install action when the device has no memory repo", async () => {
-    writeFileSync(join(home, ".config", NAME, "device.toml"), `device = "macbook"\nrepo = "${join(home, "skills")}"\n`);
+    writeFileSync(join(home, ".config", NAME, "device.toml"), `device = "macbook"\nrepo = ${JSON.stringify(join(home, "skills"))}\n`);
     const r = await check("pi");
     expect(r.code).toBe(2);
     expect(JSON.parse(r.stdout).needs_you[0].action).toContain("agentcfg memory install");
