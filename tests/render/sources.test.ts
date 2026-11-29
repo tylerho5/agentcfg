@@ -169,6 +169,17 @@ describe("flat source links", () => {
     expect(existsSync(join(home, ".claude/skills/keep"))).toBe(true);
   });
 
+  it("keeps the installed links of a source whose new pin is not fetched yet", async () => {
+    const text = await source("matt", SKILLS);
+    await sync(text);
+    const link = join(home, ".claude/skills/grilling");
+    const moved = text.replace(/pin = "[0-9a-f]{40}"/, `pin = "${"a".repeat(40)}"`);
+    const { plan, needsYou } = await sync(moved);
+    expect(plan.actions.filter((a) => a.kind === "unlink")).toEqual([]);
+    expect(needsYou.filter((n) => n.reason_code === "source_unavailable")).toHaveLength(1);
+    expect(realpathSync(link)).toBe(realpathSync(join(treeOf("matt", text), "skills/cat/grilling")));
+  });
+
   it.each([
     ["duplicate names", { ...SKILLS, "skills/x/dup/SKILL.md": "a", "skills/y/dup/SKILL.md": "b" }, "source_skill_duplicate"],
     ["unsafe name", { ...SKILLS, "skills/bad name/SKILL.md": "a" }, "source_skill_unsafe"],
