@@ -86,7 +86,7 @@ async function realSkillDirs(root: string): Promise<string[]> {
   return out;
 }
 
-async function newestMtime(dir: string): Promise<number> {
+export async function newestMtime(dir: string): Promise<number> {
   let newest = (await lstat(dir)).mtimeMs;
   for (const e of await readdir(dir, { withFileTypes: true })) {
     const p = join(dir, e.name);

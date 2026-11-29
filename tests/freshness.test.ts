@@ -1,4 +1,4 @@
-import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, utimesSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Device } from "../src/device.js";
@@ -97,7 +97,22 @@ describe("settled library edits", () => {
     writeFileSync(skill, "---\nname: pr\ndescription: edited\n---\n");
     expect(await settledEdits(a)).toBe(null);
     age(skill, 90_000);
+    expect(await settledEdits(a)).toBe(null);
+    age(join(a, "pr"), 90_000);
     expect(await settledEdits(a)).toMatch(/^pr\/SKILL\.md@/);
+  }, 30_000);
+
+  it("dates a deletion-only edit by its skill folder, so the sync that follows finds it settled", async () => {
+    const { a } = clones();
+    const extra = join(a, "pr", "notes.md");
+    writeFileSync(extra, "n");
+    git(a, "add", "pr/notes.md");
+    git(a, "commit", "-qm", "notes");
+    rmSync(extra);
+    expect(await settledEdits(a)).toBe(null);
+    age(join(a, "pr"), 120_000);
+    age(join(a, "pr", "SKILL.md"), 120_000);
+    expect(await settledEdits(a)).toMatch(/^pr\/notes\.md@\d+$/);
   }, 30_000);
 
   it("commits a library skill edit two minutes after it was last touched", async () => {
