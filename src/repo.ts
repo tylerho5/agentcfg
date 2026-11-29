@@ -546,7 +546,9 @@ async function pushWithRetry(repo: string): Promise<{ pushed: boolean; reason?: 
 }
 
 export async function commitAndPush(repo: string, message: string, paths?: string[]): Promise<PushResult> {
-  await must(repo, paths?.length ? ["add", "-A", "--", ...paths] : ["add", "-A"]);
+  // An empty list stages nothing, so a caller with nothing to add still pushes its earlier commits.
+  if (!paths) await must(repo, ["add", "-A"]);
+  else if (paths.length) await must(repo, ["add", "-A", "--", ...paths]);
   const staged = await runGit(repo, ["diff", "--cached", "--quiet"]);
   if (staged.status === 1) {
     const args = ["-c", "user.useConfigOnly=true", "commit", "-q", "-m", message];

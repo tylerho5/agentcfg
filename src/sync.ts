@@ -526,7 +526,8 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       out.stages.commit = "failed";
       out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} is invalid; nothing was committed. Fix the file, then sync again.` });
     } else {
-      await stage("commit", () => commitStage(ctx, device, out, notes, state));
+      const wrote = [...(text !== original ? [POLICY_FILE] : []), ...adopted, ...ignore, ...written];
+      await stage("commit", () => commitStage(ctx, device, out, notes, state, wrote));
     }
   } else {
     for (const s of ["intake", "capture", "external", "commit"] as Stage[]) out.stages[s] = "not_run";
@@ -943,15 +944,14 @@ export async function commitSkillEditsNow(device: Device): Promise<"none" | "com
   return out.needsYou[0] ?? "none";
 }
 
-async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unchanged[], state: State) {
+// Stages only what this run wrote: an edit that lands in the library while the sync runs is the user's, and
+// commitSkillEdits commits it once it has settled.
+async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unchanged[], state: State, wrote: string[]) {
   const repo = device.repo;
   const nested = nestedLibraryFolders(repo);
   if (nested.length) out.needsYou.push(...nested.map(nestedNeedsYou));
-  const libs = [...new Set([...listLibrary(repo).values()].map((d) => relative(repo, d).split(sep).join("/")))]
-    .filter((rel) => !nested.includes(rel));
-  const own = inventoryFile(device.device);
-  const paths = [POLICY_FILE, ".gitignore", ...(existsSync(join(repo, ...own.split("/"))) ? [own] : []), ...libs];
-  const dirty = (await dirtyPaths(repo, ...paths)).length > 0;
+  const paths = [...new Set(wrote)].filter((rel) => !nested.includes(rel));
+  const dirty = paths.length > 0 && (await dirtyPaths(repo, ...paths)).length > 0;
   const ahead = await countRange(repo, ["HEAD", "--not", "--remotes"]);
   if (!dirty && ahead === 0) return;
   let res: PushResult;
