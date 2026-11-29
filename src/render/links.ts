@@ -9,6 +9,7 @@ import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
 import { effective, explain, repoChoice, sourceMode, sourceReaches, sourcesOf } from "../policy/resolve.js";
 import type { Policy } from "../policy/types.js";
+import { sourceRoot } from "../sources/cache.js";
 import { sourceCatalog } from "../sources/catalog.js";
 import { saveState, type State } from "../state.js";
 import { gitPath, trackedPaths } from "../worktrees.js";
@@ -549,8 +550,10 @@ export async function planLinks(
   // A checkout that still exists but was not scanned this run (git refused it, or it left the search roots) keeps its links.
   const userRoots = new Set(Object.values(registry).flatMap((d) => d.skillRoots.user.map((r) => realish(expandHome(r.path)))));
   const unscanned = (p: string) => !covered.some((w) => inside(w, p)) && !userRoots.has(realish(dirname(p))) && existsSync(dirname(p));
+  // A source whose pinned tree is not fetched has no skills to plan, so its installed links keep serving until the tree arrives.
+  const unfetched = Object.values(catalog).filter((c) => c.tree === null).map((c) => sourceRoot(c.alias));
   const unlinks: UnlinkAction[] = Object.entries(state.links)
-    .filter(([p]) => !desired.has(p) && !held.has(p) && (scope === "all" ? !unscanned(p) : covered.some((w) => inside(w, p)) && !readersSee(p, basename(p))))
+    .filter(([p, target]) => !desired.has(p) && !held.has(p) && !unfetched.some((r) => inside(r, target)) && (scope === "all" ? !unscanned(p) : covered.some((w) => inside(w, p)) && !readersSee(p, basename(p))))
     .map(([path, target]) => ({ kind: "unlink", skill: basename(path), path, target }));
   const links = [...desired.values()].sort((a, b) => a.path.localeCompare(b.path));
   for (const a of plan.actions) {
