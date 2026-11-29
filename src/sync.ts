@@ -13,7 +13,7 @@ import { DEVICES_DIR, inventoryFile, readInventories, writeInventory } from "./i
 import { ensureGitHooks } from "./hooks/git.js";
 import { installedLaunch, type Launch } from "./hooks/launch.js";
 import { runGit } from "./git.js";
-import { adopt, scanIntake, settled } from "./intake.js";
+import { adopt, EDIT_SETTLE_MS, scanIntake, settled } from "./intake.js";
 import { BUNDLED_SKILL, ensureBundledSkill } from "./install.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, exitCode, renderJson, renderText, skippedResult, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
@@ -920,7 +920,7 @@ export async function commitSkillEdits(
   }
   if (!hit.size) return false;
   if (opts.settle !== false) {
-    for (const rel of hit.values()) if (!(await settled(join(repo, ...rel.split("/")), now))) return false;
+    for (const rel of hit.values()) if (!(await settled(join(repo, ...rel.split("/")), now, EDIT_SETTLE_MS))) return false;
   }
   const items = [...hit.keys()].sort().map((n) => `skill:${n}`);
   try {

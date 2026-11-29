@@ -1,12 +1,13 @@
-import { existsSync, readFileSync, statSync, watch as fsWatch, type FSWatcher } from "node:fs";
+import { existsSync, lstatSync, readFileSync, statSync, watch as fsWatch, type FSWatcher } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { activeAgents, builtinAgents, DEFAULT_ACTIVE, loadRegistry, type AgentDef, type Env } from "../agents/registry.js";
 import { configDir, discoverCheckouts, expandHome } from "../device.js";
 import { startMemoryDaemon } from "../memory/daemon.js";
 import { isReady, memoryReady } from "../memory/ready.js";
 import { memorySync } from "../memory/sync.js";
-import { SETTLE_MS } from "../intake.js";
+import { EDIT_SETTLE_MS, SETTLE_MS } from "../intake.js";
 import { POLICY_FILE } from "../name.js";
+import { dirtyPaths, remoteMoved } from "../repo.js";
 import { surfaces } from "../surfaces.js";
 import { readDevice, sync, type SyncDeps } from "../sync.js";
 import { claimWatcher, WATCH_PID } from "./timer.js";
@@ -17,6 +18,8 @@ export { WATCH_PID };
 
 export const DEBOUNCE_MS = 5_000;
 export const BUILD_CHECK_MS = 60_000;
+export const REMOTE_POLL_MS = 30_000;
+export const MAX_POLL_MS = 10 * 60_000;
 
 export interface WatchTarget {
   path: string;
@@ -37,7 +40,7 @@ interface Dir {
   files: Map<string, WatchTarget> | null;
 }
 
-export function startWatch(opts: WatchOptions): { close: () => void } {
+export function startWatch(opts: WatchOptions): { close: () => void; poke: () => void } {
   const debounce = opts.debounceMs ?? DEBOUNCE_MS;
   const settle = opts.settleMs ?? SETTLE_MS + debounce;
   const watch = opts.watch ?? fsWatch;
@@ -130,6 +133,7 @@ export function startWatch(opts: WatchOptions): { close: () => void } {
 
   void refresh();
   return {
+    poke: schedule,
     close() {
       closed = true;
       clearTimeout(timer);
@@ -138,6 +142,60 @@ export function startWatch(opts: WatchOptions): { close: () => void } {
       dirs.clear();
     },
   };
+}
+
+export interface Freshness {
+  // remote: the remote branch moved (null: it could not be read). dirty: a key naming the uncommitted
+  // library files once they have settled, or null.
+  check: () => Promise<{ remote: boolean | null; dirty: string | null }>;
+  poke: () => void;
+  everyMs?: number;
+  setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimer?: (t: ReturnType<typeof setTimeout>) => void;
+}
+
+// Pokes the watcher when the remote moved or a settled library edit appeared. The remote is not a file
+// this process can watch, and a busy sync drops its run, so a check repeats until the clone caught up.
+// An unreadable remote backs off, so an offline laptop does not dial out every 30 seconds.
+export function startFreshness(opts: Freshness): { close: () => void } {
+  const every = opts.everyMs ?? REMOTE_POLL_MS;
+  const setTimer = opts.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+  const clearTimer = opts.clearTimer ?? ((t: ReturnType<typeof setTimeout>) => clearTimeout(t));
+  let wait = every;
+  let seen: string | null = null;
+  let closed = false;
+  let timer: ReturnType<typeof setTimeout>;
+  const tick = async () => {
+    const o = await opts.check().catch(() => ({ remote: null, dirty: null }));
+    if (closed) return;
+    wait = o.remote === null ? Math.min(wait * 2, MAX_POLL_MS) : every;
+    if (o.remote || (o.dirty !== null && o.dirty !== seen)) opts.poke();
+    seen = o.dirty;
+    timer = setTimer(() => void tick(), wait);
+  };
+  timer = setTimer(() => void tick(), every);
+  return {
+    close() {
+      closed = true;
+      clearTimer(timer);
+    },
+  };
+}
+
+// The watcher sees files in agents' skill folders, not inside the library's skill folders, so a library
+// edit reaches the sync from here once it has been still for EDIT_SETTLE_MS.
+export async function settledEdits(repo: string, now = Date.now()): Promise<string | null> {
+  const paths = await dirtyPaths(repo).catch(() => []);
+  if (!paths.length) return null;
+  let newest = 0;
+  for (const p of paths) {
+    try {
+      newest = Math.max(newest, lstatSync(join(repo, ...p.split("/"))).mtimeMs);
+    } catch {
+      // a deleted path has no mtime; the others decide
+    }
+  }
+  return now - newest >= EDIT_SETTLE_MS ? `${[...paths].sort().join("\0")}@${newest}` : null;
 }
 
 // Calls onStale once when the build this process started from is replaced on disk; an unreadable build counts as unchanged.
@@ -207,6 +265,16 @@ export async function watchMain(deps: SyncDeps = {}): Promise<void> {
   // Replaces the watcher an earlier install started: wscript detaches it from its task, so schtasks /End misses it.
   claimWatcher(join(configDir(), WATCH_PID));
   const w = startWatch({ paths: () => watchTargets(env), sync: () => sync({ scope: "all", quiet: true }, deps) });
+  const fresh = startFreshness({
+    poke: w.poke,
+    check: async () => {
+      const loaded = readDevice();
+      if (!("device" in loaded)) return { remote: false, dirty: null };
+      const repo = loaded.device.repo;
+      const [remote, dirty] = await Promise.all([remoteMoved(repo), settledEdits(repo)]);
+      return { remote, dirty };
+    },
+  });
   const ready = memoryReady();
   const m = isReady(ready) ? startMemoryDaemon({ cfg: ready.cfg, reload: () => { const r = memoryReady(); return isReady(r) ? r.cfg : null; }, env, sync: () => memorySync(deps) }) : undefined;
   await new Promise<void>((resolve) => {
@@ -214,6 +282,7 @@ export async function watchMain(deps: SyncDeps = {}): Promise<void> {
     const build = watchBuild({ onStale: () => stop() });
     const stop = () => {
       build.close();
+      fresh.close();
       w.close();
       m?.close();
       resolve();
