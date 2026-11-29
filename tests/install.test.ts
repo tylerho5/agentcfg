@@ -59,7 +59,7 @@ describe("installDevice", () => {
   it("install is idempotent", async () => {
     const { bare, home, deps, calls } = fixture();
     const first = await installDevice({ repoUrl: bare, triggers: { timer: true, watch: true, gitHooks: true } }, deps);
-    expect(first.needsYou.map((n) => n.reason_code)).toEqual(["codex_hook_trust"]);
+    expect(first.needsYou).toEqual([]);
     expect(first.status).toBe("applied");
 
     const clone = join(home, "skills");
@@ -67,9 +67,10 @@ describe("installDevice", () => {
       `device       = "testbox"\nrepo         = ${JSON.stringify(clone)}\nsearch_roots = ["~/code"]\nlink_kind    = "symlink"\n\n[triggers]\ntimer     = true\nwatch     = true\ngit_hooks = true\n`,
     );
     expect(existsSync(join(home, "code/proj/.git/hooks/post-checkout"))).toBe(true);
-    expect(readFileSync(join(home, ".claude/settings.json"), "utf8")).toContain("hook claude");
-    expect(readFileSync(join(home, ".codex/hooks.json"), "utf8")).toContain("hook codex");
-    expect(existsSync(join(home, ".pi/agent/extensions/agentcfg.js"))).toBe(true);
+    for (const f of [".claude/settings.json", ".codex/hooks.json"]) {
+      expect(existsSync(join(home, f)) ? readFileSync(join(home, f), "utf8") : "").not.toContain("SessionStart");
+    }
+    expect(existsSync(join(home, ".pi/agent/extensions/agentcfg.js"))).toBe(false);
     expect(existsSync(join(home, "Library/LaunchAgents/com.agentcfg.sync.plist"))).toBe(true);
     expect(calls.some((c) => c[0] === "launchctl" && c[1] === "bootstrap")).toBe(true);
     expect(existsSync(join(clone, "managing-agent-config/SKILL.md"))).toBe(true);

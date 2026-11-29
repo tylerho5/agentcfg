@@ -30,7 +30,7 @@ export const pi = (env: Env): AgentDef => {
     loadsSkillsBeforeSessionHook: true,
     requiresProjectTrust: true,
     trust: { kind: "pi-trust" },
-    hook: { kind: "pi-extension", guarded: true, file: `${dir}/extensions/${NAME}.js` },
+    hook: { kind: "pi-extension", file: `${dir}/extensions/${NAME}.js` },
     nativeInstall: { kind: "pi-package", settings: `${dir}/settings.json` },
     instructions: {
       user: { dir, files: ["AGENTS.md", "CLAUDE.md", "AGENTS.override.md"] },

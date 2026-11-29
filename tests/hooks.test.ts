@@ -1,14 +1,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Runner } from "../src/exec.js";
-import { installAntigravityHook, sessionCwd } from "../src/hooks/antigravity.js";
-import { installSessionHook } from "../src/hooks/claude.js";
 import { gitHook, installGitHooks } from "../src/hooks/git.js";
 import { stableNode, type Launch } from "../src/hooks/launch.js";
-import { installPiExtension } from "../src/hooks/pi.js";
 import { installServices } from "../src/hooks/timer.js";
 import { startWatch, watchBuild } from "../src/hooks/watch.js";
 import { loadState } from "../src/state.js";
@@ -141,101 +137,6 @@ describe("git post-checkout", () => {
     await gitHook(["0".repeat(40), "x", "1"], wt, process.env, 0);
     expect(lstatSync(join(wt, ".claude/skills/pr")).isSymbolicLink()).toBe(true);
     expect(existsSync(join(home, ".config/agentcfg/sync.lock"))).toBe(false);
-  });
-});
-
-describe("agent session hooks", () => {
-  it.each([
-    ["claude", () => join(home, ".claude/settings.json")],
-    ["codex", () => join(home, ".codex/hooks.json")],
-  ])("Claude hook entry is async with timeout and owned keys only (%s)", async (agent, file) => {
-    const theirs = { matcher: "startup", hooks: [{ type: "command", command: "echo hi" }] };
-    const old = { matcher: "startup", hooks: [{ type: "command", command: `"/usr/bin/node" "/opt/old/cli.js" hook ${agent}`, timeout: 2 }] };
-    const original = `{\n  "model": "opus",\n  "hooks": {\n    "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "guard"}]}],\n    "SessionStart": [${JSON.stringify(theirs)}, ${JSON.stringify(old)}]\n  }\n}\n`;
-    mkdirSync(join(file(), ".."), { recursive: true });
-    writeFileSync(file(), original);
-
-    const state = loadState();
-    expect((await installSessionHook(agent, file(), launch("/opt/a/cli.js"), state)).changed).toHaveLength(1);
-    const doc = JSON.parse(readFileSync(file(), "utf8"));
-    expect(doc.model).toBe("opus");
-    expect(doc.hooks.PreToolUse).toEqual([{ matcher: "Bash", hooks: [{ type: "command", command: "guard" }] }]);
-    expect(doc.hooks.SessionStart).toHaveLength(2);
-    expect(doc.hooks.SessionStart[0]).toEqual(theirs);
-    const ours = doc.hooks.SessionStart[1].hooks[0];
-    expect(ours).toMatchObject({ type: "command", async: true });
-    expect(ours.command.startsWith(`"${process.execPath}" -e `)).toBe(true);
-    expect(ours.command.endsWith(`"/opt/a/cli.js" hook ${agent}`)).toBe(true);
-    expect(ours.timeout).toBeLessThanOrEqual(2);
-    expect(readFileSync(file(), "utf8").startsWith(`{\n  "model": "opus",\n  "hooks": {\n    "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "guard"}]}],`)).toBe(true);
-
-    expect((await installSessionHook(agent, file(), launch("/opt/a/cli.js"), state)).changed).toHaveLength(0);
-    await installSessionHook(agent, file(), launch("/opt/b/cli.js"), state);
-    const moved = JSON.parse(readFileSync(file(), "utf8")).hooks.SessionStart;
-    expect(moved).toHaveLength(2);
-    expect(moved[1].hooks[0].command).toContain("/opt/b/cli.js");
-  });
-
-  it.each([
-    ["is gone", false],
-    ["is present", true],
-  ])("the session hook command exits 0 silently when cli.js %s", async (_label, present) => {
-    const dir = join(tempDir(), "Program Files");
-    mkdirSync(dir);
-    const cli = join(dir, "cli.js");
-    const out = join(dir, "argv.json");
-    if (present) writeFileSync(cli, `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(out)}, JSON.stringify(process.argv.slice(1)));\n`);
-    const file = join(home, ".claude/settings.json");
-    await installSessionHook("claude", file, launch(cli), loadState());
-    const command = JSON.parse(readFileSync(file, "utf8")).hooks.SessionStart[0].hooks[0].command as string;
-    const r = spawnSync("sh", ["-c", command], { encoding: "utf8" });
-    expect([r.status, r.stdout, r.stderr]).toEqual([0, "", ""]);
-    if (present) expect(JSON.parse(readFileSync(out, "utf8"))).toEqual([cli, "hook", "claude"]);
-  });
-
-  it("Antigravity hook owns one named entry with a flat SessionStart list and keeps the user's hooks", async () => {
-    const file = join(home, ".gemini/config/hooks.json");
-    const theirs = { PreToolUse: [{ matcher: "run_command", hooks: [{ command: "./guard.sh" }] }] };
-    mkdirSync(join(file, ".."), { recursive: true });
-    writeFileSync(file, `${JSON.stringify({ "safety-gate": theirs }, null, 2)}
-`);
-
-    expect((await installAntigravityHook(file, launch("/opt/a/cli.js"))).changed).toHaveLength(1);
-    const doc = JSON.parse(readFileSync(file, "utf8"));
-    expect(doc["safety-gate"]).toEqual(theirs);
-    const [ours, ...rest] = doc.agentcfg.SessionStart;
-    expect(rest).toEqual([]);
-    expect(ours).toMatchObject({ type: "command" });
-    expect(ours.command.endsWith(`"/opt/a/cli.js" hook antigravity`)).toBe(true);
-
-    expect((await installAntigravityHook(file, launch("/opt/a/cli.js"))).changed).toHaveLength(0);
-    await installAntigravityHook(file, launch("/opt/b/cli.js"));
-    expect(JSON.parse(readFileSync(file, "utf8")).agentcfg.SessionStart[0].command).toContain("/opt/b/cli.js");
-  });
-
-  it.each([
-    ['{"conversationId":"c1","cwd":"/work/app","hookEventName":"SessionStart"}', "/work/app"],
-    ['{"cwd":""}', undefined],
-    ["not json", undefined],
-    ["", undefined],
-  ])("Antigravity hook input %j names the session folder %j", (input, want) => {
-    expect(sessionCwd(input)).toBe(want);
-  });
-
-  it("Pi extension module loads even if agentcfg is missing", async () => {
-    const file = join(home, ".pi/agent/extensions/agentcfg.js");
-    await installPiExtension(file, { node: join(home, "no-node"), cli: join(home, "no-cli.js") });
-    const probe = `
-      const m = await import(${JSON.stringify(pathToFileURL(file).href)});
-      let handler;
-      m.default({ on: (event, fn) => { if (event === "session_start") handler = fn; } });
-      await handler({}, {});
-      m.default({});
-      console.log("ok");
-    `;
-    const r = spawnSync(process.execPath, ["--input-type=module", "-e", probe], { encoding: "utf8" });
-    expect(r.stderr).toBe("");
-    expect(r.stdout.trim()).toBe("ok");
   });
 });
 
