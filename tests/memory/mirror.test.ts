@@ -99,7 +99,7 @@ mirror = "${r}/mirror.git"
 mirror_fallback = true
 [devices.hub]
 ssh = "hub"
-bare_repo = "${r}/hub.git"
+bare_repo = ${JSON.stringify(`${r}/hub.git`)}
 [devices.a]
 [devices.b]
 [resolver]

@@ -65,7 +65,7 @@ function device(name: string, bare: string, searchRoots: string[] = []): Dev {
   const cfg = join(home, ".config/agentcfg");
   mkdirSync(cfg, { recursive: true });
   const roots = searchRoots.map((r) => JSON.stringify(r)).join(", ");
-  writeFileSync(join(cfg, "device.toml"), `device = "${name}"\nrepo = "${clone}"\nsearch_roots = [${roots}]\n`);
+  writeFileSync(join(cfg, "device.toml"), `device = "${name}"\nrepo = ${JSON.stringify(clone)}\nsearch_roots = [${roots}]\n`);
   const use = () => {
     delete process.env.CLAUDE_CONFIG_DIR;
     Object.assign(process.env, {

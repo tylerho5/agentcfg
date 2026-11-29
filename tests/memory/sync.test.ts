@@ -328,7 +328,7 @@ describe("memorySync", { timeout: 30_000 }, () => {
   it("hub mode: the hub syncs against its local bare repo and mirrors to the mirror remote", async () => {
     const bare = join(root, "hub.git");
     const mirror = bareRepo("mirror");
-    bareRepo("hub", `central = "device:hub"\nmirror = "${mirror}"\n[devices.hub]\nssh = "hub"\nbare_repo = "${bare}"\n${PI_SPEC}`);
+    bareRepo("hub", `central = "device:hub"\nmirror = ${JSON.stringify(mirror)}\n[devices.hub]\nssh = "hub"\nbare_repo = ${JSON.stringify(bare)}\n${PI_SPEC}`);
     const hub = device("hub", bare);
     const proj = hub.project("proj");
     put(join(hub.claude(proj), "x.md"), fact("hub"));
@@ -344,7 +344,7 @@ describe("memorySync", { timeout: 30_000 }, () => {
   it("hub mode: a failing mirror push waits out a backoff before it is retried", async () => {
     const bare = join(root, "hub.git");
     const mirror = join(root, "mirror.git");
-    bareRepo("hub", `central = "device:hub"\nmirror = "${mirror}"\n[devices.hub]\nssh = "hub"\nbare_repo = "${bare}"\n${PI_SPEC}`);
+    bareRepo("hub", `central = "device:hub"\nmirror = ${JSON.stringify(mirror)}\n[devices.hub]\nssh = "hub"\nbare_repo = ${JSON.stringify(bare)}\n${PI_SPEC}`);
     const hub = device("hub", bare);
     const t0 = Date.parse("2026-01-01T00:00:00Z");
     const at = (s: number) => ({ now: () => new Date(t0 + s * 1000) });
