@@ -1,7 +1,7 @@
 import { mkdirSync, utimesSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { classifyRemote, commitAndPush, pull, remoteReasonLine, withLock } from "../src/repo.js";
+import { classifyRemote, commitAndPush, pull, remoteMoved, remoteReasonLine, withLock } from "../src/repo.js";
 import { NAME } from "../src/name.js";
 import { denyPublickey, git, tempDir } from "./helpers/git.js";
 
@@ -62,6 +62,16 @@ describe("pull", () => {
     write(b, "agentcfg.toml", "# edited\n");
     expect((await pull(b)).state).toBe("dirty");
     expect(existsSync(join(b, "x.txt"))).toBe(false);
+  });
+
+  it("dirty clone still fetches, so the remote no longer reads as moved", async () => {
+    const { a, b } = setup();
+    write(a, "x.txt", "x");
+    await commitAndPush(a, "add x");
+    write(b, "agentcfg.toml", "# edited\n");
+    expect(await remoteMoved(b)).toBe(true);
+    expect((await pull(b)).state).toBe("dirty");
+    expect(await remoteMoved(b)).toBe(false);
   });
 
   it("treats untracked files as dirty but not ignored ones", async () => {

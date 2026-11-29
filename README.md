@@ -230,9 +230,9 @@ A sync pulls the repo, adopts new skill folders, captures native changes, commit
 - Claude, Codex and Antigravity session hooks and a Pi extension, which start a quiet sync in the background and return at once. The sync also renders the checkout the session started in, even outside `search_roots`, and records it so every later sync renders it too. agentcfg installs no git hook there.
 - A `post-checkout` git hook in checkouts under `search_roots`, which puts skills in place for new worktrees, and a `post-merge` hook that puts back edits to tracked files after a merge pull.
 - A timer every 20 minutes (launchd on macOS, systemd user timer on Linux, Task Scheduler on Windows).
-- A file watcher that waits for a changed folder to settle.
+- A file watcher that waits for a changed folder to settle. The same process checks the remote every 30 seconds with `git ls-remote` and syncs when it moved, backing off to 10 minutes while the remote cannot be reached, and syncs once an edit inside the library has been still for a minute.
 
-A lock keeps runs from overlapping. If the pull cannot proceed (dirty, ahead or diverged clone, or offline), the last good state stays and `status` reports why. Hooks print nothing (the Antigravity hook prints the `{}` reply agy reads) and always exit 0, so a broken sync never stops an agent from starting. A new skill folder in an agent's user skills directory is moved into the library after it has been untouched for 10 minutes.
+A lock keeps runs from overlapping. If the pull cannot proceed (dirty, ahead or diverged clone, or offline), the last good state stays and `status` reports why. Hooks print nothing (the Antigravity hook prints the `{}` reply agy reads) and always exit 0, so a broken sync never stops an agent from starting. A new skill folder in an agent's user skills directory is moved into the library after it has been untouched for 10 minutes. An edit inside a library skill folder is committed and pushed once it has been untouched for a minute; a sync commits only the files it wrote itself, so an edit still in progress waits.
 
 ## Items a repo ships
 
