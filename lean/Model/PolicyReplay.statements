@@ -28,7 +28,7 @@
       "name": "PolicyReplay.Delta.ctorIdx",
       "kind": "definition",
       "type": "PolicyReplay.Delta → Nat",
-      "typeHash": "0819ec01f810cbd565e238368a20e0edd255a0186903c5ef12c87d3c901e7794",
+      "typeHash": "5737359b2a4f6109f43437f74faf75221400cfb94ad961568dfe6ea44b30a02e",
       "valueHash": "709f27f44501a5c4e279bb19c974ff313a27b2174c708856e07961c02855ff95"
     },
     {
@@ -42,7 +42,7 @@
       "name": "PolicyReplay.Delta.mk.inj",
       "kind": "theorem",
       "type": "∀ {removed added removed_1 added_1 : PolicyReplay.ItemSet}, { removed := removed, added := added } = { removed := removed_1, added := added_1 } → removed = removed_1 ∧ added = added_1",
-      "typeHash": "ea305a8e721f7b271f46de2d9187dd4708e100958f85a86b9f32c63e4c2ce1ad",
+      "typeHash": "a13e3f0cde42c1887c0979e05331afcc7f8f26142fa72882ad90c67220a10024",
       "valueHash": null
     },
     {
@@ -78,7 +78,7 @@
       "kind": "definition",
       "type": "Sort u → PolicyReplay.Delta → PolicyReplay.Delta → Sort u",
       "typeHash": "2b16dd0a807fd886560d266b7a018cdcf85489e70044e4fb537db04112d29608",
-      "valueHash": "6a3e66e7b7c8d737e1459851aebc8a2f1858a2c952303ae055dca4ce6b34ddc5"
+      "valueHash": "874a1449e392009d6d1052cf7397c74aad87095af8bf1d142827a692e1e820ac"
     },
     {
       "name": "PolicyReplay.Delta.rec",
@@ -126,14 +126,14 @@
       "name": "PolicyReplay.ItemSet.casesOn",
       "kind": "definition",
       "type": "{motive : PolicyReplay.ItemSet → Sort u} → (t : PolicyReplay.ItemSet) → ((mem : PolicyReplay.Item → Bool) → motive { mem := mem }) → motive t",
-      "typeHash": "4c8d8e53d2740031e8d3fe5020a12b05ca7b26c21a5a87deba6c68ab2ff01def",
-      "valueHash": "3f4d212223de3cc3978b992b7577f317a4c46f1db4a6c68bd1fb3abcb2f4ff94"
+      "typeHash": "559b22e016aa47ebb35a910ca00ecdcf94447723f1ad6a744c4f35dddd1407fd",
+      "valueHash": "6f955eacdd939388570d0ec8edadfc24b1ff576963dc7b695ebca25aa26e77f0"
     },
     {
       "name": "PolicyReplay.ItemSet.ctorIdx",
       "kind": "definition",
       "type": "PolicyReplay.ItemSet → Nat",
-      "typeHash": "607e8fe757322062d28d54f2ef500fae089b4c630e6f13772d07a41c1ca7611f",
+      "typeHash": "c417e60db6bdff40cfc2421b20517cbe07683eabd5e650112994744efa3355cf",
       "valueHash": "2643c39065337f83c71d4835453c8728bb99687136236e4ac433c5bb6df323c2"
     },
     {
@@ -155,7 +155,7 @@
       "kind": "definition",
       "type": "EmptyCollection PolicyReplay.ItemSet",
       "typeHash": "8ef1fe43b7a5a588ce9159fd7e569259ede66aee71796103f2b88caf2779b380",
-      "valueHash": "aeb73a5deec1a6ca57805d1954dfce74a2364ac3c44e8ccbfa79870cbfde23df"
+      "valueHash": "8c364d543dc79531ff6849a64a48add11ce6ce1b097a891d6409a0f8e3a9f34f"
     },
     {
       "name": "PolicyReplay.ItemSet.instInter",
@@ -196,7 +196,7 @@
       "name": "PolicyReplay.ItemSet.mem",
       "kind": "definition",
       "type": "PolicyReplay.ItemSet → PolicyReplay.Item → Bool",
-      "typeHash": "0adee1b53e9436a0113a2cedc562b9145cce49027ffe12ded19547ae2d02955f",
+      "typeHash": "bb2efaa5686835f024bb700e6e6f2e9734620a4914fcbc7ca752dd02635656a4",
       "valueHash": "00e8cbe278debd342d36eda25deeeb952a582478d22e4b7889a2045215c7449c"
     },
     {
@@ -217,35 +217,35 @@
       "name": "PolicyReplay.ItemSet.mk",
       "kind": "constructor",
       "type": "(PolicyReplay.Item → Bool) → PolicyReplay.ItemSet",
-      "typeHash": "af2ae0dedc5ae7f6418fc23fbadba5cf4bee833b4d0dbc474bd784c80bddf4f7",
+      "typeHash": "f91bd6cfc7843ba1788b8360249406c47c486f051a1c27db6c28b92ef2cc9001",
       "valueHash": null
     },
     {
       "name": "PolicyReplay.ItemSet.mk.inj",
       "kind": "theorem",
       "type": "∀ {mem mem_1 : PolicyReplay.Item → Bool}, { mem := mem } = { mem := mem_1 } → mem = mem_1",
-      "typeHash": "039c01b969a96be4072126c1efea2ff368e682c080488c2ef454651f39c3ca00",
+      "typeHash": "7a41f334bfe1dc9fff8b79581080e24da0294cfc4ef5c18b6acf6a19b1e00a72",
       "valueHash": null
     },
     {
       "name": "PolicyReplay.ItemSet.mk.injEq",
       "kind": "theorem",
       "type": "∀ (mem mem_1 : PolicyReplay.Item → Bool), ({ mem := mem } = { mem := mem_1 }) = (mem = mem_1)",
-      "typeHash": "83e9ed2290034e2cc54ede3242bc92048bf4c68465b7fb7bced981c1dbf4f252",
+      "typeHash": "b9589309ca7f67029cf6e75841eca0ca3c9f05079aabd8ab3cc9e62cf3dbc5ae",
       "valueHash": null
     },
     {
       "name": "PolicyReplay.ItemSet.mk.noConfusion",
       "kind": "definition",
       "type": "{P : Sort u} → {mem mem' : PolicyReplay.Item → Bool} → { mem := mem } = { mem := mem' } → (mem = mem' → P) → P",
-      "typeHash": "d796811b1af1cc1758bd03b4fc7f2973889ba6aa57d2df2923eae1da18da1ff0",
-      "valueHash": "ff8e801590b8452a900b0a2969c59d338df018b6fc2739e86d6486e70c314fc6"
+      "typeHash": "9baa19b60f0c781b688c7fc825f8a8398a43d8541b1c42d21c6a6165b200b8b2",
+      "valueHash": "de9b28bf934d9ae9845ef5d208a7b8288389d7c4ad2f46ea6a2f0be44c4a3a50"
     },
     {
       "name": "PolicyReplay.ItemSet.mk.sizeOf_spec",
       "kind": "theorem",
       "type": "∀ (mem : PolicyReplay.Item → Bool), sizeOf { mem := mem } = 1",
-      "typeHash": "0dd8d8872f8fb0a1caa702452bcb9481a364bd39ef8f8c3396cf13a810794ed8",
+      "typeHash": "25896639c7bf5d5b25aa774bb1d22801dc410242815cbb79d22c409fc9a95d60",
       "valueHash": null
     },
     {
@@ -253,14 +253,14 @@
       "kind": "definition",
       "type": "{P : Sort u} → {t t' : PolicyReplay.ItemSet} → t = t' → PolicyReplay.ItemSet.noConfusionType P t t'",
       "typeHash": "87fe96318feca715e1652454a5edfdaab235c6d77bd3e411213be73513fa0137",
-      "valueHash": "b3332f08cef7c362a70355095aa05a151236032a93fbc4d2d70817361d3d8a0a"
+      "valueHash": "6036a26daa1b0ca9457f6c6944c634e9bd6a937ec26d31be971c627b0d5824e8"
     },
     {
       "name": "PolicyReplay.ItemSet.noConfusionType",
       "kind": "definition",
       "type": "Sort u → PolicyReplay.ItemSet → PolicyReplay.ItemSet → Sort u",
       "typeHash": "94c3dfc5a7e86147d1d8553e8738ccd505d99c6ca369f4cbeb87cd8136df2beb",
-      "valueHash": "74ac573a83418dbd56b35b6e796f7f97c3d787bab67069274479fa2406bffde7"
+      "valueHash": "093937ff1afac03abd61efc3d829fab562c6fb5a3b2a89d3b29e7fc4c17d13d9"
     },
     {
       "name": "PolicyReplay.ItemSet.not_mem_empty",
@@ -280,15 +280,15 @@
       "name": "PolicyReplay.ItemSet.rec",
       "kind": "recursor",
       "type": "{motive : PolicyReplay.ItemSet → Sort u} → ((mem : PolicyReplay.Item → Bool) → motive { mem := mem }) → (t : PolicyReplay.ItemSet) → motive t",
-      "typeHash": "2e50322d469e4227beb6b014ef8ae722acfac20c2b79ece789399be09cf607ea",
+      "typeHash": "a8f4eee6f03bc1b5c8cd1c849cc53df60e0944d2a6c85540f25fb3c10543e777",
       "valueHash": null
     },
     {
       "name": "PolicyReplay.ItemSet.recOn",
       "kind": "definition",
       "type": "{motive : PolicyReplay.ItemSet → Sort u} → (t : PolicyReplay.ItemSet) → ((mem : PolicyReplay.Item → Bool) → motive { mem := mem }) → motive t",
-      "typeHash": "4c8d8e53d2740031e8d3fe5020a12b05ca7b26c21a5a87deba6c68ab2ff01def",
-      "valueHash": "ccd8e9d22c7cca208dd6c4a03184a676900773f4d06cd7a7ea22d409f08eff4f"
+      "typeHash": "559b22e016aa47ebb35a910ca00ecdcf94447723f1ad6a744c4f35dddd1407fd",
+      "valueHash": "63704755dc4ed2bd77f4a84c1a5824fb5afdbabcaa4958450b0dea2183f5047a"
     },
     {
       "name": "PolicyReplay.ItemSet.toList",
@@ -309,42 +309,21 @@
       "kind": "definition",
       "type": "List (PolicyReplay.ItemSet × PolicyReplay.Delta × PolicyReplay.Delta)",
       "typeHash": "caa402c3ffddd618b93b5a18f12f7507e23a8e396e848fb7b402d205b101a22a",
-      "valueHash": "550f567d50aaf4c058cc70efe2702ea41860f5b976d7f5aa0b9ff083ef577788"
-    },
-    {
-      "name": "PolicyReplay.badCommutes.match_1",
-      "kind": "definition",
-      "type": "(motive : PolicyReplay.ItemSet × PolicyReplay.Delta × PolicyReplay.Delta → Sort u_1) → (x : PolicyReplay.ItemSet × PolicyReplay.Delta × PolicyReplay.Delta) → ((remote : PolicyReplay.ItemSet) → (d₁ d₂ : PolicyReplay.Delta) → motive (remote, d₁, d₂)) → motive x",
-      "typeHash": "ed76bd1e0a50b44d11b4296eec47ecc5643b3b38f55399367c2e17d376e322a9",
-      "valueHash": "f3091726b50e188c31cbe1c763756a2ae7dd22716df94b7e6789c1a929158a02"
+      "valueHash": "0e39c78c3ff3f44b0535df7220323f4f50e75cc4be0bfdc2b7e206141540a08c"
     },
     {
       "name": "PolicyReplay.badMerges",
       "kind": "definition",
       "type": "List (PolicyReplay.ItemSet × PolicyReplay.Delta)",
       "typeHash": "36cb432937cd10a0e92ade676e20ba27333d834fc47bd3bbfd50fd6e3db4df25",
-      "valueHash": "e27c59010e084988d1bd1f33ae3158d2cf0eb0bc798b3bb6f4b124dda3d8048f"
-    },
-    {
-      "name": "PolicyReplay.badMerges.match_1",
-      "kind": "definition",
-      "type": "(motive : PolicyReplay.ItemSet × PolicyReplay.Delta → Sort u_1) → (x : PolicyReplay.ItemSet × PolicyReplay.Delta) → ((remote : PolicyReplay.ItemSet) → (d : PolicyReplay.Delta) → motive (remote, d)) → motive x",
-      "typeHash": "5fa9a250b645396487f701e11ce72f4ba82a2b64702ce8614009e2f81339011f",
-      "valueHash": "5e6630f0646fa26c18e9a224e6549e1e5d6075295387b648ec62be70573a5d4a"
+      "valueHash": "dee567d72e5cd2701ed1049418ead29a14291ca777386c44850f75d25df0deb4"
     },
     {
       "name": "PolicyReplay.boundCommutes",
       "kind": "definition",
       "type": "List (PolicyReplay.ItemSet × PolicyReplay.Delta × PolicyReplay.Delta)",
       "typeHash": "caa402c3ffddd618b93b5a18f12f7507e23a8e396e848fb7b402d205b101a22a",
-      "valueHash": "3981459a221dba12807ceffcfe433b2b99c2fd638f296f2dce0d456070b22006"
-    },
-    {
-      "name": "PolicyReplay.boundCommutes.match_1",
-      "kind": "definition",
-      "type": "(motive : PolicyReplay.Delta × PolicyReplay.Delta → Sort u_1) → (x : PolicyReplay.Delta × PolicyReplay.Delta) → ((d₁ d₂ : PolicyReplay.Delta) → motive (d₁, d₂)) → motive x",
-      "typeHash": "ce976f8540b8014c54c9c301bd8ac625eb5df46a8afff0ac3d53cfe081057256",
-      "valueHash": "6a256657cdde6d7260716733092c8a1a7644e17d98f5f1b0ed863df6c50e991f"
+      "valueHash": "254b907269dad6f96421da0595922d2b03ce4db711d7d5c94f37d883a97c919b"
     },
     {
       "name": "PolicyReplay.boundDeltas",
@@ -399,7 +378,7 @@
       "name": "PolicyReplay.disjoint_deltas_commute",
       "kind": "theorem",
       "type": "∀ (remote : PolicyReplay.ItemSet) (d₁ d₂ : PolicyReplay.Delta), (∀ (i : PolicyReplay.Item), i ∈ d₁.touch → i ∈ d₂.touch → False) → PolicyReplay.merge (PolicyReplay.merge remote d₁) d₂ = PolicyReplay.merge (PolicyReplay.merge remote d₂) d₁",
-      "typeHash": "089e7d0863d1008e5e5226321cef30413c76ff565f388a247b08c56329cb7c5b",
+      "typeHash": "024b4b8dfb56d18a418c9cb06717f44b5e203ff7d548ce7826772bc5843b58d0",
       "valueHash": null
     },
     {
@@ -491,7 +470,7 @@
       "kind": "definition",
       "type": "List Bool",
       "typeHash": "42f0537e0978a7f01e5b11d68589707594dd57acf16301381fd6228a3e28c115",
-      "valueHash": "08e6b407c8f141c4752aba34dbd835368ad69fb02a3ec284247e76e637b535c5"
+      "valueHash": "3fdac6842e1cd70fcd86777086f886ab6398fa905ee0b2d629b254c4cdcfb9e1"
     },
     {
       "name": "PolicyReplay.remote_survives",
@@ -525,15 +504,8 @@
       "name": "PolicyReplay.subsets",
       "kind": "definition",
       "type": "List PolicyReplay.Item → List PolicyReplay.ItemSet",
-      "typeHash": "ad7f351b7eb33548f31b6e77834ea3808e6c13621935cbf3120c6c646bef1f85",
-      "valueHash": "4ca63ebeca8ad6c878c1c92941dd2b6aa87b6dab6a1f49431120d7ae67566591"
-    },
-    {
-      "name": "PolicyReplay.subsets.match_1",
-      "kind": "definition",
-      "type": "(motive : List PolicyReplay.Item → Sort u_1) → (x : List PolicyReplay.Item) → (Unit → motive []) → ((i : PolicyReplay.Item) → (rest : List PolicyReplay.Item) → motive (i :: rest)) → motive x",
-      "typeHash": "305d4e19a084f4b2103a0553f260ae353bd7fd25cd6c2c3d118cb7ffdc121dc1",
-      "valueHash": "95d6b82ca366b92b68cc72c4c0faac248beace4d991cc5a6180c9a1c3906ebc2"
+      "typeHash": "135d122f40afe9ce6312d0ebb94453c5da5d5c7109059ade320076c03659114b",
+      "valueHash": "db19037d041b82479969ef91b41f63feb4305c59bc8106deef8fe1acdba1bdfb"
     },
     {
       "name": "PolicyReplay.unpairedDelta",
