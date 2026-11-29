@@ -1,11 +1,11 @@
 import { existsSync, lstatSync, readFileSync, statSync, watch as fsWatch, type FSWatcher } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { activeAgents, builtinAgents, DEFAULT_ACTIVE, loadRegistry, type AgentDef, type Env } from "../agents/registry.js";
-import { configDir, discoverCheckouts, expandHome } from "../device.js";
+import { configDir, discoverCheckouts, expandHome, listLibrary } from "../device.js";
 import { startMemoryDaemon } from "../memory/daemon.js";
 import { isReady, memoryReady } from "../memory/ready.js";
 import { memorySync } from "../memory/sync.js";
-import { EDIT_SETTLE_MS, SETTLE_MS } from "../intake.js";
+import { EDIT_SETTLE_MS, newestMtime, SETTLE_MS } from "../intake.js";
 import { POLICY_FILE } from "../name.js";
 import { dirtyPaths, remoteMoved } from "../repo.js";
 import { surfaces } from "../surfaces.js";
@@ -187,12 +187,19 @@ export function startFreshness(opts: Freshness): { close: () => void } {
 export async function settledEdits(repo: string, now = Date.now()): Promise<string | null> {
   const paths = await dirtyPaths(repo).catch(() => []);
   if (!paths.length) return null;
+  const folders = [...listLibrary(repo).values()].map((dir) => relative(repo, dir).split(sep).join("/"));
   let newest = 0;
   for (const p of paths) {
+    const folder = folders.find((rel) => p.startsWith(`${rel}/`));
+    const at = join(repo, ...(folder ?? p).split("/"));
     try {
-      newest = Math.max(newest, lstatSync(join(repo, ...p.split("/"))).mtimeMs);
+      newest = Math.max(newest, folder ? await newestMtime(at) : lstatSync(at).mtimeMs);
     } catch {
-      // a deleted path has no mtime; the others decide
+      try {
+        newest = Math.max(newest, lstatSync(dirname(at)).mtimeMs);
+      } catch {
+        // nothing left to date this path; the others decide
+      }
     }
   }
   return now - newest >= EDIT_SETTLE_MS ? `${[...paths].sort().join("\0")}@${newest}` : null;

@@ -97,16 +97,17 @@ export function ensureIgnore(repo: string): boolean {
 }
 
 export async function pull(repo: string, opts: GitOptions = {}): Promise<PullResult> {
-  if ((await dirtyPaths(repo)).length) return { state: "dirty" };
-
+  const dirty = (await dirtyPaths(repo)).length > 0;
   const fetchFailed = (detail: string): PullResult => ({ state: classifyRemote(detail) === "offline" ? "offline" : "fetch_failed", detail });
   try {
     const fetch = await runGit(repo, ["fetch", "origin"], { timeoutMs: FETCH_TIMEOUT_MS, ...opts });
-    if (fetch.status !== 0) return fetchFailed(fetch.stderr.trim() || `fetch exited ${fetch.status}`);
+    if (fetch.status !== 0 && !dirty) return fetchFailed(fetch.stderr.trim() || `fetch exited ${fetch.status}`);
   } catch (e) {
-    if (e instanceof GitError) return fetchFailed(e.message);
-    throw e;
+    if (e instanceof GitError && !dirty) return fetchFailed(e.message);
+    if (!(e instanceof GitError)) throw e;
   }
+  // The fetch only moves remote-tracking refs, so the freshness check sees the clone caught up.
+  if (dirty) return { state: "dirty" };
 
   const ref = await upstreamRef(repo);
   if (!ref) return { state: "ahead" };
