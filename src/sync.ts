@@ -11,6 +11,7 @@ import { runCommand } from "./exec.js";
 import { discoverInventory } from "./external.js";
 import { DEVICES_DIR, inventoryFile, readInventories, writeInventory } from "./inventory.js";
 import { ensureGitHooks } from "./hooks/git.js";
+import { removeSessionHooks } from "./hooks/session.js";
 import { installedLaunch, type Launch } from "./hooks/launch.js";
 import { runGit } from "./git.js";
 import { adopt, EDIT_SETTLE_MS, scanIntake, settled } from "./intake.js";
@@ -541,6 +542,13 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       renderNeeds.push({ reason_code: "git_hook_failed", action: `Could not check the ${NAME} post-checkout hooks (${safeMessage(e)}); run ${NAME} install-device again.` });
     }
   }
+
+  const legacy = await removeSessionHooks(registry, state);
+  if (legacy.changed.length) {
+    out.changed.push(...legacy.changed);
+    storeNote(out, saveState(state));
+  }
+  renderNeeds.push(...legacy.needsYou);
 
   out.stages.render = "done";
   const keep = hereFilter(registry, agents, ctx.opts.scope, here);

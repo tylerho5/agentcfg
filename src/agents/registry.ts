@@ -59,7 +59,8 @@ export interface AgentDef {
   requiresProjectTrust: boolean;
   // how the agent records its own trust decision for a folder (data: dispatch key, not a closure)
   trust?: { kind: "pi-trust" };
-  hook?: { kind: string; guarded?: boolean; file?: string };
+  // Where an earlier build wrote this agent's session hook, so a sync can take it back out (src/hooks/session.ts).
+  hook?: { kind: string; file?: string };
   connectors?: string;
   instructions?: InstructionFiles;
 }

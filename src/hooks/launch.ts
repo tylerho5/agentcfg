@@ -54,25 +54,7 @@ export function quotePath(p: string, platform: NodeJS.Platform = process.platfor
 export const launchCommand = (l: Launch, args: string[], platform: NodeJS.Platform = process.platform) =>
   [quotePath(l.node, platform), quotePath(l.cli, platform), ...args].join(" ");
 
-// Exits 0 with no output when cli.js is gone; process.argv[1] stays the cli path so the CLI still sees itself as main.
-const GUARD = `-e "import(require('url').pathToFileURL(process.argv[1]).href).catch(()=>{})"`;
-
-export const guardedCommand = (l: Launch, args: string[], platform: NodeJS.Platform = process.platform) =>
-  [quotePath(l.node, platform), GUARD, quotePath(l.cli, platform), ...args].join(" ");
-
-// An agent session's sync names the checkout it started in; the timer's and watcher's do not.
+// The Pi extension an earlier build wrote passes the session's checkout to `hook sync` with this flag.
 export const CHECKOUT_FLAG = "--checkout";
 
 export type Spawner = typeof spawn;
-
-export function spawnDetached(l: Launch, args: string[], spawner: Spawner = spawn): boolean {
-  try {
-    if (!existsSync(l.node) || !existsSync(l.cli)) return false;
-    const child = spawner(l.node, [l.cli, ...args], { detached: true, stdio: "ignore", windowsHide: true });
-    child.on("error", () => undefined);
-    child.unref();
-    return true;
-  } catch {
-    return false;
-  }
-}
