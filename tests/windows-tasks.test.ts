@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Runner } from "../src/exec.js";
@@ -114,6 +114,29 @@ describe("windows tasks", () => {
     const again = await installServices(launch, { run, platform: "win32", state, uid: 501 });
     expect(again.changed.map((c) => c.item)).toEqual(["service:watch"]);
     expect(calls.filter((c) => c.includes("/Create")).map((c) => c[4])).toEqual(["agentcfg-watch"]);
+  });
+
+  it("removes the watcher task and its node process when the watch trigger is off", async () => {
+    const { run, calls } = fake();
+    const state = loadState();
+    await installServices(launch, { run, platform: "win32", state, uid: 501 });
+    writeFileSync(join(home, ".config/agentcfg/watch.pid"), "4242\n");
+    calls.length = 0;
+    const off = await installServices(launch, { run, platform: "win32", state, uid: 501, triggers: { timer: true, watch: false } });
+    expect(off.changed.map((c) => c.item)).toEqual(["service:watch"]);
+    expect(calls).toEqual([
+      ["schtasks", "/Query", "/TN", "agentcfg-sync"],
+      ["schtasks", "/End", "/TN", "agentcfg-watch"],
+      ["schtasks", "/Delete", "/F", "/TN", "agentcfg-watch"],
+      ["taskkill", "/F", "/FI", "PID eq 4242", "/FI", "IMAGENAME eq node.exe"],
+    ]);
+    for (const f of ["watch.vbs", "watch.task.xml", "watch.pid"]) expect(existsSync(join(home, ".config/agentcfg", f))).toBe(false);
+    expect(state.keys["service:win32:watch"]).toBeUndefined();
+
+    calls.length = 0;
+    const again = await installServices(launch, { run, platform: "win32", state, uid: 501, triggers: { timer: true, watch: false } });
+    expect(again.changed).toEqual([]);
+    expect(calls).toEqual([["schtasks", "/Query", "/TN", "agentcfg-sync"]]);
   });
 
   it("limits the watcher's logon trigger to the installing user", async () => {

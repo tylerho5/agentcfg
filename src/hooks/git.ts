@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { chmod, readFile, stat } from "node:fs/promises";
+import { chmod, readFile, stat, unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { Env } from "../agents/registry.js";
 import { checkoutAt, loadDevice } from "../device.js";
@@ -142,6 +142,31 @@ export async function installGitHooks(checkouts: string[], l: Launch, platform: 
     const s = await installGitHook(dir, l, platform);
     step.changed.push(...s.changed);
     step.needsYou.push(...s.needsYou);
+  }
+  return step;
+}
+
+// Takes agentcfg's block out of each hook and deletes a hook left with nothing but its shebang.
+export async function removeGitHooks(checkouts: string[], l: Launch, platform: NodeJS.Platform = process.platform): Promise<Step> {
+  const step = emptyStep();
+  const found = await hookDirs(checkouts, l, platform);
+  for (const dir of found.dirs) {
+    for (const hook of HOOKS) {
+      const file = join(dir, hook);
+      const current = await readFile(file, "utf8").catch(() => null);
+      if (current === null) continue;
+      const b = current.indexOf(begin(hook));
+      const e = current.indexOf(end(hook));
+      if (b < 0 || e < b) continue;
+      const rest = (current.slice(0, b) + current.slice(e + end(hook).length)).replace(/\n{3,}/g, "\n\n");
+      try {
+        if (rest.replace(/^#!.*$/m, "").trim() === "") await unlink(file);
+        else await editFile(file, () => rest);
+        step.changed.push({ operation: "hook", item: `git:${hook}`, summary: `Removed the ${NAME} ${hook} hook from ${file}` });
+      } catch (err) {
+        step.needsYou.push({ reason_code: "git_hook_failed", action: `Could not remove the ${NAME} block from ${file} (${(err as Error).message}); delete the lines between its ${NAME} markers by hand.` });
+      }
+    }
   }
   return step;
 }
