@@ -113,6 +113,18 @@ describe("commitAndPush", () => {
     expect(git(a, "status", "--porcelain")).toBe("?? two.txt");
   });
 
+  it("stages nothing for an empty path list and still pushes earlier commits", async () => {
+    const { a, remote } = setup();
+    write(a, "x.txt", "x");
+    git(a, "add", "x.txt");
+    git(a, "commit", "-qm", "earlier");
+    write(a, "y.txt", "y");
+    const r = await commitAndPush(a, "nothing new", []);
+    expect(r.pushed).toBe(true);
+    expect(git(remote, "rev-parse", "main")).toBe(git(a, "rev-parse", "HEAD"));
+    expect(git(a, "status", "--porcelain")).toBe("?? y.txt");
+  });
+
   it("rejected push is rebased onto the remote and retried", async () => {
     const { a, b, remote } = setup();
     write(a, "fa.txt", "a");
