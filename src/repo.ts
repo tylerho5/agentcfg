@@ -48,6 +48,19 @@ async function counts(repo: string, ref: string): Promise<{ ahead: number; behin
   return { ahead: ahead ?? 0, behind: behind ?? 0 };
 }
 
+// True when the remote branch is at a commit the clone has not fetched; null when the remote cannot be read.
+export async function remoteMoved(repo: string): Promise<boolean | null> {
+  const ref = await upstreamRef(repo).catch(() => null);
+  if (!ref) return null;
+  const slash = ref.indexOf("/");
+  const [remote, branch] = [ref.slice(0, slash), ref.slice(slash + 1)];
+  const listed = await runGit(repo, ["ls-remote", remote, `refs/heads/${branch}`], { timeoutMs: FETCH_TIMEOUT_MS }).catch(() => null);
+  if (!listed || listed.status !== 0) return null;
+  const theirs = listed.stdout.split(/\s/)[0] ?? "";
+  const ours = (await runGit(repo, ["rev-parse", ref]).catch(() => null))?.stdout ?? "";
+  return theirs !== "" && theirs !== ours;
+}
+
 export const IGNORED = [".DS_Store", "__pycache__/", "*.pyc", ".venv/", "venv/", "node_modules/", ".env"];
 
 const DROPPED_DIRS = new Set(["__pycache__", ".venv", "venv", "node_modules"]);
@@ -84,16 +97,17 @@ export function ensureIgnore(repo: string): boolean {
 }
 
 export async function pull(repo: string, opts: GitOptions = {}): Promise<PullResult> {
-  if ((await dirtyPaths(repo)).length) return { state: "dirty" };
-
+  const dirty = (await dirtyPaths(repo)).length > 0;
   const fetchFailed = (detail: string): PullResult => ({ state: classifyRemote(detail) === "offline" ? "offline" : "fetch_failed", detail });
   try {
     const fetch = await runGit(repo, ["fetch", "origin"], { timeoutMs: FETCH_TIMEOUT_MS, ...opts });
-    if (fetch.status !== 0) return fetchFailed(fetch.stderr.trim() || `fetch exited ${fetch.status}`);
+    if (fetch.status !== 0 && !dirty) return fetchFailed(fetch.stderr.trim() || `fetch exited ${fetch.status}`);
   } catch (e) {
-    if (e instanceof GitError) return fetchFailed(e.message);
-    throw e;
+    if (e instanceof GitError && !dirty) return fetchFailed(e.message);
+    if (!(e instanceof GitError)) throw e;
   }
+  // The fetch only moves remote-tracking refs, so the freshness check sees the clone caught up.
+  if (dirty) return { state: "dirty" };
 
   const ref = await upstreamRef(repo);
   if (!ref) return { state: "ahead" };

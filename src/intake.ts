@@ -14,6 +14,8 @@ import { loadState, saveState, type State } from "./state.js";
 import { parsePolicyAt } from "./sources/catalog.js";
 
 export const SETTLE_MS = 10 * 60_000;
+// A library edit commits sooner than a folder is adopted: committing never moves the files an editor holds open.
+export const EDIT_SETTLE_MS = 60_000;
 
 export type IntakeKind = "adopt" | "collision" | "personal_or_team" | "check_failed" | "unsafe_name" | "nested_repo";
 
@@ -84,7 +86,7 @@ async function realSkillDirs(root: string): Promise<string[]> {
   return out;
 }
 
-async function newestMtime(dir: string): Promise<number> {
+export async function newestMtime(dir: string): Promise<number> {
   let newest = (await lstat(dir)).mtimeMs;
   for (const e of await readdir(dir, { withFileTypes: true })) {
     const p = join(dir, e.name);
@@ -93,8 +95,8 @@ async function newestMtime(dir: string): Promise<number> {
   return newest;
 }
 
-export async function settled(path: string, now: Date): Promise<boolean> {
-  return now.getTime() - (await newestMtime(path)) >= SETTLE_MS;
+export async function settled(path: string, now: Date, ms = SETTLE_MS): Promise<boolean> {
+  return now.getTime() - (await newestMtime(path)) >= ms;
 }
 
 function inside(root: string, path: string): boolean {
