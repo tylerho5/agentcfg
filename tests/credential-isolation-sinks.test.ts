@@ -83,7 +83,7 @@ function device(bare: string) {
   git(home, "clone", "-q", bare, clone);
   git(clone, "config", "user.name", "t");
   git(clone, "config", "user.email", "t@example.com");
-  write(join(home, ".config/agentcfg/device.toml"), `device = "probe"\nrepo = "${clone}"\nsearch_roots = []\n`);
+  write(join(home, ".config/agentcfg/device.toml"), `device = "probe"\nrepo = ${JSON.stringify(clone)}\nsearch_roots = []\n`);
   delete process.env.CLAUDE_CONFIG_DIR;
   Object.assign(process.env, {
     HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex"), PI_CODING_AGENT_DIR: join(home, ".pi/agent"),

@@ -169,7 +169,7 @@ describe("importMachine", () => {
 
   it("round trip: import --yes, then status reports no change", async () => {
     fixture();
-    write(join(home, ".config/agentcfg/device.toml"), `device = "mac"\nrepo = "${lib()}"\nsearch_roots = ["${join(home, "code")}"]\n`);
+    write(join(home, ".config/agentcfg/device.toml"), `device = "mac"\nrepo = ${JSON.stringify(lib())}\nsearch_roots = [${JSON.stringify(join(home, "code"))}]\n`);
     const stored: Record<string, string> = {};
     const dry = await run(["import"], deps(stored));
     expect(dry.code).toBe(2);
