@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { GitError, runGit, type GitResult } from "../git.js";
@@ -42,7 +42,9 @@ export async function fetchSource(alias: string, repo: string): Promise<FetchOut
     if (existsSync(bare)) {
       const url = await runGit(bare, ["config", "--get", "remote.origin.url"]);
       if (url.stdout !== repo) await runGit(bare, ["remote", "set-url", "origin", repo]);
-      r = await runGit(bare, ["fetch", "--prune", "origin", "+refs/heads/*:refs/heads/*"], { timeoutMs: FETCH_TIMEOUT_MS });
+      const fetch = () => runGit(bare, ["fetch", "--prune", "origin", "+refs/heads/*:refs/heads/*"], { timeoutMs: FETCH_TIMEOUT_MS });
+      r = await fetch();
+      if (r.status !== 0 && clearLeftoverLocks(bare)) r = await fetch();
     } else {
       mkdirSync(root, { recursive: true });
       r = await runGit(root, ["clone", "--bare", "--quiet", "--", repo, bare], { timeoutMs: FETCH_TIMEOUT_MS });
@@ -52,6 +54,36 @@ export async function fetchSource(alias: string, repo: string): Promise<FetchOut
   } catch (err) {
     return outcome(err instanceof GitError ? err.message : String(err));
   }
+}
+
+// A killed git leaves its .lock files behind, and on Windows it gets no chance to remove them. No git that
+// agentcfg runs outlives the fetch timeout, so a lock older than that belongs to a dead process.
+function clearLeftoverLocks(bare: string, now = Date.now()): boolean {
+  let cleared = false;
+  const walk = (dir: string) => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const path = join(dir, e.name);
+      if (e.isDirectory()) {
+        if (path !== join(bare, "objects")) walk(path);
+      } else if (e.name.endsWith(".lock")) {
+        try {
+          if (now - statSync(path).mtimeMs < FETCH_TIMEOUT_MS) continue;
+          unlinkSync(path);
+          cleared = true;
+        } catch {
+          // gone already, or held open; the fetch reports it
+        }
+      }
+    }
+  };
+  walk(bare);
+  return cleared;
 }
 
 function outcome(reason: string): FetchOutcome {

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { changedSkillFolders, commitsBehind, ensurePinTree, fetchSource, pinTree, pruneTrees, scanSkills, sourceRoot } from "../../src/sources/cache.js";
@@ -110,6 +110,34 @@ describe("source cache", { timeout: 30_000 }, () => {
     }
     const r = await fetchSource("s", url());
     expect(r.state).toBe(state);
+  });
+
+  describe("a ref lock left by a killed git, on a branch upstream deleted", () => {
+    async function leaveLock(ageMs: number) {
+      const up = makeUpstream(FILES);
+      git(up.bare, "branch", "probe", "main");
+      await fetchSource("s", up.url);
+      const lock = join(sourceRoot("s"), "repo.git", "refs", "heads", "probe.lock");
+      writeFileSync(lock, `${up.head()}\n`);
+      const at = new Date(Date.now() - ageMs);
+      utimesSync(lock, at, at);
+      git(up.bare, "branch", "-D", "probe");
+      return { url: up.url, lock };
+    }
+    const branches = () => git(join(sourceRoot("s"), "repo.git"), "for-each-ref", "--format=%(refname)", "refs/heads");
+
+    it("is deleted once older than the fetch timeout, and the fetch prunes the branch", async () => {
+      const { url, lock } = await leaveLock(3 * 60_000);
+      expect(await fetchSource("s", url)).toEqual({ state: "ok" });
+      expect(existsSync(lock)).toBe(false);
+      expect(branches()).toBe("refs/heads/main");
+    });
+
+    it("is kept while a live git could still hold it", async () => {
+      const { url, lock } = await leaveLock(0);
+      expect((await fetchSource("s", url)).state).toBe("failed");
+      expect(existsSync(lock)).toBe(true);
+    });
   });
 
   it("prunes only the trees keep rejects", async () => {
