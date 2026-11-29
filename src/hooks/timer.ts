@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import type { Env } from "../agents/registry.js";
 import { configDir } from "../device.js";
@@ -27,6 +27,8 @@ interface Service {
   name: string;
   files: { path: string; text: string; encoding?: BufferEncoding }[];
   load: { cmd: string; args: string[]; optional?: boolean; tries?: number }[];
+  // Exits 0 while the OS still has the service registered, so one removed outside agentcfg is loaded again.
+  loaded: { cmd: string; args: string[] };
 }
 
 // launchctl bootout returns before the old job is gone; bootstrap fails with error 5 until it is.
@@ -63,10 +65,11 @@ const vbsQuote = (s: string) => `""${s.replace(/"/g, '""""')}""`;
 // these flags-free XML definitions keeps running on battery (D7).
 const TASK_START = "2000-01-01T00:00:00";
 
-function taskXml(vbsPath: string, trigger: "every" | "logon"): string {
+// A LogonTrigger without a UserId fires for any user, which only an administrator may register.
+function taskXml(vbsPath: string, trigger: "every" | "logon", user: string): string {
   const triggers = trigger === "every"
     ? `    <TimeTrigger>\n      <StartBoundary>${TASK_START}</StartBoundary>\n      <Enabled>true</Enabled>\n      <Repetition>\n        <Interval>PT${SYNC_INTERVAL_MIN}M</Interval>\n        <StopAtDurationEnd>false</StopAtDurationEnd>\n      </Repetition>\n    </TimeTrigger>\n`
-    : `    <LogonTrigger>\n      <Enabled>true</Enabled>\n    </LogonTrigger>\n`;
+    : `    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>${xml(user)}</UserId>\n    </LogonTrigger>\n`;
   return `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
@@ -138,6 +141,7 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
           { cmd: "launchctl", args: ["bootout", `gui/${uid}/${label}`], optional: true },
           { cmd: "launchctl", args: ["bootstrap", `gui/${uid}`, path], tries: BOOTSTRAP_TRIES },
         ],
+        loaded: { cmd: "launchctl", args: ["print", `gui/${uid}/${label}`] },
       };
     };
     return [
@@ -166,10 +170,12 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
       };
     };
     const task = (name: string) => `${NAME}-${name}`;
+    const user = env.USERNAME ? (env.USERDOMAIN ? `${env.USERDOMAIN}\\${env.USERNAME}` : env.USERNAME) : userInfo().username;
+    const query = (name: string) => ({ cmd: "schtasks", args: ["/Query", "/TN", task(name)] });
     const spec = (name: string, vbsPath: string) => ({
       path: join(configDir(), `${name}.task.xml`),
       // schtasks only reads a task definition as UTF-16LE with a BOM.
-      text: `\uFEFF${taskXml(vbsPath, name === "sync" ? "every" : "logon")}`,
+      text: `\uFEFF${taskXml(vbsPath, name === "sync" ? "every" : "logon", user)}`,
       encoding: "utf16le" as BufferEncoding,
     });
     const s = vbs("sync", sync);
@@ -177,7 +183,7 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
     const sx = spec("sync", s.path);
     const wx = spec("watch", w.path);
     return [
-      { name: "sync", files: [s, sx], load: [{ cmd: "schtasks", args: ["/Create", "/F", "/TN", task("sync"), "/XML", sx.path] }] },
+      { name: "sync", files: [s, sx], load: [{ cmd: "schtasks", args: ["/Create", "/F", "/TN", task("sync"), "/XML", sx.path] }], loaded: query("sync") },
       {
         name: "watch",
         files: [w, wx],
@@ -186,6 +192,7 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
           { cmd: "schtasks", args: ["/Create", "/F", "/TN", task("watch"), "/XML", wx.path] },
           { cmd: "schtasks", args: ["/Run", "/TN", task("watch")] },
         ],
+        loaded: query("watch"),
       },
     ];
   }
@@ -202,11 +209,13 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
         { path: join(dir, `${unit("sync")}.timer`), text: `[Unit]\nDescription=${NAME} sync every ${SYNC_INTERVAL_MIN} minutes\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=${SYNC_INTERVAL_MIN}min\n\n[Install]\nWantedBy=timers.target\n` },
       ],
       load: [ctl("daemon-reload"), ctl("enable", "--now", `${unit("sync")}.timer`)],
+      loaded: ctl("is-enabled", `${unit("sync")}.timer`),
     },
     {
       name: "watch",
       files: [{ path: join(dir, `${unit("watch")}.service`), text: `[Unit]\nDescription=${NAME} watcher\n\n[Service]\n${pathLine}ExecStart=${exec(watch)}\nRestart=always\nRestartSec=30\n\n[Install]\nWantedBy=default.target\n` }],
       load: [ctl("daemon-reload"), ctl("enable", `${unit("watch")}.service`), ctl("restart", `${unit("watch")}.service`)],
+      loaded: ctl("is-enabled", `${unit("watch")}.service`),
     },
   ];
 }
@@ -228,7 +237,10 @@ export async function installServices(l: Launch, deps: ServiceDeps): Promise<Ste
       step.needsYou.push({ reason_code: "service_failed", action: `Could not write the ${NAME} ${s.name} service (${(e as Error).message}); fix it, then run ${NAME} install-device again.` });
       continue;
     }
-    if (!wrote && deps.state.keys[key] === digest(s)) continue;
+    if (!wrote && deps.state.keys[key] === digest(s)) {
+      const probe = await deps.run(s.loaded.cmd, s.loaded.args).catch(() => ({ status: -1 }));
+      if (probe.status === 0) continue;
+    }
     let failed: string | null = null;
     const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
     for (const c of s.load) {

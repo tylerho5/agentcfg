@@ -85,7 +85,7 @@ describe("installDevice", () => {
     expect(second.status).toBe("no_change");
     expect(second.changed).toEqual([]);
     expect(second.needsYou).toEqual([]);
-    expect(calls.filter((c) => c[0] === "launchctl")).toEqual([]);
+    expect(calls.filter((c) => c[0] === "launchctl" && c[1] !== "print")).toEqual([]);
     expect(git(bare, "rev-parse", "main")).toBe(head);
   }, 30_000);
 });
