@@ -1,15 +1,15 @@
 import { randomBytes } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
-import { configDir, listLibrary } from "./device.js";
+import { dirname, join } from "node:path";
+import { configDir } from "./device.js";
 import { failure, GitError, runGit, type GitOptions, type GitResult } from "./git.js";
 import { mergeExclude } from "./gitexclude.js";
 import { NAME, POLICY_FILE } from "./name.js";
 import { defineItem, setExport, setGroup, setReach, setRepoCopy, writeSource } from "./policy/edit.js";
 import { parsePolicy } from "./policy/parse.js";
 import { sameReach } from "./policy/reach.js";
-import { DEVICES_DIR, parseInventory, repoSkillNames, repoSkillNamesIn } from "./inventory.js";
+import { DEVICES_DIR, parseInventory, repoSkillNamesIn } from "./inventory.js";
 import type { McpDef, Policy, Reach, SkillSettings, SourceFields } from "./policy/types.js";
 import { sourceSkillNames, type PinMove } from "./sources/catalog.js";
 import { redactUrl } from "./redact.js";
@@ -143,17 +143,91 @@ async function localCommits(repo: string, ref: string): Promise<LocalCommit[]> {
   });
 }
 
-// Rebases the local-only commits onto ref when every one of them is a commit agentcfg made. A commit
-// carrying a follow move is replayed instead, because git would land its pin line wherever it merges cleanly.
+// Moves the local-only commits onto ref when every one of them is a commit agentcfg made.
 async function rebaseOwnCommits(repo: string, ref: string): Promise<boolean> {
   const commits = await localCommits(repo, ref);
   if (!commits.every((c) => c.subject.startsWith(OWN_COMMIT_PREFIX))) return false;
-  if (!commits.some((c) => c.moves.length)) {
-    const r = await runGit(repo, ["rebase", "-q", ref]);
-    if (r.status === 0) return true;
-    await runGit(repo, ["rebase", "--abort"]).catch(() => undefined);
+  return (await integrateOwnCommits(repo, ref)).landed;
+}
+
+type Integrated = { landed: true } | { landed: false; reason: string };
+
+// Builds the local-only commits on top of ref in a scratch worktree, then lands the result with
+// `reset --keep`, which refuses instead of overwriting an uncommitted edit. A commit carrying a
+// follow move is replayed rather than rebased, because git would land its pin line wherever it merges cleanly.
+async function integrateOwnCommits(repo: string, ref: string): Promise<Integrated> {
+  const original = (await must(repo, ["rev-parse", "HEAD"])).stdout;
+  const branch = await runGit(repo, ["symbolic-ref", "-q", "HEAD"]);
+  if (branch.status !== 0) return { landed: false, reason: "HEAD is detached" };
+  const commits = await localCommits(repo, ref);
+  const replay = await planReplay(repo, ref, original);
+  let rebaseFailed = "";
+  const built = await withScratch(repo, original, async (wt, hooks) => {
+    if (!commits.some((c) => c.moves.length)) {
+      const r = await runGit(wt, ["-c", `core.hooksPath=${hooks}`, "rebase", "-q", ref], SCRATCH);
+      if (r.status === 0) return (await must(wt, ["rev-parse", "HEAD"], SCRATCH)).stdout;
+      rebaseFailed = r.stderr.trim().split("\n").pop() ?? "";
+      await runGit(wt, ["rebase", "--abort"], SCRATCH).catch(() => undefined);
+    }
+    return replay ? applyReplay(wt, ref, original, replay) : null;
+  });
+  if (!built) return { landed: false, reason: rebaseFailed ? `rebase conflict: ${rebaseFailed}` : "the local commits could not be replayed onto the remote" };
+  const moved = (await must(repo, ["rev-parse", "HEAD"])).stdout !== original || (await runGit(repo, ["symbolic-ref", "-q", "HEAD"])).stdout !== branch.stdout;
+  if (moved) return { landed: false, reason: "the branch moved while the local commits were being replayed" };
+  const kept = await runGit(repo, ["reset", "--keep", "-q", built], SCRATCH);
+  if (kept.status !== 0) return { landed: false, reason: `local edits to files the remote changed: ${kept.stderr.trim().split("\n")[0] ?? ""}` };
+  await dropBackupTags(repo);
+  return { landed: true };
+}
+
+// Every git command in a scratch worktree runs with agentcfg's own hooks disarmed.
+const SCRATCH: GitOptions = { env: { AGENTCFG_NO_SYNC: "1" } };
+const SCRATCH_PREFIX = `${NAME}-wt-`;
+
+// A detached worktree of repo at start, removed afterwards. The commit fn returns stays reachable
+// only until the caller lands it, so the caller lands it before anything prunes.
+async function withScratch<T>(repo: string, start: string, fn: (wt: string, hooks: string) => Promise<T>): Promise<T | null> {
+  await sweepScratch(repo);
+  const root = mkdtempSync(join(tmpdir(), SCRATCH_PREFIX));
+  const wt = join(root, "wt");
+  const hooks = join(root, "hooks");
+  mkdirSync(hooks);
+  try {
+    const add = await runGit(repo, ["-c", `core.hooksPath=${hooks}`, "worktree", "add", "-q", "--detach", wt, start], SCRATCH);
+    if (add.status !== 0) return null;
+    return await fn(wt, hooks);
+  } finally {
+    const removed = await runGit(repo, ["worktree", "remove", "--force", wt], SCRATCH).catch(() => null);
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    if (removed?.status !== 0) await runGit(repo, ["worktree", "prune"], SCRATCH).catch(() => undefined);
   }
-  return replayOwnCommits(repo, ref);
+}
+
+// A killed sync leaves its scratch worktree registered; one older than a sync can run is removed.
+async function sweepScratch(repo: string): Promise<void> {
+  const list = await runGit(repo, ["worktree", "list", "--porcelain"]).catch(() => null);
+  if (list?.status !== 0) return;
+  for (const line of list.stdout.split("\n")) {
+    if (!line.startsWith("worktree ")) continue;
+    const path = line.slice("worktree ".length).trim();
+    if (!dirname(path).split(/[\\/]/).pop()?.startsWith(SCRATCH_PREFIX)) continue;
+    let age = Infinity;
+    try {
+      age = Date.now() - statSync(path).mtimeMs;
+    } catch {
+      // gone from disk: prune below drops it
+    }
+    if (age < STALE_LOCK_MS) continue;
+    await runGit(repo, ["worktree", "remove", "--force", path], SCRATCH).catch(() => undefined);
+    rmSync(dirname(path), { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+  await runGit(repo, ["worktree", "prune"], SCRATCH).catch(() => undefined);
+}
+
+// Recovery tags an older build left behind while it rewrote the branch in place.
+async function dropBackupTags(repo: string): Promise<void> {
+  const listed = (await runGit(repo, ["tag", "-l", `${NAME}-replay-backup-*`]).catch(() => null))?.stdout.split("\n").filter(Boolean) ?? [];
+  if (listed.length) await runGit(repo, ["tag", "-d", ...listed]).catch(() => undefined);
 }
 
 // R41/R45: agentcfg's own commits replay their policy edits on the remote file instead of parking the device.
@@ -308,108 +382,81 @@ async function repoSkillsAt(repo: string, ref: string): Promise<string[]> {
   return repoSkillNamesIn(invs);
 }
 
-interface Snapshot {
-  root: string;
-  paths: string[];
+interface Replay {
+  text: string;
+  kept: FollowMove[];
+  present: string[];
+  deleted: string[];
 }
 
-function snapshot(repo: string, paths: string[]): Snapshot | null {
-  const root = mkdtempSync(join(tmpdir(), `${NAME}-replay-`));
-  try {
-    for (const rel of paths) {
-      const from = join(repo, ...rel.split("/"));
-      if (!existsSync(from)) continue;
-      const to = join(root, ...rel.split("/"));
-      mkdirSync(dirname(to), { recursive: true });
-      cpSync(from, to, { recursive: true, dereference: false, verbatimSymlinks: true, force: true });
-    }
-    return { root, paths };
-  } catch {
-    rmSync(root, { recursive: true, force: true });
-    return null;
-  }
-}
-
-// Replays the local commits' policy edits on the remote file, keeping the library folders from both sides.
-async function replayOwnCommits(repo: string, ref: string): Promise<boolean> {
-  const mb = (await runGit(repo, ["merge-base", "HEAD", ref])).stdout.trim();
-  if (!mb) return false;
-  const [local, remote] = await Promise.all([changedIn(repo, `${mb}..HEAD`), changedIn(repo, `${mb}..${ref}`)]);
+// Reads only git objects, so nothing here races an edit in the working tree. null refuses the replay.
+async function planReplay(repo: string, ref: string, original: string): Promise<Replay | null> {
+  const mb = (await runGit(repo, ["merge-base", original, ref])).stdout.trim();
+  if (!mb) return null;
+  const [local, remote] = await Promise.all([changedIn(repo, `${mb}..${original}`), changedIn(repo, `${mb}..${ref}`)]);
   for (const p of local) {
     if (p === POLICY_FILE || !remote.includes(p)) continue;
-    const [mine, theirs] = await Promise.all([show(repo, `HEAD:${p}`), show(repo, `${ref}:${p}`)]);
-    if (mine !== theirs) return false;
+    const [mine, theirs] = await Promise.all([show(repo, `${original}:${p}`), show(repo, `${ref}:${p}`)]);
+    if (mine !== theirs) return null;
   }
   const commits = await localCommits(repo, ref);
-  if (!commits.length) return false;
+  if (!commits.length) return null;
   const remoteText = await show(repo, `${ref}:${POLICY_FILE}`);
-  if (remoteText === null) return false;
+  if (remoteText === null) return null;
 
-  const library = [...new Set([...listLibrary(repo).keys(), ...(await libraryAt(repo, ref))])];
-  const shipped = [...new Set([...repoSkillNames(repo), ...(await repoSkillsAt(repo, ref))])];
+  const library = [...new Set([...(await libraryAt(repo, original)), ...(await libraryAt(repo, ref))])];
+  const shipped = [...new Set([...(await repoSkillsAt(repo, original)), ...(await repoSkillsAt(repo, ref))])];
   const parse = (t: string) => parsePolicy(t, library, sourceSkillNames(t), undefined, shipped);
   let text = remoteText;
   const kept: FollowMove[] = [];
   for (const { sha: c, moves } of commits) {
     const before = (await show(repo, `${c}^:${POLICY_FILE}`)) ?? "# policy\n";
     const after = await show(repo, `${c}:${POLICY_FILE}`);
-    if (after === null) return false;
+    if (after === null) return null;
     const pa = parse(after);
-    if (pa.errors.length) return false;
+    if (pa.errors.length) return null;
     const pb = parse(before);
     if (pb.errors.length) continue;
     let ops: ReplayOp[];
     try {
       ops = opsBetween(pb.policy, pa.policy, moves);
     } catch {
-      return false;
+      return null;
     }
     const start = parse(text).policy;
     for (const op of ops) {
       try {
         text = applyOp(text, op, start, library, shipped, kept);
       } catch {
-        return false;
+        return null;
       }
-      if (parse(text).errors.length) return false;
+      if (parse(text).errors.length) return null;
     }
   }
+  const files = local.filter((p) => p !== POLICY_FILE);
+  const atOriginal = new Set((await must(repo, ["ls-tree", "-r", "-z", "--name-only", original])).stdout.split("\0").filter(Boolean));
+  return { text, kept, present: files.filter((p) => atOriginal.has(p)), deleted: files.filter((p) => !atOriginal.has(p)) };
+}
 
-  const snap = snapshot(repo, local.filter((p) => p !== POLICY_FILE));
-  if (!snap) return false;
-  const original = (await must(repo, ["rev-parse", "HEAD"])).stdout;
-  const backup = `${NAME}-replay-backup-${randomBytes(6).toString("hex")}`;
-  let checkpoint = false;
-  let settled = false;
+// Windows caps a command line near 32k characters; a path list goes to git in slices well under it.
+const chunks = (paths: string[], size = 100) => Array.from({ length: Math.ceil(paths.length / size) }, (_, i) => paths.slice(i * size, (i + 1) * size));
+
+// Inside the scratch worktree: the remote's tree, plus the local commits' library files from git
+// objects and the replayed policy text, committed on top of ref. Returns the commit, or null.
+async function applyReplay(wt: string, ref: string, original: string, replay: Replay): Promise<string | null> {
   try {
-    await must(repo, ["tag", backup, original]);
-    checkpoint = true;
-    await must(repo, ["reset", "--hard", "-q", ref]);
-    for (const rel of snap.paths) {
-      const from = join(snap.root, ...rel.split("/"));
-      const to = join(repo, ...rel.split("/"));
-      rmSync(to, { recursive: true, force: true });
-      if (!existsSync(from)) continue;
-      mkdirSync(dirname(to), { recursive: true });
-      cpSync(from, to, { recursive: true, dereference: false, verbatimSymlinks: true, force: true });
+    await must(wt, ["reset", "--hard", "-q", ref], SCRATCH);
+    for (const part of chunks(replay.deleted)) await must(wt, ["--literal-pathspecs", "rm", "-r", "-f", "-q", "--ignore-unmatch", "--", ...part], SCRATCH);
+    for (const part of chunks(replay.present)) await must(wt, ["--literal-pathspecs", "checkout", original, "--", ...part], SCRATCH);
+    writeFileSync(join(wt, POLICY_FILE), replay.text);
+    await must(wt, ["add", "--", POLICY_FILE], SCRATCH);
+    if ((await runGit(wt, ["diff", "--cached", "--quiet"], SCRATCH)).status !== 0) {
+      const message = withMoves(`${OWN_COMMIT_PREFIX}sync: replay local commits onto the remote`, mergeMoves([], replay.kept));
+      await must(wt, ["-c", "user.useConfigOnly=true", "commit", "-q", "-m", message], SCRATCH);
     }
-    writeFileSync(join(repo, POLICY_FILE), text);
-    await must(repo, ["add", "-A"]);
-    if ((await runGit(repo, ["diff", "--cached", "--quiet"])).status !== 0) {
-      const message = withMoves(`${OWN_COMMIT_PREFIX}sync: replay local commits onto the remote`, mergeMoves([], kept));
-      await must(repo, ["-c", "user.useConfigOnly=true", "commit", "-q", "-m", message]);
-    }
-    settled = true;
-    return true;
+    return (await must(wt, ["rev-parse", "HEAD"], SCRATCH)).stdout;
   } catch {
-    if (checkpoint) settled = (await runGit(repo, ["reset", "--hard", "-q", backup]).catch(() => null))?.status === 0;
-    return false;
-  } finally {
-    rmSync(snap.root, { recursive: true, force: true });
-    if (checkpoint && settled) {
-      const listed = (await runGit(repo, ["tag", "-l", `${NAME}-replay-backup-*`]).catch(() => null))?.stdout.split("\n").filter(Boolean) ?? [];
-      await runGit(repo, ["tag", "-d", ...new Set([backup, ...listed])]).catch(() => undefined);
-    }
+    return null;
   }
 }
 
@@ -481,27 +528,13 @@ async function pushWithRetry(repo: string): Promise<{ pushed: boolean; reason?: 
       return { pushed: false, reason: `${remoteReasonLine(r.stderr)}; local commits are not agentcfg's own, so they were not rebased` };
     }
 
+    const fetched = await runGit(repo, ["fetch", "origin"], { timeoutMs: FETCH_TIMEOUT_MS });
+    if (fetched.status !== 0) return { pushed: false, reason: fetched.stderr.trim() || `fetch exited ${fetched.status}` };
     const up = await upstreamRef(repo);
-    if (up && (await localCommits(repo, up)).some((c) => c.moves.length)) {
-      const fetched = await runGit(repo, ["fetch", "origin"], { timeoutMs: FETCH_TIMEOUT_MS });
-      if (fetched.status !== 0) return { pushed: false, reason: fetched.stderr.trim() || `fetch exited ${fetched.status}` };
-      if (!(await replayOwnCommits(repo, up))) return { pushed: false, reason: "rebase conflict while retrying push: the local commits could not be replayed onto the remote" };
-      r = await push(repo);
-      return r.status === 0 ? { pushed: true } : { pushed: false, reason: r.stderr.trim() || `push exited ${r.status}` };
-    }
-    const rebase = await runGit(repo, ["pull", "--rebase", "--autostash"], { timeoutMs: FETCH_TIMEOUT_MS });
-    if (rebase.status !== 0) {
-      const gitDir = (await runGit(repo, ["rev-parse", "--git-path", "rebase-merge"])).stdout;
-      const applyDir = (await runGit(repo, ["rev-parse", "--git-path", "rebase-apply"])).stdout;
-      const inRebase = [gitDir, applyDir].some((p) => existsSync(isAbsolute(p) ? p : join(repo, p)));
-      await runGit(repo, ["rebase", "--abort"]).catch(() => undefined);
-      if (up && (await replayOwnCommits(repo, up))) {
-        r = await push(repo);
-        if (r.status === 0) return { pushed: true };
-        return { pushed: false, reason: r.stderr.trim() || `push exited ${r.status}` };
-      }
-      const why = rebase.stderr.trim().split("\n").pop() ?? "";
-      return { pushed: false, reason: inRebase ? `rebase conflict while retrying push: ${why}` : `rebase failed: ${why}` };
+    if (!up) return { pushed: false, reason: `${remoteReasonLine(r.stderr)}; the branch has no upstream to replay onto` };
+    if ((await counts(repo, up)).behind > 0) {
+      const done = await integrateOwnCommits(repo, up);
+      if (!done.landed) return { pushed: false, reason: `rebase conflict while retrying push: ${done.reason}` };
     }
     r = await push(repo);
     if (r.status === 0) return { pushed: true };
