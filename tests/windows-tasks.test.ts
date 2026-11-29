@@ -94,7 +94,33 @@ describe("windows tasks", () => {
     calls.length = 0;
     const again = await installServices(launch, { run, platform: "win32", state, uid: 501 });
     expect(again.changed).toEqual([]);
-    expect(calls).toEqual([]);
+    expect(calls).toEqual([
+      ["schtasks", "/Query", "/TN", "agentcfg-sync"],
+      ["schtasks", "/Query", "/TN", "agentcfg-watch"],
+    ]);
+  });
+
+  it("recreates a task deleted outside agentcfg", async () => {
+    const calls: string[][] = [];
+    let deleted = false;
+    const run: Runner = async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      return { status: deleted && args[0] === "/Query" && args[2] === "agentcfg-watch" ? 1 : 0, stdout: "", stderr: "" };
+    };
+    const state = loadState();
+    await installServices(launch, { run, platform: "win32", state, uid: 501 });
+    deleted = true;
+    calls.length = 0;
+    const again = await installServices(launch, { run, platform: "win32", state, uid: 501 });
+    expect(again.changed.map((c) => c.item)).toEqual(["service:watch"]);
+    expect(calls.filter((c) => c.includes("/Create")).map((c) => c[4])).toEqual(["agentcfg-watch"]);
+  });
+
+  it("limits the watcher's logon trigger to the installing user", async () => {
+    const { run } = fake();
+    await installServices(launch, { run, platform: "win32", state: loadState(), uid: 501, env: { USERDOMAIN: "BOX", USERNAME: "Tyler Ho" } });
+    const text = readFileSync(join(home, ".config/agentcfg/watch.task.xml"), "utf16le");
+    expect(text).toMatch(/<LogonTrigger>[\s\S]*<UserId>BOX\\Tyler Ho<\/UserId>[\s\S]*<\/LogonTrigger>/);
   });
 
   it("replaces a watcher that is still running", () => {
