@@ -5,14 +5,14 @@ import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { activeAgents, builtinAgents, DEFAULT_ACTIVE, loadRegistry, type AgentDef } from "./agents/registry.js";
 import { adoptPath } from "./commands/skills.js";
-import { configDir, discoverCheckouts, expandHome, listLibrary, loadDevice, type Device } from "./device.js";
+import { configDir, discoverCheckouts, expandHome, listLibrary, loadDevice, NO_TRIGGERS, triggersOf, withTriggers, type Device, type Triggers } from "./device.js";
 import { runCommand } from "./exec.js";
 import { editFile } from "./fsedit.js";
 import { runGit } from "./git.js";
 import { installAntigravityHook } from "./hooks/antigravity.js";
 import { installSessionHook } from "./hooks/claude.js";
 import { installCodexHook } from "./hooks/codex.js";
-import { installGitHooks, POST_CHECKOUT } from "./hooks/git.js";
+import { installGitHooks, POST_CHECKOUT, removeGitHooks } from "./hooks/git.js";
 import { addStep, emptyStep, installedLaunch, type Launch, type Step } from "./hooks/launch.js";
 import { installPiExtension } from "./hooks/pi.js";
 import { installServices, SYNC_INTERVAL_MIN } from "./hooks/timer.js";
@@ -41,7 +41,16 @@ export interface InstallDeps extends SyncDeps {
 export interface InstallRequest {
   repoUrl: string;
   dryRun?: boolean;
+  // A flag given on the command line; one left out keeps the device's current setting.
+  triggers?: Partial<Triggers>;
 }
+
+const resolveTriggers = (existing: Device | null, asked: Partial<Triggers> = {}): Triggers => ({
+  ...(existing ? triggersOf(existing) : NO_TRIGGERS),
+  ...Object.fromEntries(Object.entries(asked).filter(([, v]) => v !== undefined)),
+});
+
+const onOff = (t: Triggers) => `timer ${t.timer ? "on" : "off"}, watch ${t.watch ? "on" : "off"}, git hooks ${t.gitHooks ? "on" : "off"}`;
 
 type HookInstaller = (def: AgentDef, file: string, l: Launch, state: State, platform: NodeJS.Platform) => Promise<Step>;
 
@@ -243,6 +252,7 @@ interface PlanContext {
   deviceFile: string;
   device: string;
   env: NodeJS.ProcessEnv | Record<string, string | undefined>;
+  triggers: Triggers;
 }
 
 async function planInstall(p: PlanContext): Promise<Result> {
@@ -268,10 +278,11 @@ async function planInstall(p: PlanContext): Promise<Result> {
 
   const searchRoots = p.existing?.searchRoots ?? [expandHome("~/code")];
   const checkouts = await discoverCheckouts({ device: p.device, repo: p.repo, searchRoots, linkKind: p.existing?.linkKind ?? "symlink" }).catch(() => []);
-  if (checkouts.length) add(`git:${POST_CHECKOUT}`, "config", "absent", `${checkouts.length} checkout hook${checkouts.length === 1 ? "" : "s"}`);
-
-  add("service:sync", "config", "absent", `every ${SYNC_INTERVAL_MIN} minutes`);
-  add("service:watch", "config", "absent", "at login");
+  const hooks = `${checkouts.length} checkout hook${checkouts.length === 1 ? "" : "s"}`;
+  if (checkouts.length) add(`git:${POST_CHECKOUT}`, "config", p.triggers.gitHooks ? "absent" : hooks, p.triggers.gitHooks ? hooks : "absent");
+  add("triggers", "config", p.existing ? onOff(triggersOf(p.existing)) : "absent", onOff(p.triggers));
+  add("service:sync", "config", p.triggers.timer ? "absent" : "-", p.triggers.timer ? `every ${SYNC_INTERVAL_MIN} minutes` : "absent");
+  add("service:watch", "config", p.triggers.watch ? "absent" : "-", p.triggers.watch ? "at login" : "absent");
   add(`skill:${BUNDLED_SKILL}`, "source", "absent", "library");
   add("sync", "config", "absent", "first run");
 
@@ -306,14 +317,17 @@ export async function installDevice(req: InstallRequest, deps: InstallDeps = {})
   }
   const repo = existing?.repo ?? join(homedir(), repoDirName(req.repoUrl));
   const device = existing?.device ?? (deps.hostname ?? hostname()).split(".")[0]!;
-  if (req.dryRun) return planInstall({ repo, repoUrl: req.repoUrl, existing, deviceFile, device, env });
+  const triggers = resolveTriggers(existing, req.triggers);
+  if (req.dryRun) return planInstall({ repo, repoUrl: req.repoUrl, existing, deviceFile, device, env, triggers });
 
   const cloned = await ensureClone(req.repoUrl, safeUrl, repo, step);
   if (cloned) return cloned;
 
   if (!existing) {
-    await editFile(deviceFile, () => deviceToml(device, repo));
-    step.changed.push({ operation: "device", item: "device", summary: `Wrote ${deviceFile} for device ${device}` });
+    await editFile(deviceFile, () => withTriggers(deviceToml(device, repo), triggers));
+    step.changed.push({ operation: "device", item: "device", summary: `Wrote ${deviceFile} for device ${device} (${onOff(triggers)})` });
+  } else if (await editFile(deviceFile, (cur) => withTriggers(cur ?? "", triggers))) {
+    step.changed.push({ operation: "device", item: "triggers", summary: `Set the triggers in ${deviceFile}: ${onOff(triggers)}` });
   }
   const loaded = loadDevice(deviceFile);
 
@@ -330,7 +344,8 @@ export async function installDevice(req: InstallRequest, deps: InstallDeps = {})
     addStep(step, await install(def, file, launch, state, platform));
   }
   const checkouts = await discoverCheckouts(loaded).catch(() => []);
-  addStep(step, await installGitHooks(checkouts.map((c) => c.path), launch, platform));
+  const hookStep = triggers.gitHooks ? installGitHooks : removeGitHooks;
+  addStep(step, await hookStep(checkouts.map((c) => c.path), launch, platform));
   // The hook installers record owned hashes; save them before the first sync loads its own copy (D3).
   const hookState = saveState(state);
   if (hookState) step.needsYou.push(hookState);
@@ -343,7 +358,7 @@ export async function installDevice(req: InstallRequest, deps: InstallDeps = {})
 
   // The first sync wrote its own ownership state; reload before the services record their digests.
   const after = loadState();
-  addStep(step, await installServices(launch, { run: deps.run ?? runCommand, state: after, platform, uid: deps.uid, env }));
+  addStep(step, await installServices(launch, { run: deps.run ?? runCommand, state: after, platform, uid: deps.uid, env, triggers }));
   const serviceState = saveState(after);
   if (serviceState) step.needsYou.push(serviceState);
 

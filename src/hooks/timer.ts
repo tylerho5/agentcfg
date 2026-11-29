@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import type { Env } from "../agents/registry.js";
-import { configDir } from "../device.js";
+import { configDir, type Triggers } from "../device.js";
 import type { Runner } from "../exec.js";
 import { EditConflictError, editFile, TrackedCheckError, TrackedPathError } from "../fsedit.js";
 import { NAME } from "../name.js";
@@ -21,10 +21,15 @@ export interface ServiceDeps {
   uid?: number;
   env?: Env;
   sleep?: (ms: number) => Promise<void>;
+  // Which services to have: one whose trigger is off is removed. Omitted, both are installed.
+  triggers?: Pick<Triggers, "timer" | "watch">;
 }
 
 interface Service {
   name: string;
+  trigger: "timer" | "watch";
+  // Stops and unregisters the service; each step may fail when it is already gone.
+  unload: { cmd: string; args: string[] }[];
   files: { path: string; text: string; encoding?: BufferEncoding }[];
   load: { cmd: string; args: string[]; optional?: boolean; tries?: number }[];
   // Exits 0 while the OS still has the service registered, so one removed outside agentcfg is loaded again.
@@ -136,7 +141,8 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
       const label = `com.${NAME}.${name}`;
       const path = join(dir, `${label}.plist`);
       return {
-        name, files: [{ path, text: plist(label, args, env.PATH, extra) }],
+        name, trigger: name === "sync" ? "timer" : "watch", files: [{ path, text: plist(label, args, env.PATH, extra) }],
+        unload: [{ cmd: "launchctl", args: ["bootout", `gui/${uid}/${label}`] }],
         load: [
           { cmd: "launchctl", args: ["bootout", `gui/${uid}/${label}`], optional: true },
           { cmd: "launchctl", args: ["bootstrap", `gui/${uid}`, path], tries: BOOTSTRAP_TRIES },
@@ -183,10 +189,17 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
     const sx = spec("sync", s.path);
     const wx = spec("watch", w.path);
     return [
-      { name: "sync", files: [s, sx], load: [{ cmd: "schtasks", args: ["/Create", "/F", "/TN", task("sync"), "/XML", sx.path] }], loaded: query("sync") },
       {
-        name: "watch",
+        name: "sync", trigger: "timer", files: [s, sx],
+        load: [{ cmd: "schtasks", args: ["/Create", "/F", "/TN", task("sync"), "/XML", sx.path] }],
+        loaded: query("sync"),
+        unload: [{ cmd: "schtasks", args: ["/Delete", "/F", "/TN", task("sync")] }],
+      },
+      {
+        name: "watch", trigger: "watch",
         files: [w, wx],
+        // Ending the task stops the wscript loop; the node it started outlives it, so it is stopped by pid afterwards.
+        unload: [{ cmd: "schtasks", args: ["/End", "/TN", task("watch")] }, { cmd: "schtasks", args: ["/Delete", "/F", "/TN", task("watch")] }],
         load: [
           { cmd: "schtasks", args: ["/End", "/TN", task("watch")], optional: true },
           { cmd: "schtasks", args: ["/Create", "/F", "/TN", task("watch"), "/XML", wx.path] },
@@ -203,7 +216,8 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
   const ctl = (...args: string[]) => ({ cmd: "systemctl", args: ["--user", ...args] });
   return [
     {
-      name: "sync",
+      name: "sync", trigger: "timer",
+      unload: [ctl("disable", "--now", `${unit("sync")}.timer`)],
       files: [
         { path: join(dir, `${unit("sync")}.service`), text: `[Unit]\nDescription=${NAME} sync\n\n[Service]\nType=oneshot\n${pathLine}ExecStart=${exec(sync)}\n` },
         { path: join(dir, `${unit("sync")}.timer`), text: `[Unit]\nDescription=${NAME} sync every ${SYNC_INTERVAL_MIN} minutes\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=${SYNC_INTERVAL_MIN}min\n\n[Install]\nWantedBy=timers.target\n` },
@@ -212,7 +226,8 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
       loaded: ctl("is-enabled", `${unit("sync")}.timer`),
     },
     {
-      name: "watch",
+      name: "watch", trigger: "watch",
+      unload: [ctl("disable", "--now", `${unit("watch")}.service`)],
       files: [{ path: join(dir, `${unit("watch")}.service`), text: `[Unit]\nDescription=${NAME} watcher\n\n[Service]\n${pathLine}ExecStart=${exec(watch)}\nRestart=always\nRestartSec=30\n\n[Install]\nWantedBy=default.target\n` }],
       load: [ctl("daemon-reload"), ctl("enable", `${unit("watch")}.service`), ctl("restart", `${unit("watch")}.service`)],
       loaded: ctl("is-enabled", `${unit("watch")}.service`),
@@ -222,6 +237,34 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
 
 const digest = (s: Service) => createHash("sha256").update(JSON.stringify(s)).digest("hex");
 
+// A service whose trigger is off: unregistered and its files deleted, or left alone when none of it is there.
+async function removeService(s: Service, key: string, platform: NodeJS.Platform, deps: ServiceDeps, step: Step): Promise<void> {
+  const present = s.files.filter((f) => existsSync(f.path));
+  if (!present.length && deps.state.keys[key] === undefined) return;
+  for (const c of s.unload) await deps.run(c.cmd, c.args).catch(() => undefined);
+  if (platform === "win32" && s.trigger === "watch") await stopWatcherNode(deps.run);
+  for (const f of present) rmSync(f.path, { force: true });
+  delete deps.state.keys[key];
+  step.changed.push({ operation: "service", item: `service:${s.name}`, summary: s.name === "sync" ? `Removed the ${NAME} ${SYNC_INTERVAL_MIN}-minute sync` : `Stopped and removed the ${NAME} watcher` });
+  const blocked = saveState(deps.state);
+  if (blocked) step.needsYou.push(blocked);
+}
+
+// The filter on the image name keeps a pid the OS has since reused for another program from being stopped.
+async function stopWatcherNode(run: Runner): Promise<void> {
+  const pidFile = join(configDir(), WATCH_PID);
+  let pid = NaN;
+  try {
+    pid = Number(readFileSync(pidFile, "utf8").trim());
+  } catch {
+    return;
+  }
+  if (Number.isInteger(pid) && pid > 0) {
+    await run("taskkill", ["/F", "/FI", `PID eq ${pid}`, "/FI", "IMAGENAME eq node.exe"]).catch(() => undefined);
+  }
+  rmSync(pidFile, { force: true });
+}
+
 // Loads a service only when its files or load commands changed since the last successful load.
 export async function installServices(l: Launch, deps: ServiceDeps): Promise<Step> {
   const step = emptyStep();
@@ -229,6 +272,10 @@ export async function installServices(l: Launch, deps: ServiceDeps): Promise<Ste
   const env = deps.env ?? process.env;
   for (const s of services(l, platform, deps.uid ?? process.getuid?.() ?? 0, env)) {
     const key = `service:${platform}:${s.name}`;
+    if (deps.triggers && !deps.triggers[s.trigger]) {
+      await removeService(s, key, platform, deps, step);
+      continue;
+    }
     let wrote = false;
     try {
       for (const f of s.files) wrote = (await editFile(f.path, () => f.text, { ...(f.encoding ? { encoding: f.encoding } : {}) })) || wrote;

@@ -28,7 +28,7 @@ describe("install places the bundled skill before the services start", () => {
       }
       return inner(cmd, args, o);
     };
-    await installDevice({ repoUrl: f.bare }, f.deps);
+    await installDevice({ repoUrl: f.bare, triggers: { timer: true } }, f.deps);
     expect(seen).toEqual([true]);
   }, 30_000);
 

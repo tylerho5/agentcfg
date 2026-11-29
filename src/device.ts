@@ -12,6 +12,60 @@ export interface Device {
   searchRoots: string[];
   linkKind: "symlink" | "junction";
   memoryRepo?: string;
+  triggers?: Triggers;
+}
+
+// What starts a sync without the user running one. Each is off unless install was given its flag.
+export interface Triggers {
+  timer: boolean;
+  watch: boolean;
+  gitHooks: boolean;
+}
+
+export const TRIGGER_KEYS = { timer: "timer", watch: "watch", gitHooks: "git_hooks" } as const satisfies Record<keyof Triggers, string>;
+export const NO_TRIGGERS: Triggers = { timer: false, watch: false, gitHooks: false };
+// A device file written before [triggers] existed keeps every trigger it was installed with.
+export const LEGACY_TRIGGERS: Triggers = { timer: true, watch: true, gitHooks: true };
+
+function parseTriggers(file: string, t: unknown): Triggers {
+  if (t === undefined) return { ...LEGACY_TRIGGERS };
+  if (typeof t !== "object" || t === null || Array.isArray(t)) throw new Error(`${file}: [triggers] must be a table`);
+  const table = t as Record<string, unknown>;
+  const out = { ...NO_TRIGGERS };
+  for (const [key, name] of Object.entries(TRIGGER_KEYS) as [keyof Triggers, string][]) {
+    const v = table[name];
+    if (v === undefined) continue;
+    if (typeof v !== "boolean") throw new Error(`${file}: triggers.${name} must be true or false`);
+    out[key] = v;
+  }
+  return out;
+}
+
+export const triggersOf = (d: Pick<Device, "triggers">): Triggers => d.triggers ?? { ...LEGACY_TRIGGERS };
+
+// Puts a top-level key above the first table, where TOML reads it as top-level.
+export function withTopLevel(text: string, line: string): string {
+  const lines = text.split(/\r?\n/);
+  const at = lines.findIndex((l) => /^\s*\[/.test(l));
+  if (at < 0) return `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}${line}\n`;
+  const head = lines.slice(0, at).join("\n").replace(/\n*$/, "");
+  return `${head}${head ? "\n" : ""}${line}\n\n${lines.slice(at).join("\n")}`;
+}
+
+export const triggersToml = (t: Triggers) =>
+  `[triggers]\n${(Object.entries(TRIGGER_KEYS) as [keyof Triggers, string][]).map(([k, name]) => `${name.padEnd(9)} = ${t[k]}`).join("\n")}\n`;
+
+// Replaces the [triggers] table of a device file, keeping every other line as written.
+export function withTriggers(text: string, t: Triggers): string {
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((l) => /^\s*\[triggers\]\s*(#.*)?$/.test(l));
+  let kept = lines;
+  if (start >= 0) {
+    const next = lines.findIndex((l, i) => i > start && /^\s*\[/.test(l));
+    kept = [...lines.slice(0, start), ...(next >= 0 ? lines.slice(next) : [])];
+  }
+  const body = kept.join("\n").replace(/\n*$/, "");
+  return `${body}\n\n${triggersToml(t)}`;
 }
 
 export interface Checkout {
@@ -42,6 +96,7 @@ export function loadDevice(file = join(configDir(), DEVICE_FILE)): Device {
   if (t.memory_repo !== undefined && typeof t.memory_repo !== "string") throw new Error(`${file}: memory_repo must be a string`);
   return {
     device: str("device"), repo: expandHome(str("repo")), searchRoots: roots.map(expandHome), linkKind,
+    triggers: parseTriggers(file, t.triggers),
     ...(t.memory_repo !== undefined ? { memoryRepo: expandHome(t.memory_repo as string) } : {}),
   };
 }

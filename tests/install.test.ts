@@ -58,13 +58,13 @@ function fixture() {
 describe("installDevice", () => {
   it("install is idempotent", async () => {
     const { bare, home, deps, calls } = fixture();
-    const first = await installDevice({ repoUrl: bare }, deps);
+    const first = await installDevice({ repoUrl: bare, triggers: { timer: true, watch: true, gitHooks: true } }, deps);
     expect(first.needsYou.map((n) => n.reason_code)).toEqual(["codex_hook_trust"]);
     expect(first.status).toBe("applied");
 
     const clone = join(home, "skills");
     expect(readFileSync(join(home, ".config/agentcfg/device.toml"), "utf8")).toBe(
-      `device       = "testbox"\nrepo         = ${JSON.stringify(clone)}\nsearch_roots = ["~/code"]\nlink_kind    = "symlink"\n`,
+      `device       = "testbox"\nrepo         = ${JSON.stringify(clone)}\nsearch_roots = ["~/code"]\nlink_kind    = "symlink"\n\n[triggers]\ntimer     = true\nwatch     = true\ngit_hooks = true\n`,
     );
     expect(existsSync(join(home, "code/proj/.git/hooks/post-checkout"))).toBe(true);
     expect(readFileSync(join(home, ".claude/settings.json"), "utf8")).toContain("hook claude");
