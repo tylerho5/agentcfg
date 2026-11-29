@@ -5,7 +5,7 @@ import { dirname, join, normalize, relative, sep } from "node:path";
 import { safeMessage } from "./agents/mcpserver.js";
 import { activeAgents, loadRegistry, type AgentDef, type Env } from "./agents/registry.js";
 import { capture } from "./capture.js";
-import { checkoutAt, configDir, discoverCheckouts, expandHome, listLibrary, loadDevice, type Checkout, type Device } from "./device.js";
+import { checkoutAt, configDir, discoverCheckouts, expandHome, listLibrary, loadDevice, triggersOf, type Checkout, type Device } from "./device.js";
 import type { Runner } from "./exec.js";
 import { runCommand } from "./exec.js";
 import { discoverInventory } from "./external.js";
@@ -533,11 +533,13 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     for (const s of ["intake", "capture", "external", "commit"] as Stage[]) out.stages[s] = "not_run";
   }
 
-  try {
-    const rooted = scoped === device ? checkouts : await discoverCheckouts(device);
-    renderNeeds.push(...await ensureGitHooks(checkouts.filter((c) => rooted.some((r) => r.path === c.path)).map((c) => c.path), ctx.launch));
-  } catch (e) {
-    renderNeeds.push({ reason_code: "git_hook_failed", action: `Could not check the ${NAME} post-checkout hooks (${safeMessage(e)}); run ${NAME} install-device again.` });
+  if (triggersOf(device).gitHooks) {
+    try {
+      const rooted = scoped === device ? checkouts : await discoverCheckouts(device);
+      renderNeeds.push(...await ensureGitHooks(checkouts.filter((c) => rooted.some((r) => r.path === c.path)).map((c) => c.path), ctx.launch));
+    } catch (e) {
+      renderNeeds.push({ reason_code: "git_hook_failed", action: `Could not check the ${NAME} post-checkout hooks (${safeMessage(e)}); run ${NAME} install-device again.` });
+    }
   }
 
   out.stages.render = "done";

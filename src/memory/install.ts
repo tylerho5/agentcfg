@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { needs, note, refused, result } from "../commands/common.js";
-import { configDir, expandHome, loadDevice } from "../device.js";
+import { configDir, expandHome, loadDevice, triggersOf, withTopLevel } from "../device.js";
 import { runCommand } from "../exec.js";
 import { editFile } from "../fsedit.js";
 import { runGit } from "../git.js";
@@ -159,7 +159,7 @@ export async function memoryInstall(req: MemoryInstallRequest, deps: MemoryInsta
   }
 
   if (!device.memoryRepo) {
-    await editFile(deviceFile, (cur) => `${cur === null || cur.endsWith("\n") ? (cur ?? "") : `${cur}\n`}memory_repo = ${JSON.stringify(clone)}\n`);
+    await editFile(deviceFile, (cur) => withTopLevel(cur ?? "", `memory_repo = ${JSON.stringify(clone)}`));
     changed.push({ operation: "device", item: "device", summary: `Set memory_repo to ${clone} in ${deviceFile}` });
   }
 
@@ -170,11 +170,12 @@ export async function memoryInstall(req: MemoryInstallRequest, deps: MemoryInsta
   const platform = deps.platform ?? process.platform;
   const key = `service:${platform}:watch`;
   const state = loadState();
-  if (state.keys[key] === undefined) {
-    needsYou.push(needs("memory_watcher_not_installed", `The ${NAME} watcher service is not installed, so the memory daemon does not run; run ${NAME} install-device <repo-url> to install it`));
+  const triggers = triggersOf(device);
+  if (!triggers.watch || state.keys[key] === undefined) {
+    needsYou.push(needs("memory_watcher_not_installed", `The ${NAME} watcher is not on, so memory syncs only when you run ${NAME} sync or ${NAME} memory sync; run ${NAME} install <repo-url> --watch to sync it in the background`));
   } else {
     delete state.keys[key];
-    const svc = await installServices(deps.launch ?? installedLaunch(), { run: deps.run ?? runCommand, state, platform, uid: deps.uid, env });
+    const svc = await installServices(deps.launch ?? installedLaunch(), { run: deps.run ?? runCommand, state, platform, uid: deps.uid, env, triggers });
     changed.push(...svc.changed);
     needsYou.push(...svc.needsYou);
     const blocked = saveState(state);
