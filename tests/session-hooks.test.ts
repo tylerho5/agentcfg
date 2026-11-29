@@ -5,6 +5,7 @@ import { builtinAgents } from "../src/agents/registry.js";
 import { legacyPiExtension, removeSessionHooks } from "../src/hooks/session.js";
 import { installDevice } from "../src/install.js";
 import { loadState } from "../src/state.js";
+import { git } from "./helpers/git.js";
 import { installFixture, restoreEnv, saveEnv } from "./helpers/install.js";
 
 let saved: Record<string, string | undefined>;
@@ -70,6 +71,43 @@ describe("removing the session hooks an earlier build wrote", () => {
     const asked = await removeSessionHooks(builtinAgents(process.env), loadState(), true);
     expect(asked.needsYou.map((n) => n.reason_code)).toEqual(["agent_hook_edited"]);
     expect(existsSync(file)).toBe(true);
+  });
+
+  const trackFile = (file: string) => {
+    const dir = dirname(file);
+    git(dir, "init", "-q");
+    git(dir, "add", "settings.json");
+    git(dir, "commit", "-q", "-m", "track");
+  };
+
+  it("leaves a tracked file with no agentcfg hook alone and reports nothing", async () => {
+    const file = join(home, ".claude/settings.json");
+    write(file, `${JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "echo hi" }] }] } }, null, 2)}\n`);
+    trackFile(file);
+    expect(await removeSessionHooks(builtinAgents(process.env), loadState())).toMatchObject({ changed: [], needsYou: [] });
+  });
+
+  it("skips an unparseable file quietly on sync and reports it on install", async () => {
+    write(join(home, ".claude/settings.json"), "{ not json");
+    expect(await removeSessionHooks(builtinAgents(process.env), loadState())).toMatchObject({ changed: [], needsYou: [] });
+    const asked = await removeSessionHooks(builtinAgents(process.env), loadState(), true);
+    expect(asked.needsYou.map((n) => n.reason_code)).toEqual(["agent_hook_failed"]);
+  });
+
+  it("reports a tracked file that holds an agentcfg hook", async () => {
+    const file = join(home, ".claude/settings.json");
+    write(file, `${JSON.stringify({ hooks: { SessionStart: [ourGroup("claude")] } }, null, 2)}\n`);
+    trackFile(file);
+    const r = await removeSessionHooks(builtinAgents(process.env), loadState());
+    expect(r.needsYou.map((n) => n.reason_code)).toEqual(["agent_hook_failed"]);
+  });
+
+  it("does not rewrite a file whose only SessionStart group is the user's own empty one", async () => {
+    const file = join(home, ".claude/settings.json");
+    const text = `${JSON.stringify({ hooks: { SessionStart: [{ matcher: "startup", hooks: [] }] } })}\n`;
+    write(file, text);
+    expect(await removeSessionHooks(builtinAgents(process.env), loadState())).toMatchObject({ changed: [], needsYou: [] });
+    expect(readFileSync(file, "utf8")).toBe(text);
   });
 
   it("install removes the old hooks and writes none", async () => {

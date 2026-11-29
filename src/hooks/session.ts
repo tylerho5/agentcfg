@@ -36,8 +36,11 @@ export function stripSessionHooks(text: string | null, agent: string, ownedHash?
   const mine = (h: Handler) => typeof h?.command === "string" && ours(agent).test(h.command);
   const kept = (groups as Group[])
     .filter((g) => hash(g) !== ownedHash)
-    .map((g) => (Array.isArray(g?.hooks) && g.hooks.some(mine) ? { ...g, hooks: g.hooks.filter((h) => !mine(h)) } : g))
-    .filter((g) => !Array.isArray(g?.hooks) || g.hooks.length > 0);
+    .flatMap((g) => {
+      if (!Array.isArray(g?.hooks) || !g.hooks.some(mine)) return [g];
+      const rest = g.hooks.filter((h) => !mine(h));
+      return rest.length ? [{ ...g, hooks: rest }] : [];
+    });
   if (JSON.stringify(kept) === JSON.stringify(groups)) return undefined;
   if (kept.length) return setPath(text, ["hooks", SESSION_EVENT], kept);
   const others = Object.keys(doc.hooks).filter((k) => k !== SESSION_EVENT);
@@ -124,8 +127,18 @@ export async function removeSessionHooks(registry: Record<string, AgentDef>, sta
         }
         await unlink(file);
         step.changed.push({ operation: "hook", item: `${def.id}:session_start`, summary: `Removed the ${NAME} Pi extension ${file}` });
-      } else if (await editFile(file, (cur) => removal.strip(cur, state.keys[ownKey(file)]))) {
-        step.changed.push({ operation: "hook", item: `${removal.agent}:${SESSION_EVENT}`, summary: `Removed the ${NAME} ${SESSION_EVENT} hook from ${file}` });
+      } else {
+        // Read and strip before editFile, so a tracked or unparseable file with no agentcfg entry is left alone and not reported.
+        let found: boolean;
+        try {
+          found = removal.strip(readFileSync(file, "utf8"), state.keys[ownKey(file)]) !== undefined;
+        } catch (e) {
+          if (reportEdited || !editErrors(e)) throw e;
+          continue;
+        }
+        if (found && (await editFile(file, (cur) => removal.strip(cur, state.keys[ownKey(file)])))) {
+          step.changed.push({ operation: "hook", item: `${removal.agent}:${SESSION_EVENT}`, summary: `Removed the ${NAME} ${SESSION_EVENT} hook from ${file}` });
+        }
       }
       delete state.keys[ownKey(file)];
     } catch (e) {
