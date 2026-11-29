@@ -14,9 +14,8 @@ import { loginCommand, restoreCommand } from "./commands/login.js";
 import { parkCommand } from "./commands/park.js";
 import { adoptPath, newSkill, retire } from "./commands/skills.js";
 import { sourceAdd, sourceDiff, sourceRemove, sourceSetMode, sourceSwitch, sourceUpdate } from "./commands/sources.js";
-import { readStdin, sessionCwd } from "./hooks/antigravity.js";
 import { gitHook, gitHookBounded } from "./hooks/git.js";
-import { CHECKOUT_FLAG, installedLaunch, spawnDetached } from "./hooks/launch.js";
+import { CHECKOUT_FLAG, installedLaunch } from "./hooks/launch.js";
 import { watchMain } from "./hooks/watch.js";
 import { installDevice } from "./install.js";
 import { checkStore } from "./memory/check.js";
@@ -317,12 +316,9 @@ async function hook([kind, ...rest]: string[], deps: SyncDeps): Promise<void> {
       if (isReady(memoryReady())) jobs.push(memorySync(deps));
       await Promise.allSettled(jobs);
     }
-    else if (kind === "antigravity") {
-      spawnDetached(installedLaunch(), ["hook", "sync", CHECKOUT_FLAG, sessionCwd(await readStdin()) ?? cwd]);
-      // agy reads a JSON object from every hook's stdout
-      process.stdout.write("{}");
-    }
-    else if (kind) spawnDetached(installedLaunch(), ["hook", "sync", CHECKOUT_FLAG, cwd]);
+    // A session hook an earlier build wrote still calls `hook <agent>` until a sync removes it, so it does nothing.
+    // agy reads a JSON object from every hook's stdout.
+    else if (kind === "antigravity") process.stdout.write("{}");
   } catch {
     // a hook never reports failure; status shows what the last sync did
   }

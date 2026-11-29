@@ -3,18 +3,15 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlin
 import { homedir, hostname } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { activeAgents, builtinAgents, DEFAULT_ACTIVE, loadRegistry, type AgentDef } from "./agents/registry.js";
+import { activeAgents, builtinAgents, DEFAULT_ACTIVE, loadRegistry } from "./agents/registry.js";
 import { adoptPath } from "./commands/skills.js";
 import { configDir, discoverCheckouts, expandHome, listLibrary, loadDevice, NO_TRIGGERS, triggersOf, withTriggers, type Device, type Triggers } from "./device.js";
 import { runCommand } from "./exec.js";
 import { editFile } from "./fsedit.js";
 import { runGit } from "./git.js";
-import { installAntigravityHook } from "./hooks/antigravity.js";
-import { installSessionHook } from "./hooks/claude.js";
-import { installCodexHook } from "./hooks/codex.js";
 import { installGitHooks, POST_CHECKOUT, removeGitHooks } from "./hooks/git.js";
-import { addStep, emptyStep, installedLaunch, type Launch, type Step } from "./hooks/launch.js";
-import { installPiExtension } from "./hooks/pi.js";
+import { addStep, emptyStep, installedLaunch, type Step } from "./hooks/launch.js";
+import { removeSessionHooks } from "./hooks/session.js";
 import { installServices, SYNC_INTERVAL_MIN } from "./hooks/timer.js";
 import { normalizeRemote } from "./identity.js";
 import { adopt, type IntakeCandidate } from "./intake.js";
@@ -22,7 +19,7 @@ import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import type { Change, Effect, NeedsYou, Result } from "./output.js";
 import { redactUrl } from "./redact.js";
 import { commitAndPush } from "./repo.js";
-import { loadState, saveState, type State } from "./state.js";
+import { loadState, saveState } from "./state.js";
 import { sync, type SyncDeps } from "./sync.js";
 import { parsePolicyAt } from "./sources/catalog.js";
 import { packageVersion } from "./version.js";
@@ -52,14 +49,6 @@ const resolveTriggers = (existing: Device | null, asked: Partial<Triggers> = {})
 
 const onOff = (t: Triggers) => `timer ${t.timer ? "on" : "off"}, watch ${t.watch ? "on" : "off"}, git hooks ${t.gitHooks ? "on" : "off"}`;
 
-type HookInstaller = (def: AgentDef, file: string, l: Launch, state: State, platform: NodeJS.Platform) => Promise<Step>;
-
-const HOOKS: Record<string, HookInstaller> = {
-  "claude-session-start": (def, file, l, state, platform) => installSessionHook(def.id, file, l, state, platform),
-  "codex-hook": (_def, file, l, state, platform) => installCodexHook(file, l, state, platform),
-  "pi-extension": (_def, file, l) => installPiExtension(file, l),
-  "antigravity-hook": (_def, file, l, _state, platform) => installAntigravityHook(file, l, platform),
-};
 
 export const repoDirName = (url: string) => normalizeRemote(url).split(/[\\/]/).filter(Boolean).pop()!.replace(/\.git$/, "");
 
@@ -268,13 +257,13 @@ async function planInstall(p: PlanContext): Promise<Result> {
   }
   if (!p.existing) add("device", "config", "absent", p.deviceFile);
 
-  const { registry, agents } = agentsOf(p.repo, p.env);
+  const { registry } = agentsOf(p.repo, p.env);
   const files = new Set<string>();
-  for (const id of agents) {
-    const file = registry[id]?.hook?.file;
-    if (file) files.add(expandHome(file));
+  for (const def of Object.values(registry)) {
+    const file = def.hook?.file && expandHome(def.hook.file);
+    if (file && existsSync(file)) files.add(file);
   }
-  for (const file of files) add(file, "config", "absent", "hook entry");
+  for (const file of files) add(file, "config", "hook entry, if an earlier build wrote one", "absent");
 
   const searchRoots = p.existing?.searchRoots ?? [expandHome("~/code")];
   const checkouts = await discoverCheckouts({ device: p.device, repo: p.repo, searchRoots, linkKind: p.existing?.linkKind ?? "symlink" }).catch(() => []);
@@ -332,17 +321,8 @@ export async function installDevice(req: InstallRequest, deps: InstallDeps = {})
   const loaded = loadDevice(deviceFile);
 
   const state = loadState();
-  const { registry, agents } = agentsOf(repo, env);
-  const done = new Set<string>();
-  for (const id of agents) {
-    const def = registry[id]!;
-    const install = def.hook && HOOKS[def.hook.kind];
-    if (!install || !def.hook?.file) continue;
-    const file = expandHome(def.hook.file);
-    if (done.has(file)) continue;
-    done.add(file);
-    addStep(step, await install(def, file, launch, state, platform));
-  }
+  const { registry } = agentsOf(repo, env);
+  addStep(step, await removeSessionHooks(registry, state, true));
   const checkouts = await discoverCheckouts(loaded).catch(() => []);
   const hookStep = triggers.gitHooks ? installGitHooks : removeGitHooks;
   addStep(step, await hookStep(checkouts.map((c) => c.path), launch, platform));
