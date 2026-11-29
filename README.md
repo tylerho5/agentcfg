@@ -8,7 +8,7 @@ agentcfg keeps one policy file, `agentcfg.toml`, in a git repo of your skills an
 npm i -g agentcfg && agentcfg install <repo-url>
 ```
 
-`<repo-url>` is the git repo that holds your skills and `agentcfg.toml`. `install` clones it, writes the device file, installs the agent session hooks and runs a first sync. Nothing else runs in the background unless you ask for it:
+`<repo-url>` is the git repo that holds your skills and `agentcfg.toml`. `install` clones it, writes the device file and runs a first sync. Nothing runs in the background unless you ask for it:
 
 | Flag | Adds |
 |---|---|
@@ -229,18 +229,19 @@ A cell shows `on`, `off`, `repo` (the agent uses the repo's own copy), `·` (the
 
 In a project whose repo ships the item (see [Items a repo ships](#items-a-repo-ships)), `space` cycles a cell `on` (override), `repo` (subscribe), `off` (disable), running `give`, `give --repo-copy` and `deny`. An item only repos ship cycles `repo` and `off`. agentcfg learns what a repo ships from its checkout on this device, or from the device's record in `devices/<device>.toml` when no checkout is here. `a` follows the cells that cycle, and when they hold different values it sends them all to the start of the cycle, `on`, or `repo` for an item only repos ship.
 
-`+ add path…` opens a project by typed path. Other devices are view-only. A retired skill's cells, and cells agentcfg cannot enforce, are read-only. A change is written to agent config at once for user scope, for checkouts under `search_roots`, and for every checkout an agent session has started in on this device. A checkout no session has started in yet is written by the sync that the first session there runs, which can finish after that session has read its config; to write it sooner, run `agentcfg sync --here` in it. Agents read the change at their next session start, except that Claude picks up changes live.
+`+ add path…` opens a project by typed path. Other devices are view-only. A retired skill's cells, and cells agentcfg cannot enforce, are read-only. A change is written to agent config at once for user scope, for checkouts under `search_roots`, and for every checkout recorded on this device. To write a checkout outside `search_roots`, run `agentcfg sync` in it once. Agents read the change at their next session start, except that Claude picks up changes live.
 
 ## How sync runs
 
-A sync pulls the repo, adopts new skill folders, captures native changes, commits and pushes, then renders links and settings for each agent. It runs when you run `agentcfg sync` or a command that changes the policy, and from the triggers below. The session hooks are always installed; the others only with their `install` flag:
+A sync pulls the repo, adopts new skill folders, captures native changes, commits and pushes, then renders links and settings for each agent. It runs when you run `agentcfg sync` or a command that changes the policy, and from each trigger you turned on with its `install` flag:
 
-- Claude, Codex and Antigravity session hooks and a Pi extension, which start a quiet sync in the background and return at once. The sync also renders the checkout the session started in, even outside `search_roots`, and records it so every later sync renders it too. agentcfg installs no git hook there.
 - `--git-hooks`: a `post-checkout` git hook in checkouts under `search_roots`, which puts skills in place for new worktrees, and a `post-merge` hook that puts back edits to tracked files after a merge pull.
 - `--timer`: a timer every 20 minutes (launchd on macOS, systemd user timer on Linux, Task Scheduler on Windows).
 - `--watch`: a file watcher that waits for a changed folder to settle. The same process checks the remote every 30 seconds with `git ls-remote` and syncs when it moved, backing off to 10 minutes while the remote cannot be reached, and syncs once an edit inside the library has been still for a minute.
 
-A lock keeps runs from overlapping. If the pull cannot proceed (dirty, ahead or diverged clone, or offline), the last good state stays and `status` reports why. Hooks print nothing (the Antigravity hook prints the `{}` reply agy reads) and always exit 0, so a broken sync never stops an agent from starting. A new skill folder in an agent's user skills directory is moved into the library after it has been untouched for 10 minutes. An edit inside a library skill folder is committed and pushed once it has been untouched for a minute; a sync commits only the files it wrote itself, so an edit still in progress waits.
+A lock keeps runs from overlapping. If the pull cannot proceed (dirty, ahead or diverged clone, or offline), the last good state stays and `status` reports why. Git hooks print nothing and always exit 0, so a broken sync never stops a checkout.
+
+A sync renders the checkouts under `search_roots` and every checkout recorded on this device. `agentcfg sync` run inside a checkout records it, so a repo outside `search_roots` is rendered from then on. Earlier builds started a sync from every agent session through a hook in each agent's settings and a Pi extension; the first sync or `install` on this build removes agentcfg's entries from those files and leaves every other hook in place. A new skill folder in an agent's user skills directory is moved into the library after it has been untouched for 10 minutes. An edit inside a library skill folder is committed and pushed once it has been untouched for a minute; a sync commits only the files it wrote itself, so an edit still in progress waits.
 
 ## Items a repo ships
 
@@ -287,7 +288,7 @@ agentcfg sync --here    # or: agentcfg park
 git pull
 ```
 
-A file parked because upstream changed it gets agentcfg's edit back at the first sync after you pull or merge that change. A file you parked with `agentcfg park` gets it back at the first sync after `HEAD` moves. `agentcfg park --undo` returns either one. The `post-merge` hook runs that sync for the checkout right after a merge pull. `git pull --rebase` does not run `post-merge`, so after a rebase pull the edit comes back at the next sync or session hook. `park` keeps the content of a file you edited by hand, so git shows your change. Before you check out a branch that changes the file, run `agentcfg park` first. `git ls-files -v | grep '^S'` lists every flagged file in a worktree. Run `agentcfg park --all` before you remove agentcfg from a device.
+A file parked because upstream changed it gets agentcfg's edit back at the first sync after you pull or merge that change. A file you parked with `agentcfg park` gets it back at the first sync after `HEAD` moves. `agentcfg park --undo` returns either one. The `post-merge` hook runs that sync for the checkout right after a merge pull. `git pull --rebase` does not run `post-merge`, so after a rebase pull the edit comes back at the next sync. `park` keeps the content of a file you edited by hand, so git shows your change. Before you check out a branch that changes the file, run `agentcfg park` first. `git ls-files -v | grep '^S'` lists every flagged file in a worktree. Run `agentcfg park --all` before you remove agentcfg from a device.
 
 A sync also releases a file when no agent can use the edit: no agent in the policy reads the file any more, or every agent that reads it no longer trusts the folder. It puts the repo's version back, clears the flag and reports `overlay_released`; after you trust the folder again, the next sync edits the file again. A checkout that is no longer under `search_roots`, and that no session has started in, is not synced, so agentcfg leaves its files as they are, and `sync` and `status` report `overlay_outside_roots` with the `agentcfg park` command that takes the edit out.
 
@@ -345,7 +346,7 @@ folders = ["~/.claude/projects/-private-tmp-*/memory"]
 
 A file deleted from a memory folder is deleted on every device, unless another device edited it before it saw the deletion: the edit wins and the file comes back everywhere, with no model call and no conflict copy. When a project's folders lose every file they had synced (two or more) in one pass, agentcfg treats that as a lost folder instead: it keeps the clone's copies, writes them back, and reports `memory_folder_emptied` once. To delete such a project's memory everywhere, run `agentcfg memory rm <store>/<key> --yes`. Never edit or delete files inside the memory repo by hand.
 
-`memory install` needs `install` to have run first. `agentcfg watch` runs the memory daemon, which syncs on change, on a poll and on wake. Session hooks also trigger a memory sync.
+`memory install` needs `install` to have run first. `agentcfg watch` runs the memory daemon, which syncs on change, on a poll and on wake.
 
 To connect another agent's memory, add a `[stores.<id>]` spec to `memory.toml`. A custom store stays off until it has `enabled = true`, so run `memory check-store <id>` until it is clean, then add that line. The bundled `managing-agent-config` skill has a "Connecting a memory store" section an agent can follow.
 
