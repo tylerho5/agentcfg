@@ -295,7 +295,7 @@ describe("timer and watcher", () => {
     calls.length = 0;
     const again = await installServices(launch("/opt/a/cli.js"), { run, platform, state, uid: 501 });
     expect(again.changed).toEqual([]);
-    expect(calls).toEqual([]);
+    expect(calls.map((c) => c[platform === "linux" ? 2 : 1])).toEqual(platform === "linux" ? ["is-enabled", "is-enabled"] : platform === "darwin" ? ["print", "print"] : ["/Query", "/Query"]);
   });
 
   it("debounces surface changes into one quiet sync", async () => {
