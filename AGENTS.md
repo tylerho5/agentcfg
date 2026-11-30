@@ -1,5 +1,9 @@
 # Agent instructions
 
+## Public descriptions and examples
+
+- Never identify the user's personal setup in pull requests, issues, commits, documentation, or test fixtures. Describe the behavior in general terms. Use fictional examples in place of personal repo names, machine names, local paths, and configuration details.
+
 ## Checks
 
 - While you work, run `npm run typecheck` and `npm test`. `npm test` is code-only and starts no `java` or `lake` process.
