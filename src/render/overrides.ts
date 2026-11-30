@@ -232,12 +232,11 @@ export async function planOverrides(
       .filter((n) => atUser.has(n) && existsSync(join(root, n)));
   };
 
-  // off: entries that turn a repo's copy off, which no identical-copy rule drops
-  interface Want { file: string; key: string; shape: "list" | "map"; entries: Set<string>; hide: Set<string>; on: Set<string>; off: Set<string>; tracked: string; agent: string; wt: string; item?: "mcp" }
+  interface Want { file: string; key: string; shape: "list" | "map"; entries: Set<string>; hide: Set<string>; on: Set<string>; tracked: string; agent: string; wt: string; item?: "mcp" }
   const wants = new Map<string, Want>();
   const want = (file: string, key: string, shape: Want["shape"], tracked: string, agent: string, wt: string, item?: "mcp"): Want => {
     const id = `${file}\0${key}`;
-    if (!wants.has(id)) wants.set(id, { file, key, shape, entries: new Set(), hide: new Set(), on: new Set(), off: new Set(), tracked, agent, wt, ...(item ? { item } : {}) });
+    if (!wants.has(id)) wants.set(id, { file, key, shape, entries: new Set(), hide: new Set(), on: new Set(), tracked, agent, wt, ...(item ? { item } : {}) });
     return wants.get(id)!;
   };
   // Servers the checkout's own .mcp.json defines that the policy turns off for the agent here; agentcfg's own entries excluded.
@@ -265,10 +264,7 @@ export async function planOverrides(
         const off = families.flatMap(repoSkillFolders).filter((f) => choice(a, f) === "disable");
         const w = want(join(wt, hide.file), hide.key, "list", "no_local_lever", a, wt);
         for (const f of hideable(a, wt, [...new Set(dups)])) w.entries.add(`!${f}`);
-        for (const f of off) {
-          w.entries.add(`!${f}`);
-          w.off.add(`!${f}`);
-        }
+        for (const f of off) w.entries.add(`!${f}`);
       } else if (hide?.kind === "codex-skills-config") {
         for (const root of families) {
           const off = repoSkillFolders(root).filter((f) => choice(a, f) === "disable");
@@ -314,7 +310,7 @@ export async function planOverrides(
   for (const wt of co.worktrees) {
     for (const w of wants.values()) {
       if (w.wt !== wt) continue;
-      let entries = [...w.entries].sort();
+      const entries = [...w.entries].sort();
       if (entries.length === 0 && readOwned(state, w.file, w.key).length === 0) continue;
       const def = registry[w.agent]!;
       const gate = await overlayGate(wt, w.file, state, !def.requiresProjectTrust || projectTrusted(def, wt, env));
@@ -325,23 +321,6 @@ export async function planOverrides(
       if (gate.kind === "parked") {
         plan.unchanged.push({ items: [], reason_code: "overlay_parked", reason: parkedReason(w.file, gate.why) });
         continue;
-      }
-      if ((gate.kind === "overlay" || gate.kind === "skip") && w.shape === "list" && !w.item) {
-        // A repo copy identical to the personal one needs no edit to a tracked file.
-        const copies = (e: string) => def.skillRoots.project.filter((r) => r.kind === "family").map((r) => join(wt, r.path, e.replace(/^!/, "")));
-        const same = entries.filter((e) => {
-          if (w.off.has(e)) return false;
-          const mine = library.get(e.replace(/^!/, ""));
-          return !!mine && copies(e).some((c) => existsSync(c) && sameTree(c, mine));
-        });
-        for (const e of same) {
-          plan.unchanged.push({
-            items: [`skill:${e.slice(1)}`], reason_code: "identical_repo_copy",
-            reason: `The repo copy of ${e.slice(1)} in ${wt} matches yours, so ${NAME} does not edit the tracked ${w.file}; ${w.agent} loads one of the two`,
-          });
-        }
-        entries = entries.filter((e) => !same.includes(e));
-        if (entries.length === 0 && (gate.kind === "skip" || readOwned(state, w.file, w.key).length === 0)) continue;
       }
       if (gate.kind === "skip") {
         if (entries.length) {

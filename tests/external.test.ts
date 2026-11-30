@@ -57,7 +57,7 @@ beforeEach(() => {
   git(repo, "commit", "-q", "-m", "team files");
   device = { device: "t", repo: join(root, "policy"), searchRoots: [join(repo, "..")], linkKind: "symlink" };
   opts = {
-    env: { CODEX_HOME: codex },
+    env: { CODEX_HOME: codex, CLAUDE_CONFIG_DIR: join(root, "claude") },
     sourceAliases: { superpowers: ["superpowers"] },
     pluginsFile: join(root, "installed.json"),
     managedSettingsFile: join(root, "managed.json"),
@@ -80,6 +80,20 @@ describe("discoverExternal", () => {
 
   it("records an unmanaged plugin with the user as owner", async () => {
     expect((await discover())["plugin:ember"]).toMatchObject({ scope: "user", control: "none", owner: "user, installed plugin" });
+  });
+
+  it("does not let a disabled Claude project plugin block a Pi-only source", async () => {
+    const id = "anthropic-skills@local";
+    put(opts.pluginsFile!, JSON.stringify({ plugins: {
+      [id]: [{ scope: "project", projectPath: repoPath, installPath: join(root, "cache/datadog") }],
+    } }));
+    opts.sourceAliases = { "anthropic-skills": ["anthropic-skills"] };
+    put(join(repoPath, ".claude/settings.json"), JSON.stringify({ enabledPlugins: { [id]: true } }));
+    const ask: Ask = { verb: "only", items: ["source:anthropic-skills"] };
+    expect(checkControl(ask, await discover())?.reason_code).toBe("external_read_only");
+
+    put(join(repoPath, ".claude/settings.local.json"), JSON.stringify({ enabledPlugins: { [id]: false } }));
+    expect(checkControl(ask, await discover())).toBeNull();
   });
 
   it("records enabled Codex plugins with what their cached install provides", async () => {

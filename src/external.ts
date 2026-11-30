@@ -195,7 +195,19 @@ const treeProvides = (name: string, dir: string, manifest: string) => {
   return [...c.skills.map((s) => `skill:${name}:${s}`), ...c.mcp.map((m) => `mcp:${m}`)];
 };
 
-function claudeExternal(pluginsFile: string, managedSettingsFile: string, skip: ReadonlySet<string>): Found {
+function claudeExternal(pluginsFile: string, settingsFile: string, managedSettingsFile: string, skip: ReadonlySet<string>, checkouts: Checkout[]): Found {
+  const toggles = (file: string) => obj(obj(readJson(file)).enabledPlugins);
+  const user = toggles(settingsFile);
+  const projects = new Map<string, Record<string, unknown>>();
+  const atProject = (path: string) => {
+    let settings = projects.get(path);
+    if (!settings) {
+      settings = { ...toggles(join(path, ".claude/settings.json")), ...toggles(join(path, ".claude/settings.local.json")) };
+      projects.set(path, settings);
+    }
+    return settings;
+  };
+  const worktrees = checkouts.flatMap((co) => co.worktrees);
   const managed = new Set(
     Object.entries(obj(obj(readJson(managedSettingsFile)).enabledPlugins)).filter(([, v]) => v === true).map(([k]) => pluginName(k)),
   );
@@ -204,13 +216,17 @@ function claudeExternal(pluginsFile: string, managedSettingsFile: string, skip: 
   for (const [key, installs] of Object.entries(installed)) {
     const name = pluginName(key);
     if (skip.has(name)) continue;
-    const cur = found.get(name) ?? { provides: [], scopes: new Set<string>() };
     for (const inst of Array.isArray(installs) ? installs : []) {
       const i = obj(inst);
+      const project = typeof i.projectPath === "string" ? i.projectPath : null;
+      const on = project ? (atProject(project)[key] ?? user[key]) !== false
+        : user[key] !== false || worktrees.some((wt) => atProject(wt)[key] === true);
+      if (!managed.has(name) && !on) continue;
+      const cur = found.get(name) ?? { provides: [], scopes: new Set<string>() };
       if (typeof i.scope === "string") cur.scopes.add(i.scope);
       if (typeof i.installPath === "string") cur.provides.push(...treeProvides(name, i.installPath, CLAUDE_MANIFEST));
+      found.set(name, cur);
     }
-    found.set(name, cur);
   }
   for (const name of managed) if (!found.has(name) && !skip.has(name)) found.set(name, { provides: [], scopes: new Set() });
   return new Map([...found].map(([name, f]) => {
@@ -441,14 +457,17 @@ export async function discoverExternal(device: Device, opts: ExternalOptions = {
   const out: ExternalEntries = {};
   const skip = (agent: string) => new Set(opts.managedPlugins?.[agent] ?? []);
   const aliases = opts.sourceAliases ?? {};
+  const checkouts = opts.checkouts ?? await discoverCheckouts(device);
+  const claudeDir = expandHome(envDir(env, "CLAUDE_CONFIG_DIR", join(homedir(), ".claude")));
   addPlugins(out, "claude", claudeExternal(
-    opts.pluginsFile ?? join(envDir(env, "CLAUDE_CONFIG_DIR", join(homedir(), ".claude")), "plugins", "installed_plugins.json"),
+    opts.pluginsFile ?? join(claudeDir, "plugins", "installed_plugins.json"),
+    join(claudeDir, "settings.json"),
     opts.managedSettingsFile ?? managedSettingsPath(opts.platform ?? process.platform),
-    skip("claude"),
+    skip("claude"), checkouts,
   ), aliases);
   addPlugins(out, "codex", codexExternal(expandHome(envDir(env, "CODEX_HOME", join(homedir(), ".codex"))), skip("codex")), aliases);
   await connectors(opts.run ?? runCommand, opts.previous ?? {}, out);
-  await repos(env, opts.checkouts ?? (await discoverCheckouts(device)), opts.previous ?? {}, out, opts);
+  await repos(env, checkouts, opts.previous ?? {}, out, opts);
   return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
