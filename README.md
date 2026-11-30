@@ -273,7 +273,7 @@ How each agent applies the choice:
 | Server | Claude | a local-scope entry in `~/.claude.json` | `disabledMcpjsonServers` in `.claude/settings.local.json` |
 | Server | Codex, Pi | the repo's definition replaced in place | `enabled = false` or `"disabled": true` on the repo's definition |
 
-For subscribe, Pi and Codex get no link of yours in that repo. Claude loads a same-named skill from user scope and from the project, and `skillOverrides` is keyed by name, so a Claude subscribe whose copies differ is reported as `cannot_enforce`. A repo copy that is byte-identical to yours is left alone (`identical_repo_copy`); Pi warns once per session that it kept the first of two same-named skills. Plugins have subscribe and disable only.
+For subscribe, Pi and Codex get no link of yours in that repo. Claude loads a same-named skill from user scope and from the project, and `skillOverrides` is keyed by name, so a Claude subscribe whose copies differ is reported as `cannot_enforce`. Pi applies the same override to a repo copy that matches yours byte for byte, so it loads only your copy. A tracked Pi settings file still needs a trusted checkout and must pass the tracked-file checks below. Plugins have subscribe and disable only.
 
 ## Tracked files agentcfg edits
 

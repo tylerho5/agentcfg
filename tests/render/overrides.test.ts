@@ -232,7 +232,7 @@ describe("personal copy wins", () => {
     expect(again.needsYou.filter((n) => n.reason_code === "cannot_enforce")).toEqual([]);
   });
 
-  it("leaves a tracked .pi/settings.json alone when the repo copy matches the personal one", async () => {
+  it("hides a tracked Pi repo copy even when it matches the personal one", async () => {
     library(["pr"]);
     repoCopy("pr");
     write(piFile(), "{}\n");
@@ -240,8 +240,8 @@ describe("personal copy wins", () => {
     write(join(home, ".pi/agent/trust.json"), JSON.stringify({ [repo]: true }));
     const { needsYou, plan } = await run(everywhere(["pr"]));
     expect(needsYou).toEqual([]);
-    expect(plan.unchanged.map((u) => u.reason_code)).toEqual(["identical_repo_copy"]);
-    expect(readFileSync(piFile(), "utf8")).toBe("{}\n");
+    expect(plan.actions).toContainEqual(expect.objectContaining({ kind: "json", file: piFile(), entries: ["!pr"], overlay: expect.any(Object) }));
+    expect(JSON.parse(readFileSync(piFile(), "utf8")).skills).toEqual(["!pr"]);
   });
 
   it("the shared exclude block keeps link lines and override lines across both writers", async () => {
