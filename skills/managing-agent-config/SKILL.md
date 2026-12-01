@@ -1,81 +1,115 @@
 ---
 name: managing-agent-config
-description: Use when the user asks to add, remove, limit, or explain a skill or MCP server for any coding agent (Claude, Pi, Codex, Antigravity), or asks you to create a new skill. Changes go through the agentcfg CLI, never by editing agent config files.
+description: Use for any request about coding agents' (Claude Code, Codex, Pi, Antigravity) skills, MCP servers, plugins, skill sources, or synced memory and instruction files. That covers turning an item on or off for an agent or repo, defining or changing an MCP server, creating, editing or retiring a skill, adding or updating a source, syncing devices, and explaining what an agent sees. Every change goes through the agentcfg CLI; agent config files are never edited by hand.
 ---
 
 # Managing agent config
 
-`agentcfg` owns every agent's skills and MCP servers on this device. It keeps one policy file, `agentcfg.toml`, in the user's skills repo and writes each agent's own files from it.
+`agentcfg` writes every agent's skills, MCP servers and plugins on this device from one policy file, `agentcfg.toml`, at the root of the user's skills repo, and git carries it between devices. `~/.config/agentcfg/device.toml` names this device's skills repo (`repo`) and memory repo (`memory_repo`).
 
-Do not edit `~/.claude.json`, `~/.claude/settings.json`, `.mcp.json`, `~/.codex/config.toml`, `~/.pi/agent/mcp-adapter.json`, `~/.gemini/config/mcp_config.json`, skill folders under `.claude/skills`, `.agents/skills` or `~/.gemini/config/skills`, or `agentcfg.toml` by hand. Do not edit or delete files in the memory repo (`~/agent-memory`) by hand either: settle a conflict copy with `agentcfg memory conflicts resolve` and delete synced memory or instruction files with `agentcfg memory rm`. Do not run `claude mcp add`, `claude mcp remove`, `pi mcp add` or `agy mcp add`; removing a server inside an agent turns it off for that agent on this device until `agentcfg restore` brings it back. Run the matching `agentcfg` command instead, then report its output to the user.
+## Ground rules
 
-## Commands
+- Never edit an agent's own config (`~/.claude.json`, `.claude/settings*.json`, `.mcp.json`, `~/.codex/config.toml`, `.codex/config.toml`, Pi's `mcp-adapter.json` and `settings.json`, `~/.gemini/config/`), anything in an agent's skills folder (`.claude/skills`, `.agents/skills`, `~/.gemini/config/skills`), or a memory or instruction file in the memory repo.
+- Never remove, disable or edit a server inside an agent (`claude mcp remove`, a settings toggle). A removal turns the server off for that agent on this device only, and an edit to a server agentcfg wrote comes back as a conflict. The one native step allowed is adding a server the policy does not define yet (see MCP server definitions).
+- Edit by hand only: a server's `[mcp.<name>]` definition in `agentcfg.toml`, a skill's files in the library, and `memory.toml` settings no command covers. Where an item is on always changes through a command.
+- Use only the commands in this skill. If none fits, say so; never invent a subcommand or flag. `agentcfg <command> --help` lists the real ones.
 
-| The user says | Run |
+## Running a command
+
+Every command except `ui` and `watch` takes `--dry-run` (show the effects, write nothing), `--json` and `--yes`. Output has five parts: Changed, Effect, Unchanged, Needs you, Next; relay Needs you lines as written. Exit 0 is done, 1 is done but needs the user, 2 is refused or a plan waiting for `--yes`, 3 is a conflict between the policy and an agent's file (show both values and ask which to keep). `agentcfg ui` (terminal UI to toggle items per project) and `agentcfg login <server>` (signs a server in for each agent it is given to; opens a browser and may prompt) need the user's terminal, so give the user the command. `login --no-browser` prints the sign-in URL instead; `--agent <id>` limits it.
+
+A change that touches more than one repo, removes an item from every agent, involves a `sensitive` server, deletes a memory folder, or turns off, re-modes or follows a source prints a plan and writes nothing. The tables mark these **(plan)**. A plan is the last command in your list: run it without `--yes`, show the plan, and end your turn. The `--yes` rerun belongs to a later turn, after the user approves, so never write it in the same list, even as a later step.
+
+## Items and scopes
+
+An item is `skill:<name>`, `mcp:<name>`, `plugin:<name>` or `source:<alias>`. A managed item has one entry in `agentcfg.toml` that says where it is on: agents crossed with scopes, or several such rectangles under `on`. Outside its entry it is off. An item with no entry is unmanaged and stays as the agent has it. Target a command with `--agent <id>` (`claude`, `codex`, `pi`, `antigravity`) and `--repo <repo>`, each repeatable. A flag left out means every agent or every scope. `--repo` takes a folder name (`billing-api`), a checkout path, a remote URL, a glob with one trailing `*` (`github.com/acme/*`), a `[groups]` name, or `user` (user scope only, no repo).
+
+## Where an item is on
+
+| The user wants | Run |
 |---|---|
-| "I don't want Datadog on Claude" | `agentcfg deny mcp:datadog --agent claude` |
-| "Give Pi the Datadog server in side-project" | `agentcfg give mcp:datadog --agent pi --repo side-project` |
-| "Datadog is for Pi only" | `agentcfg only mcp:datadog --agent pi` |
-| "Let Claude have pr again" | `agentcfg give skill:pr --agent claude` |
-| "Stop managing the grill-with-docs skill" | `agentcfg revoke skill:grill-with-docs` (removes its entry; an MCP server's or source's entry is its definition) |
-| "Turn the superpowers plugin off for Codex in payments-api" | `agentcfg deny plugin:superpowers --agent codex --repo payments-api` |
-| "Use agentcfg's executing-plans, not the plugin's" | `agentcfg deny plugin:<plugin> --agent claude` |
-| "Make billing-worker and ledger one group" | `agentcfg group add billing --repos github.com/acme/billing-worker,github.com/acme/ledger` |
-| "Tidy the policy file" | `agentcfg fmt` |
-| "Codex manages node_repl itself, leave it alone" | `agentcfg ignore mcp:node_repl --agent codex` (undo with `unignore`) |
-| "Let me toggle things per project" | `agentcfg ui` (terminal UI; tell the user to run it, since it needs a terminal) |
-| "Make a skill for release checklists" | `agentcfg new release-checklist` |
-| "Keep this skill folder I wrote" | `agentcfg adopt <path-to-folder>` |
-| "Get rid of the old-deploy skill" | `agentcfg retire old-deploy` |
-| "Why does Codex see grill-with-docs here?" | `agentcfg explain skill:grill-with-docs --agent codex` |
-| "Is everything in sync?" | `agentcfg status` |
-| "Bring Asana back to Claude" (removed on this device) | `agentcfg restore mcp:asana --agent claude` |
-| "Asana says it needs authentication" | `agentcfg login asana` (tell the user to run it, since sign-in opens a browser and may prompt; `--agent <id>` for one agent) |
-| "Sync Cursor's .cursorrules or Gemini's GEMINI.md across devices" | `agentcfg memory instructions add <id> [--user-dir <dir> --user-file <file>] [--project-file <file>]` (`list`, `remove <id>`, or `--disabled` to turn off) |
-| "Memory sync says there are conflict copies" | `agentcfg memory conflicts list`, then `agentcfg memory conflicts show <path>` for each, then `agentcfg memory conflicts resolve <path> --keep live`, `--keep copy` or `--from <merged-file>` (`--from -` reads stdin) |
-| "Delete this memory file" or "stop syncing this project's memory" or "remove this synced instruction file" | `agentcfg memory rm <store>/<key>/<file>` for a file, `agentcfg memory rm <store>/<key>` for a project folder (show the plan, then rerun with `--yes`); the deletion syncs to every device |
-| "Turn Superpowers off" | `agentcfg source off superpowers`, show the plan, then rerun with `--yes` |
-| "What changed upstream in caveman?" | `agentcfg source diff caveman` |
-| "Take the new caveman" | `agentcfg source update caveman` |
-| "Always use the latest caveman" | Check that every device runs an agentcfg build with `--follow` (an older build drops the setting when it rewrites the source), then `agentcfg source update caveman --follow`, show the plan, then rerun with `--yes` (undo with `--no-follow`) |
-| "Use the Codex plugin for Superpowers" | `agentcfg source mode superpowers --mode codex=native`, show the plan, then rerun with `--yes` |
+| An item on for some agents or repos | `agentcfg give <item> --agent <id> --repo <repo>` (plan when it spans several repos) |
+| On only there, off everywhere else | `agentcfg only <item> ...` |
+| Off for some agents or repos, on elsewhere | `agentcfg deny <item> ...` (plan when no `--agent` limits it) |
+| Off for every agent everywhere | `agentcfg deny <item>` with no flags (plan) |
+| agentcfg to stop managing it, leaving each agent as it is (for `mcp:` and `source:` this deletes the definition) | `agentcfg revoke <item>` |
+| A server an agent removed on this device back | `agentcfg restore mcp:<name> [--agent <id>]` |
+| An agent to manage one server itself | `agentcfg ignore mcp:browser-tools --agent codex` |
+| agentcfg to manage an ignored server again | `agentcfg unignore mcp:browser-tools --agent codex` |
+| A named set of repos | `agentcfg group add acme-core --repos github.com/acme/api,github.com/acme/web`; `group edit <name> --repos ...` replaces the list; `group remove <name>` once no entry names it |
 
-Items are `skill:<name>`, `mcp:<name>`, `plugin:<name>` or `source:<alias>`. Each managed item has one entry in `agentcfg.toml` that says where it is on, as `agents` crossed with `repos` (or several such rectangles under `on`); outside its entry it is off. An item with no entry is unmanaged: a plugin with no entry stays as the agent has it. `give`, `only` and `deny` edit the item's entry in place and print it before and after; a widening that one rectangle cannot hold adds a rectangle under `on`. Use `plugin:<name>@<marketplace>` only when two marketplaces share a name. Pi per-repo entries can only turn a package off, and Codex and Pi need the project trusted for per-repo entries to apply. Scope an edit with `--agent <id>` and `--repo <group, user, name, path or URL>` (repeat for more); a flag left out means every agent or every scope.
+A repo can ship its own copy of a skill (`.agents/skills`, `.claude/skills`) or server (tracked `.mcp.json`, `.codex/config.toml`, `.pi/mcp-adapter.json`). Per agent and repo: `give <item> --repo <r> --repo-copy` uses the repo's copy, `give <item> --repo <r>` uses the user's copy, and `deny <item> --repo <r>` turns it off. An item with no entry already uses the repo's copy.
 
-## Creating skills
+Plugins are Claude and Codex plugins and Pi packages, named without the marketplace. Add `@<marketplace>` only after an `ambiguous_plugin` refusal. A plugin installed by a native-mode source is edited as `source:<alias>`. `skill:<plugin>:<skill>` is read-only; deny the plugin. A plugin's copy of a skill beats agentcfg's link, and `deny plugin:<name> --agent <id>` brings the link back. Limits that show under Needs you: Claude Code cannot turn a user-scope server off in one repo (`cannot_enforce`), Pi per-repo entries can only turn a package off, and Codex and Pi apply per-repo entries only in a trusted project (`codex_untrusted`, `pi_untrusted`).
 
-Create every new skill with `agentcfg new <name>`, then write its `SKILL.md` at the path the command prints. It lands in the library and reaches every agent. Do not create skill folders inside an agent's own skills folder.
+## MCP server definitions
 
-## Reading results
+`[mcp.<name>]` holds the definition: `command`, `args` and `env` (credential names only), or `url` with optional `oauth`, plus `native.<agent>` tables for keys only one agent has. Secret values live in each device's credential store, never in the file. To add a server the policy does not define yet, take one of two paths:
 
-Each command prints five lines: Changed, Effect, Unchanged, Needs you, Next. Exit code 0 is done, 1 is done but needs the user, 2 is refused, 3 is a conflict. A plan that needs `--yes` exits 2: show the plan to the user and rerun with `--yes` only after they agree. Relay "Needs you" lines to the user as written.
+1. Add it in one agent at user scope (for Claude Code, `claude mcp add --scope user <name> ...`), then run `agentcfg sync`. Capture writes `[mcp.<name>]` reaching every agent everywhere and moves `env` and client-secret values into this device's credential store. Narrow it afterward with `only` or `deny`. Capture refuses a credential inside the URL, args or headers (`capture_secret_inline`: pass it through an env variable), and a command that is an absolute path outside the home folder, starts with `./` or `../`, or needs a `cwd`; define those by hand.
+2. Write `[mcp.<name>]` in `agentcfg.toml` by hand, with `agents` and `repos` keys to limit it (none means everywhere, which a `sensitive = true` server may not have). Sync does not commit a hand edit, so commit and push `agentcfg.toml` in the skills repo, then run `agentcfg sync`.
 
-## Connecting a memory store
+Every other device needs the secret values too; its sync names each one as `credential_missing`. To change an existing server's command, args, URL, env names or OAuth, edit its `[mcp.<name>]` table the same way as path 2. To take a server away from every agent, run `agentcfg deny mcp:<name>` (plan). For a sign-in error, run `agentcfg login <name>`.
 
-Claude Code's memory syncs with no setup, and so do instruction files (`CLAUDE.md`, `AGENTS.md` and their local overrides) through the built-in `user-instructions` and `project-instructions` stores. To register another agent's proprietary instruction files (such as `GEMINI.md` or `.cursorrules`), run `agentcfg memory instructions add <id> [--user-dir <dir> --user-file <file>] [--project-file <file>]` (or `list` / `remove <id>` / `--disabled`), then verify with `agentcfg memory check-store user-instructions` or `project-instructions`. Any other agent's memory is a store spec: a `[stores.<id>]` table in `memory.toml` at the root of the user's memory repo. Edit that file by hand. A spec answers five questions:
+## Skill content
 
-- `root`: where the store's folders live, e.g. `"{env:PI_CODING_AGENT_DIR|~/.pi/agent}/memory"`. `~` and `{env:NAME|fallback}` expand.
-- `folders`: which paths under the root are one project's memory folder (`*`, or `*/memory`).
-- `project`: how a folder's project path is found. `jsonl-field` reads a field from a JSON-lines file (`files`, `field`, `line = "first"` or `"any"`); each line must be one complete JSON object, so pretty-printed JSON does not work. `file` reads a path from a file in the folder. `command` runs `run = [...]` and reads the path from stdout.
+| The user wants | Run or do |
+|---|---|
+| A new skill | `agentcfg new <name> [--agent <id>] [--repo <repo>]`, then write `SKILL.md` at the path it prints |
+| A skill folder written elsewhere kept | `agentcfg adopt <path>` |
+| A skill's text changed | Edit its library folder: `<repo>/<name>/` or `<repo>/installed/<author>/<name>/` |
+| A skill gone for good | `agentcfg retire <name>` (marks it retired, removes its links) |
+| A repo's exported copy brought up to date | `agentcfg export-patch <name> [--repo <repo>]` prints a patch to apply in that repo |
+
+Never create or edit a skill through an agent's skills folder (`~/.claude/skills/<name>`, `~/.agents/skills/<name>`); those are links to the library. A library edit is committed and pushed by the next sync once the folder has been still for a minute. A source's skill lives in a pinned cache and a plugin's or repo's skill belongs to that project, so change those upstream.
+
+## Sources
+
+A source is an upstream git repo of skills, pinned to a commit. `flat` mode links its skill folders; `native` mode installs it as the agent's plugin or package (Claude Code, Codex, Pi), so its hooks work.
+
+| The user wants | Run |
+|---|---|
+| A new source for every agent | `agentcfg source add <alias> <repo-url> [--ref <branch>] [--path <dir>] [--pick <skill>] [--follow]` |
+| What changed upstream since the pin | `agentcfg source diff <alias>` |
+| The pin moved | `agentcfg source update <alias>` (to the branch head), `--to <sha>` (rollback, stops following), `--follow` (plan; head on every sync; every device needs an agentcfg build that knows `follow` first), `--no-follow` |
+| Where it is on | `agentcfg source on <alias>` / `source off <alias>` (plan) for every agent; `give`, `only` or `deny` on `source:<alias>`; `deny skill:<name>` with no flags leaves one of its skills out |
+| A different mode for one agent | `agentcfg source mode <alias> --mode codex=native [--native codex=<plugin-id> --adopt]` (plan) |
+| The source dropped | `agentcfg source remove <alias>` |
+
+## Inspect and repair
+
+| The user wants | Run |
+|---|---|
+| Why an agent has or lacks an item | `agentcfg explain <item> [--agent <id>] [--repo <repo>]` |
+| Every item by agent and scope | `agentcfg matrix [--agent <id>]` or `[--repo <repo>]` |
+| Config checked against the policy, or recent events | `agentcfg status`; `agentcfg log [--since <date>]` |
+| A sync now | `agentcfg sync`, or `agentcfg sync --here` for the current repo only. Run either once in a checkout outside the search roots so later syncs render it |
+| git refuses a pull or checkout ("local changes would be overwritten") with a clean status | `agentcfg sync --here` or `agentcfg park`, then rerun git |
+| agentcfg's edits out of tracked files | `agentcfg park [<file>...]` (this worktree or the named files), `park --all` (every file on the device, before removing agentcfg), `park --undo` (let them return) |
+| The policy file tidied | `agentcfg fmt` |
+| This device set up, or a first policy | `agentcfg install <skills-repo-url> [--timer] [--watch] [--git-hooks]` (`--no-timer` etc. remove one); `agentcfg import [--force]` |
+
+## Memory and instruction files
+
+Memory sync copies agents' per-project memory and instruction files (`CLAUDE.md`, `AGENTS.md`, their local and override files, `GEMINI.md`) between devices through the memory repo. Claude Code memory and those files need no setup.
+
+| The user wants | Run |
+|---|---|
+| This device joined, a sync now, or the state | `agentcfg memory install <memory-repo-url>` (after `agentcfg install`); `agentcfg memory sync`; `agentcfg memory status` |
+| A conflict copy settled | `agentcfg memory conflicts list`, then `memory conflicts show <path>`, then `memory conflicts resolve <path> --keep live`, `--keep copy` or `--from <merged-file>` (`-` reads stdin) |
+| A synced file deleted on every device | `agentcfg memory rm <store>/<key>/<file>`; a whole project is `memory rm <store>/<key>` (plan); find the key with `memory status` |
+| Another agent's instruction files synced (`.cursorrules`, `GEMINI.md`) | `agentcfg memory instructions add <id> [--user-dir <dir> --user-file <file>] [--project-file <file>]` (`--disabled` turns it off); `memory instructions list`, `memory instructions remove <id>`; check with `memory check-store user-instructions` or `project-instructions` |
+| A project's memory never synced | Add its path to `[exclude].paths` in `memory.toml` |
+
+### Connecting a memory store
+
+Another agent's memory needs a `[stores.<id>]` spec in `memory.toml` at the memory repo root, written by hand. First learn where the agent writes memory, how a folder name derives from a project path (compare a few), and where its session files record the working directory.
+
+- `root`: where the store's folders live. `folders`: which paths under it are one project's folder (`*`, `*/memory`).
+- `project`: how a folder's project path is found. `jsonl-field` reads `field` from `files` (`line = "first"` or `"any"`; one JSON object per line, so pretty-printed JSON fails); add `match = "folder"` when transcripts are kept per working directory but memory per project root. `file` reads a path from a file in the folder. `command` runs `run = [...]` and reads stdout. Every device runs commands, Windows included, so write `["node", "-e", "..."]`, never shell pipelines.
 - `folder_for`: where a new project's folder goes, as `template` plus a `slug` rule (regex `replace` pairs, `prefix`, `suffix`), or `strategy = "command"`.
-- `index` (default `MEMORY.md`) and `exclude` (files that never sync).
-
-Placeholders, besides `~`, `{home}` and `{env:NAME|fallback}`:
-
-- `{root}`: the store's expanded `root`. Works in every `project` field and in `folder_for`.
-- `{folder}` and `{name}`: the folder being resolved, as a full path and as its last segment. `project` only.
-- `{slug}`: the project path after the `slug` rule. A `folder_for` template only.
-- `{project}`: the project's root path. A `folder_for` command's `run` only.
-
-Notes for non-trivial stores:
-
-- `match = "folder"` on a `jsonl-field` project is for stores that keep transcripts per working directory but memory per project root. Each cwd found in the transcripts is mapped to its project root and kept only when `folder_for` of that root gives this folder.
-- `memory.toml` is shared by every device, and command strategies run on all of them, including Windows. Prefer `["node", "-e", "..."]` over shell pipelines, `sed` or `grep`.
-- `check-store` requires `folder_for(project)` to give back the folder it started from. A store keyed by working directory (one folder per cwd) fails that for a folder made in a project's subdirectory, because `folder_for` maps the project root, not the subdirectory. Such folders show `memory_roundtrip_mismatch`; delete or exclude them, or key the store by project root.
-- `enabled = false` turns one store off without removing its spec. A store whose root is missing on a device is skipped there and shows only in `memory status`, so a store can be absent on some devices.
-- `[exclude].folders` is a list of globs for memory folders that are never resolved. `[exclude].paths` lists project paths whose memory never syncs; entries you add are in addition to the defaults (scratch and temp folders), not a replacement.
-
-Worked example, a pi memory extension that keeps `<root>/--home-me-app--/` per project:
+- `index` (default `MEMORY.md`), `exclude` (files that never sync), `enabled`. If nothing fits, `adapter = "adapters/<id>.mjs"` exporting `projectOf(folder)` and `folderFor(projectRoot)`.
+- Placeholders: `~`, `{home}`, `{env:NAME|fallback}` anywhere; `{root}` in `project` and `folder_for`; `{folder}` (full path) and `{name}` (last segment) in `project`; `{slug}` in a `folder_for` template; `{project}` in a `folder_for` command.
 
 ```toml
 [stores.pi]
@@ -84,13 +118,6 @@ folders    = "*"
 project    = { strategy = "jsonl-field", files = "{root}/../sessions/{name}/*.jsonl", field = "cwd", line = "first" }
 folder_for = { template = "{root}/{slug}", slug = { replace = [["^[/\\\\]", ""], ["[/\\\\:]", "-"]], prefix = "--", suffix = "--" } }
 exclude    = [".consolidate-lock", "dreams.jsonl"]
-enabled    = true   # add last, once check-store is clean
 ```
 
-If no strategy fits, set `adapter = "adapters/<id>.mjs"`, a module in the memory repo that exports `projectOf(folder)` and `folderFor(projectRoot)`.
-
-To learn an unknown system, look at three things: where it writes memory files, how a folder name derives from a project path (compare a few folders to their projects), and where its session files record the working directory.
-
-A custom store is off until it has `enabled = true`. Add the spec without it, run `agentcfg memory check-store <id>` (before `memory install`, add `--config <path-to-memory.toml>`), and fix the spec until it exits 0. Unresolved folders and `folder_for` round-trip mismatches show under Needs you. The command writes nothing. Then set `enabled = true`.
-
-A folder that never resolves (a deleted project, a scratch directory) shows in `agentcfg memory status`. Delete it, or add a glob for it to `folders` under `[exclude]` in `memory.toml`.
+Add the spec without `enabled`, run `agentcfg memory check-store <id>` (with `--config <path-to-memory.toml>` before `memory install`) and fix the spec until it exits 0, then add `enabled = true`. `memory_roundtrip_mismatch` means `folder_for` of the found project does not give back the folder, which happens to a store keyed by working directory for a folder made in a subdirectory: delete or exclude those folders, or key the store by project root. A folder that never resolves shows in `memory status`; delete it or add a glob for it to `[exclude].folders`.
