@@ -143,6 +143,7 @@ Capture skips an ignored server for that agent, and render neither writes nor re
 | `sync [--here]` | Pull, adopt, capture, render and push |
 | `login <server>` | Sign an MCP server in for each agent it is given to (`--agent`, `--no-browser`) |
 | `restore <server>` | Bring back an MCP server an agent removed on this device (`--agent`) |
+| `secret set <name>` | Store a credential the policy names in this device's credential store, reading the value from stdin or a hidden prompt |
 | `status` | Check rendered config against the policy |
 | `park [<file>...]` | Take agentcfg's edits out of tracked files in this worktree, the named files, or every one with `--all`; `--undo` lets them return at the next sync |
 | `explain <item>` | Explain why an item resolves the way it does, and, with `--repo`, the repo choice where that repo ships the item |
@@ -427,6 +428,14 @@ Exit codes: 0 done, 1 done but needs you, 2 refused (including a plan waiting fo
 - Plugin and package entries, except those a `[plugins]` or `[sources.<alias>]` entry names, those it created for a source, or those it was told to adopt (`adopt = true`).
 
 Secrets are referenced by name in the policy: environment variable names under `env`, and a credential name for `oauth.client_secret`. A literal secret found in a native file is moved to the device's credential store and replaced by its name; a captured client secret is stored as `<SERVER>_CLIENT_SECRET` unless the policy already names one.
+
+The policy syncs between devices and credential stores do not, so each device that runs a server needs its credentials stored once. `secret set <name>` stores one:
+
+```
+$ printf '%s' "$TOKEN" | agentcfg secret set WEATHER_TOKEN
+```
+
+On a terminal it prompts with echo off instead. The value never goes on a command line: agentcfg reads it from stdin and hands it to the macOS keychain, Linux Secret Service or Windows Credential Manager through stdin too. When no platform store is available, it writes `secrets.toml` in the agentcfg config folder with mode 0600 and says so. It takes only a name that some `[mcp.<name>]` table lists under `env` or `oauth.client_secret`. Replacing a different stored value prints a plan and needs `--yes`, and the output never shows a value. Run `sync` afterward so the servers that read it get it.
 
 ## Platforms
 
