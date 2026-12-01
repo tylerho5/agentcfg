@@ -304,7 +304,7 @@ export async function planMcp(
         if (n === def.oauth?.client_secret) missingClientSecret.add(server);
         need(`secret\0${server}\0${n}`, {
           reason_code: "credential_missing",
-          action: `mcp:${server} is configured. Its local credential ${n} is missing; store ${n} in this device's credential store, then sync again.`,
+          action: `mcp:${server} is configured. Its local credential ${n} is missing; run ${NAME} secret set ${n} on this device, then sync again.`,
         });
       }
     }

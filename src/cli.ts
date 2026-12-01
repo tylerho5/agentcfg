@@ -12,6 +12,7 @@ import { groupCommand, reachCommand, revoke } from "./commands/items.js";
 import { explainCommand, exportPatchCommand, formatEvents, logCommand, matrixCommand, statusCommand, syncCommand } from "./commands/query.js";
 import { loginCommand, restoreCommand } from "./commands/login.js";
 import { parkCommand } from "./commands/park.js";
+import { secretSet } from "./commands/secret.js";
 import { adoptPath, newSkill, retire } from "./commands/skills.js";
 import { sourceAdd, sourceDiff, sourceRemove, sourceSetMode, sourceSwitch, sourceUpdate } from "./commands/sources.js";
 import { gitHook, gitHookBounded } from "./hooks/git.js";
@@ -202,6 +203,17 @@ const COMMANDS: CommandSpec[] = [
           const value = await sourceDiff(inv, alias!);
           return "result" in value ? { result: value.result, lines: value.lines, json: { ...value.json }, page: value.page } : value;
         },
+      },
+    ],
+  },
+  {
+    name: "secret",
+    description: "Manage credentials in this device's credential store",
+    subcommands: [
+      {
+        name: "set", args: "<name>",
+        description: "Store a credential the policy names, reading the value from stdin or a hidden prompt",
+        handler: (inv, [name]) => secretSet(inv, name!, { dryRun: inv.flags.dryRun, yes: inv.flags.yes }),
       },
     ],
   },

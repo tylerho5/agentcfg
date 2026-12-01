@@ -396,7 +396,7 @@ repo_copy = { ${CODEX}, ${ACME} }` }));
     const { needsYou } = await run(defs({ discord: PI }));
     expect(json(piUser()).mcpServers.discord).toEqual({ command: `${home}/.local/bin/node`, args: [`${home}/code/discord-mcp/index.js`] });
     expect(needsYou).toEqual([expect.objectContaining({ reason_code: "credential_missing" })]);
-    expect(needsYou[0]!.action).toContain("DISCORD_TOKEN");
+    expect(needsYou[0]!.action).toContain(`${NAME} secret set DISCORD_TOKEN`);
   });
 
   it('[external] connectors listed as off when connectors="off"', async () => {

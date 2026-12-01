@@ -341,7 +341,7 @@ export async function applyImport(device: Device, r: ImportResult, deps: ApplyIm
       if (have === null) await set(k, v);
       else if (have !== v) out.push({ reason_code: "secret_conflict", action: `A native file sets ${k} to a value that differs from the stored ${k}; ${NAME} kept the stored value. Store the one you want under ${k}, then sync.` });
     } catch (e) {
-      out.push({ reason_code: "secret_store_failed", action: `Could not store ${k} (${safeMessage(e)}); store it in this device's credential store, then sync.` });
+      out.push({ reason_code: "secret_store_failed", action: `Could not store ${k} (${safeMessage(e)}); fix the credential store and run ${NAME} secret set ${k}, then sync.` });
     }
   }
   const file = join(device.repo, POLICY_FILE);
