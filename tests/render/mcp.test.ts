@@ -396,7 +396,7 @@ repo_copy = { ${CODEX}, ${ACME} }` }));
     const { needsYou } = await run(defs({ datadog: PI }));
     expect(json(piUser()).mcpServers.datadog).toEqual({ command: `${home}/.local/bin/node`, args: [`${home}/code/datadog-mcp/index.js`] });
     expect(needsYou).toEqual([expect.objectContaining({ reason_code: "credential_missing" })]);
-    expect(needsYou[0]!.action).toContain("DATADOG_TOKEN");
+    expect(needsYou[0]!.action).toContain(`${NAME} secret set DATADOG_TOKEN`);
   });
 
   it('[external] connectors listed as off when connectors="off"', async () => {
