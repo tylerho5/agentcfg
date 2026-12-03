@@ -268,11 +268,11 @@ search_roots = []
   });
 
   it.each([
-    ["a settled edit inside a library skill", "pr/notes.md", later, true],
-    ["a fresh edit inside a library skill", "pr/notes.md", () => new Date(), false],
-    ["a symlink inside a library skill", "pr/link", later, false],
-    ["a hand edit to agentcfg.toml", "agentcfg.toml", later, false],
-  ])("auto-commits %s only when R40 allows it", async (_n, rel, clock, committed) => {
+    ["a settled edit inside a library skill", "pr/notes.md", later, true, [] as string[], [] as string[]],
+    ["a fresh edit inside a library skill", "pr/notes.md", () => new Date(), false, [] as string[], ["skill_edits_settling"]],
+    ["a symlink inside a library skill", "pr/link", later, false, ["dirty_clone"], [] as string[]],
+    ["a hand edit to agentcfg.toml", "agentcfg.toml", later, false, ["dirty_clone"], [] as string[]],
+  ])("auto-commits %s only when R40 allows it", async (_n, rel, clock, committed, needsCodes, unchangedCodes) => {
     const bare = remote("# policy\n", { "pr/SKILL.md": "---\nname: pr\ndescription: test\n---\n" });
     const a = device("a", bare);
     a.use();
@@ -281,7 +281,8 @@ search_roots = []
     if (rel.endsWith("link")) symlinkSync(a.home, file);
     else writeFileSync(file, `${existsSync(file) ? readFileSync(file, "utf8") : ""}# mine\n`);
     const r = await sync({ scope: "all", quiet: false }, a.deps({ clock }));
-    expect(r.needsYou.map((n) => n.reason_code)).toEqual(committed ? [] : ["dirty_clone"]);
+    expect(r.needsYou.map((n) => n.reason_code)).toEqual(needsCodes);
+    for (const code of unchangedCodes) expect(r.unchanged.map((u) => u.reason_code)).toContain(code);
     expect(git(bare, "ls-tree", "-r", "--name-only", "main").includes("pr/notes.md")).toBe(committed);
     if (committed) expect(r.stages.intake).toBe("done");
   });

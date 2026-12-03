@@ -23,7 +23,7 @@ import { pluginStates } from "./render/plugin-state.js";
 import { dirtyPaths } from "./repo.js";
 import { loadState, type State } from "./state.js";
 import { mcpLocation, ownedAt, ownedLocations } from "./surfaces.js";
-import { context, countRange, git, note, pendingOwnEdits, planningInputs, plural, readDevice, realOr, uncommitted, type Ctx, type SyncDeps } from "./sync.js";
+import { context, countRange, git, inspectSkillEdits, nestedNeedsYou, note, pendingOwnEdits, planningInputs, plural, readDevice, realOr, uncommitted, type Ctx, type SyncDeps } from "./sync.js";
 import { changedSkillFolders, commitsBehind } from "./sources/cache.js";
 import { parsePolicyAt } from "./sources/catalog.js";
 import { observeNative, planNative, type NativeAction } from "./sources/native.js";
@@ -148,7 +148,18 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
     } catch {
       own = null;
     }
-    out.needsYou.push(own ? uncommitted(repo, own) : { reason_code: "dirty_clone", action: `Commit or move your local changes in ${repo}.` });
+    if (own) out.needsYou.push(uncommitted(repo, own));
+    else {
+      const scan = await inspectSkillEdits(repo, ctx.now(), true);
+      for (const rel of scan.nested) out.needsYou.push(nestedNeedsYou(rel));
+      if (scan.kind === "settling") {
+        out.unchanged.push(note("skill_edits_settling", `Edits to ${scan.items.join(", ")} are still settling; the next sync commits them once untouched for a minute`));
+      } else if (scan.kind === "ready") {
+        drift.push(`edits to ${scan.items.join(", ")} wait to be committed`);
+      } else if (scan.kind !== "nested") {
+        out.needsYou.push({ reason_code: "dirty_clone", action: `Commit or move your local changes in ${repo}.` });
+      }
+    }
   }
   const ahead = await countRange(repo, ["HEAD", "--not", "--remotes"]);
   if (ahead) drift.push(`${plural(ahead, "local commit")} not pushed`);
