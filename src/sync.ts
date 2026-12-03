@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, normalize, relative, sep } from "node:path";
 import { safeMessage } from "./agents/mcpserver.js";
@@ -20,7 +20,7 @@ import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, exitCode, renderJson, renderText, skippedResult, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
 import { stripExternal } from "./policy/edit.js";
 import type { Policy } from "./policy/types.js";
-import { classifyRemote, commitAndPush, dirtyPaths, ensureIgnore, fetchFailureAction, lockHolderPid, mergeMoves, pull, pushFailureAction, withLock, withMoves, type FollowMove, type PullState, type PushResult } from "./repo.js";
+import { classifyRemote, commitAndPush, commitLocal, dirtyPaths, ensureIgnore, fetchFailureAction, lockHolderPid, mergeMoves, pull, pushFailureAction, upstreamRef, withLock, withMoves, type FollowMove, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
 import { applyOverrides, planOverrides, planUserOverrides, type OverrideAction } from "./render/overrides.js";
@@ -131,8 +131,13 @@ export const countRange = async (repo: string, args: string[]) => Number((await 
 
 function writeAtomic(file: string, text: string) {
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, text);
-  renameSync(tmp, file);
+  try {
+    writeFileSync(tmp, text);
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
 }
 
 export function realOr(p: string): string {
@@ -331,26 +336,57 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
 
   const headBefore = await git(repo, ["rev-parse", "HEAD"]);
   let pulled = await stage("pull", () => pull(repo));
-  let ownEdits = false;
+  type DirtyOutcome = "none" | "committed" | "own_failed" | "skill_failed" | "settling" | "nested" | "user";
+  let dirtyOutcome: DirtyOutcome = "none";
+  let settlingItems: string[] = [];
   if (pulled?.state === "dirty") {
     const own = await pendingOwnEdits(repo, state);
     if (own) {
-      ownEdits = true;
-      if (await commitOwnEdits(device, out, state, own)) pulled = await stage("pull", () => pull(repo));
-    } else if (await commitSkillEdits(device, out, ctx.now())) {
-      pulled = await stage("pull", () => pull(repo));
+      if (await commitOwnEdits(device, out, state, own, { push: false })) {
+        dirtyOutcome = "committed";
+        pulled = await stage("pull", () => pull(repo));
+      } else {
+        dirtyOutcome = "own_failed";
+      }
+    } else {
+      const scan = await inspectSkillEdits(repo, ctx.now(), true);
+      for (const rel of scan.nested) storeNote(out, nestedNeedsYou(rel));
+      if (scan.kind === "ready") {
+        if (await commitSkillEdits(device, out, ctx.now(), { settle: false, push: false })) {
+          dirtyOutcome = "committed";
+          pulled = await stage("pull", () => pull(repo));
+        } else {
+          dirtyOutcome = "skill_failed";
+        }
+      } else if (scan.kind === "settling") {
+        dirtyOutcome = "settling";
+        settlingItems = scan.items;
+      } else if (scan.kind === "nested") {
+        dirtyOutcome = "nested";
+      } else {
+        dirtyOutcome = "user";
+      }
     }
   }
   const pullState = pulled?.state;
   if (pullState && pullState !== "dirty") storeNote(out, clearOwnEdits(state));
   if (pullState === "ok" || pullState === "ahead") {
-    out.counts.pulled_commits = headBefore ? await countRange(repo, [`${headBefore}..HEAD`]) : 0;
-    if (headBefore && out.counts.pulled_commits) out.needsYou.push(...(await droppedFollows(repo, headBefore)));
+    const up = await upstreamRef(repo);
+    if (headBefore && up && (await git(repo, ["merge-base", "--is-ancestor", up, "HEAD"])) !== null) {
+      out.counts.pulled_commits = await countRange(repo, [`${headBefore}..${up}`]);
+      if (out.counts.pulled_commits) out.needsYou.push(...(await droppedFollows(repo, headBefore, up)));
+    }
   } else if (pullState) {
     out.stages.pull = pullState === "offline" || pullState === "fetch_failed" ? "failed" : "not_run";
     if (pullState === "offline") notes.push(note("pull_offline", `Could not reach the remote; rendered from the local ${POLICY_FILE}`));
     if (pullState === "fetch_failed") out.needsYou.push(fetchFailureAction(pulled?.detail, repo, "sync again"));
-    if (pullState === "dirty" && !ownEdits) out.needsYou.push({ reason_code: "dirty_clone", action: `Commit or move your local changes in ${repo}; ${NAME} rendered from the local file and did not pull or push.` });
+    if (pullState === "dirty") {
+      if (dirtyOutcome === "settling") {
+        notes.push(note("skill_edits_settling", `Edits to ${settlingItems.join(", ")} are still settling; ${NAME} rendered from the local file and will commit them once untouched for a minute`));
+      } else if (dirtyOutcome === "user" || dirtyOutcome === "committed") {
+        out.needsYou.push({ reason_code: "dirty_clone", action: `Commit or move your local changes in ${repo}; ${NAME} rendered from the local file and did not pull or push.` });
+      }
+    }
     if (pullState === "diverged") out.needsYou.push({ reason_code: "diverged_clone", action: `Reconcile the branches in ${repo}; ${NAME} rendered from the local file and did not merge or push.` });
   }
   let text: string;
@@ -358,7 +394,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     text = readFileSync(policyFile, "utf8");
   } catch (e) {
     out.needsYou.push({ reason_code: "policy_unreadable", action: `Could not read ${policyFile} (${safeMessage(e)}); fix it, then sync again.` });
-    return finish(ctx, device, out, notes, pullState);
+    return finish(ctx, device, out, notes, pullState, false);
   }
   let followed: { text: string; moves: PinMove[] } = { text, moves: [] };
   try {
@@ -369,29 +405,22 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   } catch (e) {
     out.needsYou.push({ reason_code: "source_fetch_failed", action: `Could not refresh the sources (${safeMessage(e)}); fix it, then sync again.` });
   }
-  const parsed = parsePolicyAt(repo, text);
-  let missingSkills = false;
-  let policy: Policy;
-  if (parsed.errors.length) {
-    // A rule naming a skill the remote has but this clone lacks must not stop render everywhere.
-    const names = parsed.errors.map((e) => e.unknownSkill).filter((n): n is string => !!n);
-    const fallback = names.length === parsed.errors.length ? parsePolicyAt(repo, text, names) : null;
-    if (!fallback || fallback.errors.length) {
-      out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${parsed.errors[0]!.message}); fix it, then sync again.` });
-      return finish(ctx, device, out, notes, pullState);
-    }
-    policy = fallback.policy;
-    missingSkills = true;
+  const initial = parseWithFallback(repo, text);
+  if (!initial.ok) {
+    out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${initial.error}); fix it, then sync again.` });
+    return finish(ctx, device, out, notes, pullState, false);
+  }
+  let policy = initial.policy;
+  let missingSkills = initial.missingSkills;
+  if (missingSkills) {
     out.needsYou.push({
       reason_code: "skill_missing",
-      action: `${POLICY_FILE} names ${names.map((n) => `skill:${n}`).join(", ")}, which the library does not have. ${NAME} rendered with the last parseable policy and skipped the write stages; pull or fetch that skill, then sync again.`,
+      action: `${POLICY_FILE} names ${initial.missingNames.map((n) => `skill:${n}`).join(", ")}, which the library does not have. ${NAME} rendered with the last parseable policy and skipped the write stages; pull or fetch that skill, then sync again.`,
     });
-  } else {
-    policy = parsed.policy;
   }
   const writable = pullState !== undefined && WRITABLE.includes(pullState) && !missingSkills;
-  const registry = loadRegistry(policy, ctx.env);
-  const agents = activeAgents(policy).filter((a) => registry[a]);
+  let registry = loadRegistry(policy, ctx.env);
+  let agents = activeAgents(policy).filter((a) => registry[a]);
   let checkouts: Checkout[] = [];
   let discovered = true;
   try {
@@ -406,7 +435,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     const original = text;
     const adopted: string[] = [];
     const written: string[] = [];
-    const accept = (next: string): boolean => {
+    const syncPolicy = (next: string): boolean => {
       const p = parsePolicyAt(repo, next);
       if (p.errors.length) {
         out.needsYou.push({ reason_code: "policy_invalid", action: `${NAME} edits would leave ${POLICY_FILE} invalid (${p.errors[0]!.message}); they were not written. Sync again, or fix the file.` });
@@ -415,22 +444,40 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       policy = p.policy;
       return true;
     };
+    const persistPolicy = (next: string): boolean => {
+      const p = parsePolicyAt(repo, next);
+      if (p.errors.length) {
+        out.needsYou.push({ reason_code: "policy_invalid", action: `${NAME} edits would leave ${POLICY_FILE} invalid (${p.errors[0]!.message}); they were not written. Sync again, or fix the file.` });
+        return false;
+      }
+      writeAtomic(policyFile, next);
+      text = next;
+      policy = p.policy;
+      return true;
+    };
     let moved: PinMove[] = [];
-    if (followed.moves.length && accept(followed.text)) {
-      moved = followed.moves;
-      writeAtomic(policyFile, followed.text);
-      text = followed.text;
-      for (const m of followed.moves) {
-        const [item, from, to] = [`source:${m.alias}`, m.from.slice(0, 7), m.to.slice(0, 7)];
-        out.changed.push({ operation: "source_follow", item, summary: `Moved ${item} from ${from} to ${to}, the head of ${m.ref}` });
-        out.effect.push({ item, agent: "all", scope: "user", layer: "source", before: from, after: to, state: "applied" });
+    if (followed.moves.length) {
+      try {
+        if (persistPolicy(followed.text)) {
+          moved = followed.moves;
+          for (const m of followed.moves) {
+            const [item, from, to] = [`source:${m.alias}`, m.from.slice(0, 7), m.to.slice(0, 7)];
+            out.changed.push({ operation: "source_follow", item, summary: `Moved ${item} from ${from} to ${to}, the head of ${m.ref}` });
+            out.effect.push({ item, agent: "all", scope: "user", layer: "source", before: from, after: to, state: "applied" });
+          }
+        }
+      } catch (e) {
+        out.needsYou.push({ reason_code: "source_follow_failed", action: `Could not write followed source pins to ${POLICY_FILE} (${safeMessage(e)}); fix it, then sync again.` });
       }
     }
     await stage("intake", async () => {
       if (pullState !== "fetch_failed") {
         const bundled = await ensureBundledSkill(repo, text, ctx);
         out.needsYou.push(...bundled.needsYou);
-        if (bundled.text !== text && accept(bundled.text)) text = bundled.text;
+        if (bundled.text !== text) {
+          text = bundled.text;
+          syncPolicy(text);
+        }
         out.changed.push(...bundled.changed);
         if (bundled.changed.some((c) => c.operation === "adopt")) {
           const dir = listLibrary(repo).get(BUNDLED_SKILL);
@@ -444,7 +491,10 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
           continue;
         }
         const r = await adopt(c, repo, text, { now, state, link: { prefer: device.linkKind } });
-        text = r.text;
+        if (r.text !== text) {
+          text = r.text;
+          syncPolicy(text);
+        }
         out.changed.push(...r.changed);
         out.needsYou.push(...r.needsYou);
         if (!r.changed.some((x) => x.operation === "adopt")) continue;
@@ -455,7 +505,6 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
           out.effect.push({ item: `skill:${c.name}`, agent, scope: "user", layer: "source", before: "harness folder", after: "library link", state: "applied" });
         }
       }
-      accept(text);
     });
 
     await stage("capture", async () => {
@@ -475,11 +524,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       const afterCapture = parsePolicyAt(repo, cap.text);
       const inventory = readInventories(repo)[device.device];
       const native = captureNative(cap.text, afterCapture.errors.length ? policy : afterCapture.policy, draft, ctx.env, inventory);
-      if (native.text !== text) {
-        if (!accept(native.text)) return;
-        writeAtomic(policyFile, native.text);
-        text = native.text;
-      }
+      if (native.text !== text && !persistPolicy(native.text)) return;
       Object.assign(state, { links: draft.links, keys: draft.keys, hashes: draft.hashes });
       storeNote(out, saveState(state));
       out.changed.push(...cap.changes, ...native.changes);
@@ -506,9 +551,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       }
       if (writeInventory(repo, inv)) written.push(inventoryFile(device.device));
       const next = stripExternal(text);
-      if (next === text || !accept(next)) return;
-      writeAtomic(policyFile, next);
-      text = next;
+      if (next === text || !persistPolicy(next)) return;
       notes.push(note("external_moved", `${POLICY_FILE} had an [external] section from an older ${NAME} build. ${NAME} removed it; each device records what it observes in ${DEVICES_DIR}/<device>.toml`));
     });
 
@@ -519,16 +562,64 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
         return [];
       }
     })();
-    if (text !== original || adopted.length || ignore.length || written.length) {
-      recordOwnEdits(repo, state, text !== original, adopted, [...ignore, ...written], moved);
-      storeNote(out, saveState(state));
+    const wrote = [...(text !== original ? [POLICY_FILE] : []), ...adopted, ...ignore, ...written];
+    if (wrote.length) {
+      try {
+        recordOwnEdits(repo, state, text !== original, adopted, [...ignore, ...written], moved);
+        storeNote(out, saveState(state));
+      } catch (e) {
+        out.needsYou.push(uncommitted(repo, wrote, e));
+      }
     }
+    let pushed: PushResult | undefined;
     if (parsePolicyAt(repo, text).errors.length) {
       out.stages.commit = "failed";
       out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} is invalid; nothing was committed. Fix the file, then sync again.` });
     } else {
-      const wrote = [...(text !== original ? [POLICY_FILE] : []), ...adopted, ...ignore, ...written];
-      await stage("commit", () => commitStage(ctx, device, out, notes, state, wrote));
+      pushed = await stage("commit", () => commitStage(ctx, device, out, notes, state, wrote));
+    }
+    if (pushed?.integrated) {
+      const { before, onto } = pushed.integrated;
+      if ((await git(repo, ["merge-base", "--is-ancestor", onto, "HEAD"])) !== null) {
+        const extra = await countRange(repo, [`${before}..${onto}`]);
+        out.counts.pulled_commits += extra;
+        if (extra) out.needsYou.push(...(await droppedFollows(repo, before, onto)));
+      }
+      try {
+        text = readFileSync(policyFile, "utf8");
+      } catch (e) {
+        out.needsYou.push({ reason_code: "policy_unreadable", action: `Could not read ${policyFile} (${safeMessage(e)}); fix it, then sync again.` });
+        return finish(ctx, device, out, notes, pullState, false);
+      }
+      try {
+        const refreshed = await refreshSources(text, { follow: false });
+        for (const n of refreshed.needsYou) storeNote(out, n);
+        for (const u of refreshed.notes) {
+          if (!notes.some((x) => x.reason_code === u.reason_code && x.reason === u.reason)) notes.push(u);
+        }
+      } catch (e) {
+        storeNote(out, { reason_code: "source_fetch_failed", action: `Could not refresh the sources (${safeMessage(e)}); fix it, then sync again.` });
+      }
+      const reparsed = parseWithFallback(repo, text);
+      if (!reparsed.ok) {
+        out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${reparsed.error}); fix it, then sync again.` });
+        return finish(ctx, device, out, notes, pullState, false);
+      }
+      policy = reparsed.policy;
+      if (reparsed.missingSkills) {
+        missingSkills = true;
+        out.needsYou.push({
+          reason_code: "skill_missing",
+          action: `${POLICY_FILE} names ${reparsed.missingNames.map((n) => `skill:${n}`).join(", ")}, which the library does not have. ${NAME} rendered with the last parseable policy and skipped the write stages; pull or fetch that skill, then sync again.`,
+        });
+      }
+      const droppedMoves = new Set(moved.filter((m) => policy.sources[m.alias]?.pin !== m.to).map((m) => `source:${m.alias}`));
+      if (droppedMoves.size) {
+        out.changed = out.changed.filter((c) => !(c.operation === "source_follow" && droppedMoves.has(c.item)));
+        out.effect = out.effect.filter((e) => !(e.layer === "source" && droppedMoves.has(e.item)));
+      }
+      registry = loadRegistry(policy, ctx.env);
+      agents = activeAgents(policy).filter((a) => registry[a]);
     }
   } else {
     for (const s of ["intake", "capture", "external", "commit"] as Stage[]) out.stages[s] = "not_run";
@@ -765,9 +856,33 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
 
   const conflicted = (n: NeedsYou) =>
     DEDUPED.has(n.reason_code) && captureConflicts.some((c) => c.scope === n.scope && mentions(n.action, c.item));
-  out.needsYou.push(...renderNeeds.filter((n) => !conflicted(n)));
+  const keptNeeds = renderNeeds.filter((n) => !conflicted(n));
+  out.needsYou.push(...keptNeeds);
+  if (out.render.some((o) => o.state === "failed" && !DEDUPED.has(o.reason_code ?? ""))) {
+    out.stages.render = "failed";
+  }
   out.counts.rendered_files = touched.size;
-  return finish(ctx, device, out, notes, pullState);
+  const renderClean =
+    out.stages.render === "done" &&
+    !out.render.some((o) => o.state === "failed") &&
+    !keptNeeds.some((n) => n.reason_code !== "pi_approval") &&
+    discovered &&
+    !missingSkills;
+  return finish(ctx, device, out, notes, pullState, renderClean);
+}
+
+type ParsedPolicy =
+  | { ok: true; policy: Policy; missingSkills: boolean; missingNames: string[] }
+  | { ok: false; error: string };
+
+function parseWithFallback(repo: string, text: string): ParsedPolicy {
+  const parsed = parsePolicyAt(repo, text);
+  if (!parsed.errors.length) return { ok: true, policy: parsed.policy, missingSkills: false, missingNames: [] };
+  // A rule naming a skill the remote has but this clone lacks must not stop render everywhere.
+  const names = parsed.errors.map((e) => e.unknownSkill).filter((n): n is string => !!n);
+  const fallback = names.length === parsed.errors.length ? parsePolicyAt(repo, text, names) : null;
+  if (!fallback || fallback.errors.length) return { ok: false, error: parsed.errors[0]!.message };
+  return { ok: true, policy: fallback.policy, missingSkills: true, missingNames: names };
 }
 
 function ownedPin(value: string): string | undefined {
@@ -861,18 +976,35 @@ export function uncommitted(repo: string, paths: string[], e?: unknown): NeedsYo
   };
 }
 
-async function commitOwnEdits(device: Device, out: SyncResult, state: State, paths: string[]): Promise<boolean> {
+function skillUncommitted(repo: string, items: string[], e: unknown): NeedsYou {
+  const why = e instanceof Error ? e.message : String(e);
+  const fix = /identity|user\.(name|email)/i.test(why) ? `set git user.name and user.email in ${repo}, and the next sync commits them` : `the next ${NAME} sync commits them`;
+  return {
+    reason_code: "uncommitted_sync_edits",
+    action: `Could not commit your edits to ${items.join(", ")} in ${repo}${why ? ` (${why})` : ""}; ${fix}.`,
+  };
+}
+
+async function commitOwnEdits(device: Device, out: SyncResult, state: State, paths: string[], opts: { push?: boolean } = {}): Promise<boolean> {
   const repo = device.repo;
   if (parsePolicyAt(repo, readFileSync(join(repo, POLICY_FILE), "utf8")).errors.length) {
     out.needsYou.push(uncommitted(repo, paths, new Error(`${POLICY_FILE} is invalid`)));
     return false;
   }
+  const message = withMoves(`${SYNC_SUBJECT}${device.device}: commit earlier sync edits`, readOwnMoves(state));
   try {
-    const res = await commitAndPush(repo, withMoves(`${SYNC_SUBJECT}${device.device}: commit earlier sync edits`, readOwnMoves(state)), paths);
+    if (opts.push === false) {
+      const res = await commitLocal(repo, message, paths);
+      storeNote(out, clearOwnEdits(state));
+      out.commit = res.commit;
+      out.pushed = false;
+      return true;
+    }
+    const res = await commitAndPush(repo, message, paths);
     storeNote(out, clearOwnEdits(state));
     out.commit = res.commit;
     out.pushed = res.pushed;
-    if (res.pushed) out.counts.pushed_commits += 1;
+    if (res.pushed) out.counts.pushed_commits += res.pushedCommits ?? 1;
     return true;
   } catch (e) {
     out.needsYou.push(uncommitted(repo, paths, e));
@@ -892,7 +1024,15 @@ export interface SkillCommitTarget {
 export interface SkillCommitOptions {
   // A4: a command run with the user present commits library edits without R40's settle wait.
   settle?: boolean;
+  // False when runSync commits locally before pulling so commitStage owns the single push.
+  push?: boolean;
 }
+
+export type SkillEditsInspection =
+  | { kind: "none"; nested: string[] }
+  | { kind: "nested"; nested: string[] }
+  | { kind: "settling"; items: string[]; paths: string[]; nested: string[] }
+  | { kind: "ready"; items: string[]; paths: string[]; nested: string[] };
 
 // Library folders that are themselves git clones: staging them would record a bare gitlink.
 function nestedLibraryFolders(repo: string): string[] {
@@ -901,47 +1041,64 @@ function nestedLibraryFolders(repo: string): string[] {
     .map((dir) => relative(repo, dir).split(sep).join("/"));
 }
 
-const nestedNeedsYou = (rel: string): NeedsYou => ({
+export const nestedNeedsYou = (rel: string): NeedsYou => ({
   reason_code: "intake_nested_repo",
   action: `${join(rel, ".git")} is inside the library, so ${NAME} left ${rel} out of the commit. Remove ${join(rel, ".git")} and sync again; a nested clone is pushed as an empty folder.`,
 });
+
+export async function inspectSkillEdits(repo: string, now: Date, settle = true): Promise<SkillEditsInspection> {
+  const folders = [...listLibrary(repo)].map(([name, dir]) => [name, relative(repo, dir).split(sep).join("/")] as const);
+  const nested = nestedLibraryFolders(repo);
+  const paths = await dirtyPaths(repo).catch(() => []);
+  const inNested = (p: string) => nested.some((rel) => p === rel || p === `${rel}/` || p.startsWith(`${rel}/`));
+  if (paths.length > 0 && paths.every(inNested)) return { kind: "nested", nested };
+  const hit = new Map<string, string>();
+  for (const p of paths) {
+    const f = folders.find(([, rel]) => p.startsWith(`${rel}/`));
+    if (!f || p.endsWith("/")) return { kind: "none", nested };
+    if (nested.includes(f[1])) return { kind: "none", nested };
+    try {
+      if (!lstatSync(join(repo, ...p.split("/"))).isFile()) return { kind: "none", nested };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") return { kind: "none", nested };
+    }
+    hit.set(f[0], f[1]);
+  }
+  if (!hit.size) return { kind: "none", nested };
+  const items = [...hit.keys()].sort().map((n) => `skill:${n}`);
+  if (settle) {
+    for (const rel of hit.values()) {
+      if (!(await settled(join(repo, ...rel.split("/")), now, EDIT_SETTLE_MS))) {
+        return { kind: "settling", items, paths, nested };
+      }
+    }
+  }
+  return { kind: "ready", items, paths, nested };
+}
 
 export async function commitSkillEdits(
   device: Device, out: SkillCommitTarget, now: Date, opts: SkillCommitOptions = {},
 ): Promise<boolean> {
   const repo = device.repo;
-  const folders = [...listLibrary(repo)].map(([name, dir]) => [name, relative(repo, dir).split(sep).join("/")] as const);
-  const nested = nestedLibraryFolders(repo);
-  if (nested.length) {
-    out.needsYou.push(...nested.map(nestedNeedsYou));
-  }
-  const paths = await dirtyPaths(repo).catch(() => []);
-  const hit = new Map<string, string>();
-  for (const p of paths) {
-    const f = folders.find(([, rel]) => p.startsWith(`${rel}/`));
-    if (!f || p.endsWith("/")) return false;
-    if (nested.includes(f[1])) return false;
-    try {
-      if (!lstatSync(join(repo, ...p.split("/"))).isFile()) return false;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") return false;
-    }
-    hit.set(f[0], f[1]);
-  }
-  if (!hit.size) return false;
-  if (opts.settle !== false) {
-    for (const rel of hit.values()) if (!(await settled(join(repo, ...rel.split("/")), now, EDIT_SETTLE_MS))) return false;
-  }
-  const items = [...hit.keys()].sort().map((n) => `skill:${n}`);
+  const scan = await inspectSkillEdits(repo, now, opts.settle !== false);
+  for (const rel of scan.nested) storeNote(out, nestedNeedsYou(rel));
+  if (scan.kind !== "ready") return false;
+  const message = `${SYNC_SUBJECT}${device.device}: commit edits to ${scan.items.join(", ")}`;
   try {
-    const res = await commitAndPush(repo, `${SYNC_SUBJECT}${device.device}: commit edits to ${items.join(", ")}`, paths);
-    out.commit = res.commit;
-    out.pushed = res.pushed;
-    if (res.pushed && out.counts) out.counts.pushed_commits += 1;
-    out.changed.push(...items.map((item) => ({ operation: "commit", item, summary: `Committed your edits to ${item}` })));
+    if (opts.push === false) {
+      const res = await commitLocal(repo, message, scan.paths);
+      out.commit = res.commit;
+      out.pushed = false;
+    } else {
+      const res = await commitAndPush(repo, message, scan.paths);
+      out.commit = res.commit;
+      out.pushed = res.pushed;
+      if (res.pushed && out.counts) out.counts.pushed_commits += res.pushedCommits ?? 1;
+    }
+    out.changed.push(...scan.items.map((item) => ({ operation: "commit", item, summary: `Committed your edits to ${item}` })));
     return true;
   } catch (e) {
-    out.needsYou.push(uncommitted(repo, paths, e));
+    out.needsYou.push(skillUncommitted(repo, scan.items, e));
     return false;
   }
 }
@@ -956,28 +1113,28 @@ export async function commitSkillEditsNow(device: Device): Promise<"none" | "com
 
 // Stages only what this run wrote: an edit that lands in the library while the sync runs is the user's, and
 // commitSkillEdits commits it once it has settled.
-async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unchanged[], state: State, wrote: string[]) {
+async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unchanged[], state: State, wrote: string[]): Promise<PushResult | undefined> {
   const repo = device.repo;
   const nested = nestedLibraryFolders(repo);
-  if (nested.length) out.needsYou.push(...nested.map(nestedNeedsYou));
+  for (const rel of nested) storeNote(out, nestedNeedsYou(rel));
   const paths = [...new Set(wrote)].filter((rel) => !nested.includes(rel));
   const dirty = paths.length > 0 && (await dirtyPaths(repo, ...paths)).length > 0;
   const ahead = await countRange(repo, ["HEAD", "--not", "--remotes"]);
-  if (!dirty && ahead === 0) return;
+  if (!dirty && ahead === 0) return undefined;
   let res: PushResult;
   try {
     res = await commitAndPush(repo, withMoves(commitMessage(device.device, out.changed), readOwnMoves(state)), paths);
   } catch (e) {
     out.stages.commit = "failed";
-    out.needsYou.push(uncommitted(repo, await dirtyPaths(repo).catch(() => []), e));
-    return;
+    out.needsYou.push(uncommitted(repo, paths, e));
+    return undefined;
   }
   storeNote(out, clearOwnEdits(state));
   out.commit = res.commit;
   out.pushed = res.pushed;
   if (res.pushed) {
-    out.counts.pushed_commits += ahead + (dirty ? 1 : 0);
-    return;
+    out.counts.pushed_commits += res.pushedCommits ?? (ahead + (dirty ? 1 : 0));
+    return res;
   }
   out.stages.commit = "failed";
   const short = res.commit.slice(0, 7);
@@ -988,6 +1145,7 @@ async function commitStage(ctx: Ctx, device: Device, out: SyncResult, notes: Unc
     out.needsYou = out.needsYou.filter((n) => n.reason_code !== "fetch_failed");
     out.needsYou.push(pushFailureAction(kind, short, res.reason, repo, "sync again"));
   }
+  return res;
 }
 
 // Commits edits an earlier run wrote but could not commit, when they are the only dirty paths.
@@ -1005,7 +1163,7 @@ function changedLine(out: SyncResult): string {
   const part = (stage: Stage, done: string, label: string) =>
     s[stage] === "not_run" ? `${label} not run` : s[stage] === "failed" ? `${label} failed` : done;
   const push = out.commit && out.pushed === false
-    ? `Created local commit ${out.commit.slice(0, 7)}. Push failed`
+    ? `Created local commit ${out.commit.slice(0, 7)}. ${s.commit === "not_run" ? "Push not run" : "Push failed"}`
     : part("commit", `Pushed ${plural(c.pushed_commits, "commit")}`, "Push");
   return [
     part("pull", `Pulled ${plural(c.pulled_commits, "commit")}`, "Pull"),
@@ -1016,7 +1174,7 @@ function changedLine(out: SyncResult): string {
   ].join(". ") + ".";
 }
 
-async function finish(ctx: Ctx, device: Device, out: SyncResult, notes: Unchanged[], pullState: PullState | undefined): Promise<SyncResult> {
+async function finish(ctx: Ctx, device: Device, out: SyncResult, notes: Unchanged[], pullState: PullState | undefined, renderClean = false): Promise<SyncResult> {
   const head = await git(device.repo, ["rev-parse", "--short", "HEAD"]);
   const ts = utc(ctx.now());
   try {
@@ -1033,15 +1191,24 @@ async function finish(ctx: Ctx, device: Device, out: SyncResult, notes: Unchange
     out.stages.journal = "failed";
     notes.push(note("journal_failed", `Could not write ${journalFile()} (${safeMessage(e)})`));
   }
-  if (out.stages.render !== "done") {
+  if (out.stages.render === "not_run") {
     for (const n of out.needsYou) {
       if (n.reason_code === "dirty_clone" || n.reason_code === "diverged_clone") n.action = n.action.replace("rendered from the local file and did not ", "did not render, ");
+    }
+    for (const u of notes) {
+      if (u.reason_code === "pull_offline") {
+        u.reason = u.reason.replace(`rendered from the local ${POLICY_FILE}`, "did not render");
+        u.text = `${u.reason}.`;
+      } else if (u.reason_code === "skill_edits_settling") {
+        u.reason = u.reason.replace("rendered from the local file and will commit", "did not render and will commit");
+        u.text = `${u.reason}.`;
+      }
     }
   }
   out.status = out.needsYou.some((n) => DEDUPED.has(n.reason_code)) ? "conflict" : out.changed.length ? "applied" : "no_change";
   out.changedText = changedLine(out);
-  // Claim a clean check only when the render stage ran; an early refusal checked nothing.
-  out.unchanged = notes.length ? notes : out.stages.render === "done" ? [note("in_sync", `All checked configs match ${POLICY_FILE}`)] : [];
+  // Claim a clean check only when the render stage ran cleanly; an early refusal or destination failure checked or left drift.
+  out.unchanged = notes.length ? notes : renderClean ? [note("in_sync", `All checked configs match ${POLICY_FILE}`)] : [];
   const only = out.needsYou.length === 1 ? out.needsYou[0]!.conflict : undefined;
   if (only) out.next = [`Resolve the ${only.field} difference, then run ${NAME} sync.`];
   else if (out.needsYou.length) out.next = [`Fix the items under Needs you, then run ${NAME} sync.`];
