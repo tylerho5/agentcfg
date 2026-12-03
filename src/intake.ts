@@ -38,6 +38,7 @@ export interface AdoptOptions {
   state?: State;
   link?: LinkOptions;
   settle?: boolean;
+  linkBack?: boolean;
   rename?: (from: string, to: string) => Promise<void>;
   remove?: (path: string) => Promise<void>;
 }
@@ -323,11 +324,13 @@ export async function adopt(
   }
 
   const mv = opts.rename ?? rename;
-  let state: State;
-  try {
-    state = opts.state ?? loadState();
-  } catch (e) {
-    return refuse({ reason_code: "state_unreadable", action: `Could not read the ownership state (${errText(e)}); fix it, then sync again.` });
+  let state: State | undefined;
+  if (opts.linkBack !== false) {
+    try {
+      state = opts.state ?? loadState();
+    } catch (e) {
+      return refuse({ reason_code: "state_unreadable", action: `Could not read the ownership state (${errText(e)}); fix it, then sync again.` });
+    }
   }
   try {
     if (!(await isSkillDir(path)) || (opts.settle !== false && !(await settled(path, opts.now ?? new Date())))) {
@@ -366,14 +369,15 @@ export async function adopt(
     needsYou.push({ reason_code: "source_cleanup_incomplete", action: `${name} was copied to ${dest}, but ${path} could not be fully removed; remove it, then sync again.` });
     return { changed, needsYou, text };
   }
+  if (opts.linkBack === false) return { changed, needsYou, text };
   const link = await createDirLink(dest, path, opts.link);
   for (const p of link.leftovers) needsYou.push({ reason_code: "stray_link", action: `Remove ${p}; an agent may load it as an extra skill.` });
   if (link.kind === "failed") {
     needsYou.push({ reason_code: "link_back_failed", action: `${name} is now in the library at ${dest}, but ${path} could not be linked back; fix it, then sync again.` });
   } else {
-    state.links[linkKey(path)] = dest;
+    state!.links[linkKey(path)] = dest;
     try {
-      const blocked = saveState(state);
+      const blocked = saveState(state!);
       if (blocked) needsYou.push(blocked);
     } catch (e) {
       needsYou.push({ reason_code: "state_save_failed", action: `${path} was linked to ${dest} but the ownership state could not be saved (${errText(e)}); fix it, then sync again.` });

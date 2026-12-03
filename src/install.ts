@@ -223,7 +223,7 @@ export async function ensureBundledSkill(
   const bundled = stageBundled(deps, stageRoot());
   try {
     const candidate: IntakeCandidate = { kind: "adopt", name: BUNDLED_SKILL, path: bundled.dir, agents: [] };
-    const r = await adopt(candidate, repo, policyText, { settle: false });
+    const r = await adopt(candidate, repo, policyText, { settle: false, linkBack: false });
     return { changed: r.changed, needsYou: r.needsYou, text: r.text };
   } catch (e) {
     return { changed: [], needsYou: [{ reason_code: "bundled_skill_failed", action: `Could not add skill:${BUNDLED_SKILL} to the library (${(e as Error).message}); run ${NAME} install-device again after fixing it.` }], text: policyText };

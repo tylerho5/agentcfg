@@ -23,6 +23,8 @@ export interface PushResult {
   commit: string;
   pushed: boolean;
   reason?: string;
+  pushedCommits?: number;
+  integrated?: { before: string; onto: string };
 }
 
 const FETCH_TIMEOUT_MS = 15_000;
@@ -34,7 +36,7 @@ async function must(repo: string, args: string[], opts?: GitOptions): Promise<Gi
   return r;
 }
 
-async function upstreamRef(repo: string): Promise<string | null> {
+export async function upstreamRef(repo: string): Promise<string | null> {
   const up = await runGit(repo, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
   if (up.status === 0) return up.stdout;
   const branch = (await must(repo, ["rev-parse", "--abbrev-ref", "HEAD"])).stdout;
@@ -398,6 +400,7 @@ async function repoSkillsAt(repo: string, ref: string): Promise<string[]> {
 
 interface Replay {
   text: string;
+  policyChanged: boolean;
   kept: FollowMove[];
   present: string[];
   deleted: string[];
@@ -449,7 +452,7 @@ async function planReplay(repo: string, ref: string, original: string): Promise<
   }
   const files = local.filter((p) => p !== POLICY_FILE);
   const atOriginal = new Set((await must(repo, ["ls-tree", "-r", "-z", "--name-only", original])).stdout.split("\0").filter(Boolean));
-  return { text, kept, present: files.filter((p) => atOriginal.has(p)), deleted: files.filter((p) => !atOriginal.has(p)) };
+  return { text, policyChanged: text !== remoteText, kept, present: files.filter((p) => atOriginal.has(p)), deleted: files.filter((p) => !atOriginal.has(p)) };
 }
 
 // Windows caps a command line near 32k characters; a path list goes to git in slices well under it.
@@ -462,8 +465,10 @@ async function applyReplay(wt: string, ref: string, original: string, replay: Re
     await must(wt, ["reset", "--hard", "-q", ref], SCRATCH);
     for (const part of chunks(replay.deleted)) await must(wt, ["--literal-pathspecs", "rm", "-r", "-f", "-q", "--ignore-unmatch", "--", ...part], SCRATCH);
     for (const part of chunks(replay.present)) await must(wt, ["--literal-pathspecs", "checkout", original, "--", ...part], SCRATCH);
-    writeFileSync(join(wt, POLICY_FILE), replay.text);
-    await must(wt, ["add", "--", POLICY_FILE], SCRATCH);
+    if (replay.policyChanged) {
+      writeFileSync(join(wt, POLICY_FILE), replay.text.endsWith("\n") ? replay.text : `${replay.text}\n`);
+      await must(wt, ["add", "--", POLICY_FILE], SCRATCH);
+    }
     if ((await runGit(wt, ["diff", "--cached", "--quiet"], SCRATCH)).status !== 0) {
       const message = withMoves(`${OWN_COMMIT_PREFIX}sync: replay local commits onto the remote`, mergeMoves([], replay.kept));
       await must(wt, ["-c", "user.useConfigOnly=true", "commit", "-q", "-m", message], SCRATCH);
@@ -532,10 +537,16 @@ async function localCommitsAreOwn(repo: string): Promise<boolean | null> {
   return r.stdout.split("\n").filter(Boolean).every((s) => s.startsWith(OWN_COMMIT_PREFIX));
 }
 
-async function pushWithRetry(repo: string): Promise<{ pushed: boolean; reason?: string }> {
+async function pushWithRetry(repo: string): Promise<{ pushed: boolean; reason?: string; pushedCommits?: number; integrated?: { before: string; onto: string } }> {
+  let integrated: { before: string; onto: string } | undefined;
   try {
+    const beforePush = await head(repo);
+    const upBefore = await upstreamRef(repo);
+    const directCount = upBefore
+      ? (await counts(repo, upBefore)).ahead
+      : Number((await runGit(repo, ["rev-list", "--count", "HEAD"]).catch(() => null))?.stdout ?? 0);
     let r = await push(repo);
-    if (r.status === 0) return { pushed: true };
+    if (r.status === 0) return { pushed: true, pushedCommits: directCount };
     if (!REJECTED.test(r.stderr)) return { pushed: false, reason: r.stderr.trim() || `push exited ${r.status}` };
 
     if ((await localCommitsAreOwn(repo)) === false) {
@@ -546,24 +557,28 @@ async function pushWithRetry(repo: string): Promise<{ pushed: boolean; reason?: 
     if (fetched.status !== 0) return { pushed: false, reason: fetched.stderr.trim() || `fetch exited ${fetched.status}` };
     const up = await upstreamRef(repo);
     if (!up) return { pushed: false, reason: `${remoteReasonLine(r.stderr)}; the branch has no upstream to replay onto` };
+    const onto = (await must(repo, ["rev-parse", up])).stdout;
     if ((await counts(repo, up)).behind > 0) {
       const done = await integrateOwnCommits(repo, up);
       if (!done.landed) return { pushed: false, reason: `rebase conflict while retrying push: ${done.reason}` };
+      integrated = { before: beforePush, onto };
     }
+    const retryCount = (await counts(repo, up)).ahead;
     r = await push(repo);
-    if (r.status === 0) return { pushed: true };
-    return { pushed: false, reason: r.stderr.trim() || `push exited ${r.status}` };
+    if (r.status === 0) return { pushed: true, pushedCommits: retryCount, ...(integrated ? { integrated } : {}) };
+    return { pushed: false, reason: r.stderr.trim() || `push exited ${r.status}`, ...(integrated ? { integrated } : {}) };
   } catch (e) {
-    if (e instanceof GitError) return { pushed: false, reason: e.message };
+    if (e instanceof GitError) return { pushed: false, reason: e.message, ...(integrated ? { integrated } : {}) };
     throw e;
   }
 }
 
-export async function commitAndPush(repo: string, message: string, paths?: string[]): Promise<PushResult> {
+export async function commitLocal(repo: string, message: string, paths?: string[]): Promise<{ commit: string; committed: boolean }> {
   // An empty list stages nothing, so a caller with nothing to add still pushes its earlier commits.
   if (!paths) await must(repo, ["add", "-A"]);
   else if (paths.length) await must(repo, ["add", "-A", "--", ...paths]);
   const staged = await runGit(repo, ["diff", "--cached", "--quiet"]);
+  let committed = false;
   if (staged.status === 1) {
     const args = ["-c", "user.useConfigOnly=true", "commit", "-q", "-m", message];
     const commit = await runGit(repo, args);
@@ -573,17 +588,27 @@ export async function commitAndPush(repo: string, message: string, paths?: strin
       }
       throw failure(args, commit);
     }
+    committed = true;
   } else if (staged.status !== 0) {
     throw failure(["diff"], staged);
   }
+  return { commit: await head(repo), committed };
+}
 
-  const before = await head(repo);
+export async function commitAndPush(repo: string, message: string, paths?: string[]): Promise<PushResult> {
+  const { commit: before } = await commitLocal(repo, message, paths);
   const ref = await upstreamRef(repo);
   if (ref && (await counts(repo, ref)).ahead === 0) return { commit: before, pushed: true };
 
-  const { pushed, reason } = await pushWithRetry(repo);
+  const { pushed, reason, pushedCommits, integrated } = await pushWithRetry(repo);
   const commit = await head(repo);
-  return reason ? { commit, pushed, reason } : { commit, pushed };
+  return {
+    commit,
+    pushed,
+    ...(pushedCommits !== undefined ? { pushedCommits } : {}),
+    ...(integrated ? { integrated } : {}),
+    ...(reason ? { reason } : {}),
+  };
 }
 
 export const STALE_LOCK_MS = 10 * 60_000;
