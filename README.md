@@ -15,8 +15,9 @@ npm i -g agentcfg && agentcfg install <repo-url>
 | `--timer` | A sync every 20 minutes |
 | `--watch` | The watcher, which syncs after a config or skill edit and soon after another device pushes |
 | `--git-hooks` | `post-checkout` and `post-merge` hooks in checkouts under `search_roots` |
+| `--serve` | The dashboard server (see [The dashboard](#the-dashboard)), started at login and restarted when it exits |
 
-`install --no-timer`, `--no-watch` and `--no-git-hooks` remove what the flag added. The choice is kept in the `[triggers]` table of `~/.config/agentcfg/device.toml`, so running `install` again without a flag keeps it. A device file from before `[triggers]` existed counts as all three on. `agentcfg import` writes a first policy file from the skills and MCP servers already on the machine. Node 20 or later is required.
+`install --no-timer`, `--no-watch`, `--no-git-hooks` and `--no-serve` remove what the flag added. The choice is kept in the `[triggers]` table of `~/.config/agentcfg/device.toml`, so running `install` again without a flag keeps it. A device file from before `[triggers]` existed counts as timer, watch and git hooks on. `agentcfg import` writes a first policy file from the skills and MCP servers already on the machine. Node 20 or later is required.
 
 To install from a checkout, run `npm run package` and install the tarball it writes. The version in `package.json` is the release version; a build from any commit without the matching `v<version>` tag gets `<version>-dev.<commit count>.g<short sha>`, so each commit is a new version to npm and to the bundled `managing-agent-config` skill. `agentcfg --version` prints it.
 
@@ -152,7 +153,8 @@ Capture skips an ignored server for that agent, and render neither writes nor re
 | `import [--force]` | Write a first policy from this machine's current state |
 | `install <repo-url>` | Set up this device from your skills repo |
 | `install-device <repo-url>` | Same as `install` |
-| `ui` | Browse projects and toggle items per agent in a terminal UI |
+| `serve` | Serve the dashboard (`--host`, `--port`): on loopback, or on every interface on the `[dashboard]` hub |
+| `ui` | Open the dashboard in a browser: the hub's from any other device, otherwise this device's, which it starts when none answers; `--print` prints the link |
 | `watch` | Watch agent config and skill folders and sync on change |
 
 `give`, `only` and `deny` take `--agent <id>` and `--repo <repo>`, each repeatable; a flag left out means every agent or every scope. `--repo` takes a `[groups]` name, `user`, a folder name, a path to a checkout (absolute, or starting with `./`, `../` or `~`), or a remote URL, and writes a group name or the full repo identity into the entry. Each edit reads the item's entry, makes the smallest change that gives the new reach, and prints the entry before and after:
@@ -164,7 +166,7 @@ Changed: Denied skill:trace-debug for api.
   after:  trace-debug = { agents = { except = ["claude"] }, repos = { except = ["github.com/me/api"] } }
 ```
 
-An edit keeps the form the entry already has, so it never rewrites `["codex", "pi"]` as `{ except = ["claude"] }`. When one rectangle cannot hold the new reach, it adds a rectangle under `on` and says so. A `deny` of a plugin no entry names starts from every agent everywhere, so the plugin stays on outside the target. `sync` accepts any valid policy, and `status` reports a file that `fmt` would change. Every command except `ui` and `watch` accepts `--json`, `--dry-run` and `--yes`. A change that touches more than one repo, removes an item from every agent, or involves a `sensitive` server prints a plan and needs `--yes`.
+An edit keeps the form the entry already has, so it never rewrites `["codex", "pi"]` as `{ except = ["claude"] }`. When one rectangle cannot hold the new reach, it adds a rectangle under `on` and says so. A `deny` of a plugin no entry names starts from every agent everywhere, so the plugin stays on outside the target. `sync` accepts any valid policy, and `status` reports a file that `fmt` would change. Every command except `serve`, `ui` and `watch` accepts `--json`, `--dry-run` and `--yes`. A change that touches more than one repo, removes an item from every agent, or involves a `sensitive` server prints a plan and needs `--yes`.
 
 ## Sources
 
@@ -211,26 +213,37 @@ A plugin's copy of a skill wins over agentcfg's link (`duplicate_skipped`).
 
 Each device's sync writes what it observes (plugins and packages with the skills and servers they provide, connectors, team-committed skills) to `devices/<device>.toml` in the skills repo. An entry can name a plugin that only another device has; a device renders only what it has installed. The old `[external]` table in `agentcfg.toml` is gone. The first sync on the new version removes it (reported once as `external_moved`) without copying its entries; each device's sync finds its own observations again and writes them to its device file.
 
-## The terminal UI
+## The dashboard
 
-`agentcfg ui` lists the projects agentcfg has seen on this device and shows one project's items against each agent. Each toggle makes the same entry edit the matching command would, then commits and pushes.
+`agentcfg ui` opens a browser dashboard that lists the projects agentcfg has seen on the device that serves it and shows one project's items against each agent. Each toggle runs the same `give` or `deny` the matching command would, then commits and pushes. A change that needs `--yes` shows its plan and waits for you to apply it.
 
-| Key | Action |
+| View | Shows |
 |---|---|
-| `space` | Toggle the item for the focused agent |
-| `a` | Toggle the item for every agent |
-| `u` | Switch to user scope |
-| `e` | Explain the focused cell |
-| `/` | Filter items |
-| `d` | Switch device |
-| `tab` | Move between the project list and the grid |
-| `q` | Quit |
+| Projects | Every item by agent for user scope or one project, with toggles; a project's checkout path opens one outside the list. Click an item to explain it in that scope |
+| Status | `agentcfg status` on the serving device, with Needs you |
+| Devices | Each device's `devices/<device>.toml` record: plugins by agent, connectors and team skills, and when it was recorded |
+| Log | Recent events and policy commits, as `agentcfg log` lists them |
 
-A cell shows `on`, `off`, `repo` (the agent uses the repo's own copy), `·` (the item has no entry), `(plg)` (a plugin delivers the skill) or `n/a` (no device has that plugin installed for the agent). A dim `on` is a plugin with no entry, left as installed. `·R` marks a read-only cell and `·T` a cell that a tracked project file sets and agentcfg cannot edit there (the file has uncommitted changes, for example). `n/a` cells are read-only, and `a` leaves them out.
+`Sync now` runs `agentcfg sync` on the serving device and shows its outcome, including whether it pushed.
 
-In a project whose repo ships the item (see [Items a repo ships](#items-a-repo-ships)), `space` cycles a cell `on` (override), `repo` (subscribe), `off` (disable), running `give`, `give --repo-copy` and `deny`. An item only repos ship cycles `repo` and `off`. agentcfg learns what a repo ships from its checkout on this device, or from the device's record in `devices/<device>.toml` when no checkout is here. `a` follows the cells that cycle, and when they hold different values it sends them all to the start of the cycle, `on`, or `repo` for an item only repos ship.
+A cell shows `on`, `off`, `repo` (the agent uses the repo's own copy), `·` (the item has no entry), `plugin` (a plugin delivers the skill) or `n/a` (no device has that plugin installed for the agent). A faded `on` is a plugin with no entry, left as installed. `· R` marks a read-only cell and `· T` a cell that a tracked project file sets; hover a cell for the reason. `all` toggles the row for every agent and leaves out `n/a` cells. In a project whose repo ships the item (see [Items a repo ships](#items-a-repo-ships)), a cell cycles `on` (override), `repo` (subscribe), `off` (disable), running `give`, `give --repo-copy` and `deny`; an item only repos ship cycles `repo` and `off`. Choosing another device shows its recorded inventory, read-only.
 
-`+ add path…` opens a project by typed path. Other devices are view-only. A retired skill's cells, and cells agentcfg cannot enforce, are read-only. A change is written to agent config at once for user scope, for checkouts under `search_roots`, and for every checkout recorded on this device. To write a checkout outside `search_roots`, run `agentcfg sync` in it once. Agents read the change at their next session start, except that Claude picks up changes live.
+### Serving it to other devices
+
+One device, the hub, serves the dashboard to the others. Name it in `agentcfg.toml`, which every device reads:
+
+```toml
+[dashboard]
+hub = "desk"
+url = "http://desk.tail1234.ts.net:47811"
+```
+
+`url` is where the other devices open it, such as a Tailscale MagicDNS name or a LAN address, and its port is the port the hub listens on. On the hub, `agentcfg serve` listens on every interface at that port; `--host` limits it to one address. On any other device, `serve` listens on `127.0.0.1:47811` only, and `ui` opens the hub's `url`. Run `agentcfg install <repo-url> --serve` on the hub to keep the server running in the background.
+
+Every request to the dashboard's API carries a token, on loopback too. Each device keeps its own in `~/.config/agentcfg/dashboard.token`, created on first use and never committed. `agentcfg ui --print` on the hub prints a link that carries it; the browser keeps the token after the first visit. Anyone with the token can change the policy, so share it only with your own devices. The server speaks plain HTTP: reach it over a network you trust, such as a tailnet.
+
+A change made in the hub's dashboard is written on the hub and pushed; other devices take it at their next sync.
+
 
 ## How sync runs
 

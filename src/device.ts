@@ -20,12 +20,14 @@ export interface Triggers {
   timer: boolean;
   watch: boolean;
   gitHooks: boolean;
+  // Not a sync trigger: keeps the dashboard server running in the background.
+  serve: boolean;
 }
 
-export const TRIGGER_KEYS = { timer: "timer", watch: "watch", gitHooks: "git_hooks" } as const satisfies Record<keyof Triggers, string>;
-export const NO_TRIGGERS: Triggers = { timer: false, watch: false, gitHooks: false };
-// A device file written before [triggers] existed keeps every trigger it was installed with.
-export const LEGACY_TRIGGERS: Triggers = { timer: true, watch: true, gitHooks: true };
+export const TRIGGER_KEYS = { timer: "timer", watch: "watch", gitHooks: "git_hooks", serve: "serve" } as const satisfies Record<keyof Triggers, string>;
+export const NO_TRIGGERS: Triggers = { timer: false, watch: false, gitHooks: false, serve: false };
+// A device file written before [triggers] existed keeps every trigger it was installed with; serve came later.
+export const LEGACY_TRIGGERS: Triggers = { timer: true, watch: true, gitHooks: true, serve: false };
 
 function parseTriggers(file: string, t: unknown): Triggers {
   if (t === undefined) return { ...LEGACY_TRIGGERS };

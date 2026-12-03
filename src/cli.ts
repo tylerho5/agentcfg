@@ -55,7 +55,7 @@ interface CommandSpec {
   options?: [string, string, "list"?][];
   subcommands?: CommandSpec[];
   handler?: Handler;
-  raw?: (args: string[], deps: SyncDeps) => Promise<void>;
+  raw?: (args: string[], deps: SyncDeps, opts: Opts) => Promise<void>;
   hidden?: boolean;
 }
 
@@ -76,11 +76,15 @@ const TRIGGER_FLAGS: CommandSpec["options"] = [
   ["--no-watch", "Stop and remove the watcher"],
   ["--git-hooks", "Add post-checkout and post-merge hooks to checkouts under search_roots"],
   ["--no-git-hooks", "Remove agentcfg's post-checkout and post-merge hooks"],
+  ["--serve", "Keep the dashboard server running in the background"],
+  ["--no-serve", "Stop and remove the background dashboard server"],
 ];
 
 const installHandler: Handler = (inv, [url], o) => installDevice({
   repoUrl: url!, dryRun: inv.flags.dryRun,
-  triggers: { timer: o.timer as boolean | undefined, watch: o.watch as boolean | undefined, gitHooks: o.gitHooks as boolean | undefined },
+  triggers: {
+    timer: o.timer as boolean | undefined, watch: o.watch as boolean | undefined, gitHooks: o.gitHooks as boolean | undefined, serve: o.serve as boolean | undefined,
+  },
 }, inv.deps);
 
 const COMMANDS: CommandSpec[] = [
@@ -307,7 +311,16 @@ const COMMANDS: CommandSpec[] = [
       },
     ],
   },
-  { name: "ui", description: "Browse projects and toggle items per agent", raw: async (_a, deps) => (await import("./ui/app.js")).uiMain(deps) },
+  {
+    name: "serve", description: "Serve the dashboard: loopback here, every interface on the [dashboard] hub",
+    options: [["--host <addr>", "The address to listen on"], ["--port <n>", "The port to listen on"]],
+    raw: async (_a, deps, o) => (await import("./dashboard/cli.js")).serveCommand(deps, (argv) => run(argv, deps), o),
+  },
+  {
+    name: "ui", description: "Open the dashboard: the hub's, or this device's, which it starts when none answers",
+    options: [["--print", "Print the dashboard URL instead of opening it"], ["--port <n>", "The port of this device's dashboard"]],
+    raw: async (_a, deps, o) => (await import("./dashboard/cli.js")).uiCommand(deps, (argv) => run(argv, deps), o),
+  },
   { name: "watch", description: "Watch agent config and skill folders and sync on change", raw: (_a, deps) => watchMain(deps) },
   { name: "hook", args: "[args...]", description: "Entry point for agent and git hooks", hidden: true, raw: hook },
 ];
@@ -356,22 +369,22 @@ export async function run(argv: string[], deps: SyncDeps = {}): Promise<RunOutpu
       return;
     }
     if (spec.args) cmd.arguments(spec.args);
+    for (const [flags, desc, kind] of spec.options ?? []) {
+      if (kind === "list") cmd.option(flags, desc, collect, []);
+      else cmd.option(flags, desc);
+    }
     if (spec.raw) {
       const raw = spec.raw;
       cmd.allowUnknownOption().action(async (...params: unknown[]) => {
         const args = params.slice(0, cmd.registeredArguments.length).flat().filter((a): a is string => typeof a === "string");
         try {
-          await raw(args, deps);
+          await raw(args, deps, cmd.opts());
         } catch (e) {
           stderr += `${NAME} ${spec.name}: ${e instanceof Error ? e.message : String(e)}\n`;
           code = 2;
         }
       });
       return;
-    }
-    for (const [flags, desc, kind] of spec.options ?? []) {
-      if (kind === "list") cmd.option(flags, desc, collect, []);
-      else cmd.option(flags, desc);
     }
     cmd.option("--json", "Print the result as JSON").option("--dry-run", "Show the planned effects and write nothing").option("--yes", "Confirm a plan");
     cmd.action(async (...params: unknown[]) => {
