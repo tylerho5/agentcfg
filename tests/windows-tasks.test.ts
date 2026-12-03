@@ -122,7 +122,7 @@ describe("windows tasks", () => {
     await installServices(launch, { run, platform: "win32", state, uid: 501 });
     writeFileSync(join(home, ".config/agentcfg/watch.pid"), "4242\n");
     calls.length = 0;
-    const off = await installServices(launch, { run, platform: "win32", state, uid: 501, triggers: { timer: true, watch: false } });
+    const off = await installServices(launch, { run, platform: "win32", state, uid: 501, triggers: { timer: true, watch: false, serve: false } });
     expect(off.changed.map((c) => c.item)).toEqual(["service:watch"]);
     expect(calls).toEqual([
       ["schtasks", "/Query", "/TN", "agentcfg-sync"],
@@ -134,7 +134,7 @@ describe("windows tasks", () => {
     expect(state.keys["service:win32:watch"]).toBeUndefined();
 
     calls.length = 0;
-    const again = await installServices(launch, { run, platform: "win32", state, uid: 501, triggers: { timer: true, watch: false } });
+    const again = await installServices(launch, { run, platform: "win32", state, uid: 501, triggers: { timer: true, watch: false, serve: false } });
     expect(again.changed).toEqual([]);
     expect(calls).toEqual([["schtasks", "/Query", "/TN", "agentcfg-sync"]]);
   });
@@ -160,5 +160,33 @@ describe("windows tasks", () => {
     };
     expect(claimWatcher(pidFile, 7272, gone)).toEqual({ replaced: null });
     expect(readFileSync(pidFile, "utf8").trim()).toBe("7272");
+  });
+});
+
+describe("dashboard server task", () => {
+  it("runs the server as its own logon task guarded by serve.pid, and removes it with its node process", async () => {
+    const { run, calls } = fake();
+    const state = loadState();
+    const on = await installServices(launch, { run, platform: "win32", state, uid: 501, triggers: { timer: false, watch: false, serve: true } });
+    expect(on.changed.map((c) => c.item)).toEqual(["service:serve"]);
+    expect(calls.filter((c) => c.includes("/Create")).map((c) => c[4])).toEqual(["agentcfg-serve"]);
+    const vbs = readFileSync(join(home, ".config/agentcfg/serve.vbs"), "utf8");
+    expect(vbs).toContain(`""/opt/a/cli.js"" ""serve""`);
+    expect(vbs).toContain("serve.pid");
+    expect(vbs).toContain("CommandLine like '%cli.js%serve%'");
+    expect(readFileSync(join(home, ".config/agentcfg/serve.task.xml"), "utf16le")).toContain("<Description>agentcfg dashboard server</Description>");
+
+    writeFileSync(join(home, ".config/agentcfg/serve.pid"), "5151\n");
+    calls.length = 0;
+    const off = await installServices(launch, { run, platform: "win32", state, uid: 501, triggers: { timer: false, watch: false, serve: false } });
+    expect(off.changed.map((c) => c.summary)).toEqual(["Stopped and removed the agentcfg dashboard server"]);
+    expect(calls).toContainEqual(["taskkill", "/F", "/FI", "PID eq 5151", "/FI", "IMAGENAME eq node.exe"]);
+    for (const f of ["serve.vbs", "serve.task.xml", "serve.pid"]) expect(existsSync(join(home, ".config/agentcfg", f))).toBe(false);
+  });
+
+  it("leaves the server out when no triggers are given", async () => {
+    const { run, calls } = fake();
+    await installServices(launch, { run, platform: "win32", state: loadState(), uid: 501 });
+    expect(calls.filter((c) => c.includes("/Create")).map((c) => c[4])).toEqual(["agentcfg-sync", "agentcfg-watch"]);
   });
 });

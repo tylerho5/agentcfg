@@ -47,7 +47,8 @@ const resolveTriggers = (existing: Device | null, asked: Partial<Triggers> = {})
   ...Object.fromEntries(Object.entries(asked).filter(([, v]) => v !== undefined)),
 });
 
-const onOff = (t: Triggers) => `timer ${t.timer ? "on" : "off"}, watch ${t.watch ? "on" : "off"}, git hooks ${t.gitHooks ? "on" : "off"}`;
+const onOff = (t: Triggers) =>
+  `timer ${t.timer ? "on" : "off"}, watch ${t.watch ? "on" : "off"}, git hooks ${t.gitHooks ? "on" : "off"}, serve ${t.serve ? "on" : "off"}`;
 
 
 export const repoDirName = (url: string) => normalizeRemote(url).split(/[\\/]/).filter(Boolean).pop()!.replace(/\.git$/, "");
@@ -272,6 +273,7 @@ async function planInstall(p: PlanContext): Promise<Result> {
   add("triggers", "config", p.existing ? onOff(triggersOf(p.existing)) : "absent", onOff(p.triggers));
   add("service:sync", "config", p.triggers.timer ? "absent" : "-", p.triggers.timer ? `every ${SYNC_INTERVAL_MIN} minutes` : "absent");
   add("service:watch", "config", p.triggers.watch ? "absent" : "-", p.triggers.watch ? "at login" : "absent");
+  add("service:serve", "config", p.triggers.serve ? "absent" : "-", p.triggers.serve ? "at login" : "absent");
   add(`skill:${BUNDLED_SKILL}`, "source", "absent", "library");
   add("sync", "config", "absent", "first run");
 
