@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseToml, stringify } from "smol-toml";
 import type { Device } from "./device.js";
@@ -114,8 +114,13 @@ export function writeInventory(repo: string, inv: DeviceInventory): boolean {
   if (prev === JSON.stringify(next) || (prev === null && empty)) return false;
   mkdirSync(join(repo, DEVICES_DIR), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, stringify({ device: inv.device, observed_at: inv.observedAt, ...next }));
-  renameSync(tmp, file);
+  try {
+    writeFileSync(tmp, stringify({ device: inv.device, observed_at: inv.observedAt, ...next }));
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
   return true;
 }
 
