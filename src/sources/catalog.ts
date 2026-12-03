@@ -68,7 +68,7 @@ async function followHead(alias: string, def: SourceDef): Promise<string | null>
   return (await ensurePinTree(alias, head)) ? head : null;
 }
 
-export async function refreshSources(text: string): Promise<{ needsYou: NeedsYou[]; notes: Unchanged[]; text: string; moves: PinMove[] }> {
+export async function refreshSources(text: string, opts: { follow?: boolean } = {}): Promise<{ needsYou: NeedsYou[]; notes: Unchanged[]; text: string; moves: PinMove[] }> {
   const out = { needsYou: [] as NeedsYou[], notes: [] as Unchanged[], text, moves: [] as PinMove[] };
   const { policy } = parsePolicy(text, []);
   for (const [alias, def] of Object.entries(policy.sources)) {
@@ -88,7 +88,7 @@ export async function refreshSources(text: string): Promise<{ needsYou: NeedsYou
     } else if (fetched.state === "failed") {
       out.needsYou.push({ reason_code: "source_fetch_failed", action: `Could not fetch ${item} from ${url} (${fetched.detail}); check the URL and access, then sync again.` });
     }
-    const head = fetched.state === "ok" && def.follow ? await followHead(alias, def) : null;
+    const head = fetched.state === "ok" && opts.follow !== false && def.follow ? await followHead(alias, def) : null;
     if (head) {
       const { skills: _skills, ...fields } = def;
       out.text = writeSource(out.text, alias, { ...fields, pin: head });
@@ -107,8 +107,8 @@ export async function refreshSources(text: string): Promise<{ needsYou: NeedsYou
 
 // A build without follow support rewrites a source table without the key. A deliberate stop (--no-follow, --to)
 // changes only follow and pin, so a commit that drops follow and changes anything else is reported.
-export async function droppedFollows(repo: string, since: string): Promise<NeedsYou[]> {
-  const log = await runGit(repo, ["log", "--format=%H", `${since}..HEAD`, "--", POLICY_FILE]);
+export async function droppedFollows(repo: string, since: string, until = "HEAD"): Promise<NeedsYou[]> {
+  const log = await runGit(repo, ["log", "--format=%H", `${since}..${until}`, "--", POLICY_FILE]);
   if (log.status !== 0) return [];
   const sourcesAt = async (spec: string) => {
     const r = await runGit(repo, ["show", spec]);
