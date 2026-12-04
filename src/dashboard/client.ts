@@ -861,8 +861,11 @@ const healthView = () => h("div", { class: "stack" }, tilesSection(), trendsSect
 function openNeeds() {
   go("health");
   const panel = document.getElementById("needs");
-  panel?.focus({ preventScroll: true });
-  panel?.scrollIntoView({ block: "start" });
+  if (!panel) return;
+  panel.focus({ preventScroll: true });
+  // The header is sticky, so stop below it rather than under it.
+  const header = document.querySelector("header")?.offsetHeight ?? 0;
+  window.scrollTo({ top: panel.getBoundingClientRect().top + window.scrollY - header - 12 });
 }
 
 function healthChip(): HTMLElement {
@@ -908,8 +911,11 @@ function render() {
       ...TABS.map(([id, text]) => h("button", { "aria-current": state.tab === id ? "page" : false, onclick: () => go(id) }, text))),
     h("div", { class: "status" }, healthChip(),
       h("button", { class: "btn primary", disabled: state.busy, onclick: sync, title: "Pull, commit and push this hub's policy, then render it" }, state.busy ? "Working…" : "Sync now")));
+  // A re-render replaces every element, so focus on an element with an id moves to its replacement.
+  const focused = document.activeElement?.id;
   app.replaceChildren(header, h("main", { class: state.busy ? "busy" : "", "aria-busy": state.busy ? "true" : false },
     state.notice ? noticeView(state.notice) : null, VIEWS[state.tab]()));
+  if (focused) document.getElementById(focused)?.focus({ preventScroll: true });
 }
 
 function boot() {
