@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { runGit, type GitResult } from "./git.js";
+import { indexKey, indexView } from "./gitindex.js";
 import { appendJournal, utc } from "./journal.js";
 import { NAME } from "./name.js";
 import type { NeedsYou, Unchanged } from "./output.js";
@@ -116,6 +117,13 @@ interface IndexEntry {
 
 // undefined when git could not answer, null when the path is not in the index.
 async function indexEntry(wt: string, rel: string): Promise<IndexEntry | null | undefined> {
+  const at = await indexView(wt);
+  const key = at && indexKey(at, rel);
+  if (at && key !== null) {
+    const e = at.view.entries.get(key);
+    if (e) return { flag: e.tag.toUpperCase() === "S", blob: e.blob, stage: e.stage };
+    if (!at.view.dirs.has(key)) return null;
+  }
   const r = await git(wt, ["--literal-pathspecs", "ls-files", "-s", "-v", "-z", "--", rel]);
   if (r?.status !== 0) return undefined;
   const m = /^(\S) \d+ ([0-9a-f]+) (\d)\t/.exec(r.stdout.split("\0")[0] ?? "");
@@ -127,8 +135,6 @@ const contentBlob = (wt: string, rel: string) => out(wt, ["hash-object", "--", r
 const blobAt = (wt: string, rev: string, rel: string) => out(wt, ["rev-parse", "--verify", "-q", `${rev}:${rel}`]);
 const flag = (wt: string, rel: string, on: boolean) => git(wt, ["update-index", on ? "--skip-worktree" : "--no-skip-worktree", "--", rel]);
 const restore = (wt: string, rel: string) => git(wt, ["checkout-index", "-f", "--", rel]);
-// The repo's version of an overlaid file, for transforms that put a repo entry back.
-export const blobText = (wt: string, sha: string) => out(wt, ["cat-file", "blob", sha]);
 
 function journal(file: string, before: string, after: string) {
   try {

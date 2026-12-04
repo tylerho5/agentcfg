@@ -3,6 +3,7 @@ import { chmod, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "n
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { gitEnv, runGit } from "./git.js";
+import { indexKey, indexView, peekIndexView, tracks, type IndexAt } from "./gitindex.js";
 import { NAME } from "./name.js";
 import type { NeedsYou } from "./output.js";
 
@@ -87,11 +88,19 @@ function resolveWritePathSync(path: string): string {
   }
 }
 
+// The answer `git ls-files --error-unmatch` would give, from a loaded view; null when the view cannot tell.
+function fromView(at: IndexAt | null, rel: string): TrackedStatus | null {
+  const key = at && indexKey(at, rel, true);
+  return at && key !== null ? (tracks(at.view, key) ? "tracked" : "untracked") : null;
+}
+
 async function statusOf(path: string, bin: string): Promise<TrackedStatus> {
   if (!insideRepo(path)) return "untracked";
   const anchor = anchorDir(path);
   const rel = pathspec(anchor, path);
   if (rel === null) return "untracked";
+  const seen = bin === "git" ? fromView(await indexView(anchor), rel) : null;
+  if (seen) return seen;
   const r = await runGit(anchor, ["ls-files", "--error-unmatch", "--", rel], { bin }).catch((e: unknown) => ({
     status: null, stdout: "", stderr: "", error: e as Error,
   }));
@@ -103,6 +112,8 @@ function statusOfSync(path: string, bin: string): TrackedStatus {
   const anchor = anchorDir(path);
   const rel = pathspec(anchor, path);
   if (rel === null) return "untracked";
+  const seen = bin === "git" ? fromView(peekIndexView(anchor), rel) : null;
+  if (seen) return seen;
   const r = spawnSync(bin, ["ls-files", "--error-unmatch", "--", rel], { cwd: anchor, encoding: "utf8", env: gitEnv(), windowsHide: true, timeout: 10_000 });
   return classify(r.status, r.stderr ?? "", r.error);
 }
