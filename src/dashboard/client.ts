@@ -1,9 +1,9 @@
 // Runs in the browser. tsc compiles it to dist/dashboard/client.js, which the server sends as /client.js.
-import type { Cell, CommandJson, DeviceView, Grid, LogEvent, Outcome, Overview, Project, Row, SourceDiffOutcome, SourceView } from "./api.js";
+import type { Cell, CommandJson, DeviceView, Grid, LogEvent, MemoryView, Outcome, Overview, Project, Row, SourceDiffOutcome, SourceView, Trends } from "./api.js";
 
-// Reach answers what each agent gets and changes it; Sources keeps upstream skills current; Sync shows whether the
-// hub, and the devices that pull from it, have caught up.
-type Tab = "reach" | "sources" | "sync";
+// Reach answers what each agent gets and changes it; Sources keeps upstream skills current; Health shows whether the
+// hub's config and memory sync are working and whether the other devices have caught up.
+type Tab = "reach" | "sources" | "health";
 type Child = Node | string | null | undefined | false;
 
 interface Opened extends Project {
@@ -18,7 +18,7 @@ interface Notice {
   message?: string;
 }
 
-const TABS: [Tab, string][] = [["reach", "Reach"], ["sources", "Sources"], ["sync", "Sync"]];
+const TABS: [Tab, string][] = [["reach", "Reach"], ["sources", "Sources"], ["health", "Health"]];
 
 const state = {
   token: "",
@@ -118,7 +118,7 @@ function signOut(why: string) {
   store.set("agentcfg-token", null);
 }
 
-// ---- data the Sources and Sync views read -------------------------------------------------------------------
+// ---- data the Sources and Health views read -------------------------------------------------------------------
 
 // Each loads on first use and again after any write; a reload keeps showing the last value until the new one lands.
 const loads = {
@@ -126,6 +126,8 @@ const loads = {
   devices: () => api<DeviceView[]>("GET", "/api/devices"),
   log: () => run(["log"]),
   sources: () => api<SourceView[]>("GET", "/api/sources"),
+  memory: () => api<MemoryView>("GET", "/api/memory"),
+  trends: () => api<Trends>("GET", "/api/trends?days=14"),
 };
 type LoadKey = keyof typeof loads;
 type Loaded = { [K in LoadKey]: Awaited<ReturnType<(typeof loads)[K]>> };
@@ -548,7 +550,7 @@ function sourcesView(): HTMLElement {
     ...sources.map(sourceCard));
 }
 
-// ---- sync ---------------------------------------------------------------------------------------------------
+// ---- health -------------------------------------------------------------------------------------------------
 
 function ago(iso: string): string {
   const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
@@ -560,54 +562,193 @@ function ago(iso: string): string {
 
 const when = (iso: string) => h("time", { datetime: iso, title: new Date(iso).toLocaleString() }, ago(iso));
 
-function hubSection(): HTMLElement {
-  const o = state.overview!;
+// Everything that needs a person, from the hub's status and from memory sync, in one list.
+function needsItems(): { pending: boolean; failure: string | null; items: string[] } {
   const status = need("status");
+  const memory = need("memory");
   const r = status?.result;
-  const needs = r ? needsList(r) : null;
-  const healthy = r && !r.needs_you.length;
+  const items = [
+    ...(r ? [...new Set(r.needs_you.map((n) => n.action))] : []),
+    ...(memory?.needs ?? []).map((n) => `${n.text}.`),
+  ];
+  const failure = failed.status ?? (status && !r ? status.error ?? "Status failed" : null) ?? failed.memory ?? null;
+  return { pending: !status || !memory, failure, items };
+}
+
+function needsSection(): HTMLElement {
+  const o = state.overview!;
+  const { pending: loading, failure, items } = needsItems();
+  const r = need("status")?.result;
   const notes = r?.unchanged.filter((u) => u.reason_code !== "in_sync") ?? [];
   const inSync = r?.unchanged.find((u) => u.reason_code === "in_sync");
+  const checking = pending.has("status") || pending.has("memory");
   return h("section", { class: "panel section" },
     h("div", { class: "sectionhead" },
-      h("div", { class: "title" }, h("h2", {}, `Health of ${o.device}`),
-        h("p", { class: "muted" }, "Sync now pulls other devices' changes, commits this hub's, pushes them and renders agent config.")),
+      h("div", { class: "title" }, h("h2", {}, items.length ? "Needs you" : `${o.device} is healthy`),
+        h("p", { class: "muted" }, "From agentcfg status and memory status on the hub.")),
       h("div", { class: "sourceactions" },
-        h("button", { class: "btn", disabled: state.busy || pending.has("status"), onclick: () => { invalidate("status"); render(); } }, pending.has("status") ? "Checking…" : "Check again"))),
-    failed.status ? h("p", { class: "error" }, failed.status)
-    : !r ? h("p", { class: "muted" }, status ? status.error ?? "Status failed." : "Checking…")
-    : healthy ? h("p", { class: "healthy" }, inSync ? `${inSync.reason}.` : "Nothing needs you.")
-    : h("div", {}, h("h3", {}, "Needs you"), needs),
+        h("button", { class: "btn", disabled: state.busy || checking, onclick: () => { invalidate("status", "memory", "trends"); render(); } }, checking ? "Checking…" : "Check again"))),
+    failure ? h("p", { class: "error" }, failure) : null,
+    items.length ? h("ul", { class: "needs" }, ...items.map((a) => h("li", {}, a)))
+    : loading ? h("p", { class: "muted" }, "Checking…")
+    : h("p", { class: "healthy" }, inSync ? `${inSync.reason}. Memory sync has nothing waiting.` : "Nothing needs you."),
     notes.length ? h("ul", { class: "muted notes" }, ...notes.map((u) => h("li", {}, `${u.reason}.`))) : null);
 }
 
+const tile = (labelText: string, value: Child, sub: Child, tone = "") =>
+  h("div", { class: `panel tile ${tone}` }, h("div", { class: "tilelabel" }, labelText), h("div", { class: "tilevalue" }, value), h("div", { class: "tilesub" }, sub));
+
+// Three answers before any detail: is the hub's sync loop running, is memory moving, is anything waiting on you.
+function tilesSection(): HTMLElement {
+  const t = need("trends");
+  const m = need("memory");
+  const lastOk = t?.totals.lastOkSync;
+  const stale = (iso: string | null | undefined) => !iso || Date.now() - Date.parse(iso) > 86_400_000;
+  const failures = t ? t.totals.syncFailed : 0;
+  const conflicts = m ? m.conflicts.memory + m.conflicts.instructions : 0;
+  const collided = t ? t.totals.merges + t.totals.conflictCopies : 0;
+  return h("div", { class: "tiles" },
+    tile("Last good hub sync", t ? (lastOk ? ago(lastOk) : "Never") : "…",
+      t ? `${failures ? `${plural(failures, "failed run")} of ${t.totals.syncRuns}` : `${plural(t.totals.syncRuns, "run")}, none failed`} in ${t.days.length} days` : "",
+      t && stale(lastOk) ? "warn" : ""),
+    tile("Memory last pushed", m ? (!m.installed ? "Not set up" : m.lastPush ? ago(m.lastPush) : "Never") : "…",
+      m ? (!m.installed ? "No memory repo on the hub" : m.watcher ? "The watcher syncs memory on change" : "Watcher off: syncs only on demand") : "",
+      m && m.installed && (stale(m.lastPush) || !m.watcher) ? "warn" : ""),
+    tile("Conflict copies waiting", m ? String(conflicts) : "…",
+      t && collided ? `${t.totals.conflictCopies} of ${plural(collided, "colliding edit")} in ${t.days.length} days needed a person` : m ? "No colliding edits recorded" : "",
+      conflicts ? "warn" : ""));
+}
+
+// One row per device: when it last recorded its config inventory and when it last pushed memory.
 function devicesSection(): HTMLElement {
   const ds = need("devices");
+  const m = need("memory");
   const o = state.overview!;
+  const memoryOf = (d: string) => m?.devices.find((x) => x.device === d)?.lastPush ?? null;
+  const freshness = (iso: string | null, never: string) => iso
+    ? h("span", { class: "when" }, when(iso), Date.now() - Date.parse(iso) > 86_400_000 ? h("span", { class: "pill warn" }, "stale") : null)
+    : h("span", { class: "muted" }, never);
+  const names = [...new Set([...(ds ?? []).map((d) => d.device), ...(m?.devices ?? []).map((d) => d.device)])];
   return h("section", { class: "panel section" },
     h("div", { class: "sectionhead" }, h("div", { class: "title" }, h("h2", {}, "Devices"),
-      h("p", { class: "muted" }, "Each device records what it has installed when it syncs. A device that recorded after your change has it."))),
+      h("p", { class: "muted" }, "A device has your change once it records its config or pushes memory after you made it. Stale means over a day ago."))),
     failed.devices ? h("p", { class: "error" }, failed.devices)
     : !ds ? h("p", { class: "muted" }, "Loading…")
-    : h("ul", { class: "devices" }, ...ds.map((d) => {
-      const agents = [...new Set(d.plugins.map((p) => p.agent))];
-      const summary = [
-        h("span", { class: "name" }, d.device),
-        d.hub ? h("span", { class: "pill hub" }, "hub") : null,
-        d.self && !d.hub ? h("span", { class: "pill" }, "serving") : null,
-        h("span", { class: "spacer" }),
-        h("span", { class: "muted" }, plural(d.plugins.length, "plugin")),
-        h("span", { class: "muted when" }, d.observedAt ? when(d.observedAt) : "never recorded"),
-      ];
-      const body = agents.length || d.external.length
-        ? [
-          ...agents.map((a) => h("div", { class: "group" }, h("h3", {}, label(a)),
-            h("ul", {}, ...d.plugins.filter((p) => p.agent === a).map((p) => h("li", {}, h("code", {}, p.id), ` ${p.scope}${p.enabled ? "" : ", disabled"}`))))),
-          d.external.length ? h("div", { class: "group" }, h("h3", {}, "Connectors and team skills"), h("ul", {}, ...d.external.map((x) => h("li", {}, h("code", {}, x))))) : null,
-        ]
-        : [h("p", { class: "muted" }, d.observedAt ? "No plugins or connectors recorded." : `${d.device === o.device ? "This hub" : d.device} has no devices/ record until its next sync.`)];
-      return h("li", {}, fold(`device-${d.device}`, summary, ...body));
-    })));
+    : h("div", { class: "scroll" }, h("table", { class: "devicetable" },
+      h("tr", {}, ...["Device", "Config recorded", "Memory pushed", "Plugins"].map((t) => h("th", { scope: "col" }, t))),
+      ...names.map((name) => {
+        const d = ds.find((x) => x.device === name);
+        const agents = [...new Set((d?.plugins ?? []).map((p) => p.agent))];
+        const plugins = d && (agents.length || d.external.length)
+          ? fold(`device-${name}`, plural(d.plugins.length, "plugin"),
+            ...agents.map((a) => h("div", { class: "group" }, h("h3", {}, label(a)),
+              h("ul", {}, ...d.plugins.filter((p) => p.agent === a).map((p) => h("li", {}, h("code", {}, p.id), ` ${p.scope}${p.enabled ? "" : ", disabled"}`))))),
+            d.external.length ? h("div", { class: "group" }, h("h3", {}, "Connectors and team skills"), h("ul", {}, ...d.external.map((x) => h("li", {}, h("code", {}, x))))) : null)
+          : h("span", { class: "muted" }, "None recorded");
+        return h("tr", {},
+          h("th", { scope: "row" }, h("span", { class: "name" }, name), " ", d?.hub || o.hub?.device === name ? h("span", { class: "pill hub" }, "hub") : null),
+          // A device writes a record only once it has a plugin or connector to record.
+          h("td", {}, freshness(d?.observedAt || null, "No record yet")),
+          h("td", {}, m?.installed ? freshness(memoryOf(name), "Never") : h("span", { class: "muted" }, "–")),
+          h("td", {}, plugins));
+      }))));
+}
+
+// ---- charts -------------------------------------------------------------------------------------------------
+
+interface Series {
+  label: string;
+  cls: string;
+  values: number[];
+}
+
+// A clean top for the y axis: 1, 2 or 5 times a power of ten.
+function niceMax(n: number): number {
+  if (n <= 0) return 1;
+  const p = 10 ** Math.floor(Math.log10(n));
+  return [1, 2, 5, 10].map((m) => m * p).find((v) => v >= n)!;
+}
+
+const shortDay = (day: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
+
+// Stacked columns, one per day, from a shared baseline; the whole day slot is the hover and focus target.
+function columnChart(title: string, sub: string, days: string[], series: Series[], unit: string): HTMLElement {
+  const totals = days.map((_, i) => series.reduce((s, x) => s + x.values[i]!, 0));
+  const top = niceMax(Math.max(...totals));
+  const tip = h("div", { class: "tip", role: "status", hidden: true });
+  const show = (i: number, slot: HTMLElement) => {
+    tip.replaceChildren(
+      h("div", { class: "tipday" }, shortDay(days[i]!)),
+      ...series.map((s) => h("div", { class: "tiprow" }, h("span", { class: `key ${s.cls}` }), h("strong", {}, String(s.values[i])), h("span", {}, s.label))));
+    tip.hidden = false;
+    const plot = slot.parentElement!;
+    const x = slot.offsetLeft + slot.offsetWidth / 2;
+    tip.style.left = `${Math.min(Math.max(x, 70), plot.clientWidth - 70)}px`;
+  };
+  const hide = () => (tip.hidden = true);
+  const cols = days.map((d, i) => {
+    const slot = h("div", {
+      class: "slot", tabindex: 0, "aria-label": `${shortDay(d)}: ${series.map((s) => `${s.values[i]} ${s.label.toLowerCase()}`).join(", ")}`,
+    }, h("div", { class: "colstack" }, ...series.filter((s) => s.values[i]! > 0).map((s) =>
+      h("div", { class: `seg ${s.cls}`, style: `height:${(s.values[i]! / top) * 100}%` }))));
+    slot.addEventListener("pointerenter", () => show(i, slot));
+    slot.addEventListener("focus", () => show(i, slot));
+    slot.addEventListener("pointerleave", hide);
+    slot.addEventListener("blur", hide);
+    return slot;
+  });
+  const ticks = [top, top / 2, 0];
+  const labelAt = (i: number) => i === 0 || i === days.length - 1 || i === Math.floor((days.length - 1) / 2);
+  return h("section", { class: "panel chart" },
+    h("h3", { class: "charttitle" }, title),
+    h("p", { class: "muted chartsub" }, sub),
+    series.length > 1 ? h("div", { class: "legend" }, ...series.map((s) => h("span", {}, h("span", { class: `swatch ${s.cls}` }), s.label))) : null,
+    !totals.some((t) => t > 0) ? h("p", { class: "muted empty" }, `No ${unit} recorded in these ${days.length} days.`) : h("div", { class: "plotwrap" },
+      h("div", { class: "yaxis", "aria-hidden": "true" }, ...ticks.map((t) => h("span", {}, String(t)))),
+      h("div", { class: "plot" }, ...ticks.map((_, i) => h("div", { class: "grid", style: `top:${(i / (ticks.length - 1)) * 100}%` })), ...cols, tip),
+      h("div", { class: "xaxis", "aria-hidden": "true" }, ...days.map((d, i) => h("span", {}, labelAt(i) ? shortDay(d) : "")))),
+    fold(`table-${title}`, "Table",
+      h("div", { class: "scroll" }, h("table", {},
+        h("tr", {}, h("th", { scope: "col" }, "Day"), ...series.map((s) => h("th", { scope: "col" }, s.label))),
+        ...days.map((d, i) => h("tr", {}, h("td", {}, shortDay(d)), ...series.map((s) => h("td", {}, String(s.values[i])))))))));
+}
+
+function trendsSection(): HTMLElement {
+  const t = need("trends");
+  if (!t) return h("p", { class: "muted" }, failed.trends ?? "Loading history…");
+  const refused = t.totals.pushesRefused ? `, ${plural(t.totals.pushesRefused, "push", "pushes")} refused` : "";
+  return h("div", { class: "charts" },
+    columnChart("Hub sync runs per day", `${plural(t.totals.syncRuns, "run")}, ${t.totals.syncFailed} failed${refused}. A day with no runs means the hub's sync loop did not run.`,
+      t.days, [
+        { label: "Succeeded", cls: "s1", values: t.sync.map((d) => d.ok) },
+        { label: "Failed or refused", cls: "bad", values: t.sync.map((d) => d.failed) },
+      ], "sync runs"),
+    columnChart("Memory files synced per day", `${plural(t.totals.memoryFiles, "file")} pushed or pulled in ${plural(t.totals.memoryPasses, "pass", "passes")}, ${plural(t.totals.conflictCopies, "conflict copy", "conflict copies")}, ${t.totals.memoryFailed} failed.`,
+      t.days, [{ label: "Files", cls: "s1", values: t.memory.map((d) => d.files) }], "memory files"));
+}
+
+// Read-only: settling a conflict copy means reading the two versions, and their names and contents stay on the hub.
+function memorySection(): HTMLElement {
+  const m = need("memory");
+  const o = state.overview!;
+  const row = (k: string, v: Child) => [h("dt", {}, k), h("dd", {}, v)];
+  return h("section", { class: "panel section" },
+    h("div", { class: "sectionhead" }, h("div", { class: "title" }, h("h2", {}, "Memory stores"),
+      h("p", { class: "muted" }, `Read-only here. File names and contents stay on ${o.device}; settle conflict copies there with agentcfg memory conflicts list and resolve.`))),
+    failed.memory ? h("p", { class: "error" }, failed.memory)
+    : !m ? h("p", { class: "muted" }, "Loading…")
+    : !m.installed ? h("p", { class: "muted" }, `${m.why}.`)
+    : h("div", {},
+      h("ul", { class: "stores" }, ...m.stores.map((s) => h("li", {},
+        h("code", {}, s.id),
+        h("span", { class: `pill ${s.state === "ok" ? "applied" : s.state === "skipped" ? "warn" : ""}` }, s.state === "ok" ? "syncing" : s.state === "off" ? "off" : "skipped"),
+        h("span", { class: "muted" }, plural(s.folders, "folder"))))),
+      h("dl", { class: "kv" },
+        ...row("Last pull", m.lastPull ? when(m.lastPull) : "Never"),
+        ...row("Last push", m.lastPush ? when(m.lastPush) : "Never"),
+        ...row("Held for other devices", plural(m.held, "project")),
+        ...row("Unresolved folders", String(m.unresolved)),
+        ...row("Conflict copies", `${m.conflicts.memory} memory, ${m.conflicts.instructions} instruction ${m.conflicts.instructions === 1 ? "file" : "files"}`))));
 }
 
 // One render writes a link per item and agent; rows that share a moment and a change read as one.
@@ -638,13 +779,17 @@ function activitySection(): HTMLElement {
   const shown = events.slice(0, state.logLimit);
   const line = ({ first: e, items, agents }: Batch) => e.event === "commit"
     ? h("tr", { class: "commitrow" }, h("td", {}, when(e.timestamp)), h("td", { colspan: 3 }, h("code", {}, (e.after ?? "").slice(0, 7)), " ", e.subject ?? ""))
-    : h("tr", {}, h("td", {}, when(e.timestamp)),
-      h("td", { class: "items" }, ...items.map((i) => h("code", {}, i))),
-      h("td", {}, `${agents.length === all && all > 1 ? "Every agent" : agents.map(label).join(", ")}, ${e.scope ?? ""}`),
-      h("td", {}, `${e.before ?? ""} → ${e.after ?? ""}`, e.reason_code ? h("span", { class: "muted" }, ` ${e.reason_code}`) : null));
+    : e.event === "memory_sync"
+      ? h("tr", {}, h("td", {}, when(e.timestamp)), h("td", {}, "Memory sync"), h("td", {}, (e.scope ?? "").replace(/^device:/, "")),
+        h("td", {}, `${e.pushed ?? 0} pushed, ${e.pulled ?? 0} pulled${e.fellBack ? `, ${plural(e.fellBack, "conflict copy", "conflict copies")}` : ""}`,
+          e.reason_code ? h("span", { class: "muted" }, ` ${e.reason_code}`) : null))
+      : h("tr", {}, h("td", {}, when(e.timestamp)),
+        h("td", { class: "items" }, ...items.map((i) => h("code", {}, i))),
+        h("td", {}, `${agents.length === all && all > 1 ? "Every agent" : agents.map(label).join(", ")}, ${e.scope ?? ""}`),
+        h("td", {}, `${e.before ?? ""} → ${e.after ?? ""}`, e.reason_code ? h("span", { class: "muted" }, ` ${e.reason_code}`) : null));
   return h("section", { class: "panel section" },
     h("div", { class: "sectionhead" }, h("div", { class: "title" }, h("h2", {}, "Recent activity"),
-      h("p", { class: "muted" }, `Policy commits and the changes ${state.overview!.device} wrote to agent config, newest first.`))),
+      h("p", { class: "muted" }, `Policy commits, memory passes and the changes ${state.overview!.device} wrote to agent config, newest first.`))),
     failed.log ? h("p", { class: "error" }, failed.log)
     : !log ? h("p", { class: "muted" }, "Loading…")
     : !events.length ? h("p", { class: "muted" }, "Nothing recorded on this hub yet.")
@@ -655,16 +800,15 @@ function activitySection(): HTMLElement {
         : null));
 }
 
-const syncView = () => h("div", { class: "stack" }, hubSection(), devicesSection(), activitySection());
+const healthView = () => h("div", { class: "stack" }, needsSection(), tilesSection(), devicesSection(), trendsSection(), memorySection(), activitySection());
 
 // ---- shell --------------------------------------------------------------------------------------------------
 
 function healthChip(): HTMLElement {
-  const s = need("status");
-  const r = s?.result;
-  const n = r ? new Set(r.needs_you.map((x) => x.action)).size : 0;
-  const [cls, text] = failed.status || (s && !r) ? ["error", "Status failed"] : !r ? ["", "Checking…"] : n ? ["planned", `${n} need${n === 1 ? "s" : ""} you`] : ["applied", "Healthy"];
-  return h("button", { class: `chip pill ${cls}`, onclick: () => go("sync"), title: "Open Sync" }, text);
+  const { pending: loading, failure, items } = needsItems();
+  const n = items.length;
+  const [cls, text] = failure ? ["error", "Status failed"] : n ? ["planned", `${n} need${n === 1 ? "s" : ""} you`] : loading ? ["", "Checking…"] : ["applied", "Healthy"];
+  return h("button", { class: `chip pill ${cls}`, onclick: () => go("health"), title: "Open Health" }, text);
 }
 
 function loginView(): HTMLElement {
@@ -686,7 +830,7 @@ function loginView(): HTMLElement {
   input, h("button", { class: "btn primary" }, "Open the dashboard"));
 }
 
-const VIEWS: Record<Tab, () => HTMLElement> = { reach: reachView, sources: sourcesView, sync: syncView };
+const VIEWS: Record<Tab, () => HTMLElement> = { reach: reachView, sources: sourcesView, health: healthView };
 
 function render() {
   const app = document.getElementById("app")!;

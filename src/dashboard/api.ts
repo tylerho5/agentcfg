@@ -60,6 +60,11 @@ export interface LogEvent {
   after?: string;
   reason_code?: string;
   subject?: string;
+  // a memory_sync event's file counts
+  pushed?: number;
+  pulled?: number;
+  resolved?: number;
+  fellBack?: number;
 }
 
 // What running a command returned. confirm holds the argv to send back with yes: true when the result is a plan
