@@ -77,14 +77,8 @@ function h(tag: string, attrs: Record<string, unknown> = {}, ...children: Child[
   return el;
 }
 
-function closeIcon(): SVGElement {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  for (const [k, v] of Object.entries({ viewBox: "0 0 16 16", width: "16", height: "16", fill: "none", stroke: "currentColor", "stroke-width": "1.5", "stroke-linecap": "round", "aria-hidden": "true" })) svg.setAttribute(k, v);
-  svg.innerHTML = '<path d="M4 4l8 8M12 4l-8 8"/>';
-  return svg;
-}
-
-const closeButton = (label: string, onclick: () => void) => h("button", { class: "iconbtn", "aria-label": label, title: label, onclick }, closeIcon());
+// The glyph comes from the stylesheet; the label names the action.
+const closeButton = (label: string, onclick: () => void) => h("button", { class: "iconbtn", "aria-label": label, title: label, onclick });
 
 // The hub serves plain HTTP to other devices, where the async clipboard API is missing, so copying falls back to a selection.
 async function copyText(text: string): Promise<boolean> {
@@ -1189,64 +1183,10 @@ function boot() {
   void work(refresh);
 }
 
-// ---- design system picker (prototype) -------------------------------------------------------------------------
-
-// Sets html[data-ds] from ?ds=, then the saved choice, then the first system. Wiring follows the prototype picker spec,
-// except that the choice lives in ?ds=<name> and localStorage and switching restyles in place instead of re-mounting.
-function designPicker() {
-  const picker = document.querySelector<HTMLElement>(".proto-picker");
-  if (!picker) return;
-  const highlight = picker.querySelector<HTMLElement>(".proto-picker-highlight")!;
-  const items = [...picker.querySelectorAll<HTMLButtonElement>(".proto-picker-item:not(.proto-picker-replay)")];
-  const names = items.map((el) => el.dataset.ds ?? "");
-  let current = 0;
-
-  function moveHighlight() {
-    const el = items[current]!;
-    highlight.style.width = `${el.offsetWidth}px`;
-    highlight.style.transform = `translateX(${el.offsetLeft}px)`;
-  }
-
-  function setActive(i: number) {
-    if (i < 0 || i >= items.length) return;
-    current = i;
-    items.forEach((el, j) => {
-      el.toggleAttribute("data-active", j === i);
-      if (j === i) el.setAttribute("aria-current", "true");
-      else el.removeAttribute("aria-current");
-    });
-    moveHighlight();
-    document.documentElement.dataset.ds = names[i];
-    store.set("agentcfg-ds", names[i]!);
-    const url = new URL(location.href);
-    url.searchParams.set("ds", names[i]!);
-    history.replaceState(null, "", url);
-  }
-
-  items.forEach((el, i) => el.addEventListener("click", () => setActive(i)));
-  window.addEventListener("resize", moveHighlight);
-  document.addEventListener("keydown", (e) => {
-    const t = e.target as HTMLElement;
-    if (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable) return;
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    const n = parseInt(e.key, 10);
-    if (n >= 1 && n <= items.length) setActive(n - 1);
-    else if (e.key === "ArrowRight") setActive((current + 1) % items.length);
-    else if (e.key === "ArrowLeft") setActive((current - 1 + items.length) % items.length);
-  });
-
-  const asked = [new URLSearchParams(location.search).get("ds"), store.get("agentcfg-ds")].map((n) => names.indexOf(n ?? "")).find((i) => i >= 0);
-  setActive(asked ?? 0);
-  // Enable the slide only after first paint, so load doesn't animate.
-  requestAnimationFrame(() => requestAnimationFrame(() => picker.setAttribute("data-ready", "")));
-}
-
-designPicker();
-
 const fromHash = /(?:^#|&)token=([^&]+)/.exec(location.hash);
 if (fromHash) {
   store.set("agentcfg-token", decodeURIComponent(fromHash[1]!));
-  history.replaceState(null, "", location.pathname + location.search);
+  history.replaceState(null, "", location.pathname);
 }
 state.token = store.get("agentcfg-token") ?? "";
 try {
