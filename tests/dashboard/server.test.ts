@@ -7,7 +7,8 @@ import type { Runner } from "../../src/exec.js";
 import { dirname, join } from "node:path";
 import type { DeviceView, Grid, MemoryView, Outcome, Overview, SourceDiffOutcome, SourceView, Trends } from "../../src/dashboard/api.js";
 import { journalFile } from "../../src/journal.js";
-import { dashboardServer } from "../../src/dashboard/server.js";
+import { dashboardServer, type Exec } from "../../src/dashboard/server.js";
+import { NAME } from "../../src/name.js";
 import { BASE_POLICY, okRunner, setupCli, type Fixture } from "../helpers/cli-fixture.js";
 import { git } from "../helpers/git.js";
 import { makeUpstream } from "../helpers/upstream.js";
@@ -27,11 +28,11 @@ afterEach(async () => {
   fx = undefined;
 });
 
-async function start(policy = BASE_POLICY, files: Record<string, string> = {}, prepare?: (fx: Fixture) => Promise<void>) {
+async function start(policy = BASE_POLICY, files: Record<string, string> = {}, prepare?: (fx: Fixture) => Promise<void>, exec: Exec = runResult) {
   fx = setupCli(policy, files);
   const deps = fx.deps;
   await prepare?.(fx);
-  server = dashboardServer({ token: TOKEN, deps, exec: (argv, expect) => runResult(argv, deps, { expect }) });
+  server = dashboardServer({ token: TOKEN, deps, exec });
   await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const call = async <T>(method: string, path: string, body?: unknown, token: string | null = TOKEN) => {
@@ -446,6 +447,32 @@ it("a plan preview writes nothing: the skills repo keeps its HEAD and working tr
   expect(dirty(fx)).toBe(tree);
   expect(fx.policy()).toBe(policy);
   expect(git(fx.clone, "log", "-1", "--format=%s")).toBe("seed");
+});
+
+it("a command that finds the sync lock held comes back busy at once, runs once, and waits on nothing", async () => {
+  const runs: string[][] = [];
+  const { call, fx } = await start(BASE_POLICY, {}, undefined, (argv, deps, o) => (runs.push(argv), runResult(argv, deps, o)));
+  writeFileSync(join(fx.home, ".config", NAME, "sync.lock"), JSON.stringify({ pid: 1, host: "x", at: Date.now(), owner: "other" }));
+  const policy = fx.policy();
+  const stderr = vi.spyOn(process.stderr, "write");
+  try {
+    const started = Date.now();
+    const toggled = (await call<Outcome>("POST", "/api/toggle", { project: "", item: "skill:pr", agents: ["antigravity"] })).body;
+    expect(toggled.result?.status).toBe("refused");
+    expect(toggled.result?.unchanged.map((u) => u.reason_code)).toEqual(["sync_busy"]);
+    expect(toggled.confirm).toBeUndefined();
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toContain("--dry-run");
+
+    const synced = (await call<Outcome>("POST", "/api/run", { argv: ["sync"] })).body;
+    expect(synced.result?.unchanged.map((u) => u.reason_code)).toEqual(["sync_busy"]);
+    expect(runs).toHaveLength(2);
+    expect(Date.now() - started).toBeLessThan(20_000);
+    expect(stderr).not.toHaveBeenCalled();
+  } finally {
+    stderr.mockRestore();
+  }
+  expect(fx.policy()).toBe(policy);
 });
 
 it("applies a wide change only with a plan the server issued for that exact argv, once and while it is fresh", async () => {
