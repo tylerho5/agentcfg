@@ -275,7 +275,7 @@ ul.facts { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-w
 .needspanel ul.needs li:last-child { border-bottom: 0; }
 .needspanel ul.needs li::before { display: none; }
 .needtext { flex: 1 1 28ch; min-width: 0; }
-.needacts { display: flex; gap: 6px; margin-left: auto; }
+.needacts { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .needtext code, .notes code { overflow-wrap: anywhere; }
 .okline { display: flex; align-items: center; gap: 4px 1ch; flex-wrap: wrap; min-height: 24px; }
 .okline strong { font-weight: 600; }

@@ -56,6 +56,7 @@ it("serves the page and client to anyone, and the API only with the token", asyn
   const client = await fetch(`${base}/client.js`);
   expect(client.headers.get("content-type")).toMatch(/javascript/);
   expect(await client.text()).toContain("/api/toggle");
+  expect((await fetch(`${base}/prose.js`)).headers.get("content-type")).toMatch(/javascript/);
 
   expect((await call("GET", "/api/overview", undefined, null)).status).toBe(401);
   expect((await call("GET", "/api/overview", undefined, "wrong-token")).status).toBe(401);

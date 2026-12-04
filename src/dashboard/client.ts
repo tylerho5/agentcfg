@@ -1,5 +1,6 @@
 // Runs in the browser. tsc compiles it to dist/dashboard/client.js, which the server sends as /client.js.
 import type { Cell, CommandJson, DeviceView, Grid, LogEvent, MemoryView, Outcome, Overview, Project, Row, SourceDiffOutcome, SourceView, Trends } from "./api.js";
+import { copyLabels, prose } from "./prose.js";
 
 // Reach answers what each agent gets and changes it; Sources keeps upstream skills current; Health shows whether the
 // hub's config and memory sync are working and whether the other devices have caught up.
@@ -729,39 +730,17 @@ function localTime(iso: string): string {
   return d.toLocaleString(undefined, today ? { hour: "numeric", minute: "2-digit" } : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
-const STOP_WORDS = new Set(["again", "then", "there", "to", "and", "on", "with", "from", "in", "once", "or", "for", "first", "here"]);
-
-// Splits CLI text into plain runs, agentcfg commands and ISO timestamps, so commands read as code and times as local times.
+// CLI text with commands as code and times as local times; commands holds each one that can be copied as it stands.
 function richText(text: string): { parts: Child[]; commands: string[] } {
   const parts: Child[] = [];
   const commands: string[] = [];
-  const re = /(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)|\bagentcfg(?= )/g;
-  let at = 0;
-  for (let m = re.exec(text); m; m = re.exec(text)) {
-    if (m[1]) {
-      parts.push(text.slice(at, m.index), h("time", { datetime: m[1], title: new Date(m[1]).toLocaleString() }, old(m[1]) ? localTime(m[1]) : `${localTime(m[1])} (${ago(m[1])})`));
-      at = re.lastIndex;
-      continue;
-    }
-    const words: string[] = [];
-    const word = /\s+(\S+)/y;
-    word.lastIndex = re.lastIndex;
-    let end = re.lastIndex;
-    for (let w = word.exec(text); w; w = word.exec(text)) {
-      const core = w[1]!.replace(/[,.;:)]+$/, "");
-      if (!core || STOP_WORDS.has(core) || /^[A-Z(]/.test(core)) break;
-      words.push(core);
-      end = w.index + w[0].length - (w[1]!.length - core.length);
-      if (core !== w[1]) break;
-    }
-    if (!words.length) continue;
-    const command = `agentcfg ${words.join(" ")}`;
-    parts.push(text.slice(at, m.index), h("code", {}, command));
-    commands.push(command);
-    at = end;
-    re.lastIndex = end;
+  for (const s of prose(text)) {
+    if ("time" in s) parts.push(h("time", { datetime: s.time, title: new Date(s.time).toLocaleString() }, old(s.time) ? localTime(s.time) : `${localTime(s.time)} (${ago(s.time)})`));
+    else if ("code" in s) {
+      parts.push(h("code", {}, s.code));
+      if (s.copy && !commands.includes(s.code)) commands.push(s.code);
+    } else parts.push(s.text);
   }
-  parts.push(text.slice(at));
   return { parts, commands };
 }
 
@@ -831,11 +810,12 @@ function needsSection(): HTMLElement {
     failure ? h("p", { class: "error" }, failure) : null,
     items.length ? h("ul", { class: "needs" }, ...items.map((n) => {
       const { parts, commands } = richText(n.text);
+      const labels = copyLabels(commands);
       const act = needAction(n);
       return h("li", {}, h("div", { class: "needtext" }, ...parts),
         act || commands.length ? h("div", { class: "needacts" },
           act ? h("button", { class: "btn small", "aria-label": act.name, disabled: state.busy, onclick: act.run }, act.text) : null,
-          commands.length ? copyButton(commands.join("\n"), commands.length === 1 ? "Copy" : "Copy both", `Copy ${commands.join(" and ")}`) : null) : null);
+          ...commands.map((c, i) => copyButton(c, labels[i]!, `Copy ${c}`))) : null);
     })) : null,
     notesLine);
 }
