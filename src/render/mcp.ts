@@ -16,7 +16,8 @@ import { EditConflictError, editFile, TrackedCheckError, TrackedPathError } from
 import { setPath } from "../jsonedit.js";
 import { NAME } from "../name.js";
 import { agentLabel, type Change, type NeedsYou, type Unchanged } from "../output.js";
-import { blobText, OverlayBusyError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
+import { blobText } from "../gitindex.js";
+import { OverlayBusyError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
 import { effective, explain, repoChoice } from "../policy/resolve.js";
 import type { McpDef, Policy } from "../policy/types.js";
 import { getSecret } from "../secrets.js";

@@ -14,7 +14,8 @@ export type CommandRunner = (cmd: Toggle, yes: boolean) => Promise<Result>;
 
 export function commandRunner(deps: SyncDeps): CommandRunner {
   return (cmd, yes) => {
-    const inv: Invocation = { argv: yes ? [...cmd.argv, "--yes"] : cmd.argv, flags: { json: false, dryRun: false, yes }, deps };
+    // No lock wait: Ink does not intercept the wait notice on stderr, and the busy result shows in the status line.
+    const inv: Invocation = { argv: yes ? [...cmd.argv, "--yes"] : cmd.argv, flags: { json: false, dryRun: false, yes }, deps: { ...deps, lockWaitMs: 0 } };
     const flags = { agent: cmd.agents, repo: cmd.repo ? [cmd.repo] : undefined, repoCopy: cmd.repoCopy };
     return reachCommand(inv, cmd.command, cmd.item, flags);
   };

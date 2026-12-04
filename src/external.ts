@@ -6,6 +6,7 @@ import { builtinAgents, envDir, type Env } from "./agents/registry.js";
 import { discoverCheckouts, expandHome, type Checkout, type Device } from "./device.js";
 import { runCommand, type Runner } from "./exec.js";
 import { runGit } from "./git.js";
+import { indexedText, indexKey, indexView, listed } from "./gitindex.js";
 import type { DeviceInventory, PluginEntry } from "./inventory.js";
 import { NAME } from "./name.js";
 import { agentLabel } from "./output.js";
@@ -379,9 +380,27 @@ async function connectors(run: Runner, previous: Record<string, Readonly<Externa
   }
 }
 
-async function tracked(dir: string, paths: string[]): Promise<string[]> {
-  const r = await runGit(dir, ["ls-files", "-z", "--", ...paths]);
+async function tracked(dir: string, path: string): Promise<string[]> {
+  const at = await indexView(dir);
+  const key = at && indexKey(at, path, true);
+  if (at && key !== null) return listed(at, key);
+  const r = await runGit(dir, ["ls-files", "-z", "--", path]);
   return r.status === 0 ? r.stdout.split("\0").filter(Boolean) : [];
+}
+
+async function skipWorktree(dir: string, file: string): Promise<boolean | undefined> {
+  const at = await indexView(dir);
+  const key = at && indexKey(at, file, true);
+  const e = at && key !== null ? at.view.entries.get(key) : undefined;
+  if (e) return e.tag === "S";
+  return (await runGit(dir, ["ls-files", "-v", "--", file]).catch(() => null))?.stdout.startsWith("S ");
+}
+
+async function committedText(dir: string, file: string): Promise<string | null> {
+  const text = await indexedText(dir, file);
+  if (text !== undefined) return text;
+  const r = await runGit(dir, ["show", `:${file}`]).catch(() => null);
+  return r?.status === 0 ? r.stdout : null;
 }
 
 function realOrNull(path: string): string | null {
@@ -403,7 +422,7 @@ async function repos(env: Env, checkouts: Checkout[], previous: Record<string, R
   for (const c of checkouts) {
     if (!c.identity) continue;
     for (const root of roots) {
-      const files = await tracked(c.path, [root]);
+      const files = await tracked(c.path, root);
       const folders = new Set(files.filter((f) => f.endsWith("/SKILL.md") && f.split("/").length === root.split("/").length + 2).map((f) => f.split("/").at(-2)!));
       if (!folders.size) continue;
       const s = slot(skills, c.identity);
@@ -414,12 +433,11 @@ async function repos(env: Env, checkouts: Checkout[], previous: Record<string, R
       agents.filter((a) => a.skillRoots.project.some((r) => reaches(r.path))).forEach((a) => s.agents.add(a.id));
     }
     for (const file of mcpFiles) {
-      if (!(await tracked(c.path, [file])).includes(file)) continue;
+      if (!(await tracked(c.path, file)).includes(file)) continue;
       const s = slot(servers, c.identity);
       // A file agentcfg edits under skip-worktree is read as the index has it, so its edits never read as the team's.
-      const flagged = (await runGit(c.path, ["ls-files", "-v", "--", file]).catch(() => null))?.stdout.startsWith("S ");
-      const committed = flagged ? await runGit(c.path, ["show", `:${file}`]).catch(() => null) : null;
-      const doc = flagged ? (committed?.status === 0 ? parseOrNull(committed.stdout) : null) : readJson(join(c.path, file));
+      const committed = (await skipWorktree(c.path, file)) ? await committedText(c.path, file) : undefined;
+      const doc = committed === undefined ? readJson(join(c.path, file)) : committed === null ? null : parseOrNull(committed);
       for (const n of mcpServerNames(doc)) s.provides.add(`mcp:${n}`);
       agents.filter((a) => a.mcp.project === file).forEach((a) => s.agents.add(a.id));
     }

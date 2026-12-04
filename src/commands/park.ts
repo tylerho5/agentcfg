@@ -4,7 +4,7 @@ import { runGit } from "../git.js";
 import { NAME } from "../name.js";
 import type { Change, Result } from "../output.js";
 import { overlayFiles, parkOverlays, readOverlay } from "../overlay.js";
-import { withLock } from "../repo.js";
+import { withCommandLock } from "../repo.js";
 import { loadState, saveState } from "../state.js";
 import { busy } from "./change.js";
 import { note, result, usage, type Invocation } from "./common.js";
@@ -28,7 +28,7 @@ export async function parkCommand(inv: Invocation, files: string[], opts: { all:
   }
   const pick = (file: string, wt: string) => opts.all || (named.length ? named.includes(real(file)) : real(wt) === here);
 
-  const r = await withLock(async () => {
+  const r = await withCommandLock(async () => {
     const state = loadState();
     if (inv.flags.dryRun) {
       const hits = overlayFiles(state).filter((f) => {
@@ -55,6 +55,6 @@ export async function parkCommand(inv: Invocation, files: string[], opts: { all:
       changed, needsYou: blocked ? [blocked] : [],
       next: res.undone.length ? [`${NAME} sync --here`] : res.released.length ? ["Commit or discard the kept changes."] : [],
     });
-  });
+  }, inv.deps.lockWaitMs);
   return r === "busy" ? busy() : r;
 }
