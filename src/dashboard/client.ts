@@ -628,7 +628,7 @@ function needsSection(): HTMLElement {
   const notes = r?.unchanged.filter((u) => u.reason_code !== "in_sync") ?? [];
   const inSync = r?.unchanged.find((u) => u.reason_code === "in_sync");
   const checking = pending.has("status") || pending.has("memory");
-  return h("section", { class: "panel section" },
+  return h("section", { class: "panel section", id: "needs", tabindex: -1, "aria-label": "Needs you" },
     h("div", { class: "sectionhead" },
       h("div", { class: "title" }, h("h2", {}, items.length ? "Needs you" : `${o.device} is healthy`),
         h("p", { class: "muted" }, "From agentcfg status and memory status on the hub.")),
@@ -857,11 +857,19 @@ const healthView = () => h("div", { class: "stack" }, tilesSection(), trendsSect
 
 // ---- shell --------------------------------------------------------------------------------------------------
 
+// Needs you sits below the charts, so the chip moves focus past them to it.
+function openNeeds() {
+  go("health");
+  const panel = document.getElementById("needs");
+  panel?.focus({ preventScroll: true });
+  panel?.scrollIntoView({ block: "start" });
+}
+
 function healthChip(): HTMLElement {
   const { pending: loading, failure, items } = needsItems();
   const n = items.length;
   const [cls, text] = failure ? ["error", "Status failed"] : n ? ["planned", `${n} need${n === 1 ? "s" : ""} you`] : loading ? ["", "Checking…"] : ["applied", "Healthy"];
-  return h("button", { class: `chip pill ${cls}`, onclick: () => go("health"), title: "Open Health" }, text);
+  return h("button", { class: `chip pill ${cls}`, onclick: openNeeds, title: "Open Needs you" }, text);
 }
 
 function loginView(): HTMLElement {
