@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { basename, join } from "node:path";
@@ -33,6 +34,12 @@ const COMMANDS: Record<string, true | string[]> = {
   give: true, deny: true, explain: true, status: true, sync: true, log: true, source: ["on", "off", "update"],
 };
 const MAX_BODY = 64 * 1024;
+
+// A write the CLI would apply at once (a narrow toggle, a pin update) runs at once. One the CLI says needs --yes comes back
+// as a plan, and /api/run applies it only with the id the server issued for that exact argv, once, within PLAN_TTL_MS.
+const PLAN_TTL_MS = 5 * 60_000;
+const MAX_PLANS = 64;
+const isChange = ([cmd, sub]: string[]) => cmd === "give" || cmd === "deny" || (cmd === "source" && ["on", "off", "update"].includes(sub ?? ""));
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) {
@@ -104,6 +111,7 @@ async function findProject(ws: Workspace, key: string): Promise<Project> {
   return { name: co ? basename(co.path) : ref.identity.split("/").pop()!, identity: ref.identity, path: co?.path ?? null };
 }
 
+// argv is what the caller asked for, not the flags the server adds.
 function outcome(argv: string[], r: RunResult): Outcome {
   const result = r.result ? ({ ...jsonOf(r.result), ...r.extra } as CommandJson) : null;
   return {
@@ -124,8 +132,8 @@ function parseToggle(body: unknown): ToggleRequest {
 }
 
 function parseRun(body: unknown): RunRequest {
-  if (!isObject(body) || !strings(body.argv) || !body.argv.length || (body.yes !== undefined && typeof body.yes !== "boolean")) {
-    throw new HttpError(400, "A run takes argv, a non-empty list of strings, and an optional yes");
+  if (!isObject(body) || !strings(body.argv) || !body.argv.length || (body.plan !== undefined && typeof body.plan !== "string")) {
+    throw new HttpError(400, "A run takes argv, a non-empty list of strings, and an optional plan id");
   }
   const [cmd, sub] = body.argv as [string, string | undefined];
   const allowed = Object.hasOwn(COMMANDS, cmd) ? COMMANDS[cmd]! : null;
@@ -133,7 +141,7 @@ function parseRun(body: unknown): RunRequest {
     const runs = Object.entries(COMMANDS).map(([c, subs]) => (subs === true ? c : `${c} ${subs.join("|")}`));
     throw new HttpError(403, `The dashboard does not run ${body.argv.slice(0, 2).join(" ")}; it runs ${runs.join(", ")}`);
   }
-  return { argv: body.argv, yes: body.yes === true };
+  return { argv: body.argv, ...(body.plan !== undefined ? { plan: body.plan } : {}) };
 }
 
 // Writes run one at a time, so a toggle never reads the policy a concurrent write is halfway through.
@@ -179,7 +187,33 @@ export function dashboardServer(o: ServerOptions): Server {
     if (!("policy" in ws)) throw new HttpError(503, renderText(ws).trim());
     return ws;
   };
-  const exec = async (argv: string[], yes = false) => outcome(argv, await o.exec([...argv, "--json", ...(yes ? ["--yes"] : [])]));
+  const exec = async (argv: string[], flag?: "--dry-run" | "--yes") => outcome(argv, await o.exec([...argv, "--json", ...(flag ? [flag] : [])]));
+
+  const plans = new Map<string, { argv: string; expires: number }>();
+  const issue = (argv: string[]): string => {
+    const now = Date.now();
+    for (const [id, p] of plans) if (p.expires <= now) plans.delete(id);
+    while (plans.size >= MAX_PLANS) plans.delete(plans.keys().next().value!);
+    const id = randomBytes(16).toString("hex");
+    plans.set(id, { argv: JSON.stringify(argv), expires: now + PLAN_TTL_MS });
+    return id;
+  };
+  // Runs inside the write queue. The preview is the CLI's own --dry-run, which writes nothing and skips the pull guard.
+  const change = async (argv: string[], plan?: string): Promise<Outcome> => {
+    if (plan !== undefined) {
+      const issued = plans.get(plan);
+      plans.delete(plan);
+      if (!issued || issued.expires <= Date.now() || issued.argv !== JSON.stringify(argv)) {
+        throw new HttpError(409, "There is no current plan for this change. Ask for the plan again before applying it");
+      }
+      return exec(argv, "--yes");
+    }
+    if (!isChange(argv)) return exec(argv);
+    const preview = await exec(argv, "--dry-run");
+    if (preview.confirm) return { ...preview, plan: issue(argv) };
+    const done = await exec(argv);
+    return done.confirm ? { ...done, plan: issue(argv) } : done;
+  };
 
   const routes: Record<string, (q: URLSearchParams, body: unknown) => Promise<unknown>> = {
     "GET /api/overview": async () => overview(await workspace()),
@@ -208,29 +242,53 @@ export function dashboardServer(o: ServerOptions): Server {
       return queue(async (): Promise<Outcome> => {
         const ws = await workspace();
         const cmd = await toggle(ws, await findProject(ws, t.project), t.item, t.agents);
-        return "refused" in cmd ? { argv: [], code: 2, result: null, refused: cmd.reason } : exec(cmd.argv);
+        return "refused" in cmd ? { argv: [], code: 2, result: null, refused: cmd.reason } : change(cmd.argv);
       });
     },
     "POST /api/run": async (_q, body) => {
       const r = parseRun(body);
-      return queue(() => exec(r.argv, r.yes));
+      return queue(() => change(r.argv, r.plan));
     },
   };
 
+  const fail = (res: ServerResponse, e: unknown) => {
+    const status = e instanceof HttpError ? e.status : 500;
+    const error = e instanceof Error ? e.message : String(e);
+    if (res.headersSent) return void res.destroy();
+    json(res, status, { error });
+  };
+
   return createServer((req, res) => {
-    const url = new URL(req.url ?? "/", "http://dashboard");
-    const key = `${req.method} ${url.pathname}`;
-    if (key === "GET /") return send(res, 200, "text/html; charset=utf-8", PAGE);
-    if (key === "GET /client.js") return send(res, 200, "text/javascript; charset=utf-8", readFileSync(CLIENT, "utf8"));
-    if (key === "GET /api/health") return json(res, 200, { app: NAME });
-    const route = routes[key];
-    if (!route) return json(res, 404, { error: `No route for ${key}` });
-    const auth = /^Bearer (.+)$/.exec(req.headers.authorization ?? "");
-    if (!auth || !sameToken(auth[1]!, o.token)) return json(res, 401, { error: "Missing or wrong dashboard token" });
-    readBody(req)
-      .then((body) => route(url.searchParams, body))
-      .then((value) => json(res, 200, value))
-      .catch((e: unknown) => json(res, e instanceof HttpError ? e.status : 500, { error: e instanceof Error ? e.message : String(e) }));
+    try {
+      let url: URL;
+      try {
+        url = new URL(req.url ?? "/", "http://dashboard");
+      } catch {
+        throw new HttpError(400, "The request URL is malformed");
+      }
+      const key = `${req.method} ${url.pathname}`;
+      if (key === "GET /") return send(res, 200, "text/html; charset=utf-8", PAGE);
+      if (key === "GET /client.js") {
+        let client: string;
+        try {
+          client = readFileSync(CLIENT, "utf8");
+        } catch {
+          throw new HttpError(500, "The dashboard client is not built. Run npm run build");
+        }
+        return send(res, 200, "text/javascript; charset=utf-8", client);
+      }
+      if (key === "GET /api/health") return json(res, 200, { app: NAME });
+      const route = routes[key];
+      if (!route) return json(res, 404, { error: `No route for ${key}` });
+      const auth = /^Bearer (.+)$/.exec(req.headers.authorization ?? "");
+      if (!auth || !sameToken(auth[1]!, o.token)) return json(res, 401, { error: "Missing or wrong dashboard token" });
+      readBody(req)
+        .then((body) => route(url.searchParams, body))
+        .then((value) => json(res, 200, value))
+        .catch((e: unknown) => fail(res, e));
+    } catch (e) {
+      fail(res, e);
+    }
   });
 }
 

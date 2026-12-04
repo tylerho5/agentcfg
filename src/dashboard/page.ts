@@ -11,7 +11,7 @@ export const PAGE = `<!doctype html>
   --accent: #2f5bd3; --accent-ink: #ffffff; --ring: #2f5bd3;
   --ok: #1f7a4d; --ok-bg: #e3f4ea; --warn: #7a5200; --warn-bg: #fff3d6; --bad: #b42318; --bad-bg: #fdeceb;
   --on: #1f7a4d; --on-bg: #e3f4ea; --off: #8a3b3b; --off-bg: #f6e8e8; --repo: #2f5bd3; --repo-bg: #e5ecfb;
-  --s1: #257de0; --mark-bad: #dc3c3d; --axis: #c2c2c2;
+  --s1: #257de0; --mark-bad: #dc3c3d; --mark-warn: #d68a00; --axis: #c2c2c2;
   --plugin: #6b3fb4; --plugin-bg: #efe8fa; --na-bg: repeating-linear-gradient(135deg, #f0f1f4 0 4px, #e6e8ec 4px 8px);
   --shadow-border: 0 0 0 1px oklch(0 0 0 / 0.06), 0 1px 2px -1px oklch(0 0 0 / 0.06), 0 2px 4px 0 oklch(0 0 0 / 0.04);
   --shadow-border-hover: 0 0 0 1px oklch(0 0 0 / 0.1), 0 1px 2px -1px oklch(0 0 0 / 0.08), 0 2px 4px 0 oklch(0 0 0 / 0.06);
@@ -28,7 +28,7 @@ export const PAGE = `<!doctype html>
     --accent: #7b9cff; --accent-ink: #0d1117; --ring: #9db4ff;
     --ok: #6fd39b; --ok-bg: #16301f; --warn: #f3d48b; --warn-bg: #3a2e10; --bad: #ff8a80; --bad-bg: #3a1c1c;
     --on: #6fd39b; --on-bg: #16301f; --off: #e39a9a; --off-bg: #3a1f1f; --repo: #8fb0ff; --repo-bg: #1b2747;
-    --s1: #338ced; --mark-bad: #dc3c3d; --axis: #474747;
+    --s1: #338ced; --mark-bad: #dc3c3d; --mark-warn: #e0a030; --axis: #474747;
     --plugin: #c3a5f5; --plugin-bg: #2b2140; --na-bg: repeating-linear-gradient(135deg, #1d2128 0 4px, #232830 4px 8px);
     --shadow-border: 0 0 0 1px oklch(1 0 0 / 0.08);
     --shadow-border-hover: 0 0 0 1px oklch(1 0 0 / 0.14);
@@ -227,6 +227,7 @@ ul.stores li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
 .s1 { background: var(--s1); }
 .bad { background: var(--mark-bad); }
+.amber { background: var(--mark-warn); }
 .plotwrap { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: 140px auto; column-gap: 8px; }
 .yaxis { position: relative; min-width: 2ch; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .yaxis span { position: absolute; right: 0; translate: 0 -50%; }

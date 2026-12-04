@@ -28,7 +28,9 @@ const state = {
   overview: null as Overview | null,
   project: null as Project | null,
   device: "",
+  // The grid on screen, with the key it was loaded for. Labels and actions come from it, never from the selection.
   grid: null as Grid | null,
+  gridKey: "",
   filter: "",
   opened: [] as Opened[],
   notice: null as Notice | null,
@@ -105,7 +107,7 @@ async function api<T>(method: "GET" | "POST", path: string, body?: unknown): Pro
   return value;
 }
 
-const run = (argv: string[], yes = false) => api<Outcome>("POST", "/api/run", { argv, yes });
+const run = (argv: string[], plan?: string) => api<Outcome>("POST", "/api/run", { argv, ...(plan ? { plan } : {}) });
 const key = (p: Project) => ("opened" in p && p.path ? p.path : p.identity ?? "");
 const sameProject = (a: Project | null, b: Project) => !!a && (a.identity ?? "").toLowerCase() === (b.identity ?? "").toLowerCase();
 const label = (agent: string) => state.overview?.agents.find((a) => a.id === agent)?.label ?? agent;
@@ -176,8 +178,26 @@ async function refresh() {
   state.overview = await api<Overview>("GET", "/api/overview");
   if (!state.device || !state.overview.devices.includes(state.device)) state.device = state.overview.device;
   const p = state.project ?? state.overview.projects[0]!;
-  state.grid = await api<Grid>("GET", `/api/grid?project=${encodeURIComponent(key(p))}&device=${encodeURIComponent(state.device)}`);
-  state.project = "opened" in p ? p : state.grid.project;
+  const grid = await api<Grid>("GET", `/api/grid?project=${encodeURIComponent(key(p))}&device=${encodeURIComponent(state.device)}`);
+  state.grid = grid;
+  state.gridKey = key(p);
+  state.project = "opened" in p ? p : grid.project;
+}
+
+// Picks a scope or device and loads it. A load that fails puts the selection back, so it never names a grid that is not there.
+function reselect(project: Project | null, device: string) {
+  const before = { project: state.project, device: state.device };
+  state.project = project;
+  state.device = device;
+  void work(async () => {
+    try {
+      await refresh();
+    } catch (e) {
+      state.project = before.project;
+      state.device = before.device;
+      throw e;
+    }
+  });
 }
 
 // ---- results ------------------------------------------------------------------------------------------------
@@ -274,14 +294,14 @@ function confirmPlan(o: Outcome): Promise<boolean> {
   ]);
 }
 
-// A toggle or a rerun: a plan that needs --yes goes through the dialog, then the same argv runs with yes.
+// A toggle or a rerun: a plan that needs --yes goes through the dialog, then the same argv runs with the plan the server issued.
 async function settle(title: string, o: Outcome) {
-  if (o.confirm && o.result) {
+  if (o.confirm && o.plan && o.result) {
     if (!(await confirmPlan(o))) {
       state.notice = { title, tone: "ok", message: "Cancelled. Nothing was written" };
       return;
     }
-    o = await run(o.confirm, true);
+    o = await run(o.confirm, o.plan);
   }
   notify(title, o);
   if (o.result && o.result.status !== "refused") {
@@ -299,9 +319,8 @@ function go(tab: Tab) {
 }
 
 function selectProject(p: Project) {
-  state.project = p;
   state.filter = "";
-  void work(refresh);
+  reselect(p, state.device);
 }
 
 function openPath(input: string) {
@@ -315,10 +334,14 @@ function openPath(input: string) {
     }
     state.project = p;
     state.grid = g;
+    state.gridKey = key(p);
   });
 }
 
 function toggle(row: Row, agents: string[]) {
+  const g = state.grid;
+  if (!g || g.device !== state.overview?.device) return;
+  const scope = { project: g.project, key: state.gridKey };
   const have = agents.filter((a) => row.cells[a]?.state !== "n/a");
   const locked = (have.length ? have : agents).map((a) => row.cells[a]?.readOnly).find((r) => r);
   if (locked) {
@@ -326,17 +349,19 @@ function toggle(row: Row, agents: string[]) {
     return render();
   }
   void work(async () => {
-    const o = await api<Outcome>("POST", "/api/toggle", { project: key(state.project!), item: row.item, agents });
-    await settle(`${row.item} in ${state.project!.name}`, o);
+    const o = await api<Outcome>("POST", "/api/toggle", { project: scope.key, item: row.item, agents });
+    await settle(`${row.item} in ${scope.project.identity ? scope.project.name : "user scope"}`, o);
   });
 }
 
 // Opens at once and fills in, so the click answers before explain returns.
 function explain(row: Row) {
-  const p = state.project!;
-  const repo = key(p);
+  const g = state.grid;
+  if (!g) return;
+  const p = g.project;
+  const repo = state.gridKey;
   const body = h("div", { class: "result" }, h("p", { class: "muted" }, "Explaining…"));
-  void dialog([h("h2", {}, h("code", {}, row.item)), h("p", { class: "muted" }, `In ${p.identity ? p.name : "user scope"} on ${state.device}`), body],
+  void dialog([h("h2", {}, h("code", {}, row.item)), h("p", { class: "muted" }, `In ${p.identity ? p.name : "user scope"} on ${g.device}`), body],
     (close) => [h("button", { class: "btn", onclick: () => close(false), autofocus: true }, "Close")]);
   run(["explain", row.item, ...(repo ? ["--repo", repo] : [])]).then((o) => {
     if (!o.result) return body.replaceChildren(h("pre", { class: "error" }, o.error ?? `exit ${o.code}`));
@@ -405,9 +430,10 @@ const GROUPS: [Row["group"], string][] = [["plugin", "Plugins and sources"], ["m
 function gridView(): HTMLElement {
   const o = state.overview!;
   const g = state.grid;
-  const p = state.project!;
+  const p = g?.project ?? state.project!;
   const rows = (g?.rows ?? []).filter((r) => r.item.toLowerCase().includes(state.filter.toLowerCase()));
-  const viewOnly = state.device !== o.device;
+  const shown = g?.device ?? state.device;
+  const viewOnly = shown !== o.device;
   const body: HTMLElement[] = [];
   for (const [group, title] of GROUPS) {
     const in_ = rows.filter((r) => r.group === group);
@@ -431,14 +457,14 @@ function gridView(): HTMLElement {
   });
   // Another device's column is only worth a control when there is another device to show.
   const device = o.devices.length > 1
-    ? h("select", { "aria-label": "Show the inventory of", onchange: (e: Event) => { state.device = (e.target as HTMLSelectElement).value; void work(refresh); } },
-      ...o.devices.map((d) => h("option", { value: d, selected: d === state.device }, d === o.device ? `${d} (this hub)` : `${d} (view only)`)))
+    ? h("select", { "aria-label": "Show the inventory of", onchange: (e: Event) => reselect(state.project, (e.target as HTMLSelectElement).value) },
+      ...o.devices.map((d) => h("option", { value: d, selected: d === shown }, d === o.device ? `${d} (this hub)` : `${d} (view only)`)))
     : null;
   return h("section", { class: "panel grid" },
     h("div", { class: "gridhead" },
       h("div", { class: "title" }, h("h2", {}, p.identity ? p.name : "User scope"), h("div", { class: "id" }, p.identity ?? "Every agent, outside any repo")),
       h("div", { class: "tools" }, filter, device)),
-    viewOnly ? h("p", { class: "viewonly" }, `Showing what ${state.device} last recorded. Cells are read-only; changes apply on ${o.device}.`) : null,
+    viewOnly ? h("p", { class: "viewonly" }, `Showing what ${shown} last recorded. Cells are read-only; changes apply on ${o.device}.`) : null,
     h("div", { class: "scroll" }, g
       ? rows.length
         ? h("table", { class: "reach" },
@@ -619,23 +645,28 @@ function tilesSection(): HTMLElement {
       conflicts ? "warn" : ""));
 }
 
-// One row per device: when it last recorded its config inventory and when it last pushed memory.
+// One row per device with the times the repos record. None of them says a device has applied the hub's latest change:
+// only the hub's own journal records sync runs, and no record holds the revision another device applied.
 function devicesSection(): HTMLElement {
   const ds = need("devices");
   const m = need("memory");
+  const t = need("trends");
   const o = state.overview!;
-  const memoryOf = (d: string) => m?.devices.find((x) => x.device === d)?.lastPush ?? null;
+  const memoryOf = (d: string) => m?.devices.find((x) => x.device === d)?.lastCommit ?? null;
   const freshness = (iso: string | null, never: string) => iso
-    ? h("span", { class: "when" }, when(iso), Date.now() - Date.parse(iso) > 86_400_000 ? h("span", { class: "pill warn" }, "stale") : null)
+    ? h("span", { class: "when" }, when(iso))
     : h("span", { class: "muted" }, never);
+  const caughtUp = (name: string) => name === o.device
+    ? (t?.totals.lastOkSync ? h("span", { class: "when" }, "Last good sync ", when(t.totals.lastOkSync)) : h("span", { class: "muted" }, t ? "No good sync recorded" : "…"))
+    : h("span", { class: "muted", title: "No record shows the revision this device applied or when it last synced successfully" }, "Unknown");
   const names = [...new Set([...(ds ?? []).map((d) => d.device), ...(m?.devices ?? []).map((d) => d.device)])];
   return h("section", { class: "panel section" },
     h("div", { class: "sectionhead" }, h("div", { class: "title" }, h("h2", {}, "Devices"),
-      h("p", { class: "muted" }, "A device has your change once it records its config or pushes memory after you made it. Stale means over a day ago."))),
+      h("p", { class: "muted" }, `Whether another device has taken a change is not recorded, so it shows as unknown. Config changed is when its inventory last differed; it does not move while nothing changes. Last memory commit is when a memory pass last committed there, before it pushed. Only ${o.device}'s own sync runs are journaled.`))),
     failed.devices ? h("p", { class: "error" }, failed.devices)
     : !ds ? h("p", { class: "muted" }, "Loading…")
     : h("div", { class: "scroll" }, h("table", { class: "devicetable" },
-      h("tr", {}, ...["Device", "Config recorded", "Memory pushed", "Plugins"].map((t) => h("th", { scope: "col" }, t))),
+      h("tr", {}, ...["Device", "Config changed", "Last memory commit", "Caught up with the hub", "Plugins"].map((t) => h("th", { scope: "col" }, t))),
       ...names.map((name) => {
         const d = ds.find((x) => x.device === name);
         const agents = [...new Set((d?.plugins ?? []).map((p) => p.agent))];
@@ -649,7 +680,8 @@ function devicesSection(): HTMLElement {
           h("th", { scope: "row" }, h("span", { class: "name" }, name), " ", d?.hub || o.hub?.device === name ? h("span", { class: "pill hub" }, "hub") : null),
           // A device writes a record only once it has a plugin or connector to record.
           h("td", {}, freshness(d?.observedAt || null, "No record yet")),
-          h("td", {}, m?.installed ? freshness(memoryOf(name), "Never") : h("span", { class: "muted" }, "–")),
+          h("td", {}, m?.installed ? freshness(memoryOf(name), "None") : h("span", { class: "muted" }, "–")),
+          h("td", {}, caughtUp(name)),
           h("td", {}, plugins));
       }))));
 }
@@ -716,15 +748,16 @@ function columnChart(title: string, sub: string, days: string[], series: Series[
 function trendsSection(): HTMLElement {
   const t = need("trends");
   if (!t) return h("p", { class: "muted" }, failed.trends ?? "Loading history…");
-  const refused = t.totals.pushesRefused ? `, ${plural(t.totals.pushesRefused, "push", "pushes")} refused` : "";
+  const refused = t.totals.pushesRefused ? `. ${plural(t.totals.pushesRefused, "push", "pushes")} from a change was refused by the remote` : "";
   return h("div", { class: "charts" },
-    columnChart("Hub sync runs per day", `${plural(t.totals.syncRuns, "run")}, ${t.totals.syncFailed} failed${refused}. A day with no runs means the hub's sync loop did not run.`,
+    columnChart("Hub sync runs per day", `${plural(t.totals.syncRuns, "run")}, ${t.totals.syncFailed} did not finish cleanly${refused}. A run fails when its pull, commit or render fails, or its push is refused. A day with no runs means the hub's sync loop did not run.`,
       t.days, [
         { label: "Succeeded", cls: "s1", values: t.sync.map((d) => d.ok) },
-        { label: "Failed or refused", cls: "bad", values: t.sync.map((d) => d.failed) },
+        { label: "Failed", cls: "bad", values: t.sync.map((d) => d.failed) },
+        { label: "Change push refused", cls: "amber", values: t.sync.map((d) => d.pushRefused) },
       ], "sync runs"),
-    columnChart("Memory files synced per day", `${plural(t.totals.memoryFiles, "file")} pushed or pulled in ${plural(t.totals.memoryPasses, "pass", "passes")}, ${plural(t.totals.conflictCopies, "conflict copy", "conflict copies")}, ${t.totals.memoryFailed} failed.`,
-      t.days, [{ label: "Files", cls: "s1", values: t.memory.map((d) => d.files) }], "memory files"));
+    columnChart("Memory commits synced per day", `${plural(t.totals.memoryCommits, "commit")} pushed or pulled in ${plural(t.totals.memoryActivePasses, "pass", "passes")} that moved something, ${plural(t.totals.conflictCopies, "conflict copy", "conflict copies")}, ${t.totals.memoryFailed} failed. Passes that found nothing to do are not recorded.`,
+      t.days, [{ label: "Commits", cls: "s1", values: t.memory.map((d) => d.commits) }], "memory commits"));
 }
 
 // Read-only: settling a conflict copy means reading the two versions, and their names and contents stay on the hub.
@@ -781,7 +814,7 @@ function activitySection(): HTMLElement {
     ? h("tr", { class: "commitrow" }, h("td", {}, when(e.timestamp)), h("td", { colspan: 3 }, h("code", {}, (e.after ?? "").slice(0, 7)), " ", e.subject ?? ""))
     : e.event === "memory_sync"
       ? h("tr", {}, h("td", {}, when(e.timestamp)), h("td", {}, "Memory sync"), h("td", {}, (e.scope ?? "").replace(/^device:/, "")),
-        h("td", {}, `${e.pushed ?? 0} pushed, ${e.pulled ?? 0} pulled${e.fellBack ? `, ${plural(e.fellBack, "conflict copy", "conflict copies")}` : ""}`,
+        h("td", {}, `${plural(e.pushed ?? 0, "commit")} pushed, ${e.pulled ?? 0} pulled${e.fellBack ? `, ${plural(e.fellBack, "conflict copy", "conflict copies")}` : ""}`,
           e.reason_code ? h("span", { class: "muted" }, ` ${e.reason_code}`) : null))
       : h("tr", {}, h("td", {}, when(e.timestamp)),
         h("td", { class: "items" }, ...items.map((i) => h("code", {}, i))),
