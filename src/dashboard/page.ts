@@ -42,7 +42,10 @@ code, pre { font-family: var(--mono); font-size: inherit; }
 pre { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 a { color: inherit; }
 :where(button, a, input, select, summary, [tabindex]):focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
-input, select { height: 26px; padding: 0 1ch; border: 1px solid var(--line-strong); border-radius: 0; background: var(--sunken); font-size: 13px; transition: border-color 120ms ease; }
+/* Safari draws a select and a search field natively unless appearance is off, so the caret is drawn here. */
+input, select { height: 26px; padding: 0 1ch; border: 1px solid var(--line-strong); border-radius: 0; background-color: var(--sunken); font-size: 13px; -webkit-appearance: none; appearance: none; transition: border-color 120ms ease; }
+input[type=checkbox] { -webkit-appearance: auto; appearance: auto; }
+select { padding-right: 3ch; background-image: conic-gradient(from -45deg at 50% 100%, var(--muted) 90deg, transparent 0); background-position: right 1ch center; background-size: 8px 4px; background-repeat: no-repeat; }
 .muted { color: var(--muted); }
 .error { color: var(--bad); }
 p.error::before, pre.error::before { content: "error: "; font-weight: 700; }
@@ -59,7 +62,7 @@ abbr.short { text-decoration: none; }
 
 /* Controls: bracketed keys; the selected or primary one in reverse video */
 .btn { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: .5ch; height: 24px; padding: 0 .5ch; border: 0; border-radius: 0; background: none; color: var(--ink);
-  font-size: 13px; font-weight: 700; text-transform: lowercase; white-space: nowrap; user-select: none; transition: background-color 120ms ease, color 120ms ease; }
+  font-size: 13px; font-weight: 700; text-transform: lowercase; white-space: nowrap; -webkit-user-select: none; user-select: none; transition: background-color 120ms ease, color 120ms ease; }
 .btn::before { content: "["; font-weight: 400; color: var(--muted); }
 .btn::after { content: "]"; font-weight: 400; color: var(--muted); }
 .btn.small { height: 22px; }
@@ -68,7 +71,7 @@ abbr.short { text-decoration: none; }
 .btn:active:not(:disabled) { background: var(--ink); color: var(--bg); }
 .btn:active:not(:disabled)::before, .btn:active:not(:disabled)::after { color: inherit; }
 .linkbtn { position: relative; padding: 0 .5ch; border: 0; border-radius: 0; background: none; color: var(--accent); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; text-transform: lowercase;
-  user-select: none; transition: color 120ms ease, background-color 120ms ease; }
+  -webkit-user-select: none; user-select: none; transition: color 120ms ease, background-color 120ms ease; }
 .linkbtn::after { content: ""; position: absolute; inset: -6px -2px; }
 .iconbtn { position: relative; display: inline-grid; place-items: center; padding: 0 .5ch; border: 0; border-radius: 0; background: none; color: var(--muted); transition: color 120ms ease, background-color 120ms ease; }
 .iconbtn::before { content: "[x]"; }
@@ -141,7 +144,8 @@ ul.needs li::before { content: "!"; position: absolute; left: 2px; top: 2px; col
 
 /* Tables: dense rows, a dashed rule under the head */
 .scroll { overflow: auto hidden; }
-table { border-collapse: collapse; width: 100%; }
+/* Separate borders: WebKit paints some collapsed dashed borders solid. */
+table { border-collapse: separate; border-spacing: 0; width: 100%; }
 th, td { padding: 2px 1ch; text-align: left; vertical-align: baseline; }
 th:first-child, td:first-child { padding-left: 0; }
 th { font-weight: 400; color: var(--muted); white-space: nowrap; }
@@ -179,7 +183,7 @@ th.item button::after { content: ""; position: absolute; inset: -8px -4px; }
 .partial { word-spacing: normal; color: var(--muted); white-space: nowrap; }
 /* A cell is a mark and a word in a fixed-width slot, so the marks line up down each column. */
 .cell { position: relative; display: inline-flex; align-items: center; gap: 1ch; width: 11ch; height: 22px; padding: 0 0 0 .5ch; border: 0; border-radius: 0; background: none;
-  color: var(--ink); user-select: none; transition: background-color 120ms ease; }
+  color: var(--ink); -webkit-user-select: none; user-select: none; transition: background-color 120ms ease; }
 .cell::before { content: "[ ]"; flex: none; color: var(--faint); }
 button.cell::after { content: ""; position: absolute; inset: -4px; }
 button.cell:active:not([aria-disabled="true"]) { background: var(--ink); color: var(--bg); }
@@ -199,7 +203,7 @@ button.cell:active:not([aria-disabled="true"]) { background: var(--ink); color: 
 .legend .mark { margin-right: 2px; }
 .rowall { width: 1%; white-space: nowrap; text-align: right; }
 .allbtn { position: relative; height: 22px; padding: 0 .5ch; border: 0; border-radius: 0; background: none; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; text-transform: lowercase;
-  white-space: nowrap; user-select: none; transition: background-color 120ms ease, color 120ms ease; }
+  white-space: nowrap; -webkit-user-select: none; user-select: none; transition: background-color 120ms ease, color 120ms ease; }
 .allbtn::after { content: ""; position: absolute; inset: -4px 0; }
 .legend { display: flex; gap: 6px 20px; flex-wrap: wrap; align-items: center; padding: 14px 0 0; border-top: 1px dashed var(--line); color: var(--muted); font-size: 12px; }
 .legend > span { display: inline-flex; align-items: center; gap: 6px; }
@@ -364,7 +368,7 @@ dialog .actions { display: flex; gap: 8px; justify-content: flex-end; padding: 1
   .slot:hover { background: var(--hover); }
 }
 @media (pointer: coarse) {
-  input, select { font-size: 16px !important; }
+  input, select { height: 32px; font-size: 16px !important; }
 }
 @media (max-width: 760px) {
   header { position: static; padding: 10px 16px 0; }
