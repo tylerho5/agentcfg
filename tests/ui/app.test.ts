@@ -1,11 +1,13 @@
 import { render } from "ink-testing-library";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { loadWorkspace, refused, result, type Workspace } from "../../src/commands/common.js";
-import { App } from "../../src/ui/app.js";
-import { toggle, USER_SCOPE } from "../../src/ui/model.js";
+import { NAME } from "../../src/name.js";
+import { renderText } from "../../src/output.js";
+import { App, commandRunner } from "../../src/ui/app.js";
+import { toggle, USER_SCOPE, type Invocation } from "../../src/ui/model.js";
 import { setupCli, type Fixture } from "../helpers/cli-fixture.js";
 import { git } from "../helpers/git.js";
 
@@ -112,3 +114,17 @@ it("opens a checkout outside the search roots by typed path, and a toggle there 
     app.unmount();
   }
 }, 15_000);
+
+it("a toggle that finds the lock held reports busy at once and writes nothing to stderr", async () => {
+  fx = setupCli();
+  const ws = (await loadWorkspace(fx.deps)) as Workspace;
+  writeFileSync(join(fx.home, ".config", NAME, "sync.lock"), JSON.stringify({ pid: 1, host: "x", at: Date.now(), owner: "other" }));
+  const stderr = vi.spyOn(process.stderr, "write");
+  try {
+    const r = await commandRunner(fx.deps)((await toggle(ws, USER_SCOPE, "skill:pr", ["antigravity"])) as Invocation, false);
+    expect(renderText(r)).toContain("holds the lock");
+    expect(stderr).not.toHaveBeenCalled();
+  } finally {
+    stderr.mockRestore();
+  }
+}, 5000);
