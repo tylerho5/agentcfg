@@ -176,6 +176,39 @@ it("a source pin another device pushed after the preview is caught after the app
   expect(matt(fx.remotePolicy())).not.toMatch(/agents\s*=/);
 });
 
+it("a delivery mode another device pushed after the preview is caught after the apply's pull, though the pin and effects match", async () => {
+  const { call, fx } = await withSource();
+  expect((await run(["source", "off", "matt", "--yes"], fx.deps)).code).toBe(0);
+  const apply = (body: unknown) => call<Outcome>("POST", "/api/run", body);
+  const plan = (await apply({ argv: ["source", "on", "matt"] })).body;
+  expect(plan.confirm).toEqual(["source", "on", "matt"]);
+  const effects = plan.result?.effect;
+
+  const other = join(dirname(fx.home), "other");
+  git(dirname(fx.home), "clone", "-q", fx.bare, other);
+  const policyFile = join(other, "agentcfg.toml");
+  const edited = readFileSync(policyFile, "utf8").replace(/(\[sources\.matt\][^[]*modes\s*=\s*\{[^}]*claude\s*=\s*)"flat"/, `$1"native"`);
+  expect(edited).toContain(`claude = "native"`);
+  writeFileSync(policyFile, edited);
+  git(other, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "other device delivers matt natively");
+  git(other, "push", "-q", "origin", "HEAD:main");
+  const pushed = git(fx.bare, "rev-parse", "main");
+
+  const stale = await apply({ argv: plan.confirm, plan: plan.plan });
+  expect(stale.status).toBe(409);
+  expect(stale.body.planChanged).toBe(true);
+  expect(stale.body.result?.effect).toEqual(effects);
+  expect(git(fx.bare, "rev-parse", "main")).toBe(pushed);
+  expect(head(fx)).toBe(pushed);
+  expect(matt(fx.policy())).toMatch(/agents\s*=\s*\[\]/);
+
+  const applied = await apply({ argv: stale.body.confirm, plan: stale.body.plan });
+  expect(applied.status).toBe(200);
+  expect(applied.body.result?.status).toBe("applied");
+  expect(matt(fx.remotePolicy())).toContain(`claude = "native"`);
+  expect(matt(fx.remotePolicy())).not.toMatch(/agents\s*=/);
+});
+
 it("refuses a toggle on a read-only cell with its reason and writes nothing", async () => {
   const { call, fx } = await start(BASE_POLICY.replace("pr  = {}", "pr  = {}\nhumanizer = { lifecycle = \"retired\" }"));
   const before = fx.policy();

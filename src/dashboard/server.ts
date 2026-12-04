@@ -194,7 +194,7 @@ export function dashboardServer(o: ServerOptions): Server {
   };
   const exec = async (argv: string[]) => (await call(argv)).out;
 
-  // A plan id holds the digest the command computed for the plan it showed: its effect rows and the source commits it installs.
+  // A plan id holds the digest the command computed for the plan it showed: its effect rows and the policy definitions of the items it touches.
   const plans = new Map<string, { argv: string; digest: string; expires: number }>();
   const issue = (argv: string[], digest: string): string => {
     const now = Date.now();
