@@ -126,22 +126,23 @@ export function renderText(r: Result): string {
   ].join("\n") + "\n";
 }
 
+// The object --json prints for a result.
+export function jsonOf(r: Result) {
+  return {
+    status: r.status,
+    changed: r.changed,
+    effect: r.effect,
+    unchanged: r.unchanged.map(({ items, reason_code, reason }) => ({ items, reason_code, reason })),
+    needs_you: r.needsYou,
+    next: r.next,
+    commit: r.commit ?? null,
+    pushed: r.pushed ?? null,
+    ...(r.skipped ? { skipped: r.skipped } : {}),
+  };
+}
+
 export function renderJson(r: Result): string {
-  return JSON.stringify(
-    {
-      status: r.status,
-      changed: r.changed,
-      effect: r.effect,
-      unchanged: r.unchanged.map(({ items, reason_code, reason }) => ({ items, reason_code, reason })),
-      needs_you: r.needsYou,
-      next: r.next,
-      commit: r.commit ?? null,
-      pushed: r.pushed ?? null,
-      ...(r.skipped ? { skipped: r.skipped } : {}),
-    },
-    null,
-    2,
-  );
+  return JSON.stringify(jsonOf(r), null, 2);
 }
 
 export function exitCode(r: Result): 0 | 1 | 2 | 3 {

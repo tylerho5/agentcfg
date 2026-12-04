@@ -1,13 +1,13 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { basename, join } from "node:path";
-import type { RunOutput } from "../cli.js";
+import type { RunResult } from "../cli.js";
 import { listText, loadWorkspace, pathInput, reloadOf, resolveRepo, type Workspace } from "../commands/common.js";
 import { checkoutAt, configDir } from "../device.js";
 import { SERVE_PID } from "../hooks/timer.js";
 import { watchBuild } from "../hooks/watch.js";
 import { NAME } from "../name.js";
-import { agentLabel, renderText } from "../output.js";
+import { agentLabel, jsonOf, renderText } from "../output.js";
 import { everywhere, nowhere, sameReach } from "../policy/reach.js";
 import { redactUrl } from "../redact.js";
 import { changedSkillFolders, commitsBehind, refHead } from "../sources/cache.js";
@@ -17,8 +17,8 @@ import { listenPlan, localUrl, readOrCreateToken, sameToken } from "./hub.js";
 import { grid, projects, toggle, USER_SCOPE, type Project } from "./model.js";
 import { PAGE } from "./page.js";
 
-// Runs one CLI command in-process, as `run(argv, deps)` does.
-export type Exec = (argv: string[]) => Promise<RunOutput>;
+// Runs one CLI command in-process through the CLI's own command path, as `runResult(argv, deps)` does.
+export type Exec = (argv: string[]) => Promise<RunResult>;
 
 export interface ServerOptions {
   token: string;
@@ -103,18 +103,12 @@ async function findProject(ws: Workspace, key: string): Promise<Project> {
   return { name: co ? basename(co.path) : ref.identity.split("/").pop()!, identity: ref.identity, path: co?.path ?? null };
 }
 
-function outcome(argv: string[], out: RunOutput): Outcome {
-  let result: CommandJson | null = null;
-  try {
-    result = out.stdout.trim() ? (JSON.parse(out.stdout) as CommandJson) : null;
-  } catch {
-    result = null;
-  }
+function outcome(argv: string[], r: RunResult): Outcome {
+  const result = r.result ? ({ ...jsonOf(r.result), ...r.extra } as CommandJson) : null;
   return {
-    argv, code: out.code, result,
-    ...(result ? {} : { error: (out.stderr || out.stdout).trim() || `exit ${out.code}` }),
-    // A plan that needs --yes exits 2; a dry run's plan exits 0.
-    ...(result?.status === "planned" && out.code === 2 ? { confirm: argv } : {}),
+    argv, code: r.code, result,
+    ...(result ? {} : { error: r.stderr.trim() || `exit ${r.code}` }),
+    ...(r.needsYes ? { confirm: argv } : {}),
   };
 }
 
