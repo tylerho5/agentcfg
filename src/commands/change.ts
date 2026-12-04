@@ -15,7 +15,7 @@ import { checkControl as externalControl, type Ask } from "../external.js";
 import type { Target } from "../policy/reach.js";
 import { visible } from "../policy/resolve.js";
 import { parseItemId, type Policy } from "../policy/types.js";
-import { classifyRemote, commitAndPush, fetchFailureAction, pull, pushFailureAction, remoteReasonLine, withLock } from "../repo.js";
+import { classifyRemote, commitAndPush, fetchFailureAction, pull, pushFailureAction, remoteReasonLine, withCommandLock } from "../repo.js";
 import { loadState, saveState } from "../state.js";
 import { commitPendingEdits, commitSkillEditsNow, countRange, git, readDevice, recordOwnEdits, syncLocked, uncommitted } from "../sync.js";
 import {
@@ -114,7 +114,7 @@ async function pullGuard(): Promise<Result | NeedsYou | null> {
 
 export async function mutate(inv: Invocation, fn: (ws: Workspace) => Promise<Result> | Result): Promise<Result> {
   try {
-    const r = await withLock(async () => {
+    const r = await withCommandLock(async () => {
       const guard = inv.flags.dryRun ? null : await pullGuard();
       if (guard && "status" in guard) return guard;
       const ws = await loadWorkspace(inv.deps);
@@ -124,7 +124,7 @@ export async function mutate(inv: Invocation, fn: (ws: Workspace) => Promise<Res
         if (!res.next.length) res.next = [`Fix the items under Needs you, then run ${NAME} sync.`];
       }
       return res;
-    });
+    }, inv.deps.lockWaitMs);
     return r === "busy" ? busy() : r;
   } catch (e) {
     return failed(e);

@@ -21,7 +21,7 @@ import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, exitCode, renderJson, renderText, skippedResult, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
 import { stripExternal } from "./policy/edit.js";
 import type { Policy } from "./policy/types.js";
-import { classifyRemote, commitAndPush, commitLocal, dirtyPaths, ensureIgnore, fetchFailureAction, lockHolderPid, mergeMoves, pull, pushFailureAction, upstreamRef, withLock, withMoves, type FollowMove, type PullState, type PushResult } from "./repo.js";
+import { classifyRemote, commitAndPush, commitLocal, dirtyPaths, ensureIgnore, fetchFailureAction, lockHolderPid, mergeMoves, pull, pushFailureAction, upstreamRef, withCommandLock, withLock, withMoves, type FollowMove, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
 import { applyOverrides, planOverrides, planUserOverrides, type OverrideAction } from "./render/overrides.js";
@@ -53,6 +53,8 @@ export interface SyncDeps {
   launch?: Launch;
   // Content a command reads from stdin, in place of the process's own.
   stdin?: Buffer | string;
+  // How long a command a person runs waits for the lock before it reports busy.
+  lockWaitMs?: number;
 }
 
 export interface SyncOptions {
@@ -284,7 +286,8 @@ export async function sync(opts: SyncOptions, deps: SyncDeps = {}): Promise<Sync
     if (loaded.missing) return noteResult(opts.quiet, loaded.result as Unchanged, [`Run ${NAME} install-device.`]);
     return { ...emptyResult(opts.quiet), changedText: "Nothing.", needsYou: [loaded.result as NeedsYou] };
   }
-  const r = await withLock(() => syncLocked(opts, deps, loaded.device)).catch((e: unknown) => failed(opts.quiet, e));
+  const locked = () => syncLocked(opts, deps, loaded.device);
+  const r = await (opts.quiet ? withLock(locked) : withCommandLock(locked, deps.lockWaitMs)).catch((e: unknown) => failed(opts.quiet, e));
   if (r === "busy") return { ...emptyResult(opts.quiet), ...skippedResult("sync_busy", `${NAME} sync`, lockHolderPid()) };
   return r;
 }
