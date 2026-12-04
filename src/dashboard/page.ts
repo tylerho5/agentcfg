@@ -109,6 +109,7 @@ main.busy { opacity: .6; }
 .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 26px; }
 .narrow { width: 100%; max-width: 920px; }
 .empty { padding: 24px 0; color: var(--muted); }
+.empty.error { color: var(--bad); }
 main > .section > p { margin: 6px 0 0; }
 
 /* Frames: every module is a box with its title cut into the top rule */
@@ -246,7 +247,7 @@ td.items .sep { color: var(--muted); }
 
 /* Health */
 .section > .error, .section > .muted { margin: 10px 0 0; }
-.okline > .linkbtn { margin-right: -6px; }
+.okline > .linkbtn { margin-right: -.5ch; }
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 26px 2ch; align-items: start; }
 .pair > * { min-width: 0; }
 table.devicetable th, table.devicetable td { vertical-align: top; }
@@ -279,6 +280,8 @@ ul.facts { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-w
 .okline { display: flex; align-items: center; gap: 4px 1ch; flex-wrap: wrap; min-height: 24px; }
 .okline strong { font-weight: 600; }
 p.notes { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 12px 0 0; font-size: 12.5px; color: var(--muted); }
+/* Notes can carry long paths with no break point. */
+p.notes > span { min-width: 0; overflow-wrap: anywhere; }
 .noteslabel { font-weight: 600; color: var(--ink); }
 
 /* Health: figures, one line each: label, dot leader, value, detail */
@@ -293,7 +296,8 @@ p.notes { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; m
 
 /* Health: charts, bars drawn as stacked character cells */
 .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 26px 2ch; }
-.chartwait { min-height: 176px; margin: 0; }
+/* A frame the charts' height, so the sections below do not jump when the data lands. */
+.chartwait { min-height: 202px; margin: 0; padding: 18px 2ch 12px; border: 1px solid var(--line-strong); }
 .chartwait.error { min-height: 0; }
 .chart { min-width: 0; }
 .charthead { display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; margin-bottom: 10px; }
@@ -336,7 +340,7 @@ table.activity .pill { margin-left: 10px; }
 .times { font-weight: 600; color: var(--warn); }
 tr.commitrow td { color: var(--muted); }
 tr.commitrow code { color: var(--ink); }
-.linkbtn.more { margin: 10px 0 0 -6px; }
+.linkbtn.more { margin: 10px 0 0 -.5ch; }
 
 /* Dialog: a double-ruled window with a hard character-cell shadow */
 dialog { width: min(760px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 0; border: 3px double var(--ink); border-radius: 0; background: var(--bg); color: var(--ink);
@@ -383,24 +387,28 @@ dialog .actions { display: flex; gap: 8px; justify-content: flex-end; padding: 1
   .kpis { grid-template-columns: 15ch minmax(0, 1fr); }
   .kpi { grid-template-areas: "label value" ". sub"; }
   .kpisub { white-space: normal; }
-  table.reach :is(th.agent, td.cellcol) { width: 5ch; padding: 2px 0; text-align: center; }
-  .cell:not(.static) { width: 5ch; height: 36px; flex-direction: column; justify-content: center; gap: 0; padding: 0; font-size: 11px; line-height: 1.25; }
+  table.reach :is(th.agent, td.cellcol) { width: 5ch; padding: 2px; text-align: center; }
+  .cell:not(.static) { width: 6ch; height: 36px; flex-direction: column; justify-content: center; gap: 0; padding: 0; font-size: 11px; line-height: 1.25; }
   .cell .mark { display: none; }
   th.item { min-width: 0; }
   .partial { display: block; }
   table.reach td.rowall { padding: 4px 0 4px 4px; }
-  .allbtn { padding: 0; font-size: 11px; }
+  /* The row's All label may take two lines, so the item names keep their width. */
+  .rowall, .allbtn { white-space: normal; }
+  .allbtn { height: auto; padding: 0; font-size: 11px; line-height: 1.25; text-align: right; }
   .needtext { flex-basis: 100%; }
   .reachbar input[type=search] { width: 100%; }
-  .sourcefoot .linkbtn:first-of-type { margin-left: -6px; }
+  .sourcefoot .linkbtn:first-of-type { margin-left: -.5ch; }
   .sourcefoot > .muted { flex-basis: 100%; }
   .sourcefoot .spacer { display: none; }
   .sourcehead .title { flex-basis: 100%; }
   dl.kv dd { margin-bottom: 10px; }
   .btn { height: 32px; }
   /* The activity table becomes one block per row, so nothing scrolls sideways on a phone. */
+  table.devicetable th { white-space: normal; }
   table.activity tr:first-child { display: none; }
   table.activity tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 10px 0; border-bottom: 1px dashed var(--line); }
+  table.activity tr:last-child { border-bottom: 0; }
   table.activity td { display: block; padding: 0; }
   table.activity td:first-child { width: 100%; font-size: 12px; }
   table.activity td:nth-child(3) { color: var(--muted); }

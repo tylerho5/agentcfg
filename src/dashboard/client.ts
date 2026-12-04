@@ -691,7 +691,7 @@ function sourcesView(): HTMLElement {
   const sources = need("sources");
   if (!sources) return failed.sources ? h("p", { class: "empty error" }, failed.sources) : h("p", { class: "empty" }, "Loading…");
   if (!sources.length) {
-    return h("section", { class: "panel section narrow" }, h("h2", {}, "No sources"),
+    return h("section", { class: "panel section narrow" }, h("div", { class: "sectionhead" }, h("div", { class: "title" }, h("h2", {}, "No sources"))),
       h("p", { class: "muted" }, "Add one on the hub with ", h("code", {}, "agentcfg source add <alias> <repo-url>"), "."));
   }
   return h("div", { class: "stack narrow" }, ...sources.map(sourceCard));
@@ -1091,7 +1091,8 @@ function activitySection(): HTMLElement {
   };
   const toggleRoutine = h("label", { class: "check" },
     h("input", { type: "checkbox", id: "routine-toggle", checked: state.routine, onchange: (ev: Event) => { state.routine = (ev.target as HTMLInputElement).checked; render(); } }),
-    `Show routine memory passes${routine ? ` (${routine})` : ""}`);
+    // On a phone the short label keeps the frame title on one line.
+    h("span", { class: "full" }, "Show routine memory passes"), h("span", { class: "short" }, "Routine"), routine ? ` (${routine})` : "");
   const rest = events.length - shown.length;
   return h("section", { class: "panel section" },
     h("div", { class: "sectionhead" }, h("div", { class: "title" }, h("h2", {}, "Recent activity")), log?.result ? toggleRoutine : null),
