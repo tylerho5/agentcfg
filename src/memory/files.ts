@@ -1,10 +1,11 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, normalize, resolve } from "node:path";
+import { dirname, join, normalize } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { builtinAgents, type Env } from "../agents/registry.js";
 import { loadDevice, type Checkout } from "../device.js";
 import { blockLines, mergeExclude } from "../gitexclude.js";
+import { indexStamp, repoAbove } from "../gitindex.js";
 import { NAME, CONFIG_DIR_NAME, DEVICE_FILE, POLICY_FILE } from "../name.js";
 import { gitPath, trackedPaths } from "../worktrees.js";
 import type { MemoryConfig } from "./config.js";
@@ -202,29 +203,6 @@ export function candidates(
     return kind === "file" || (kind === "none" && state.manifest[native] !== undefined);
   });
 }
-
-function repoAbove(dir: string): string | null {
-  for (let d = dir; ; d = dirname(d)) {
-    if (existsSync(join(d, ".git"))) return d;
-    if (dirname(d) === d) return null;
-  }
-}
-
-const indexStamp = (top: string) => {
-  try {
-    const dotGit = join(top, ".git");
-    let gitDir = dotGit;
-    if (statSync(dotGit).isFile()) {
-      const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"));
-      if (!m) return null;
-      gitDir = resolve(top, m[1]!.trim());
-    }
-    const s = statSync(join(gitDir, "index"));
-    return `${s.mtimeMs}:${s.size}`;
-  } catch {
-    return null;
-  }
-};
 
 // Tracked status only changes with the index, so a pass reuses the answer until the index file is rewritten.
 const trackedCache = new Map<string, { stamp: string; free: Set<string> }>();

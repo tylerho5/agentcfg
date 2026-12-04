@@ -754,6 +754,36 @@ export async function withLock<T>(fn: () => Promise<T> | T, opts: LockOptions = 
   }
 }
 
+// How long a command a person runs waits for the lock before it reports busy.
+export const COMMAND_LOCK_WAIT_MS = 60_000;
+const LOCK_POLL_MS = 200;
+
+export interface WaitOptions extends LockOptions {
+  waitMs: number;
+  // Runs once, when the first attempt finds the lock held, with the holder's pid on this machine.
+  onWait?: (pid: number | null) => void;
+}
+
+// withLock, tried again until waitMs has passed; then "busy" as withLock reports it.
+export async function withLockWait<T>(fn: () => Promise<T> | T, opts: WaitOptions): Promise<T | "busy"> {
+  const deadline = Date.now() + opts.waitMs;
+  for (let tries = 0; ; tries++) {
+    const r = await withLock(fn, opts);
+    if (r !== "busy" || Date.now() >= deadline) return r;
+    if (tries === 0) opts.onWait?.(lockHolderPid(opts));
+    await new Promise((done) => setTimeout(done, LOCK_POLL_MS));
+  }
+}
+
+// For a command a person runs: waits for the lock, and says so once on stderr.
+export const withCommandLock = <T>(fn: () => Promise<T> | T, waitMs = COMMAND_LOCK_WAIT_MS): Promise<T | "busy"> =>
+  withLockWait(fn, {
+    waitMs,
+    onWait: (pid) => {
+      process.stderr.write(`Another ${NAME} run${pid === null ? "" : ` (pid ${pid})`} holds the lock; waiting up to ${Math.ceil(waitMs / 1000)} s for it.\n`);
+    },
+  });
+
 // True when this call created the lock. A contender never waits: it either creates the file, takes
 // over a lock it read as stale, or reports busy.
 function acquireLock(file: string, owner: string, body: string, staleMs: number): boolean {

@@ -196,7 +196,7 @@ search_roots = []
 `);
     writeFileSync(join(a.home, ".config/agentcfg/sync.lock"), JSON.stringify({ pid, machine: machineId(), at: Date.now(), owner: "other" }));
 
-    const r = await sync({ scope: "all", quiet: false }, a.deps());
+    const r = await sync({ scope: "all", quiet: false }, a.deps({ lockWaitMs: 300 }));
     expect(renderText(r)).toBe(`Sync skipped. Another agentcfg sync (pid ${pid}) holds the lock, so nothing was checked or changed.
 `);
     expect(JSON.parse(renderJson(r)).skipped).toEqual({ reason_code: "sync_busy", reason: expect.stringContaining(`pid ${pid}`), pid });

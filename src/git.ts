@@ -10,6 +10,7 @@ export class GitError extends Error {
 export interface GitOptions {
   bin?: string;
   timeoutMs?: number;
+  maxBuffer?: number;
   configIdentity?: boolean;
   env?: Record<string, string | undefined>;
 }
@@ -36,9 +37,9 @@ export function gitEnv(base: NodeJS.ProcessEnv = process.env, batchSsh = true, c
   return env;
 }
 
-function run(cwd: string, args: string[], bin: string, timeout: number, env: NodeJS.ProcessEnv): Promise<GitResult> {
+function run(cwd: string, args: string[], bin: string, timeout: number, env: NodeJS.ProcessEnv, maxBuffer?: number): Promise<GitResult> {
   return new Promise((resolve, reject) => {
-    execFile(bin, args, { cwd, encoding: "utf8", windowsHide: true, timeout, env }, (err, stdout, stderr) => {
+    execFile(bin, args, { cwd, encoding: "utf8", windowsHide: true, timeout, env, ...(maxBuffer ? { maxBuffer } : {}) }, (err, stdout, stderr) => {
       if (!err) return resolve({ status: 0, stdout: stdout.trim(), stderr });
       const e = err as NodeJS.ErrnoException & { killed?: boolean; signal?: string | null };
       if (typeof e.code === "number") return resolve({ status: e.code, stdout: stdout.trim(), stderr });
@@ -57,7 +58,7 @@ export async function runGit(cwd: string, args: string[], opts: GitOptions = {})
   }
   const ssh = opts.env?.GIT_SSH_COMMAND;
   const extra = ssh && batchSsh ? { ...opts.env, GIT_SSH_COMMAND: `${ssh} -o BatchMode=yes` } : opts.env;
-  return run(cwd, args, bin, opts.timeoutMs ?? 10_000, gitEnv(extra ? { ...process.env, ...extra } : process.env, batchSsh, opts.configIdentity));
+  return run(cwd, args, bin, opts.timeoutMs ?? 10_000, gitEnv(extra ? { ...process.env, ...extra } : process.env, batchSsh, opts.configIdentity), opts.maxBuffer);
 }
 
 export const isNotRepo = (r: GitResult) => r.status === 128 && /not a git repository/i.test(r.stderr);

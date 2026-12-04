@@ -14,13 +14,14 @@ import { ensureGitHooks } from "./hooks/git.js";
 import { removeSessionHooks } from "./hooks/session.js";
 import { installedLaunch, type Launch } from "./hooks/launch.js";
 import { runGit } from "./git.js";
+import { clearIndexViews, warmIndexViews } from "./gitindex.js";
 import { adopt, EDIT_SETTLE_MS, scanIntake, settled } from "./intake.js";
 import { BUNDLED_SKILL, ensureBundledSkill } from "./install.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import { agentLabel, exitCode, renderJson, renderText, skippedResult, type Change, type NeedsYou, type Result, type Unchanged } from "./output.js";
 import { stripExternal } from "./policy/edit.js";
 import type { Policy } from "./policy/types.js";
-import { classifyRemote, commitAndPush, commitLocal, dirtyPaths, ensureIgnore, fetchFailureAction, lockHolderPid, mergeMoves, pull, pushFailureAction, upstreamRef, withLock, withMoves, type FollowMove, type PullState, type PushResult } from "./repo.js";
+import { classifyRemote, commitAndPush, commitLocal, dirtyPaths, ensureIgnore, fetchFailureAction, lockHolderPid, mergeMoves, pull, pushFailureAction, upstreamRef, withCommandLock, withLock, withMoves, type FollowMove, type PullState, type PushResult } from "./repo.js";
 import { applyLinks, inside, planLinks, type Action, type ExcludeAction } from "./render/links.js";
 import { applyMcp, planMcp, type McpAction } from "./render/mcp.js";
 import { applyOverrides, planOverrides, planUserOverrides, type OverrideAction } from "./render/overrides.js";
@@ -52,6 +53,8 @@ export interface SyncDeps {
   launch?: Launch;
   // Content a command reads from stdin, in place of the process's own.
   stdin?: Buffer | string;
+  // How long a command a person runs waits for the lock before it reports busy.
+  lockWaitMs?: number;
 }
 
 export interface SyncOptions {
@@ -257,7 +260,9 @@ export async function scopeCheckouts(ctx: Pick<Ctx, "opts" | "cwd">, device: Dev
 // What a dry run and status plan against: the scoped device and the checkouts found under it, as sync renders them.
 export async function planningInputs(ctx: Pick<Ctx, "opts" | "cwd">, device: Device, state: State, notes: Unchanged[]) {
   const { scoped, here, needsYou } = await scopeCheckouts(ctx, device, state, notes);
-  return { scoped, here, needsYou, checkouts: await discoverCheckouts(scoped) };
+  const checkouts = await discoverCheckouts(scoped);
+  await warmIndexViews(checkouts.flatMap((c) => c.worktrees));
+  return { scoped, here, needsYou, checkouts };
 }
 
 function hereFilter(registry: Record<string, AgentDef>, agents: string[], scope: SyncOptions["scope"], here: Checkout | null) {
@@ -281,7 +286,8 @@ export async function sync(opts: SyncOptions, deps: SyncDeps = {}): Promise<Sync
     if (loaded.missing) return noteResult(opts.quiet, loaded.result as Unchanged, [`Run ${NAME} install-device.`]);
     return { ...emptyResult(opts.quiet), changedText: "Nothing.", needsYou: [loaded.result as NeedsYou] };
   }
-  const r = await withLock(() => syncLocked(opts, deps, loaded.device)).catch((e: unknown) => failed(opts.quiet, e));
+  const locked = () => syncLocked(opts, deps, loaded.device);
+  const r = await (opts.quiet ? withLock(locked) : withCommandLock(locked, deps.lockWaitMs)).catch((e: unknown) => failed(opts.quiet, e));
   if (r === "busy") return { ...emptyResult(opts.quiet), ...skippedResult("sync_busy", `${NAME} sync`, lockHolderPid()) };
   return r;
 }
@@ -294,6 +300,8 @@ export async function syncLocked(opts: SyncOptions, deps: SyncDeps, device: Devi
     return await runSync(context(opts, deps), device);
   } catch (e) {
     return failed(opts.quiet, e);
+  } finally {
+    clearIndexViews();
   }
 }
 
@@ -425,6 +433,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   let discovered = true;
   try {
     checkouts = await discoverCheckouts(scoped);
+    await warmIndexViews(checkouts.flatMap((c) => c.worktrees));
   } catch (e) {
     discovered = false;
     out.needsYou.push({ reason_code: "discovery_failed", action: `Could not list the checkouts under ${scoped.searchRoots.join(", ")} (${safeMessage(e)}); repo scopes were skipped.` });
@@ -543,7 +552,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       const { managed, aliases } = sourcePlugins(current.policy, state, ctx.env);
       const kept: string[] = [];
       const inv = await discoverInventory(scoped, {
-        env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile, managedPlugins: managed, sourceAliases: aliases, now,
+        env: ctx.env, run: ctx.run, checkouts, previous, previousPlugins: inventories[device.device]?.plugins, managedSettingsFile: ctx.managedSettingsFile, managedPlugins: managed, sourceAliases: aliases, now,
         policySkills: (current.policy.repoOnly ?? []).filter((i) => i.startsWith("skill:") && !elsewhere.has(i)).map((i) => i.slice(6)), onKept: (n) => kept.push(n),
       });
       for (const n of new Set(kept)) {
