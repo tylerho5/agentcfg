@@ -3,7 +3,7 @@ import type { Cell, CommandJson, DeviceView, Grid, LogEvent, MemoryView, Outcome
 
 // Reach answers what each agent gets and changes it; Sources keeps upstream skills current; Health shows whether the
 // hub's config and memory sync are working and whether the other devices have caught up.
-type Tab = "reach" | "sources" | "health";
+type Tab = "health" | "reach" | "sources";
 type Child = Node | string | null | undefined | false;
 
 interface Opened extends Project {
@@ -18,13 +18,14 @@ interface Notice {
   message?: string;
 }
 
-const TABS: [Tab, string][] = [["reach", "Reach"], ["sources", "Sources"], ["health", "Health"]];
+const TABS: [Tab, string][] = [["health", "Health"], ["reach", "Reach"], ["sources", "Sources"]];
 
 const state = {
   token: "",
   // why the token form is showing again, when a saved token stopped working
   authError: "",
-  tab: "reach" as Tab,
+  // The dashboard opens on Health, whose charts are its headline.
+  tab: "health" as Tab,
   overview: null as Overview | null,
   project: null as Project | null,
   device: "",
@@ -334,7 +335,6 @@ async function settle(title: string, o: Outcome) {
 
 function go(tab: Tab) {
   state.tab = tab;
-  store.set("agentcfg-tab", tab);
   render();
 }
 
@@ -853,7 +853,7 @@ function activitySection(): HTMLElement {
         : null));
 }
 
-const healthView = () => h("div", { class: "stack" }, needsSection(), tilesSection(), devicesSection(), trendsSection(), memorySection(), activitySection());
+const healthView = () => h("div", { class: "stack" }, tilesSection(), trendsSection(), needsSection(), devicesSection(), memorySection(), activitySection());
 
 // ---- shell --------------------------------------------------------------------------------------------------
 
@@ -914,8 +914,6 @@ if (fromHash) {
   history.replaceState(null, "", location.pathname);
 }
 state.token = store.get("agentcfg-token") ?? "";
-const savedTab = store.get("agentcfg-tab");
-if (TABS.some(([id]) => id === savedTab)) state.tab = savedTab as Tab;
 try {
   state.opened = JSON.parse(store.get("agentcfg-opened") ?? "[]") as Opened[];
 } catch {
