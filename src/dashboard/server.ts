@@ -8,8 +8,11 @@ import { SERVE_PID } from "../hooks/timer.js";
 import { watchBuild } from "../hooks/watch.js";
 import { NAME } from "../name.js";
 import { agentLabel, renderText } from "../output.js";
+import { everywhere, nowhere, sameReach } from "../policy/reach.js";
+import { redactUrl } from "../redact.js";
+import { changedSkillFolders, commitsBehind, refHead } from "../sources/cache.js";
 import type { SyncDeps } from "../sync.js";
-import type { CommandJson, DeviceView, Grid, Outcome, Overview, RunRequest, ToggleRequest } from "./api.js";
+import type { CommandJson, DeviceView, Grid, Outcome, Overview, RunRequest, SourceDiffOutcome, SourceView, ToggleRequest } from "./api.js";
 import { listenPlan, localUrl, readOrCreateToken, sameToken } from "./hub.js";
 import { grid, projects, toggle, USER_SCOPE, type Project } from "./model.js";
 import { PAGE } from "./page.js";
@@ -23,8 +26,11 @@ export interface ServerOptions {
   exec: Exec;
 }
 
-// The commands the dashboard runs: the toggle verbs a confirmed plan reruns, and the reads and sync its views show.
-const COMMANDS = new Set(["give", "deny", "explain", "status", "sync", "log"]);
+// The commands /api/run takes: the toggle verbs a confirmed plan reruns, the reads and sync the views show, and the
+// source subcommands the Sources view offers. true allows every subcommand; a list allows only those.
+const COMMANDS: Record<string, true | string[]> = {
+  give: true, deny: true, explain: true, status: true, sync: true, log: true, source: ["on", "off", "update"],
+};
 const MAX_BODY = 64 * 1024;
 
 class HttpError extends Error {
@@ -69,6 +75,22 @@ function devices(ws: Workspace): DeviceView[] {
   });
 }
 
+// Reads only the source cache, so listing never waits on the network; Check upstream fetches through source diff.
+async function sources(ws: Workspace): Promise<SourceView[]> {
+  const entries = Object.entries(ws.policy.sources).sort(([a], [b]) => a.localeCompare(b));
+  return Promise.all(entries.map(async ([alias, def]) => {
+    const reach = ws.policy.reach[`source:${alias}`];
+    const head = await refHead(alias, def.ref);
+    const behind = head ? await commitsBehind(alias, def.pin, def.ref) : null;
+    return {
+      alias, repo: redactUrl(def.repo), ref: def.ref, follow: def.follow, pin: def.pin, head, behind,
+      changedSkills: behind ? await changedSkillFolders(alias, def.pin, def.ref, def.skillsPath) : [],
+      reach: sameReach(reach, everywhere()) ? "on" : sameReach(reach, nowhere()) ? "off" : "some",
+      skillsPath: def.skillsPath, skills: def.skills, pick: def.pick ?? null, exclude: def.exclude, modes: def.modes,
+    };
+  }));
+}
+
 // A project by identity or checkout path, as the TUI's list and its typed-path box found one.
 async function findProject(ws: Workspace, key: string): Promise<Project> {
   if (!key) return USER_SCOPE;
@@ -110,7 +132,12 @@ function parseRun(body: unknown): RunRequest {
   if (!isObject(body) || !strings(body.argv) || !body.argv.length || (body.yes !== undefined && typeof body.yes !== "boolean")) {
     throw new HttpError(400, "A run takes argv, a non-empty list of strings, and an optional yes");
   }
-  if (!COMMANDS.has(body.argv[0]!)) throw new HttpError(403, `The dashboard does not run ${body.argv[0]}; it runs ${[...COMMANDS].join(", ")}`);
+  const [cmd, sub] = body.argv as [string, string | undefined];
+  const allowed = Object.hasOwn(COMMANDS, cmd) ? COMMANDS[cmd]! : null;
+  if (!allowed || (allowed !== true && !allowed.includes(sub ?? ""))) {
+    const runs = Object.entries(COMMANDS).map(([c, subs]) => (subs === true ? c : `${c} ${subs.join("|")}`));
+    throw new HttpError(403, `The dashboard does not run ${body.argv.slice(0, 2).join(" ")}; it runs ${runs.join(", ")}`);
+  }
   return { argv: body.argv, yes: body.yes === true };
 }
 
@@ -168,6 +195,13 @@ export function dashboardServer(o: ServerOptions): Server {
       return { project, device, rows: await grid(ws, project, device) };
     },
     "GET /api/devices": async () => devices(await workspace()),
+    "GET /api/sources": async () => sources(await workspace()),
+    // Queued with the writes: the diff fetches into the source cache an update reads.
+    "GET /api/sources/diff": async (q) => {
+      const alias = q.get("alias") ?? "";
+      if (!Object.hasOwn((await workspace()).policy.sources, alias)) throw new HttpError(404, `No source named ${alias} in the policy`);
+      return queue(async (): Promise<SourceDiffOutcome> => exec(["source", "diff", alias]));
+    },
     "POST /api/toggle": async (_q, body) => {
       const t = parseToggle(body);
       return queue(async (): Promise<Outcome> => {

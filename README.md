@@ -220,6 +220,7 @@ Each device's sync writes what it observes (plugins and packages with the skills
 | View | Shows |
 |---|---|
 | Projects | Every item by agent for user scope or one project, with toggles; a project's checkout path opens one outside the list. Click an item to explain it in that scope |
+| Sources | Each `[sources]` entry: its repo, branch, pin, whether it follows the branch, its reach, and how far the pin is behind the last fetched head. `Check upstream` runs `source diff` and shows the commits, a patch per changed skill and the files changed outside the skills folder. `Update pin`, `Follow` or `Stop following`, and `Turn on` or `Turn off` run `source update` and `source on` or `off` |
 | Status | `agentcfg status` on the serving device, with Needs you |
 | Devices | Each device's `devices/<device>.toml` record: plugins by agent, connectors and team skills, and when it was recorded |
 | Log | Recent events and policy commits, as `agentcfg log` lists them |

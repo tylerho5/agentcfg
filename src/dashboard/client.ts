@@ -1,7 +1,7 @@
 // Runs in the browser. tsc compiles it to dist/dashboard/client.js, which the server sends as /client.js.
-import type { Cell, CommandJson, DeviceView, Grid, LogEvent, Outcome, Overview, Project, Row } from "./api.js";
+import type { Cell, CommandJson, DeviceView, Grid, LogEvent, Outcome, Overview, Project, Row, SourceDiffOutcome, SourceView } from "./api.js";
 
-type Tab = "projects" | "status" | "devices" | "log";
+type Tab = "projects" | "sources" | "status" | "devices" | "log";
 type Child = Node | string | null | undefined | false;
 
 interface Opened extends Project {
@@ -18,6 +18,9 @@ const state = {
   filter: "",
   opened: [] as Opened[],
   banner: null as { title: string; body: Node; attn: boolean } | null,
+  // null until the Sources tab loads them, and again after any write so the tab reads them fresh
+  sources: null as SourceView[] | null,
+  diffs: {} as Record<string, SourceDiffOutcome | "checking">,
   busy: false,
   view: null as Node | null,
 };
@@ -161,7 +164,10 @@ async function settle(title: string, o: Outcome) {
     o = await run(o.confirm, true);
   }
   showOutcome(title, o);
-  if (o.result && o.result.status !== "refused") await refresh();
+  if (o.result && o.result.status !== "refused") {
+    state.sources = null;
+    await refresh();
+  }
 }
 
 // ---- data ---------------------------------------------------------------------------------------------------
@@ -231,6 +237,27 @@ function explain(row: Row) {
 
 function sync() {
   void work(async () => settle("Sync", await run(["sync"])));
+}
+
+// Check upstream fetches the source, so the cached behind count the tab lists is reloaded after it.
+function checkUpstream(alias: string) {
+  state.diffs[alias] = "checking";
+  void work(async () => {
+    try {
+      state.diffs[alias] = await api<SourceDiffOutcome>("GET", `/api/sources/diff?alias=${encodeURIComponent(alias)}`);
+    } catch (e) {
+      delete state.diffs[alias];
+      throw e;
+    }
+    state.sources = null;
+  });
+}
+
+function sourceRun(alias: string, argv: string[]) {
+  void work(async () => {
+    await settle(`source:${alias}`, await run(["source", ...argv]));
+    delete state.diffs[alias];
+  });
 }
 
 // ---- views --------------------------------------------------------------------------------------------------
@@ -309,6 +336,93 @@ function projectsView(): HTMLElement {
     gridView());
 }
 
+function diffView(o: SourceDiffOutcome): HTMLElement {
+  const r = o.result;
+  if (!r || r.status === "refused") return h("div", { class: "diff" }, outcomeView(o));
+  const commits = r.commits ?? [];
+  const skills = r.skills ?? [];
+  const outside = r.outside ?? [];
+  return h("div", { class: "diff result" },
+    ...r.unchanged.map((u) => h("p", { class: "muted" }, `${u.reason}.`)),
+    commits.length ? h("h3", {}, `Commits since the pin (${commits.length})`) : null,
+    commits.length ? h("ul", { class: "commits" }, ...commits.map((c) => h("li", {}, h("code", {}, c.sha.slice(0, 7)), " ", c.subject))) : null,
+    skills.length ? h("h3", {}, "Changed skills") : null,
+    ...skills.map((s) => h("details", { class: "patch" },
+      h("summary", {}, h("code", {}, s.name), " ", h("span", { class: `badge ${s.status}` }, s.status)),
+      h("pre", {}, s.patch || "(no textual change)"))),
+    outside.length ? h("h3", {}, "Outside the skills folder") : null,
+    outside.length ? h("ul", {}, ...outside.map((f) => h("li", {}, h("code", {}, f.path), ` ${f.status}`))) : null);
+}
+
+function sourceCard(s: SourceView): HTMLElement {
+  const diff = state.diffs[s.alias];
+  const behind = s.behind === null
+    ? h("span", { class: "badge" }, "not fetched")
+    : s.behind
+      ? h("span", { class: "badge warn" }, `${s.behind} behind`)
+      : h("span", { class: "badge ok" }, "up to date");
+  const modes = Object.entries(s.modes);
+  const row = (k: string, v: Child) => [h("dt", {}, k), h("dd", {}, v)];
+  const button = (text: string, argv: string[], extra: Record<string, unknown> = {}) =>
+    h("button", { class: "btn", disabled: state.busy, onclick: () => sourceRun(s.alias, argv), ...extra }, text);
+  return h("section", { class: "panel source" },
+    h("div", { class: "sourcehead" },
+      h("div", {},
+        h("h2", {}, h("code", {}, `source:${s.alias}`)),
+        h("div", { class: "badges" },
+          h("span", { class: `badge${s.follow ? " hub" : ""}` }, s.follow ? `follows ${s.ref}` : `pinned on ${s.ref}`),
+          h("span", { class: "badge", title: s.pin }, h("code", {}, s.pin.slice(0, 7))),
+          behind,
+          h("span", { class: `badge reach-${s.reach}` }, s.reach === "some" ? "on for some" : s.reach))),
+      h("div", { class: "spacer" }),
+      h("div", { class: "sourceactions" },
+        h("button", { class: "btn", disabled: state.busy, onclick: () => checkUpstream(s.alias), title: `Fetch ${s.ref} and list what changed since the pin` }, "Check upstream"),
+        button("Update pin", ["update", s.alias], {
+          class: `btn${s.behind ? " primary" : ""}`,
+          title: s.follow ? "Move the pin to the head now instead of at the next sync" : `Move the pin to the head of ${s.ref}`,
+        }),
+        button(s.follow ? "Stop following" : `Follow ${s.ref}`, ["update", s.alias, s.follow ? "--no-follow" : "--follow"]),
+        s.reach === "on" ? null : button(s.reach === "some" ? "On everywhere" : "Turn on", ["on", s.alias]),
+        s.reach === "off" ? null : button("Turn off", ["off", s.alias]))),
+    h("dl", { class: "kv" },
+      ...row("Repository", h("code", {}, s.repo)),
+      ...row("Skills", s.skills
+        ? `${s.skills.length} in ${s.skillsPath || "the repo root"}${s.pick ? `, picking ${s.pick.join(", ")}` : ""}`
+        : "Not fetched on this device yet"),
+      ...(s.exclude.length ? row("Left out", s.exclude.join(", ")) : []),
+      ...(modes.length ? row("Modes", modes.map(([a, m]) => `${label(a)} ${m}`).join(", ")) : []),
+      ...(s.changedSkills.length ? row("Changed upstream", s.changedSkills.join(", ")) : [])),
+    diff === "checking" ? h("p", { class: "muted diff" }, `Fetching ${s.ref}…`) : diff ? diffView(diff) : null);
+}
+
+// Renders run often; one list request is in flight at a time.
+let loadingSources = false;
+
+function sourcesView(): HTMLElement {
+  if (!state.sources) {
+    if (!loadingSources) {
+      loadingSources = true;
+      void api<SourceView[]>("GET", "/api/sources").then((s) => {
+        state.sources = s;
+      }, (e: unknown) => {
+        state.banner = { title: "Sources", body: h("p", { class: "error" }, String(e)), attn: true };
+        state.sources = [];
+      }).finally(() => {
+        loadingSources = false;
+        render();
+      });
+    }
+    return h("p", { class: "empty" }, "Loading…");
+  }
+  if (!state.sources.length) {
+    return h("section", { class: "panel section" }, h("h2", {}, "Upstream sources"),
+      h("p", { class: "muted" }, "No sources in the policy. Add one with ", h("code", {}, "agentcfg source add <alias> <repo-url>"), "."));
+  }
+  return h("div", {},
+    h("p", { class: "note intro" }, `Behind counts come from the last fetch on ${state.overview!.device}. Check upstream fetches the branch and shows the patch of each changed skill. Each change commits and pushes like any other edit.`),
+    ...state.sources.map(sourceCard));
+}
+
 function statusView(): HTMLElement {
   const holder = h("div", {}, h("p", { class: "muted" }, "Checking…"));
   void run(["status"]).then(
@@ -364,7 +478,7 @@ function loginView(): HTMLElement {
   input, h("button", { class: "btn primary" }, "Continue"));
 }
 
-const TABS: [Tab, string, () => HTMLElement][] = [["projects", "Projects", projectsView], ["status", "Status", statusView], ["devices", "Devices", devicesView], ["log", "Log", logView]];
+const TABS: [Tab, string, () => HTMLElement][] = [["projects", "Projects", projectsView], ["sources", "Sources", sourcesView], ["status", "Status", statusView], ["devices", "Devices", devicesView], ["log", "Log", logView]];
 
 function render() {
   const app = document.getElementById("app")!;
@@ -383,6 +497,7 @@ function render() {
     h("strong", {}, b.title), b.body) : null;
   // Status, devices and log load once per visit to the tab, not on every render.
   if (state.tab === "projects") state.view = projectsView();
+  else if (state.tab === "sources") state.view = sourcesView();
   else state.view ??= TABS.find(([id]) => id === state.tab)![2]();
   app.replaceChildren(header, h("main", { class: state.busy ? "busy" : "" }, banner, state.view));
 }
