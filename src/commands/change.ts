@@ -1,6 +1,7 @@
 import { renameSync, writeFileSync } from "node:fs";
 import { safeMessage } from "../agents/mcpserver.js";
 import { discoverCheckouts } from "../device.js";
+import { clearIndexViews, warmIndexViews } from "../gitindex.js";
 import { planLinks } from "../render/links.js";
 import { planMcp } from "../render/mcp.js";
 import { planOverrides } from "../render/overrides.js";
@@ -14,7 +15,7 @@ import { checkControl as externalControl, type Ask } from "../external.js";
 import type { Target } from "../policy/reach.js";
 import { visible } from "../policy/resolve.js";
 import { parseItemId, type Policy } from "../policy/types.js";
-import { classifyRemote, commitAndPush, fetchFailureAction, pull, pushFailureAction, remoteReasonLine, withLock } from "../repo.js";
+import { classifyRemote, commitAndPush, fetchFailureAction, pull, pushFailureAction, remoteReasonLine, withCommandLock } from "../repo.js";
 import { loadState, saveState } from "../state.js";
 import { commitPendingEdits, commitSkillEditsNow, countRange, git, readDevice, recordOwnEdits, syncLocked, uncommitted } from "../sync.js";
 import {
@@ -113,7 +114,7 @@ async function pullGuard(): Promise<Result | NeedsYou | null> {
 
 export async function mutate(inv: Invocation, fn: (ws: Workspace) => Promise<Result> | Result): Promise<Result> {
   try {
-    const r = await withLock(async () => {
+    const r = await withCommandLock(async () => {
       const guard = inv.flags.dryRun ? null : await pullGuard();
       if (guard && "status" in guard) return guard;
       const ws = await loadWorkspace(inv.deps);
@@ -123,10 +124,12 @@ export async function mutate(inv: Invocation, fn: (ws: Workspace) => Promise<Res
         if (!res.next.length) res.next = [`Fix the items under Needs you, then run ${NAME} sync.`];
       }
       return res;
-    });
+    }, inv.deps.lockWaitMs);
     return r === "busy" ? busy() : r;
   } catch (e) {
     return failed(e);
+  } finally {
+    clearIndexViews();
   }
 }
 
@@ -323,6 +326,7 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
   const rows = (state: Effect["state"]): Effect[] =>
     compact([...policyRows(pairs, state), ...configRows(pairs, state), ...(p.extraEffect?.(state) ?? [])]);
   const draft = structuredClone(loadState());
+  await warmIndexViews(ws.checkouts.flatMap((c) => c.worktrees));
   const pluginState = pluginStates(after, ws.device, draft, inv.deps.env);
   const links = await planLinks(after, ws.device, "all", draft, inv.deps.env, pluginState);
   const mcp = await planMcp(after, ws.device, "all", draft, { env: inv.deps.env, getSecret: inv.deps.getSecret });

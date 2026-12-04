@@ -4,6 +4,7 @@ import type { AgentDef } from "./agents/registry.js";
 import type { Checkout } from "./device.js";
 import type { External } from "./policy/types.js";
 import { runGit } from "./git.js";
+import { indexedText } from "./gitindex.js";
 import { shippedSkills } from "./render/links.js";
 import { MCP_FORMATS } from "./surfaces.js";
 
@@ -14,10 +15,14 @@ export async function shippedServers(def: AgentDef, co: Checkout): Promise<strin
   if (!project || !fmt || !co.identity) return [];
   const names = new Set<string>();
   for (const b of fmt.project === "checkout" ? [co.path] : co.worktrees) {
-    const blob = await runGit(b, ["--literal-pathspecs", "show", `:${project}`]).catch(() => null);
-    if (blob?.status !== 0) continue;
+    let text = await indexedText(b, project);
+    if (text === undefined) {
+      const r = await runGit(b, ["--literal-pathspecs", "show", `:${project}`]).catch(() => null);
+      text = r?.status === 0 ? r.stdout : null;
+    }
+    if (text === null) continue;
     try {
-      for (const n of fmt.kind === "codex" ? outsideRegion(blob.stdout) : Object.keys(readMcpJson(blob.stdout))) names.add(n);
+      for (const n of fmt.kind === "codex" ? outsideRegion(text) : Object.keys(readMcpJson(text))) names.add(n);
     } catch {
       continue;
     }
