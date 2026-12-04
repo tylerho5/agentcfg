@@ -1,6 +1,8 @@
+import { PICKER_CSS, PICKER_HTML, SYSTEMS, SYSTEMS_CSS } from "./systems.js";
+
 // The dashboard's HTML shell. client.js fills #app; nothing here loads from outside the server.
 export const PAGE = `<!doctype html>
-<html lang="en">
+<html lang="en" data-ds="${SYSTEMS[0].id}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -405,10 +407,15 @@ dialog .actions { display: flex; gap: 8px; justify-content: flex-end; padding: 1
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; transition-property: color, background-color, border-color, opacity !important; }
 }
+${SYSTEMS_CSS}
+/* Room under the page so the picker never covers the last row. */
+body { padding-bottom: 72px; }
+${PICKER_CSS}
 </style>
 </head>
 <body>
 <div id="app"></div>
+${PICKER_HTML}
 <script type="module" src="/client.js"></script>
 </body>
 </html>
