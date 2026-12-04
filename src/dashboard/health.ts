@@ -24,7 +24,7 @@ function memoryNeeds(view: Omit<MemoryView, "needs">, codes: string[], hub: stri
   const conflicts = view.conflicts.memory + view.conflicts.instructions;
   if (conflicts) {
     add("memory_conflict_copies", conflicts,
-      `${plural(conflicts, "conflict copy", "conflict copies")} wait to be settled (${view.conflicts.memory} memory, ${view.conflicts.instructions} instruction ${view.conflicts.instructions === 1 ? "file" : "files"}). On ${hub}, run ${NAME} memory conflicts list, then resolve each`);
+      `${plural(conflicts, "conflict copy", "conflict copies")} ${conflicts === 1 ? "waits" : "wait"} to be settled (${view.conflicts.memory} memory, ${view.conflicts.instructions} instruction ${view.conflicts.instructions === 1 ? "file" : "files"}). On ${hub}, run ${NAME} memory conflicts list, then resolve each`);
   }
   if (view.unresolved) {
     add("memory_folder_unresolved", view.unresolved,
