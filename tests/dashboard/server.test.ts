@@ -1,7 +1,7 @@
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
-import { run } from "../../src/cli.js";
+import { run, runResult } from "../../src/cli.js";
 import type { DeviceView, Grid, Outcome, Overview, SourceDiffOutcome, SourceView } from "../../src/dashboard/api.js";
 import { dashboardServer } from "../../src/dashboard/server.js";
 import { BASE_POLICY, setupCli, type Fixture } from "../helpers/cli-fixture.js";
@@ -26,7 +26,7 @@ async function start(policy = BASE_POLICY, files: Record<string, string> = {}, p
   fx = setupCli(policy, files);
   const deps = fx.deps;
   await prepare?.(fx);
-  server = dashboardServer({ token: TOKEN, deps, exec: (argv) => run(argv, deps) });
+  server = dashboardServer({ token: TOKEN, deps, exec: (argv) => runResult(argv, deps) });
   await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const call = async <T>(method: string, path: string, body?: unknown, token: string | null = TOKEN) => {

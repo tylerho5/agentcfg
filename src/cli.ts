@@ -314,12 +314,12 @@ const COMMANDS: CommandSpec[] = [
   {
     name: "serve", description: "Serve the dashboard: loopback here, every interface on the [dashboard] hub",
     options: [["--host <addr>", "The address to listen on"], ["--port <n>", "The port to listen on"]],
-    raw: async (_a, deps, o) => (await import("./dashboard/cli.js")).serveCommand(deps, (argv) => run(argv, deps), o),
+    raw: async (_a, deps, o) => (await import("./dashboard/cli.js")).serveCommand(deps, (argv) => runResult(argv, deps), o),
   },
   {
     name: "ui", description: "Open the dashboard: the hub's, or this device's, which it starts when none answers",
     options: [["--print", "Print the dashboard URL instead of opening it"], ["--port <n>", "The port of this device's dashboard"]],
-    raw: async (_a, deps, o) => (await import("./dashboard/cli.js")).uiCommand(deps, (argv) => run(argv, deps), o),
+    raw: async (_a, deps, o) => (await import("./dashboard/cli.js")).uiCommand(deps, (argv) => runResult(argv, deps), o),
   },
   { name: "watch", description: "Watch agent config and skill folders and sync on change", raw: (_a, deps) => watchMain(deps) },
   { name: "hook", args: "[args...]", description: "Entry point for agent and git hooks", hidden: true, raw: hook },
@@ -351,7 +351,30 @@ async function hook([kind, ...rest]: string[], deps: SyncDeps): Promise<void> {
 
 const collect = (v: string, prev: string[] = []) => [...prev, v];
 
+// What a command returned, for a caller that wants the result itself rather than its printed text.
+export interface RunResult {
+  code: number;
+  // null for a usage error or a raw command, which print without a Result
+  result: Result | null;
+  // fields a command adds to its --json output beside the result's own
+  extra: Record<string, unknown>;
+  // a plan that exits 2 until it is run again with --yes
+  needsYes: boolean;
+  stderr: string;
+}
+
 export async function run(argv: string[], deps: SyncDeps = {}): Promise<RunOutput> {
+  return (await execute(argv, deps)).out;
+}
+
+export async function runResult(argv: string[], deps: SyncDeps = {}): Promise<RunResult> {
+  const { out, printed } = await execute(argv, deps);
+  const result = printed?.result ?? null;
+  return { code: out.code, result, extra: printed?.json ?? {}, needsYes: result?.status === "planned" && out.code === 2, stderr: out.stderr };
+}
+
+async function execute(argv: string[], deps: SyncDeps): Promise<{ out: RunOutput; printed: Printed | null }> {
+  let printed: Printed | null = null;
   let stdout = "";
   let stderr = "";
   let code = 0;
@@ -403,6 +426,7 @@ export async function run(argv: string[], deps: SyncDeps = {}): Promise<RunOutpu
         out = failed(e);
       }
       const p: Printed = "result" in out ? out : { result: out };
+      printed = p;
       stdout += inv.flags.json
         ? `${JSON.stringify({ ...JSON.parse(renderJson(p.result)), ...(p.json ?? {}) }, null, 2)}\n`
         : renderText(p.result) + (p.lines?.length ? `${p.lines.join("\n")}\n` : "");
@@ -415,10 +439,10 @@ export async function run(argv: string[], deps: SyncDeps = {}): Promise<RunOutpu
   try {
     await program.parseAsync(argv, { from: "user" });
   } catch (e) {
-    if (e instanceof CommanderError) return { code: e.exitCode === 0 ? 0 : 2, stdout, stderr };
+    if (e instanceof CommanderError) return { out: { code: e.exitCode === 0 ? 0 : 2, stdout, stderr }, printed };
     throw e;
   }
-  return { code, stdout, stderr, page };
+  return { out: { code, stdout, stderr, page }, printed };
 }
 
 function pageOut(text: string): boolean {
