@@ -857,7 +857,7 @@ function devicesSection(): HTMLElement {
   const m = need("memory");
   const o = state.overview!;
   const memoryOf = (d: string) => m?.devices.find((x) => x.device === d)?.lastCommit ?? null;
-  const freshness = (iso: string | null) => iso ? h("span", { class: "when" }, when(iso)) : h("span", { class: "muted" }, "Never");
+  const freshness = (iso: string | null, none = "Never") => iso ? h("span", { class: "when" }, when(iso)) : h("span", { class: "muted" }, none);
   const names = [...new Set([...(ds ?? []).map((d) => d.device), ...(m?.devices ?? []).map((d) => d.device)])];
   const memory = !!m?.installed;
   const pluginLine = (p: DeviceView["plugins"][number]) =>
@@ -867,7 +867,9 @@ function devicesSection(): HTMLElement {
     failed.devices ? h("p", { class: "error" }, failed.devices)
     : !ds ? h("p", { class: "muted" }, "Loading…")
     : h("div", { class: "scroll" }, h("table", { class: "devicetable" },
-      h("tr", {}, ...["Device", memory && "Last memory commit", "Plugins"].filter((x) => x).map((x) => h("th", { scope: "col" }, x as string))),
+      h("tr", {}, h("th", { scope: "col" }, "Device"),
+        h("th", { scope: "col", title: "When this device's recorded plugins and connectors last differed. It does not move while nothing changes." }, "Inventory changed"),
+        memory ? h("th", { scope: "col" }, "Last memory commit") : null, h("th", { scope: "col" }, "Plugins")),
       ...names.map((name) => {
         const d = ds.find((x) => x.device === name);
         const count = (d?.plugins.length ?? 0) + (d?.external.length ?? 0);
@@ -881,6 +883,7 @@ function devicesSection(): HTMLElement {
             d.external.length ? h("div", { class: "group" }, h("h3", {}, "Connectors and team skills"), h("ul", {}, ...d.external.map((x) => h("li", {}, h("code", {}, x))))) : null);
         return h("tr", {},
           h("th", { scope: "row" }, h("span", { class: "name" }, name), " ", d?.hub || o.hub?.device === name ? h("span", { class: "pill hub" }, "hub") : null),
+          h("td", {}, freshness(d?.observedAt || null, "No record")),
           memory ? h("td", {}, freshness(memoryOf(name))) : null,
           h("td", {}, plugins));
       }))));
