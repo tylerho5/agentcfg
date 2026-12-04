@@ -14,6 +14,7 @@ import { ensureGitHooks } from "./hooks/git.js";
 import { removeSessionHooks } from "./hooks/session.js";
 import { installedLaunch, type Launch } from "./hooks/launch.js";
 import { runGit } from "./git.js";
+import { clearIndexViews, warmIndexViews } from "./gitindex.js";
 import { adopt, EDIT_SETTLE_MS, scanIntake, settled } from "./intake.js";
 import { BUNDLED_SKILL, ensureBundledSkill } from "./install.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
@@ -257,7 +258,9 @@ export async function scopeCheckouts(ctx: Pick<Ctx, "opts" | "cwd">, device: Dev
 // What a dry run and status plan against: the scoped device and the checkouts found under it, as sync renders them.
 export async function planningInputs(ctx: Pick<Ctx, "opts" | "cwd">, device: Device, state: State, notes: Unchanged[]) {
   const { scoped, here, needsYou } = await scopeCheckouts(ctx, device, state, notes);
-  return { scoped, here, needsYou, checkouts: await discoverCheckouts(scoped) };
+  const checkouts = await discoverCheckouts(scoped);
+  await warmIndexViews(checkouts.flatMap((c) => c.worktrees));
+  return { scoped, here, needsYou, checkouts };
 }
 
 function hereFilter(registry: Record<string, AgentDef>, agents: string[], scope: SyncOptions["scope"], here: Checkout | null) {
@@ -294,6 +297,8 @@ export async function syncLocked(opts: SyncOptions, deps: SyncDeps, device: Devi
     return await runSync(context(opts, deps), device);
   } catch (e) {
     return failed(opts.quiet, e);
+  } finally {
+    clearIndexViews();
   }
 }
 
@@ -425,6 +430,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   let discovered = true;
   try {
     checkouts = await discoverCheckouts(scoped);
+    await warmIndexViews(checkouts.flatMap((c) => c.worktrees));
   } catch (e) {
     discovered = false;
     out.needsYou.push({ reason_code: "discovery_failed", action: `Could not list the checkouts under ${scoped.searchRoots.join(", ")} (${safeMessage(e)}); repo scopes were skipped.` });

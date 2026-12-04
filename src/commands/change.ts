@@ -1,6 +1,7 @@
 import { renameSync, writeFileSync } from "node:fs";
 import { safeMessage } from "../agents/mcpserver.js";
 import { discoverCheckouts } from "../device.js";
+import { clearIndexViews, warmIndexViews } from "../gitindex.js";
 import { planLinks } from "../render/links.js";
 import { planMcp } from "../render/mcp.js";
 import { planOverrides } from "../render/overrides.js";
@@ -127,6 +128,8 @@ export async function mutate(inv: Invocation, fn: (ws: Workspace) => Promise<Res
     return r === "busy" ? busy() : r;
   } catch (e) {
     return failed(e);
+  } finally {
+    clearIndexViews();
   }
 }
 
@@ -323,6 +326,7 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
   const rows = (state: Effect["state"]): Effect[] =>
     compact([...policyRows(pairs, state), ...configRows(pairs, state), ...(p.extraEffect?.(state) ?? [])]);
   const draft = structuredClone(loadState());
+  await warmIndexViews(ws.checkouts.flatMap((c) => c.worktrees));
   const pluginState = pluginStates(after, ws.device, draft, inv.deps.env);
   const links = await planLinks(after, ws.device, "all", draft, inv.deps.env, pluginState);
   const mcp = await planMcp(after, ws.device, "all", draft, { env: inv.deps.env, getSecret: inv.deps.getSecret });
