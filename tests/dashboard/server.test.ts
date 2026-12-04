@@ -2,7 +2,7 @@ import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, expect, it, vi } from "vitest";
 import { run, runResult } from "../../src/cli.js";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { Runner } from "../../src/exec.js";
 import { dirname, join } from "node:path";
 import type { DeviceView, Grid, MemoryView, Outcome, Overview, SourceDiffOutcome, SourceView, Trends } from "../../src/dashboard/api.js";
@@ -31,7 +31,7 @@ async function start(policy = BASE_POLICY, files: Record<string, string> = {}, p
   fx = setupCli(policy, files);
   const deps = fx.deps;
   await prepare?.(fx);
-  server = dashboardServer({ token: TOKEN, deps, exec: (argv) => runResult(argv, deps) });
+  server = dashboardServer({ token: TOKEN, deps, exec: (argv, expect) => runResult(argv, deps, { expect }) });
   await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const call = async <T>(method: string, path: string, body?: unknown, token: string | null = TOKEN) => {
@@ -135,6 +135,45 @@ it("an upstream that moves between the plan and the apply gets a fresh plan and 
   expect(applied.status).toBe(200);
   expect(applied.body.result?.status).toBe("applied");
   expect(fx.remotePolicy()).toMatch(new RegExp(`pin\\s*=\\s*"${second}"`));
+});
+
+const matt = (policy: string) => policy.slice(policy.indexOf("[sources.matt]")).split("\n[")[0]!;
+
+it("a source pin another device pushed after the preview is caught after the apply's pull, and nothing is written", async () => {
+  const { call, fx, up, pinned } = await withSource();
+  expect((await run(["source", "off", "matt", "--yes"], fx.deps)).code).toBe(0);
+  const apply = (body: unknown) => call<Outcome>("POST", "/api/run", body);
+
+  // The preview skips the pull, so it plans against this clone's pin.
+  const plan = (await apply({ argv: ["source", "on", "matt"] })).body;
+  expect(plan.confirm).toEqual(["source", "on", "matt"]);
+
+  // Another device moves the pin and pushes; the preview's effect rows would not change.
+  const first = up.commit({ "skills/grilling/SKILL.md": SKILL("ask harder") });
+  const other = join(dirname(fx.home), "other");
+  git(dirname(fx.home), "clone", "-q", fx.bare, other);
+  const policyFile = join(other, "agentcfg.toml");
+  writeFileSync(policyFile, readFileSync(policyFile, "utf8").replace(pinned, first));
+  git(other, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "other device moves matt");
+  git(other, "push", "-q", "origin", "HEAD:main");
+  const pushed = git(fx.bare, "rev-parse", "main");
+
+  const stale = await apply({ argv: plan.confirm, plan: plan.plan });
+  expect(stale.status).toBe(409);
+  expect(stale.body.planChanged).toBe(true);
+  expect(stale.body.result?.status).toBe("planned");
+  expect(stale.body.plan).toMatch(/^[0-9a-f]{32}$/);
+  // The pull landed the other device's commit, and nothing was committed or pushed on top of it.
+  expect(git(fx.bare, "rev-parse", "main")).toBe(pushed);
+  expect(head(fx)).toBe(pushed);
+  expect(matt(fx.policy())).toContain(first);
+  expect(matt(fx.policy())).toMatch(/agents\s*=\s*\[\]/);
+
+  const applied = await apply({ argv: stale.body.confirm, plan: stale.body.plan });
+  expect(applied.status).toBe(200);
+  expect(applied.body.result?.status).toBe("applied");
+  expect(matt(fx.remotePolicy())).toMatch(new RegExp(`pin\\s*=\\s*"${first}"`));
+  expect(matt(fx.remotePolicy())).not.toMatch(/agents\s*=/);
 });
 
 it("refuses a toggle on a read-only cell with its reason and writes nothing", async () => {

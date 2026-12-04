@@ -4,6 +4,7 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError } from "commander";
 import { failed } from "./commands/change.js";
+import type { Approval } from "./commands/approval.js";
 import type { Invocation } from "./commands/common.js";
 import { importCommand } from "./commands/import.js";
 import { ignoreCommand } from "./commands/ignore.js";
@@ -314,12 +315,12 @@ const COMMANDS: CommandSpec[] = [
   {
     name: "serve", description: "Serve the dashboard: loopback here, every interface on the [dashboard] hub",
     options: [["--host <addr>", "The address to listen on"], ["--port <n>", "The port to listen on"]],
-    raw: async (_a, deps, o) => (await import("./dashboard/cli.js")).serveCommand(deps, (argv) => runResult(argv, deps), o),
+    raw: async (_a, deps, o) => (await import("./dashboard/cli.js")).serveCommand(deps, (argv, expect) => runResult(argv, deps, { expect }), o),
   },
   {
     name: "ui", description: "Open the dashboard: the hub's, or this device's, which it starts when none answers",
     options: [["--print", "Print the dashboard URL instead of opening it"], ["--port <n>", "The port of this device's dashboard"]],
-    raw: async (_a, deps, o) => (await import("./dashboard/cli.js")).uiCommand(deps, (argv) => runResult(argv, deps), o),
+    raw: async (_a, deps, o) => (await import("./dashboard/cli.js")).uiCommand(deps, (argv, expect) => runResult(argv, deps, { expect }), o),
   },
   { name: "watch", description: "Watch agent config and skill folders and sync on change", raw: (_a, deps) => watchMain(deps) },
   { name: "hook", args: "[args...]", description: "Entry point for agent and git hooks", hidden: true, raw: hook },
@@ -361,19 +362,27 @@ export interface RunResult {
   // a plan that exits 2 until it is run again with --yes
   needsYes: boolean;
   stderr: string;
+  // the digest of the plan the command computed, which a later run's expect must match for it to write
+  planDigest?: string;
 }
 
 export async function run(argv: string[], deps: SyncDeps = {}): Promise<RunOutput> {
   return (await execute(argv, deps)).out;
 }
 
-export async function runResult(argv: string[], deps: SyncDeps = {}): Promise<RunResult> {
-  const { out, printed } = await execute(argv, deps);
+// expect makes a write that can need --yes run only if its plan, computed after the pull, digests to expect.
+export async function runResult(argv: string[], deps: SyncDeps = {}, o: { expect?: string } = {}): Promise<RunResult> {
+  let planDigest: string | undefined;
+  const approval: Approval = { ...(o.expect !== undefined ? { expect: o.expect } : {}), seen: (d) => void (planDigest = d) };
+  const { out, printed } = await execute(argv, deps, approval);
   const result = printed?.result ?? null;
-  return { code: out.code, result, extra: printed?.json ?? {}, needsYes: result?.status === "planned" && out.code === 2, stderr: out.stderr };
+  return {
+    code: out.code, result, extra: printed?.json ?? {}, needsYes: result?.status === "planned" && out.code === 2, stderr: out.stderr,
+    ...(planDigest ? { planDigest } : {}),
+  };
 }
 
-async function execute(argv: string[], deps: SyncDeps): Promise<{ out: RunOutput; printed: Printed | null }> {
+async function execute(argv: string[], deps: SyncDeps, approval?: Approval): Promise<{ out: RunOutput; printed: Printed | null }> {
   let printed: Printed | null = null;
   let stdout = "";
   let stderr = "";
@@ -418,7 +427,7 @@ async function execute(argv: string[], deps: SyncDeps): Promise<{ out: RunOutput
         code = 2;
         return;
       }
-      const inv: Invocation = { argv, flags: { json: !!opts.json, dryRun: !!opts.dryRun, yes: !!opts.yes }, deps };
+      const inv: Invocation = { argv, flags: { json: !!opts.json, dryRun: !!opts.dryRun, yes: !!opts.yes }, deps, ...(approval ? { approval } : {}) };
       let out: Result | Printed;
       try {
         out = await spec.handler(inv, args, opts);
