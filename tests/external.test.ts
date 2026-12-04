@@ -1,9 +1,9 @@
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { checkoutAt, type Device } from "../src/device.js";
 import { checkControl, discoverExternal, discoverInventory, parseConnectors, type Ask, type ExternalOptions } from "../src/external.js";
-import type { PluginEntry } from "../src/inventory.js";
+import { parseInventory, writeInventory, type DeviceInventory, type PluginEntry } from "../src/inventory.js";
 import { parsePolicy } from "../src/policy/parse.js";
 import { git, initRepo, tempDir } from "./helpers/git.js";
 
@@ -273,6 +273,48 @@ describe("discoverInventory", () => {
     const env = { CLAUDE_CONFIG_DIR: join(root, "claude"), CODEX_HOME: join(root, "codex"), PI_CODING_AGENT_DIR: join(root, "pi") };
     const inv = await discoverInventory(device, { env, managedSettingsFile: join(root, "none.json"), run: async () => ({ status: 1, stdout: "", stderr: "" }), checkouts: [] });
     expect(inv.plugins).toEqual(want);
+  });
+
+  describe("plugins the organization turns on through server-managed settings", () => {
+    const claudeDir = () => join(root, "claude");
+    const installs = (plugins: Record<string, unknown>) =>
+      put(join(claudeDir(), "plugins/installed_plugins.json"), JSON.stringify({ version: 2, plugins }));
+    const scan = (prev?: DeviceInventory) => discoverInventory(device, {
+      env: { CLAUDE_CONFIG_DIR: claudeDir(), CODEX_HOME: join(root, "none"), PI_CODING_AGENT_DIR: join(root, "none") },
+      managedSettingsFile: join(root, "none.json"), run: async () => ({ status: 1, stdout: "", stderr: "" }), checkouts: [],
+      previous: prev?.external, previousPlugins: prev?.plugins,
+    });
+    let orgPath: string;
+    beforeEach(() => {
+      orgPath = join(claudeDir(), "plugins/cache/acme/org-tools/0.2.0");
+      skill(orgPath, "release-notes");
+      put(join(claudeDir(), "remote-settings.json"), JSON.stringify({ enabledPlugins: { "org-tools@acme": true } }));
+    });
+
+    it("records the plugin as the organization's whether or not Claude holds an install record for it", async () => {
+      const repo = join(root, "policy");
+      installs({ "org-tools@acme": [{ scope: "managed", installPath: orgPath }] });
+      const first = await scan();
+      expect(first.plugins).toEqual([entry({
+        agent: "claude", id: "org-tools@acme", name: "org-tools", marketplace: "acme", scope: "managed", installPath: orgPath, skills: ["release-notes"],
+      })]);
+      expect(first.external["plugin:org-tools"]).toMatchObject({
+        owner: "organization, managed settings", scope: "everywhere", provides: ["skill:org-tools:release-notes"],
+      });
+      expect(writeInventory(repo, first)).toBe(true);
+
+      installs({});
+      const dropped = await scan(parseInventory("t", readFileSync(join(repo, "devices/t.toml"), "utf8")));
+      expect(writeInventory(repo, dropped)).toBe(false);
+    });
+
+    it("leaves out a managed install record the policy no longer names", async () => {
+      put(join(claudeDir(), "remote-settings.json"), JSON.stringify({ enabledPlugins: {} }));
+      installs({ "org-tools@acme": [{ scope: "managed", installPath: orgPath }] });
+      const inv = await scan();
+      expect(inv.plugins).toEqual([]);
+      expect(inv.external["plugin:org-tools"]).toBeUndefined();
+    });
   });
 });
 
