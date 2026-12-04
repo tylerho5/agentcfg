@@ -1,13 +1,14 @@
+import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { Server } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 import { run, runResult } from "../../src/cli.js";
 import { mkdirSync, writeFileSync } from "node:fs";
+import type { Runner } from "../../src/exec.js";
 import { dirname, join } from "node:path";
 import type { DeviceView, Grid, MemoryView, Outcome, Overview, SourceDiffOutcome, SourceView, Trends } from "../../src/dashboard/api.js";
 import { journalFile } from "../../src/journal.js";
 import { dashboardServer } from "../../src/dashboard/server.js";
-import { BASE_POLICY, setupCli, type Fixture } from "../helpers/cli-fixture.js";
+import { BASE_POLICY, okRunner, setupCli, type Fixture } from "../helpers/cli-fixture.js";
 import { git } from "../helpers/git.js";
 import { makeUpstream } from "../helpers/upstream.js";
 
@@ -98,9 +99,11 @@ it("a plan that needs --yes comes back to confirm, writes nothing, and applies w
   expect(plan.confirm).toEqual(["deny", "skill:pr"]);
   expect(fx.policy()).toBe(before);
 
-  const applied = (await call<Outcome>("POST", "/api/run", { argv: plan.confirm, yes: true })).body;
+  expect(plan.plan).toMatch(/^[0-9a-f]{32}$/);
+  const applied = (await call<Outcome>("POST", "/api/run", { argv: plan.confirm, plan: plan.plan })).body;
   expect(applied.result?.status).toBe("applied");
   expect(applied.confirm).toBeUndefined();
+  expect(applied.plan).toBeUndefined();
   const user = (await call<Grid>("GET", "/api/grid?project=")).body;
   expect(states(user, "skill:pr")).toEqual({ antigravity: "off", claude: "off", codex: "off", pi: "off" });
 });
@@ -179,7 +182,9 @@ it("source update and off run through the command layer, off as a plan to confir
   const { call, fx, up } = await withSource();
   const moved = up.commit({ "skills/grilling/SKILL.md": SKILL("ask harder") });
 
-  const update = (await call<Outcome>("POST", "/api/run", { argv: ["source", "update", "matt"], yes: true })).body;
+  const planned = (await call<Outcome>("POST", "/api/run", { argv: ["source", "update", "matt"] })).body;
+  // A pin update applies at once when the CLI would not ask for --yes; otherwise it comes back as a plan to apply.
+  const update = planned.confirm ? (await call<Outcome>("POST", "/api/run", { argv: planned.confirm, plan: planned.plan })).body : planned;
   expect(update.result?.status).toBe("applied");
   expect(fx.remotePolicy()).toMatch(new RegExp(`pin\\s*=\\s*"${moved}"`));
 
@@ -187,7 +192,7 @@ it("source update and off run through the command layer, off as a plan to confir
   const off = (await call<Outcome>("POST", "/api/run", { argv: ["source", "off", "matt"] })).body;
   expect(off.confirm).toEqual(["source", "off", "matt"]);
   expect(fx.policy()).toBe(before);
-  expect((await call<Outcome>("POST", "/api/run", { argv: off.confirm, yes: true })).body.result?.status).toBe("applied");
+  expect((await call<Outcome>("POST", "/api/run", { argv: off.confirm, plan: off.plan })).body.result?.status).toBe("applied");
   expect((await call<SourceView[]>("GET", "/api/sources")).body[0]).toMatchObject({ pin: moved, behind: 0, reach: "off" });
 
   for (const argv of [["source", "remove", "matt"], ["source", "add", "x", up.url], ["source"]]) {
@@ -229,7 +234,7 @@ it("reports memory sync health as counts, stores and each device's last memory p
   expect(m.installed).toBe(true);
   expect(m.conflicts).toEqual({ memory: 1, instructions: 1 });
   expect(m.stores.map((s) => s.id)).toEqual(expect.arrayContaining(["claude", "user-instructions", "project-instructions"]));
-  expect(m.devices.find((d) => d.device === "laptop")?.lastPush).toMatch(/^\d{4}-\d\d-\d\dT/);
+  expect(m.devices.find((d) => d.device === "laptop")?.lastCommit).toMatch(/^\d{4}-\d\d-\d\dT/);
   expect(m.needs.find((n) => n.reason_code === "memory_conflict_copies")).toMatchObject({ count: 2 });
 });
 
@@ -245,7 +250,7 @@ it("never sends a memory file's name or contents to the browser", async () => {
   expect((await call("POST", "/api/run", { argv: ["memory", "conflicts", "list"] })).status).toBe(403);
 });
 
-it("buckets the hub's journal into daily sync and memory activity, counting a refused push against its run", async () => {
+it("buckets the hub's journal into daily sync and memory activity, with a give's refused push apart from any run", async () => {
   const { call } = await start();
   const ev = (timestamp: string, event: string, before: string, extra: Record<string, unknown> = {}) =>
     JSON.stringify({ timestamp, event, item: "library", agent: "all", scope: "device:mbp", layer: "git", before, after: "", reason_code: null, ...extra });
@@ -257,11 +262,136 @@ it("buckets the hub's journal into daily sync and memory activity, counting a re
     ev("2026-10-31T09:00:05Z", "push_rejected", "local:abc1234", { reason_code: "rejected" }),
     ev("2026-11-01T08:00:00Z", "sync", "ok"),
     ev("2026-11-01T08:01:00Z", "memory_sync", "", { item: "memory", layer: "memory", pushed: 2, pulled: 1, resolved: 1, fellBack: 1 }),
+    ev("2026-11-01T09:00:00Z", "sync", "ok", { reason_code: "render_failed" }),
+    ev("2026-11-01T10:00:00Z", "sync", "ok", { reason_code: "commit_failed" }),
+    ev("2026-11-01T10:00:03Z", "push_rejected", "local:def5678", { reason_code: "rejected" }),
     JSON.stringify({ timestamp: "2026-11-01T08:00:00Z", event: "sync", item: "library", agent: "all", scope: "device:laptop", layer: "git", before: "ok", after: "", reason_code: null }),
   ].join("\n") + "\n");
   const t = (await call<Trends>("GET", "/api/trends?days=7")).body;
   expect(t.days).toEqual(["2026-10-26", "2026-10-27", "2026-10-28", "2026-10-29", "2026-10-30", "2026-10-31", "2026-11-01"]);
-  expect(t.sync.slice(-3)).toEqual([{ ok: 1, failed: 1 }, { ok: 0, failed: 1 }, { ok: 1, failed: 0 }]);
-  expect(t.memory.at(-1)).toEqual({ files: 3, conflicts: 1, failed: 0 });
-  expect(t.totals).toMatchObject({ syncRuns: 4, syncFailed: 2, pushesRefused: 1, lastOkSync: "2026-11-01T08:00:00Z", merges: 1, conflictCopies: 1 });
+  // The clean run beside the refused push at 09:00:05 stays clean: the push was a give's, so it is counted apart.
+  expect(t.sync.slice(-3)).toEqual([{ ok: 1, failed: 1, pushRefused: 0 }, { ok: 1, failed: 0, pushRefused: 1 }, { ok: 1, failed: 2, pushRefused: 0 }]);
+  expect(t.memory.at(-1)).toEqual({ commits: 3, conflicts: 1, failed: 0 });
+  expect(t.totals).toMatchObject({
+    syncRuns: 6, syncFailed: 3, pushesRefused: 1, lastOkSync: "2026-11-01T08:00:00Z", memoryActivePasses: 1, memoryCommits: 3, merges: 1, conflictCopies: 1,
+  });
+});
+
+const head = (fx: Fixture) => git(fx.clone, "rev-parse", "HEAD");
+const dirty = (fx: Fixture) => git(fx.clone, "status", "--porcelain");
+const ALL = ["antigravity", "claude", "codex", "pi"];
+
+// Another device pushes a commit, so a write that runs the pull guard would advance this checkout.
+function remoteMoves(fx: Fixture) {
+  const other = join(dirname(fx.home), "other");
+  git(dirname(fx.home), "clone", "-q", fx.bare, other);
+  writeFileSync(join(other, "NOTES.md"), "from another device\n");
+  git(other, "add", "-A");
+  git(other, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "other device");
+  git(other, "push", "-q", "origin", "HEAD:main");
+}
+
+it("a plan preview writes nothing: the skills repo keeps its HEAD and working tree even when the remote has moved on", async () => {
+  const { call, fx } = await start();
+  remoteMoves(fx);
+  const [before, policy] = [head(fx), fx.policy()];
+  writeFileSync(join(fx.clone, "pending.txt"), "an uncommitted edit\n");
+  const tree = dirty(fx);
+
+  const plan = (await call<Outcome>("POST", "/api/toggle", { project: "", item: "skill:pr", agents: ALL })).body;
+  expect(plan.result?.status).toBe("planned");
+  expect(plan.confirm).toEqual(["deny", "skill:pr"]);
+  expect(head(fx)).toBe(before);
+  expect(dirty(fx)).toBe(tree);
+  expect(fx.policy()).toBe(policy);
+  expect(git(fx.clone, "log", "-1", "--format=%s")).toBe("seed");
+});
+
+it("applies a wide change only with a plan the server issued for that exact argv, once and while it is fresh", async () => {
+  const { call, fx } = await start();
+  const policy = fx.policy();
+  const argv = ["deny", "skill:pr"];
+  const apply = (body: unknown) => call<Outcome>("POST", "/api/run", body);
+  const ask = async () => (await call<Outcome>("POST", "/api/toggle", { project: "", item: "skill:pr", agents: ALL })).body;
+
+  // yes alone is not a confirmation: a wide change still comes back as a plan
+  const asked = (await apply({ argv, yes: true })).body;
+  expect(asked.plan).toBeDefined();
+  expect(asked.result?.status).toBe("planned");
+  expect((await apply({ argv, plan: "0".repeat(32) })).status).toBe(409);
+  expect(fx.policy()).toBe(policy);
+
+  const plan = await ask();
+  expect((await apply({ argv: ["deny", "skill:rpr"], plan: plan.plan })).status).toBe(409);
+  expect(fx.policy()).toBe(policy);
+  // a rejected try uses the plan up
+  expect((await apply({ argv, plan: plan.plan })).status).toBe(409);
+
+  const again = await ask();
+  expect((await apply({ argv, plan: again.plan })).body.result?.status).toBe("applied");
+  const applied = fx.policy();
+  expect(applied).not.toBe(policy);
+  expect((await apply({ argv, plan: again.plan })).status).toBe(409);
+  expect(fx.policy()).toBe(applied);
+
+  const stale = await ask();
+  expect(stale.plan).toBeDefined();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10 * 60_000);
+  try {
+    expect((await apply({ argv, plan: stale.plan })).status).toBe(409);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("answers a malformed request URL with an error and keeps serving", async () => {
+  const { base, call } = await start();
+  const { port } = new URL(base);
+  const get = (path: string) => new Promise<number>((resolve, reject) => {
+    request({ host: "127.0.0.1", port: Number(port), path, method: "GET" }, (res) => {
+      res.resume();
+      resolve(res.statusCode ?? 0);
+    }).on("error", reject).end();
+  });
+  for (const path of ["//", "//["]) expect(await get(path), path).toBeGreaterThanOrEqual(400);
+  expect((await call("GET", "/api/overview")).status).toBe(200);
+});
+
+it("charts a sync whose render failed as failed, and keeps Last good hub sync on the last run that finished", async () => {
+  const failing: Runner = async (cmd, args) => {
+    if (cmd === "claude" && args[1] === "add-json") throw new Error("adapter exploded");
+    return okRunner(cmd, args);
+  };
+  const { call, fx } = await start(`${BASE_POLICY}\n[mcp.demo]\ncommand = "demo"\n`);
+  const sync = async () => (await call<Outcome>("POST", "/api/run", { argv: ["sync"] })).body;
+  const trends = async () => (await call<Trends>("GET", "/api/trends?days=7")).body;
+
+  fx.deps.run = failing;
+  fx.deps.clock = () => new Date("2026-11-01T10:00:00Z");
+  expect((await sync()).result?.needs_you.map((n) => n.reason_code)).toContain("render_failed");
+  const broken = await trends();
+  expect(broken.totals).toMatchObject({ syncRuns: 1, syncFailed: 1, lastOkSync: null });
+  expect(broken.sync.at(-1)).toMatchObject({ ok: 0, failed: 1 });
+
+  fx.deps.run = okRunner;
+  fx.deps.clock = () => new Date("2026-11-01T13:00:00Z");
+  expect((await sync()).result?.needs_you.map((n) => n.reason_code)).not.toContain("render_failed");
+  const fixed = await trends();
+  expect(fixed.totals).toMatchObject({ syncRuns: 2, syncFailed: 1, lastOkSync: "2026-11-01T13:00:00Z" });
+  expect(fixed.sync.at(-1)).toMatchObject({ ok: 1, failed: 1 });
+});
+
+it("an unconfigured device has no memory repo and nothing waiting on anyone", async () => {
+  const { call } = await start();
+  expect((await call<MemoryView>("GET", "/api/memory")).body).toMatchObject({ installed: false, needs: [] });
+});
+
+it("reports a memory repo it cannot read as Needs you, without a path", async () => {
+  const { call, fx } = await withMemory();
+  writeFileSync(join(fx.home, "agent-memory", "memory.toml"), "central = \n");
+  const m = (await call<MemoryView>("GET", "/api/memory")).body;
+  expect(m.installed).toBe(false);
+  expect(m.needs).toEqual([expect.objectContaining({ reason_code: "memory_unreadable", count: 1 })]);
+  const text = JSON.stringify(m);
+  for (const path of [fx.home, fx.home.replace(/\\/g, "/"), "agent-memory"]) expect(text).not.toContain(path);
 });

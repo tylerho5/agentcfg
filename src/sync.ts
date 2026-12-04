@@ -1177,13 +1177,15 @@ function changedLine(out: SyncResult): string {
 async function finish(ctx: Ctx, device: Device, out: SyncResult, notes: Unchanged[], pullState: PullState | undefined, renderClean = false): Promise<SyncResult> {
   const head = await git(device.repo, ["rev-parse", "--short", "HEAD"]);
   const ts = utc(ctx.now());
+  // The pull outcome is in before. A later stage that failed is named here so a reader can tell a clean run from one that did not finish.
+  const failedStage = (["intake", "capture", "external", "commit", "render"] as const).find((s) => out.stages[s] === "failed");
   try {
     const blocked = appendJournal([
       ...out.effect.filter((e) => e.state !== "unchanged").map((e): JournalEvent => ({
         timestamp: ts, event: e.layer === "policy" ? "captured" : "applied", item: e.item, agent: e.agent, scope: e.scope,
         layer: e.layer, before: e.before, after: e.after, reason_code: null,
       })),
-      { timestamp: ts, event: "sync", item: "library", agent: "all", scope: `device:${device.device}`, layer: "git", before: pullState ?? "not_run", after: head ?? "", reason_code: null },
+      { timestamp: ts, event: "sync", item: "library", agent: "all", scope: `device:${device.device}`, layer: "git", before: pullState ?? "not_run", after: head ?? "", reason_code: failedStage ? `${failedStage}_failed` : null },
     ]);
     storeNote(out, blocked);
     out.stages.journal = blocked ? "failed" : "done";

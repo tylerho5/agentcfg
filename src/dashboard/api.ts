@@ -60,21 +60,23 @@ export interface LogEvent {
   after?: string;
   reason_code?: string;
   subject?: string;
-  // a memory_sync event's file counts
+  // a memory_sync event's commit counts
   pushed?: number;
   pulled?: number;
   resolved?: number;
   fellBack?: number;
 }
 
-// What running a command returned. confirm holds the argv to send back with yes: true when the result is a plan
-// that needs --yes; refused holds the reason a toggle was not run.
+// What running a command returned. confirm and plan, set together, mean the result is a plan that needs --yes: send
+// confirm back with plan to apply it. refused holds the reason a toggle was not run.
 export interface Outcome {
   argv: string[];
   code: number;
   result: CommandJson | null;
   error?: string;
   confirm?: string[];
+  // issued by the server for exactly this argv; good once, for a few minutes
+  plan?: string;
   refused?: string;
 }
 
@@ -117,23 +119,25 @@ export interface MemoryView {
   held: number;
   unresolved: number;
   conflicts: { memory: number; instructions: number };
-  // each device's last memory commit in the memory repo
-  devices: { device: string; lastPush: string | null }[];
+  // each device's last memory commit in the memory repo: when the pass committed, which is before it pushed
+  devices: { device: string; lastCommit: string | null }[];
   needs: { reason_code: string; count: number; text: string }[];
 }
 
 // The hub's own history from its journal, one entry per UTC day, oldest first.
 export interface Trends {
   days: string[];
-  sync: { ok: number; failed: number }[];
-  memory: { files: number; conflicts: number; failed: number }[];
+  // runs by outcome, and pushes a give or deny made that the remote refused, which no run owns
+  sync: { ok: number; failed: number; pushRefused: number }[];
+  // commits moved by the passes the journal holds, which are only those that moved something
+  memory: { commits: number; conflicts: number; failed: number }[];
   totals: {
     syncRuns: number;
     syncFailed: number;
     pushesRefused: number;
     lastOkSync: string | null;
-    memoryPasses: number;
-    memoryFiles: number;
+    memoryActivePasses: number;
+    memoryCommits: number;
     merges: number;
     conflictCopies: number;
     memoryFailed: number;
@@ -149,5 +153,6 @@ export interface ToggleRequest {
 
 export interface RunRequest {
   argv: string[];
-  yes?: boolean;
+  // the plan id a plan outcome carried; applying a plan without one is refused
+  plan?: string;
 }

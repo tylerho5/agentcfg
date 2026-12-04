@@ -55,9 +55,19 @@ export async function memoryView(ws: Workspace, deps: SyncDeps): Promise<MemoryV
   const watcher = triggersOf(ws.device).watch;
   const ready = memoryReady();
   const empty = { lastPull: null, lastPush: null, watcher, stores: [], held: 0, unresolved: 0, conflicts: { memory: 0, instructions: 0 }, devices: [], needs: [] };
-  if (!isReady(ready)) return { installed: false, why: `${ws.device.device} has no memory repo. Run ${NAME} memory install <repo-url> there to sync agent memory`, ...empty };
+  const device = ws.device.device;
+  // Both messages are written here: the CLI's own refusal text names the repo's path.
+  const unreadable = (why: string): MemoryView => ({
+    installed: false, why, ...empty,
+    needs: [{ reason_code: "memory_unreadable", count: 1, text: `${why}. Run ${NAME} memory status on ${device} to see why` }],
+  });
+  if (!isReady(ready)) {
+    // memoryReady refuses both for a device with no memory repo and for one whose repo it cannot read; only the second needs a person.
+    if (!ws.device.memoryRepo) return { installed: false, why: `${device} has no memory repo. Run ${NAME} memory install <repo-url> there to sync agent memory`, ...empty };
+    return unreadable(`Memory is set up on ${device}, but its memory.toml is missing or invalid`);
+  }
   const status = await memoryStatus(deps);
-  if (!("stores" in status)) return { installed: false, why: `Memory status could not be read on ${ws.device.device}. Run ${NAME} memory status there`, ...empty };
+  if (!("stores" in status)) return unreadable(`Memory status could not be read on ${device}`);
   let memory = 0;
   let instructions = 0;
   for (const rel of listConflictPaths(ready.repo)) {
@@ -74,7 +84,7 @@ export async function memoryView(ws: Workspace, deps: SyncDeps): Promise<MemoryV
     held: status.held.length,
     unresolved: status.pending.length,
     conflicts: { memory, instructions },
-    devices: await Promise.all(names.map(async (device) => ({ device, lastPush: await lastMemoryCommit(ready.repo, device) }))),
+    devices: await Promise.all(names.map(async (device) => ({ device, lastCommit: await lastMemoryCommit(ready.repo, device) }))),
   };
   const now = (deps.clock ?? (() => new Date()))().getTime();
   return { ...view, needs: memoryNeeds(view, status.needsYou.map((n) => n.reason_code), ws.device.device, now) };
@@ -83,33 +93,32 @@ export async function memoryView(ws: Workspace, deps: SyncDeps): Promise<MemoryV
 type MemoryEvent = JournalEvent & { pushed?: number; pulled?: number; resolved?: number; fellBack?: number };
 const day = (iso: string) => iso.slice(0, 10);
 const GOOD_PULL = new Set(["ok", "ahead"]);
-// A refused push is journaled beside the sync run that made it, a few seconds apart.
+// A sync run's own refused push is journaled beside it, a few seconds apart.
 const SAME_RUN_MS = 120_000;
 
+// A sync event holds the pull outcome in `before` and, since a run names its failed stage, that stage in `reason_code`.
+// An older event has no stage, so its run counts as the pull says. A push_rejected event is either the sync run's own
+// (that run reports commit_failed) or a give or deny's, which is counted apart and never marks a sync run failed.
 export function trends(ws: Workspace, days: number, now: Date, events: JournalEvent[] = readJournal()): Trends {
   const self = `device:${ws.device.device}`;
   const end = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   const keys = Array.from({ length: days }, (_, i) => new Date(end - (days - 1 - i) * DAY_MS).toISOString().slice(0, 10));
   const index = new Map(keys.map((k, i) => [k, i]));
-  const sync = keys.map(() => ({ ok: 0, failed: 0 }));
-  const memory = keys.map(() => ({ files: 0, conflicts: 0, failed: 0 }));
+  const sync = keys.map(() => ({ ok: 0, failed: 0, pushRefused: 0 }));
+  const memory = keys.map(() => ({ commits: 0, conflicts: 0, failed: 0 }));
   const totals: Trends["totals"] = {
-    syncRuns: 0, syncFailed: 0, pushesRefused: 0, lastOkSync: null, memoryPasses: 0, memoryFiles: 0, merges: 0, conflictCopies: 0, memoryFailed: 0,
+    syncRuns: 0, syncFailed: 0, pushesRefused: 0, lastOkSync: null, memoryActivePasses: 0, memoryCommits: 0, merges: 0, conflictCopies: 0, memoryFailed: 0,
   };
   const mine = events.filter((e) => e.scope === self);
-  const runs = mine.filter((e) => e.event === "sync").map((e) => ({ e, ok: GOOD_PULL.has(e.before) }));
+  const runs = mine.filter((e) => e.event === "sync").map((e) => ({ e, ok: GOOD_PULL.has(e.before) && !e.reason_code }));
+  const pushFailedRuns = runs.filter((r) => r.e.reason_code === "commit_failed").map((r) => Date.parse(r.e.timestamp));
   for (const r of mine.filter((e) => e.event === "push_rejected")) {
     const at = Date.parse(r.timestamp);
-    const run = runs.find((x) => x.ok && Math.abs(Date.parse(x.e.timestamp) - at) <= SAME_RUN_MS);
-    if (run) run.ok = false;
+    if (pushFailedRuns.some((t) => Math.abs(t - at) <= SAME_RUN_MS)) continue;
     const i = index.get(day(r.timestamp));
     if (i === undefined) continue;
+    sync[i]!.pushRefused++;
     totals.pushesRefused++;
-    // A refused push outside any sync run (a give or deny) still counts as a failure that day.
-    if (!run) {
-      sync[i]!.failed++;
-      totals.syncFailed++;
-    }
   }
   for (const { e, ok } of runs) {
     if (ok && (!totals.lastOkSync || e.timestamp > totals.lastOkSync)) totals.lastOkSync = e.timestamp;
@@ -122,16 +131,17 @@ export function trends(ws: Workspace, days: number, now: Date, events: JournalEv
       totals.syncFailed++;
     }
   }
+  // The journal holds a memory pass only when it moved a commit, settled a merge, made a conflict copy or failed.
   for (const e of mine.filter((x) => x.event === "memory_sync") as MemoryEvent[]) {
     const i = index.get(day(e.timestamp));
     if (i === undefined) continue;
-    const files = (e.pushed ?? 0) + (e.pulled ?? 0);
+    const commits = (e.pushed ?? 0) + (e.pulled ?? 0);
     const failed = e.reason_code === "memory_sync_failed" || e.reason_code === "memory_central_unreachable" ? 1 : 0;
-    memory[i]!.files += files;
+    memory[i]!.commits += commits;
     memory[i]!.conflicts += e.fellBack ?? 0;
     memory[i]!.failed += failed;
-    totals.memoryPasses++;
-    totals.memoryFiles += files;
+    totals.memoryActivePasses++;
+    totals.memoryCommits += commits;
     totals.merges += e.resolved ?? 0;
     totals.conflictCopies += e.fellBack ?? 0;
     totals.memoryFailed += failed;
