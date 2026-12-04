@@ -315,12 +315,12 @@ const COMMANDS: CommandSpec[] = [
   {
     name: "serve", description: "Serve the dashboard: loopback here, every interface on the [dashboard] hub",
     options: [["--host <addr>", "The address to listen on"], ["--port <n>", "The port to listen on"]],
-    raw: async (_a, deps, o) => (await import("./dashboard/cli.js")).serveCommand(deps, (argv, expect) => runResult(argv, deps, { expect }), o),
+    raw: async (_a, deps, o) => (await import("./dashboard/cli.js")).serveCommand(deps, runResult, o),
   },
   {
     name: "ui", description: "Open the dashboard: the hub's, or this device's, which it starts when none answers",
     options: [["--print", "Print the dashboard URL instead of opening it"], ["--port <n>", "The port of this device's dashboard"]],
-    raw: async (_a, deps, o) => (await import("./dashboard/cli.js")).uiCommand(deps, (argv, expect) => runResult(argv, deps, { expect }), o),
+    raw: async (_a, deps, o) => (await import("./dashboard/cli.js")).uiCommand(deps, runResult, o),
   },
   { name: "watch", description: "Watch agent config and skill folders and sync on change", raw: (_a, deps) => watchMain(deps) },
   { name: "hook", args: "[args...]", description: "Entry point for agent and git hooks", hidden: true, raw: hook },

@@ -19,8 +19,8 @@ import { listenPlan, localUrl, readOrCreateToken, sameToken } from "./hub.js";
 import { grid, projects, toggle, USER_SCOPE, type Project } from "./model.js";
 import { PAGE } from "./page.js";
 
-// Runs one CLI command in-process through the CLI's own command path, as `runResult(argv, deps, { expect })` does.
-export type Exec = (argv: string[], expect?: string) => Promise<RunResult>;
+// Runs one CLI command in-process through the CLI's own command path, as `runResult` does.
+export type Exec = (argv: string[], deps: SyncDeps, o: { expect?: string }) => Promise<RunResult>;
 
 export interface ServerOptions {
   token: string;
@@ -122,6 +122,8 @@ function outcome(argv: string[], r: RunResult): Outcome {
   };
 }
 
+const isBusy = (o: Outcome) => !!o.result?.unchanged.some((u) => u.reason_code === "sync_busy");
+
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -189,7 +191,8 @@ export function dashboardServer(o: ServerOptions): Server {
     return ws;
   };
   const call = async (argv: string[], flag?: "--dry-run" | "--yes", expect?: string) => {
-    const r = await o.exec([...argv, "--json", ...(flag ? [flag] : [])], expect);
+    // No lock wait: the wait notice goes to the server's stderr, and a held lock should come back as busy at once.
+    const r = await o.exec([...argv, "--json", ...(flag ? [flag] : [])], { ...o.deps, lockWaitMs: 0 }, { expect });
     return { out: outcome(argv, r), digest: r.planDigest };
   };
   const exec = async (argv: string[]) => (await call(argv)).out;
@@ -226,6 +229,7 @@ export function dashboardServer(o: ServerOptions): Server {
     if (!isChange(argv)) return exec(argv);
     const shown = await call(argv, "--dry-run");
     if (shown.out.confirm) return withPlan(argv, shown);
+    if (isBusy(shown.out)) return shown.out;
     return withPlan(argv, await call(argv));
   };
 

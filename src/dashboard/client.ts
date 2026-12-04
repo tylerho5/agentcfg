@@ -273,7 +273,8 @@ function noticeView(n: Notice): HTMLElement {
   const r = o?.result ?? null;
   // A commit the remote refused is written here but has not reached other devices; say that before "applied".
   const unpushed = !!r?.commit && r.pushed === false;
-  const pill = r ? h("span", { class: `pill ${unpushed ? "warn" : r.status}` }, unpushed ? "Not pushed" : STATUS_TEXT[r.status]) : null;
+  const busy = !!r?.unchanged.some((u) => u.reason_code === "sync_busy");
+  const pill = r ? h("span", { class: `pill ${unpushed || busy ? "warn" : r.status}` }, unpushed ? "Not pushed" : busy ? "Busy" : STATUS_TEXT[r.status]) : null;
   const lead = n.message ?? o?.refused ?? (r
     ? r.changed.map((c) => c.summary).join(" ") || r.unchanged.map((u) => u.reason).slice(0, 1).join("")
     : o?.error ?? "");
