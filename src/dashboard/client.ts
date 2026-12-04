@@ -974,10 +974,11 @@ function columnChart(title: string, days: string[], series: Series[], unit: stri
       h("div", { class: "plot" }, ...ticks.map((t) => h("div", { class: "grid", style: at(t) })), ...cols, tip),
       h("div", { class: "xaxis", "aria-hidden": "true" }, ...days.map((d, i) => h("span", {}, labelAt(i) ? shortDay(d) : "")))),
     // The day-by-day numbers for screen readers; sighted readers get them from the bars' hover.
-    h("table", { class: "sr" },
+    // Safari does not clip a table's caption, so the hiding goes on a wrapper.
+    h("div", { class: "sr" }, h("table", {},
       h("caption", {}, `${title}, by day`),
       h("tr", {}, h("th", { scope: "col" }, "Day"), ...series.map((s) => h("th", { scope: "col" }, s.label))),
-      ...days.map((d, i) => h("tr", {}, h("th", { scope: "row" }, shortDay(d)), ...series.map((s) => h("td", {}, String(s.values[i])))))));
+      ...days.map((d, i) => h("tr", {}, h("th", { scope: "row" }, shortDay(d)), ...series.map((s) => h("td", {}, String(s.values[i]))))))));
 }
 
 function trendsSection(): HTMLElement {
