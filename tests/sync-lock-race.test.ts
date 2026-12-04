@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSy
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { LIVE_LOCK_MAX_MS, machineId, STALE_LOCK_MS, withLock } from "../src/repo.js";
+import { LIVE_LOCK_MAX_MS, machineId, STALE_LOCK_MS, withLock, withLockWait } from "../src/repo.js";
 import { tempDir } from "./helpers/git.js";
 
 const HOLDER = join(dirname(fileURLToPath(import.meta.url)), "helpers", "hold-lock.mjs");
@@ -114,6 +114,42 @@ describe("sync lock lease", () => {
       stop(child);
     }
     expect(readFileSync(file, "utf8")).toBe(live);
+  });
+
+  it("runs a waiting caller once the holder releases inside the wait, and names the holder once", async () => {
+    const dir = join(tempDir(), "cfg");
+    const holding = join(dir, "..", "holding");
+    const go = join(dir, "..", "go");
+    mkdirSync(dir, { recursive: true });
+    const { child, done } = runHolder([dir, "hold", holding, go]);
+    try {
+      waitFor(holding);
+      const waits: (number | null)[] = [];
+      const ran = withLockWait(() => "ran", { dir, waitMs: WAIT_MS, onWait: (pid) => waits.push(pid) });
+      await new Promise((r) => setTimeout(r, 500));
+      writeFileSync(go, "go");
+      expect(await ran).toBe("ran");
+      expect(waits).toEqual([child.pid]);
+      expect(await done).toMatchObject({ code: 0, out: "held" });
+    } finally {
+      stop(child);
+    }
+  });
+
+  it("reports busy when the holder keeps the lock past the wait", async () => {
+    const dir = join(tempDir(), "cfg");
+    const holding = join(dir, "..", "holding");
+    const go = join(dir, "..", "go");
+    mkdirSync(dir, { recursive: true });
+    const { child, done } = runHolder([dir, "hold", holding, go]);
+    try {
+      waitFor(holding);
+      expect(await withLockWait(() => "ran", { dir, waitMs: 500 })).toBe("busy");
+      writeFileSync(go, "go");
+      expect(await done).toMatchObject({ code: 0, out: "held" });
+    } finally {
+      stop(child);
+    }
   });
 
   it("releases without deleting a newer owner's lock", async () => {
