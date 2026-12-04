@@ -10,7 +10,8 @@ export interface PluginEntry {
   id: string;
   name: string;
   marketplace: string | null;
-  scope: "user" | "project";
+  // managed: turned on by the organization's Claude policy
+  scope: "user" | "project" | "managed";
   projects: string[];
   enabled: boolean;
   installPath: string | null;
@@ -40,7 +41,7 @@ function readPlugin(v: unknown): PluginEntry | null {
   const agent = AGENTS.find((a) => a === v.agent);
   if (!agent) return null;
   return {
-    agent, id: v.id, name: v.name, marketplace: str(v.marketplace), scope: v.scope === "project" ? "project" : "user",
+    agent, id: v.id, name: v.name, marketplace: str(v.marketplace), scope: v.scope === "project" || v.scope === "managed" ? v.scope : "user",
     projects: strs(v.projects), enabled: v.enabled === true, installPath: str(v.install_path), skills: strs(v.skills), mcp: strs(v.mcp),
   };
 }
