@@ -157,7 +157,8 @@ const key = (p: Project) => ("opened" in p && p.path ? p.path : p.identity ?? ""
 const sameProject = (a: Project | null, b: Project) => !!a && (a.identity ?? "").toLowerCase() === (b.identity ?? "").toLowerCase();
 const label = (agent: string) => state.overview?.agents.find((a) => a.id === agent)?.label ?? agent;
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const num = (n: number) => n.toLocaleString();
+const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 1 ? one : many}`;
 
 function signOut(why: string) {
   state.token = "";
@@ -709,13 +710,20 @@ function openSource(alias: string | undefined) {
 
 // ---- health -------------------------------------------------------------------------------------------------
 
+const WEEK = 7 * 86400;
+
+// Relative for the past week; after that a date reads better than "40 d ago".
 function ago(iso: string): string {
   const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
   if (s < 90) return "just now";
   if (s < 5400) return `${Math.round(s / 60)} min ago`;
   if (s < 129600) return `${Math.round(s / 3600)} h ago`;
-  return `${Math.round(s / 86400)} d ago`;
+  if (s < WEEK) return `${Math.round(s / 86400)} d ago`;
+  const d = new Date(iso);
+  return d.toLocaleDateString(undefined, d.getFullYear() === new Date().getFullYear() ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" });
 }
+
+const old = (iso: string) => Date.now() - new Date(iso).getTime() >= WEEK * 1000;
 
 const when = (iso: string) => h("time", { datetime: iso, title: new Date(iso).toLocaleString() }, ago(iso));
 
@@ -736,7 +744,7 @@ function richText(text: string): { parts: Child[]; commands: string[] } {
   let at = 0;
   for (let m = re.exec(text); m; m = re.exec(text)) {
     if (m[1]) {
-      parts.push(text.slice(at, m.index), h("time", { datetime: m[1], title: new Date(m[1]).toLocaleString() }, `${localTime(m[1])} (${ago(m[1])})`));
+      parts.push(text.slice(at, m.index), h("time", { datetime: m[1], title: new Date(m[1]).toLocaleString() }, old(m[1]) ? localTime(m[1]) : `${localTime(m[1])} (${ago(m[1])})`));
       at = re.lastIndex;
       continue;
     }
@@ -860,11 +868,11 @@ function tilesSection(): HTMLElement {
   const conflicts = m ? m.conflicts.memory + m.conflicts.instructions : 0;
   return h("div", { class: "panel kpis", role: "group", "aria-label": "Health figures" },
     kpi("Last good hub sync", "Hub sync", t ? (lastOk ? ago(lastOk) : "Never") : "…",
-      t ? (runs ? `${failures} of ${runs} failed ${days}` : `No runs ${days}`) : null, syncTone),
+      t ? (runs ? `${num(failures)} of ${num(runs)} failed ${days}` : `No runs ${days}`) : null, syncTone),
     kpi("Memory last pushed", "Memory", m ? (!m.installed ? "Not set up" : m.lastPush ? ago(m.lastPush) : "Never") : "…",
       m?.installed && t ? `${plural(t.totals.memoryCommits, "commit")} ${days}` : null, memTone),
-    kpi("Conflict copies", "Conflicts", m ? String(conflicts) : "…",
-      conflicts ? [m!.conflicts.memory && `${m!.conflicts.memory} memory`, m!.conflicts.instructions && plural(m!.conflicts.instructions, "instruction file")].filter(Boolean).join(", ") : null,
+    kpi("Conflict copies", "Conflicts", m ? num(conflicts) : "…",
+      conflicts ? [m!.conflicts.memory && `${num(m!.conflicts.memory)} memory`, m!.conflicts.instructions && plural(m!.conflicts.instructions, "instruction file")].filter(Boolean).join(", ") : null,
       !m || !m.installed ? "" : conflicts ? "warn" : "ok"));
 }
 
@@ -936,7 +944,7 @@ function columnChart(title: string, days: string[], series: Series[], unit: stri
   const show = (i: number, slot: HTMLElement) => {
     tip.replaceChildren(
       h("div", { class: "tipday" }, shortDay(days[i]!)),
-      ...series.map((s) => h("div", { class: "tiprow" }, h("span", { class: `key ${s.cls}` }), h("strong", {}, String(s.values[i])), h("span", {}, s.label))));
+      ...series.map((s) => h("div", { class: "tiprow" }, h("span", { class: `key ${s.cls}` }), h("strong", {}, num(s.values[i]!)), h("span", {}, s.label))));
     tip.hidden = false;
     const plot = slot.parentElement!;
     const x = slot.offsetLeft + slot.offsetWidth / 2;
@@ -960,9 +968,9 @@ function columnChart(title: string, days: string[], series: Series[], unit: stri
   return h("section", { class: "panel chart" },
     h("div", { class: "charthead" },
       h("h3", { class: "charttitle" }, title, h("span", { class: "muted" }, ` (${days.length} d)`)),
-      h("div", { class: "legend" }, ...series.map((s) => h("span", {}, h("span", { class: `swatch ${s.cls}` }), `${s.label} (${sum(s)})`)))),
+      h("div", { class: "legend" }, ...series.map((s) => h("span", {}, h("span", { class: `swatch ${s.cls}` }), `${s.label} (${num(sum(s))})`)))),
     !totals.some((t) => t > 0) ? h("p", { class: "muted empty" }, `No ${unit} in ${days.length} days.`) : h("div", { class: "plotwrap" },
-      h("div", { class: "yaxis", "aria-hidden": "true" }, ...ticks.map((t) => h("span", { style: at(t) }, String(t)))),
+      h("div", { class: "yaxis", "aria-hidden": "true" }, ...ticks.map((t) => h("span", { style: at(t) }, num(t)))),
       h("div", { class: "plot" }, ...ticks.map((t) => h("div", { class: "grid", style: at(t) })), ...cols, tip),
       h("div", { class: "xaxis", "aria-hidden": "true" }, ...days.map((d, i) => h("span", {}, labelAt(i) ? shortDay(d) : "")))),
     // The day-by-day numbers for screen readers; sighted readers get them from the bars' hover.
