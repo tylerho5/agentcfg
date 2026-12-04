@@ -867,8 +867,8 @@ const CSS: Record<(typeof SYSTEMS)[number]["id"], string> = { terminal, ledger, 
 // and the screen-reader chart tables sit at the chart's corner with no padding, so wide cell styles never add sideways scroll.
 const SHARED = `.where, .logo { white-space: nowrap; }
 @media (max-width: 760px) { .brand { flex-wrap: wrap; row-gap: 2px; } }
-html[data-ds] table.sr { top: 0; left: 0; border: 0; }
-html[data-ds] table.sr :is(th, td) { padding: 0; border: 0; }`;
+html[data-ds] div.sr { top: 0; left: 0; }
+html[data-ds] div.sr :is(th, td) { padding: 0; border: 0; }`;
 
 export const SYSTEMS_CSS = [SHARED, ...SYSTEMS.map((s) => scope(s.id, CSS[s.id]))].join("\n");
 
