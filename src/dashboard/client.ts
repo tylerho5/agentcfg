@@ -88,6 +88,12 @@ function fold(id: string, summary: Child | Child[], ...body: Child[]): HTMLEleme
 }
 
 class Unauthorized extends Error {}
+// The 409 an apply gets when the plan changed since it was shown; outcome is the fresh plan.
+class PlanChanged extends Error {
+  constructor(readonly outcome: Outcome) {
+    super("The plan changed");
+  }
+}
 
 async function api<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
   let r: Response;
@@ -103,6 +109,7 @@ async function api<T>(method: "GET" | "POST", path: string, body?: unknown): Pro
   }
   const value = (await r.json().catch(() => ({ error: `HTTP ${r.status}` }))) as T & { error?: string };
   if (r.status === 401) throw new Unauthorized(value.error ?? "Unauthorized");
+  if (r.status === 409 && (value as { planChanged?: boolean }).planChanged) throw new PlanChanged(value as unknown as Outcome);
   if (!r.ok) throw new Error(value.error ?? `HTTP ${r.status}`);
   return value;
 }
@@ -280,11 +287,12 @@ function dialog(body: Child[], actions: (close: (value: boolean) => void) => HTM
 }
 
 // The plan is what you confirm, so it leads with every effect; the CLI's own --yes wording stays out of it.
-function confirmPlan(o: Outcome): Promise<boolean> {
+function confirmPlan(o: Outcome, changed: boolean): Promise<boolean> {
   const r = o.result!;
   return dialog([
     h("h2", {}, "Confirm this change"),
-    h("p", { class: "muted" }, h("code", {}, `agentcfg ${o.argv.join(" ")}`), ` makes ${plural(r.effect.length, "change")}. Nothing is written until you apply it.`),
+    changed ? h("p", { class: "notice attn", role: "status" }, "The plan changed since you last looked. Review it again.") : null,
+    h("p", { class: "muted" }, h("code", {}, `agentcfg ${o.argv.join(" ")}`), ` makes ${plural(r.effect.length, "change")}. Your policy, skills repo and agent config stay as they are until you apply it.`),
     needsList(r, ["confirmation_required"]),
     ...entryDiff(r),
     r.effect.length ? effectTable(r) : null,
@@ -295,13 +303,25 @@ function confirmPlan(o: Outcome): Promise<boolean> {
 }
 
 // A toggle or a rerun: a plan that needs --yes goes through the dialog, then the same argv runs with the plan the server issued.
+// When the server finds the plan changed since it was shown, the dialog opens again on the fresh plan.
 async function settle(title: string, o: Outcome) {
-  if (o.confirm && o.plan && o.result) {
-    if (!(await confirmPlan(o))) {
-      state.notice = { title, tone: "ok", message: "Cancelled. Nothing was written" };
+  let changed = false;
+  while (o.confirm && o.plan && o.result) {
+    if (!(await confirmPlan(o, changed))) {
+      state.notice = { title, tone: "ok", message: "Cancelled. Your policy, skills repo and agent config are unchanged" };
       return;
     }
-    o = await run(o.confirm, o.plan);
+    try {
+      o = await run(o.confirm, o.plan);
+    } catch (e) {
+      if (!(e instanceof PlanChanged)) throw e;
+      o = e.outcome;
+      changed = true;
+      if (!(o.confirm && o.plan && o.result)) {
+        state.notice = { title, tone: "attn", message: "The plan changed since you reviewed it, so nothing was applied. Run the change again", outcome: o };
+        return;
+      }
+    }
   }
   notify(title, o);
   if (o.result && o.result.status !== "refused") {
@@ -748,13 +768,13 @@ function columnChart(title: string, sub: string, days: string[], series: Series[
 function trendsSection(): HTMLElement {
   const t = need("trends");
   if (!t) return h("p", { class: "muted" }, failed.trends ?? "Loading history…");
-  const refused = t.totals.pushesRefused ? `. ${plural(t.totals.pushesRefused, "push", "pushes")} from a change was refused by the remote` : "";
+  const refused = t.totals.pushesRefused ? `. ${plural(t.totals.pushesRefused, "push", "pushes")} was refused by the remote` : "";
   return h("div", { class: "charts" },
-    columnChart("Hub sync runs per day", `${plural(t.totals.syncRuns, "run")}, ${t.totals.syncFailed} did not finish cleanly${refused}. A run fails when its pull, commit or render fails, or its push is refused. A day with no runs means the hub's sync loop did not run.`,
+    columnChart("Hub sync runs per day", `${plural(t.totals.syncRuns, "run")}, ${t.totals.syncFailed} did not finish cleanly${refused}. A run fails when its pull, commit or render fails, when its push is refused, or when the policy could not be read or is invalid. Every refused push is also counted in its own series. A day with no runs means the hub's sync loop did not run.`,
       t.days, [
         { label: "Succeeded", cls: "s1", values: t.sync.map((d) => d.ok) },
         { label: "Failed", cls: "bad", values: t.sync.map((d) => d.failed) },
-        { label: "Change push refused", cls: "amber", values: t.sync.map((d) => d.pushRefused) },
+        { label: "Push refused", cls: "amber", values: t.sync.map((d) => d.pushRefused) },
       ], "sync runs"),
     columnChart("Memory commits synced per day", `${plural(t.totals.memoryCommits, "commit")} pushed or pulled in ${plural(t.totals.memoryActivePasses, "pass", "passes")} that moved something, ${plural(t.totals.conflictCopies, "conflict copy", "conflict copies")}, ${t.totals.memoryFailed} failed. Passes that found nothing to do are not recorded.`,
       t.days, [{ label: "Commits", cls: "s1", values: t.memory.map((d) => d.commits) }], "memory commits"));
