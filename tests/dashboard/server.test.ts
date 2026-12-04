@@ -209,6 +209,37 @@ it("a delivery mode another device pushed after the preview is caught after the 
   expect(matt(fx.remotePolicy())).not.toMatch(/agents\s*=/);
 });
 
+it("an agent table another device pushed after the preview is caught after the apply's pull, though the effects match", async () => {
+  const { call, fx } = await start();
+  const agents = ["antigravity", "claude", "codex", "pi"];
+  const plan = (await call<Outcome>("POST", "/api/toggle", { project: "", item: "skill:pr", agents })).body;
+  expect(plan.confirm).toEqual(["deny", "skill:pr"]);
+  const effects = plan.result?.effect;
+
+  const other = join(dirname(fx.home), "other");
+  git(dirname(fx.home), "clone", "-q", fx.bare, other);
+  const policyFile = join(other, "agentcfg.toml");
+  writeFileSync(policyFile, readFileSync(policyFile, "utf8") + `
+[agents.claude]
+mcp = { ignore = ["team-server"] }
+`);
+  git(other, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "other device edits claude");
+  git(other, "push", "-q", "origin", "HEAD:main");
+  const pushed = git(fx.bare, "rev-parse", "main");
+
+  const stale = await call<Outcome>("POST", "/api/run", { argv: plan.confirm, plan: plan.plan });
+  expect(stale.status).toBe(409);
+  expect(stale.body.planChanged).toBe(true);
+  expect(stale.body.result?.effect).toEqual(effects);
+  expect(git(fx.bare, "rev-parse", "main")).toBe(pushed);
+  expect(head(fx)).toBe(pushed);
+
+  const applied = await call<Outcome>("POST", "/api/run", { argv: stale.body.confirm, plan: stale.body.plan });
+  expect(applied.status).toBe(200);
+  expect(applied.body.result?.status).toBe("applied");
+  expect(fx.remotePolicy()).toContain(`ignore = ["team-server"]`);
+});
+
 it("refuses a toggle on a read-only cell with its reason and writes nothing", async () => {
   const { call, fx } = await start(BASE_POLICY.replace("pr  = {}", "pr  = {}\ngrill-with-docs = { lifecycle = \"retired\" }"));
   const before = fx.policy();
