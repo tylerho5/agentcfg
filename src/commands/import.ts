@@ -4,7 +4,7 @@ import { applyImport, importMachine } from "../importer.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import type { Result } from "../output.js";
 import { loadState } from "../state.js";
-import { withLock } from "../repo.js";
+import { withCommandLock } from "../repo.js";
 import { readDevice } from "../sync.js";
 import { busy } from "./change.js";
 import { needs, note, refused, result, type Invocation } from "./common.js";
@@ -45,7 +45,7 @@ export async function importCommand(inv: Invocation, force: boolean): Promise<Pr
       needs: `Keep it, or run ${NAME} import --yes --force to replace it`, next: `Run ${NAME} status`,
     });
   }
-  const done = await withLock(async (): Promise<Printed> => {
+  const done = await withCommandLock(async (): Promise<Printed> => {
     const { r: fresh, lines, json } = await plan();
     const more = await applyImport(device, fresh, { getSecret: inv.deps.getSecret, setSecret: inv.deps.setSecret });
     const res = result("applied", {
@@ -56,6 +56,6 @@ export async function importCommand(inv: Invocation, force: boolean): Promise<Pr
       next: [`Review ${POLICY_FILE}, commit and push it, then run ${NAME} sync`],
     });
     return { result: res, lines, json };
-  });
+  }, inv.deps.lockWaitMs);
   return done === "busy" ? busy() : done;
 }

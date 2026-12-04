@@ -283,7 +283,7 @@ describe("an entry edit prints the entry before and after", () => {
 describe("import", () => {
   it("--yes refuses while another run holds the lock", async () => {
     writeFileSync(join(fx.home, ".config", NAME, "sync.lock"), JSON.stringify({ pid: 1, host: "x", at: Date.now(), owner: "other" }));
-    const r = await cmd("import", "--yes", "--force");
+    const r = await run(["import", "--yes", "--force"], { ...fx.deps, lockWaitMs: 300 });
     expect(r.code).toBe(2);
     expect(r.stdout).toContain("holds the lock");
     expect(policyText()).toBe(POLICY);
