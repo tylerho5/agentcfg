@@ -18,9 +18,12 @@ export interface ExternalOptions {
   platform?: NodeJS.Platform;
   pluginsFile?: string;
   managedSettingsFile?: string;
+  // Claude's cache of the server-managed settings; defaults to remote-settings.json in the Claude config folder
+  remoteSettingsFile?: string;
   run?: Runner;
   checkouts?: Checkout[];
   previous?: Record<string, Readonly<External>>;
+  previousPlugins?: readonly PluginEntry[];
   // per agent, plugin names agentcfg installs there itself
   managedPlugins?: Readonly<Record<string, readonly string[]>>;
   // plugin name -> aliases of the sources that plugin is a copy of
@@ -195,7 +198,20 @@ const treeProvides = (name: string, dir: string, manifest: string) => {
   return [...c.skills.map((s) => `skill:${name}:${s}`), ...c.mcp.map((m) => `mcp:${m}`)];
 };
 
-function claudeExternal(pluginsFile: string, settingsFile: string, managedSettingsFile: string, skip: ReadonlySet<string>, checkouts: Checkout[]): Found {
+// Plugin ids the organization turns on for Claude: managed-settings.json on disk, and the server-managed settings
+// Claude caches in remote-settings.json.
+function orgPluginIds(files: string[]): Set<string> {
+  return new Set(files.flatMap((f) => Object.entries(obj(obj(readJson(f)).enabledPlugins)).filter(([, v]) => v === true).map(([k]) => k)));
+}
+
+// Claude adds and drops its install records for org plugins as it rereads the policy, so an org plugin is recorded
+// from the policy, and a record of scope "managed" the policy no longer names is left out.
+const isOrgRecord = (i: Record<string, unknown>) => i.scope === "managed";
+
+function claudeExternal(
+  pluginsFile: string, settingsFile: string, orgIds: ReadonlySet<string>, skip: ReadonlySet<string>, checkouts: Checkout[],
+  previous: Record<string, Readonly<External>>,
+): Found {
   const toggles = (file: string) => obj(obj(readJson(file)).enabledPlugins);
   const user = toggles(settingsFile);
   const projects = new Map<string, Record<string, unknown>>();
@@ -208,9 +224,7 @@ function claudeExternal(pluginsFile: string, settingsFile: string, managedSettin
     return settings;
   };
   const worktrees = checkouts.flatMap((co) => co.worktrees);
-  const managed = new Set(
-    Object.entries(obj(obj(readJson(managedSettingsFile)).enabledPlugins)).filter(([, v]) => v === true).map(([k]) => pluginName(k)),
-  );
+  const managed = new Set([...orgIds].map(pluginName));
   const installed = obj(obj(readJson(pluginsFile)).plugins);
   const found = new Map<string, { provides: string[]; scopes: Set<string> }>();
   for (const [key, installs] of Object.entries(installed)) {
@@ -218,6 +232,7 @@ function claudeExternal(pluginsFile: string, settingsFile: string, managedSettin
     if (skip.has(name)) continue;
     for (const inst of Array.isArray(installs) ? installs : []) {
       const i = obj(inst);
+      if (isOrgRecord(i) && !managed.has(name)) continue;
       const project = typeof i.projectPath === "string" ? i.projectPath : null;
       const on = project ? (atProject(project)[key] ?? user[key]) !== false
         : user[key] !== false || worktrees.some((wt) => atProject(wt)[key] === true);
@@ -228,7 +243,11 @@ function claudeExternal(pluginsFile: string, settingsFile: string, managedSettin
       found.set(name, cur);
     }
   }
-  for (const name of managed) if (!found.has(name) && !skip.has(name)) found.set(name, { provides: [], scopes: new Set() });
+  for (const name of managed) {
+    if (found.has(name) || skip.has(name)) continue;
+    const kept = (previous[`plugin:${name}`]?.provides ?? []).filter((p) => !p.startsWith("source:"));
+    found.set(name, { provides: [...kept], scopes: new Set() });
+  }
   return new Map([...found].map(([name, f]) => {
     const isManaged = managed.has(name);
     return [name, {
@@ -284,10 +303,21 @@ function plugin(agent: PluginEntry["agent"], id: string, at: Pick<PluginEntry, "
   };
 }
 
-function claudePlugins(installedFile: string, settingsFile: string): PluginEntry[] {
+function claudePlugins(installedFile: string, settingsFile: string, orgIds: ReadonlySet<string>, previous: readonly PluginEntry[]): PluginEntry[] {
   const enabled = obj(obj(readJson(settingsFile)).enabledPlugins);
-  return Object.entries(obj(obj(readJson(installedFile)).plugins)).map(([id, installs]) => {
-    const list = (Array.isArray(installs) ? installs : []).map(obj);
+  const installed = obj(obj(readJson(installedFile)).plugins);
+  const org = [...orgIds].map((id) => {
+    const list = (Array.isArray(installed[id]) ? installed[id] : []).map(obj);
+    const path = str(list.find(isOrgRecord)?.installPath) ?? list.map((i) => str(i.installPath)).find((p) => p !== null) ?? null;
+    const before = previous.find((p) => p.agent === "claude" && p.id === id);
+    const entry = plugin("claude", id, { scope: "managed", projects: [], enabled: true, installPath: path ?? before?.installPath ?? null }, CLAUDE_MANIFEST);
+    return path === null && before ? { ...entry, skills: before.skills, mcp: before.mcp } : entry;
+  });
+  return [...org, ...Object.entries(installed).flatMap(([id, installs]) => {
+    if (orgIds.has(id)) return [];
+    const all = (Array.isArray(installs) ? installs : []).map(obj);
+    const list = all.filter((i) => !isOrgRecord(i));
+    if (all.length && !list.length) return [];
     const user = list.find((i) => i.scope === "user");
     return plugin("claude", id, {
       scope: user || !list.length ? "user" : "project",
@@ -295,7 +325,7 @@ function claudePlugins(installedFile: string, settingsFile: string): PluginEntry
       enabled: enabled[id] === true,
       installPath: str(user?.installPath) ?? list.map((i) => str(i.installPath)).find((p) => p !== null) ?? null,
     }, CLAUDE_MANIFEST);
-  });
+  })];
 }
 
 function codexPlugins(dir: string): PluginEntry[] {
@@ -452,6 +482,11 @@ async function repos(env: Env, checkouts: Checkout[], previous: Record<string, R
   }
 }
 
+const claudeOrgIds = (claudeDir: string, opts: ExternalOptions) => orgPluginIds([
+  opts.managedSettingsFile ?? managedSettingsPath(opts.platform ?? process.platform),
+  opts.remoteSettingsFile ?? join(claudeDir, "remote-settings.json"),
+]);
+
 export async function discoverExternal(device: Device, opts: ExternalOptions = {}): Promise<ExternalEntries> {
   const env = opts.env ?? process.env;
   const out: ExternalEntries = {};
@@ -462,8 +497,7 @@ export async function discoverExternal(device: Device, opts: ExternalOptions = {
   addPlugins(out, "claude", claudeExternal(
     opts.pluginsFile ?? join(claudeDir, "plugins", "installed_plugins.json"),
     join(claudeDir, "settings.json"),
-    opts.managedSettingsFile ?? managedSettingsPath(opts.platform ?? process.platform),
-    skip("claude"), checkouts,
+    claudeOrgIds(claudeDir, opts), skip("claude"), checkouts, opts.previous ?? {},
   ), aliases);
   addPlugins(out, "codex", codexExternal(expandHome(envDir(env, "CODEX_HOME", join(homedir(), ".codex"))), skip("codex")), aliases);
   await connectors(opts.run ?? runCommand, opts.previous ?? {}, out);
@@ -475,7 +509,10 @@ export async function discoverInventory(device: Device, opts: ExternalOptions = 
   const env = opts.env ?? process.env;
   const claudeDir = expandHome(envDir(env, "CLAUDE_CONFIG_DIR", join(homedir(), ".claude")));
   const plugins = [
-    ...claudePlugins(opts.pluginsFile ?? join(claudeDir, "plugins", "installed_plugins.json"), join(claudeDir, "settings.json")),
+    ...claudePlugins(
+      opts.pluginsFile ?? join(claudeDir, "plugins", "installed_plugins.json"), join(claudeDir, "settings.json"),
+      claudeOrgIds(claudeDir, opts), opts.previousPlugins ?? [],
+    ),
     ...codexPlugins(expandHome(envDir(env, "CODEX_HOME", join(homedir(), ".codex")))),
     ...piPlugins(expandHome(envDir(env, "PI_CODING_AGENT_DIR", join(homedir(), ".pi", "agent")))),
   ];

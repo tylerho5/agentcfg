@@ -543,7 +543,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       const { managed, aliases } = sourcePlugins(current.policy, state, ctx.env);
       const kept: string[] = [];
       const inv = await discoverInventory(scoped, {
-        env: ctx.env, run: ctx.run, checkouts, previous, managedSettingsFile: ctx.managedSettingsFile, managedPlugins: managed, sourceAliases: aliases, now,
+        env: ctx.env, run: ctx.run, checkouts, previous, previousPlugins: inventories[device.device]?.plugins, managedSettingsFile: ctx.managedSettingsFile, managedPlugins: managed, sourceAliases: aliases, now,
         policySkills: (current.policy.repoOnly ?? []).filter((i) => i.startsWith("skill:") && !elsewhere.has(i)).map((i) => i.slice(6)), onKept: (n) => kept.push(n),
       });
       for (const n of new Set(kept)) {
