@@ -99,6 +99,42 @@ export interface SourceDiffOutcome extends Outcome {
   result: (CommandJson & Partial<SourceDiffJson>) | null;
 }
 
+// Memory sync health. Counts, store ids, device names, states and times only: never a memory file's name or contents.
+export interface MemoryView {
+  // false when this device has no memory repo; why says what to run
+  installed: boolean;
+  why?: string;
+  lastPull: string | null;
+  lastPush: string | null;
+  // whether the hub's watcher, which runs the memory daemon, is on
+  watcher: boolean;
+  stores: { id: string; enabled: boolean; folders: number; state: "ok" | "off" | "skipped" }[];
+  held: number;
+  unresolved: number;
+  conflicts: { memory: number; instructions: number };
+  // each device's last memory commit in the memory repo
+  devices: { device: string; lastPush: string | null }[];
+  needs: { reason_code: string; count: number; text: string }[];
+}
+
+// The hub's own history from its journal, one entry per UTC day, oldest first.
+export interface Trends {
+  days: string[];
+  sync: { ok: number; failed: number }[];
+  memory: { files: number; conflicts: number; failed: number }[];
+  totals: {
+    syncRuns: number;
+    syncFailed: number;
+    pushesRefused: number;
+    lastOkSync: string | null;
+    memoryPasses: number;
+    memoryFiles: number;
+    merges: number;
+    conflictCopies: number;
+    memoryFailed: number;
+  };
+}
+
 export interface ToggleRequest {
   // a project's identity or checkout path; "" is user scope
   project: string;

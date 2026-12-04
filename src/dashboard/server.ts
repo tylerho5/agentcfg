@@ -13,6 +13,7 @@ import { redactUrl } from "../redact.js";
 import { changedSkillFolders, commitsBehind, refHead } from "../sources/cache.js";
 import type { SyncDeps } from "../sync.js";
 import type { CommandJson, DeviceView, Grid, Outcome, Overview, RunRequest, SourceDiffOutcome, SourceView, ToggleRequest } from "./api.js";
+import { memoryView, trends } from "./health.js";
 import { listenPlan, localUrl, readOrCreateToken, sameToken } from "./hub.js";
 import { grid, projects, toggle, USER_SCOPE, type Project } from "./model.js";
 import { PAGE } from "./page.js";
@@ -190,6 +191,12 @@ export function dashboardServer(o: ServerOptions): Server {
     },
     "GET /api/devices": async () => devices(await workspace()),
     "GET /api/sources": async () => sources(await workspace()),
+    // Reads only: neither queues behind a sync nor writes.
+    "GET /api/memory": async () => memoryView(await workspace(), o.deps),
+    "GET /api/trends": async (q) => {
+      const days = Math.min(90, Math.max(7, Number(q.get("days")) || 14));
+      return trends(await workspace(), days, (o.deps.clock ?? (() => new Date()))());
+    },
     // Queued with the writes: the diff fetches into the source cache an update reads.
     "GET /api/sources/diff": async (q) => {
       const alias = q.get("alias") ?? "";
