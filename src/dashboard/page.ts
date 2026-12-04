@@ -108,6 +108,26 @@ dialog .actions { display: flex; gap: 8px; justify-content: flex-end; padding: 1
 .login { max-width: 440px; margin: 12vh auto; padding: 24px; }
 .login input { width: 100%; margin: 10px 0; border: 1px solid var(--line); background: var(--bg); border-radius: 6px; padding: 8px 10px; font-family: var(--mono); }
 .busy { opacity: .6; }
+.badge.warn { background: var(--warn-bg); color: var(--warn-ink); }
+.badge.ok, .badge.added, .badge.reach-on { background: var(--on-bg); color: var(--on); }
+.badge.deleted, .badge.reach-off { background: var(--off-bg); color: var(--off); }
+.badge.modified, .badge.reach-some { background: var(--repo-bg); color: var(--repo); }
+.badge code { font-size: 11px; }
+.note.intro { padding: 0 2px 10px; margin: 0; }
+.source { margin-bottom: 14px; }
+.sourcehead { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.sourcehead h2 { margin: 0 0 6px; font-size: 15px; }
+.badges { display: flex; gap: 6px; flex-wrap: wrap; }
+.sourceactions { display: flex; gap: 6px; flex-wrap: wrap; }
+dl.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; padding: 12px 14px; }
+dl.kv dt { color: var(--muted); font-size: 12.5px; }
+dl.kv dd { margin: 0; overflow-wrap: anywhere; }
+.diff { padding: 0 14px 14px; border-top: 1px solid var(--line); padding-top: 12px; }
+.diff ul.commits { list-style: none; padding: 0; }
+.diff ul.commits li { padding: 2px 0; }
+details.patch { margin: 6px 0; }
+details.patch summary { text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--ink); font-weight: 400; }
+details.patch pre { max-height: 360px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; white-space: pre; }
 details { margin: 12px 0 4px; }
 details summary { cursor: pointer; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
 </style>

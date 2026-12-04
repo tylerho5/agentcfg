@@ -2,9 +2,10 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 import { run } from "../../src/cli.js";
-import type { DeviceView, Grid, Outcome, Overview } from "../../src/dashboard/api.js";
+import type { DeviceView, Grid, Outcome, Overview, SourceDiffOutcome, SourceView } from "../../src/dashboard/api.js";
 import { dashboardServer } from "../../src/dashboard/server.js";
 import { BASE_POLICY, setupCli, type Fixture } from "../helpers/cli-fixture.js";
+import { makeUpstream } from "../helpers/upstream.js";
 
 // A toggle commits, pushes and renders through the command layer, which spawns git many times.
 vi.setConfig({ testTimeout: 300_000 });
@@ -21,9 +22,10 @@ afterEach(async () => {
   fx = undefined;
 });
 
-async function start(policy = BASE_POLICY, files: Record<string, string> = {}) {
+async function start(policy = BASE_POLICY, files: Record<string, string> = {}, prepare?: (fx: Fixture) => Promise<void>) {
   fx = setupCli(policy, files);
   const deps = fx.deps;
+  await prepare?.(fx);
   server = dashboardServer({ token: TOKEN, deps, exec: (argv) => run(argv, deps) });
   await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -136,4 +138,56 @@ it("names the hub and lists this device and every device with a recorded invento
     { device: "mbp", self: true, hub: false, observedAt: "", plugins: [], external: [] },
     { device: "desk", self: false, hub: true, observedAt: "2026-11-30T10:00:00Z", plugins: [{ agent: "claude", id: "sp@m", scope: "user", enabled: true }], external: [] },
   ]);
+});
+
+const SKILL = (body: string) => `---\nname: grilling\ndescription: d\n---\n${body}\n`;
+
+async function withSource() {
+  const up = makeUpstream({ "skills/grilling/SKILL.md": SKILL("ask"), "README.md": "readme\n" });
+  const pinned = up.head();
+  const s = await start(BASE_POLICY, {}, async (f) => {
+    expect((await run(["source", "add", "matt", up.url, "--yes"], f.deps)).code).toBe(0);
+  });
+  return { ...s, up, pinned };
+}
+
+it("lists each source from the cache without fetching, and a diff fetches and shows the commits and patches since the pin", async () => {
+  const { call, up, pinned } = await withSource();
+  const moved = up.commit({ "skills/grilling/SKILL.md": SKILL("ask harder"), "README.md": "new\n" }, "sharpen grilling");
+
+  const cached = (await call<SourceView[]>("GET", "/api/sources")).body;
+  expect(cached).toEqual([expect.objectContaining({
+    alias: "matt", ref: "main", follow: false, pin: pinned, head: pinned, behind: 0, changedSkills: [], reach: "on", skills: ["grilling"],
+  })]);
+
+  const diff = (await call<SourceDiffOutcome>("GET", "/api/sources/diff?alias=matt")).body;
+  expect(diff.argv).toEqual(["source", "diff", "matt"]);
+  expect(diff.result).toMatchObject({ status: "no_change", head: moved, behind: 1, commits: [{ sha: moved, subject: "sharpen grilling" }], outside: [{ path: "README.md" }] });
+  expect(diff.result?.skills).toEqual([expect.objectContaining({ name: "grilling", status: "modified", patch: expect.stringContaining("+ask harder") })]);
+
+  const after = (await call<SourceView[]>("GET", "/api/sources")).body;
+  expect(after[0]).toMatchObject({ head: moved, behind: 1, changedSkills: ["grilling"] });
+  expect((await call("GET", "/api/sources/diff?alias=nope")).status).toBe(404);
+  expect((await call("GET", "/api/sources/diff?alias=--yes")).status).toBe(404);
+});
+
+it("source update and off run through the command layer, off as a plan to confirm, and no other source subcommand runs", async () => {
+  const { call, fx, up } = await withSource();
+  const moved = up.commit({ "skills/grilling/SKILL.md": SKILL("ask harder") });
+
+  const update = (await call<Outcome>("POST", "/api/run", { argv: ["source", "update", "matt"], yes: true })).body;
+  expect(update.result?.status).toBe("applied");
+  expect(fx.remotePolicy()).toMatch(new RegExp(`pin\\s*=\\s*"${moved}"`));
+
+  const before = fx.policy();
+  const off = (await call<Outcome>("POST", "/api/run", { argv: ["source", "off", "matt"] })).body;
+  expect(off.confirm).toEqual(["source", "off", "matt"]);
+  expect(fx.policy()).toBe(before);
+  expect((await call<Outcome>("POST", "/api/run", { argv: off.confirm, yes: true })).body.result?.status).toBe("applied");
+  expect((await call<SourceView[]>("GET", "/api/sources")).body[0]).toMatchObject({ pin: moved, behind: 0, reach: "off" });
+
+  for (const argv of [["source", "remove", "matt"], ["source", "add", "x", up.url], ["source"]]) {
+    expect((await call("POST", "/api/run", { argv, yes: true })).status).toBe(403);
+  }
+  expect(fx.policy()).toContain("[sources.matt]");
 });

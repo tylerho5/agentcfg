@@ -1,4 +1,5 @@
 // The JSON the dashboard server sends and takes. The browser client imports these as types only.
+import type { SourceDiffJson } from "../commands/sources.js";
 import type { Project, Row } from "./model.js";
 
 export type { Cell, CellState, Project, Row } from "./model.js";
@@ -70,6 +71,32 @@ export interface Outcome {
   error?: string;
   confirm?: string[];
   refused?: string;
+}
+
+// An upstream source as the policy pins it, measured against its last fetched branch head; nothing is fetched to build it.
+export interface SourceView {
+  alias: string;
+  repo: string;
+  ref: string;
+  follow: boolean;
+  pin: string;
+  // the cached head of ref; null until the source has been fetched on this device
+  head: string | null;
+  behind: number | null;
+  // skill folders that differ between the pin and the cached head
+  changedSkills: string[];
+  // on and off are what source on and off write; some is any narrower entry
+  reach: "on" | "off" | "some";
+  skillsPath: string;
+  skills: string[] | null;
+  pick: string[] | null;
+  exclude: string[];
+  modes: Record<string, string>;
+}
+
+// source diff --json: the command's result plus the commits and per-skill patches since the pin.
+export interface SourceDiffOutcome extends Outcome {
+  result: (CommandJson & Partial<SourceDiffJson>) | null;
 }
 
 export interface ToggleRequest {
