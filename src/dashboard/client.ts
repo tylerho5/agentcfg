@@ -38,7 +38,11 @@ const state = {
   diffs: {} as Record<string, SourceDiffOutcome | "checking">,
   // <details> that are open, by key, so a re-render keeps them open
   folds: new Set<string>(),
-  logLimit: 50,
+  logLimit: 8,
+  // whether Recent activity lists memory passes that only moved commits
+  routine: false,
+  // an element to focus once a render draws it, such as a source card whose list is still loading
+  focusNext: "",
   busy: false,
 };
 
@@ -82,8 +86,41 @@ function closeIcon(): SVGElement {
 
 const closeButton = (label: string, onclick: () => void) => h("button", { class: "iconbtn", "aria-label": label, title: label, onclick }, closeIcon());
 
+// The hub serves plain HTTP to other devices, where the async clipboard API is missing, so copying falls back to a selection.
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = h("textarea", { readonly: true, style: "position:fixed;top:0;left:0;opacity:0", value: text }) as HTMLTextAreaElement;
+    const back = document.activeElement as HTMLElement | null;
+    document.body.append(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch {
+      ok = false;
+    }
+    ta.remove();
+    back?.focus({ preventScroll: true });
+    return ok;
+  }
+}
+
+function copyButton(text: string, visible: string, name: string): HTMLElement {
+  const b = h("button", { class: "btn small", "aria-label": name, title: text }, visible);
+  b.addEventListener("click", () => {
+    void copyText(text).then((ok) => {
+      b.textContent = ok ? "Copied" : "Copy failed";
+      setTimeout(() => (b.textContent = visible), 1500);
+    });
+  });
+  return b;
+}
+
 function fold(id: string, summary: Child | Child[], ...body: Child[]): HTMLElement {
-  const d = h("details", { open: state.folds.has(id) }, h("summary", {}, ...[summary].flat()), ...body) as HTMLDetailsElement;
+  const d = h("details", { open: state.folds.has(id) }, h("summary", { id: `fold-${id}` }, ...[summary].flat()), ...body) as HTMLDetailsElement;
   d.addEventListener("toggle", () => (d.open ? state.folds.add(id) : state.folds.delete(id)));
   return d;
 }
@@ -432,86 +469,144 @@ const GLYPH: Record<Cell["state"], string> = { on: "on", observed: "on", off: "o
 const cellClass = (s: Cell["state"]) => (s === "n/a" ? "na" : s);
 const STATE_TEXT: Record<Cell["state"], string> = { on: "on", observed: "on", off: "off", repo: "repo's own copy", unset: "no entry", plugin: "from a plugin", "n/a": "not installed" };
 const cellChip = (c: Cell) => h("span", { class: `cell static ${cellClass(c.state)}` }, GLYPH[c.state]);
+// The states the server's toggle counts as on, so the row's All label names what a click does.
+const ON_STATES: ReadonlySet<Cell["state"]> = new Set(["on", "observed", "plugin"]);
 
-function cellButton(row: Row, agent: string): HTMLElement {
+// A row's group header already says skill or source, so the row drops the prefix; dialogs and labels keep the full id.
+const shortItem = (item: string) => item.replace(/^(skill|source):/, "");
+
+function cellButton(row: Row, agent: string, viewOnly: boolean): HTMLElement {
   const c = row.cells[agent]!;
-  const mark = c.tracked ? "T" : c.readOnly && c.state !== "plugin" && c.state !== "n/a" ? "R" : "";
+  // The read-only banner covers a whole device view, so R marks only single cells on the editable hub.
+  const mark = c.tracked ? "T" : !viewOnly && c.readOnly && c.state !== "plugin" && c.state !== "n/a" ? "R" : "";
   // The glyph and the row and column already show the state, so the tooltip carries only what they do not.
   const title = c.readOnly ? `Read-only: ${c.readOnly.reason}` : c.state === "observed" ? "No entry, on as installed" : c.ships ? "Cycles on, repo, off" : null;
   return h("button", {
+    id: `cell-${row.item}-${agent}`,
     class: `cell ${cellClass(c.state)}`, title, "aria-label": `${row.item}, ${label(agent)}: ${STATE_TEXT[c.state]}${title ? `. ${title}` : ""}`,
     "aria-disabled": c.readOnly ? "true" : false,
     onclick: () => toggle(row, [agent]),
   }, GLYPH[c.state], mark ? h("span", { class: "mark", "aria-hidden": "true" }, mark) : null);
 }
 
-const GROUPS: [Row["group"], string][] = [["plugin", "Plugins and sources"], ["mcp", "MCP servers"], ["skill", "Skills"]];
+// Mirrors the server's next state for a whole row: cells the repo ships cycle on, repo, off; others switch on and off.
+function allLabel(row: Row, agents: string[]): string {
+  const have = agents.filter((a) => row.cells[a] && row.cells[a]!.state !== "n/a");
+  const cells = (have.length ? have : agents).map((a) => row.cells[a]).filter((c): c is Cell => !!c);
+  const shipping = cells.filter((c) => c.ships);
+  if (shipping.length) {
+    const same = shipping.every((c) => c.state === shipping[0]!.state) ? shipping[0]!.state : null;
+    return same === "repo" ? "All off" : same === "on" ? "All repo" : "All";
+  }
+  return cells.every((c) => ON_STATES.has(c.state)) ? "All off" : "All on";
+}
 
-function gridView(): HTMLElement {
+function partial(row: Row, agents: string[]): string | null {
+  const cells = agents.map((a) => row.cells[a]).filter((c): c is Cell => !!c && c.state !== "n/a");
+  const on = cells.filter((c) => ON_STATES.has(c.state)).length;
+  return on && on < cells.length ? `${on} of ${cells.length}` : null;
+}
+
+// The shortest prefix, two letters or more, that tells every agent apart; a phone shows it in place of the label.
+function shortLabels(agents: { id: string; label: string }[]): Record<string, string> {
+  for (let n = 2; n < 12; n++) {
+    const cut = agents.map((a) => a.label.slice(0, n));
+    if (new Set(cut.map((c) => c.toLowerCase())).size === cut.length) return Object.fromEntries(agents.map((a, i) => [a.id, cut[i]!]));
+  }
+  return Object.fromEntries(agents.map((a) => [a.id, a.label]));
+}
+
+const GROUPS: [Row["group"], string][] = [["plugin", "Plugins and sources"], ["mcp", "MCP servers"], ["skill", "Skills"]];
+const LEGEND: [Cell["state"], string][] = [["observed", "on as installed, no entry"], ["repo", "repo's own copy"], ["unset", "no entry"], ["plugin", "from a plugin"], ["n/a", "not installed"]];
+
+function reachView(): HTMLElement {
   const o = state.overview!;
   const g = state.grid;
   const p = g?.project ?? state.project!;
-  const rows = (g?.rows ?? []).filter((r) => r.item.toLowerCase().includes(state.filter.toLowerCase()));
   const shown = g?.device ?? state.device;
   const viewOnly = shown !== o.device;
+  const rows = (g?.rows ?? []).filter((r) => r.item.toLowerCase().includes(state.filter.toLowerCase()));
+  const agents = o.agents.map((a) => a.id);
+  const short = shortLabels(o.agents);
+
+  const list = [...o.projects, ...state.opened.filter((x) => !o.projects.some((q) => sameProject(q, x)))];
+  const current = (q: Project) => !!state.project && (q.identity === null ? state.project.identity === null : sameProject(state.project, q));
+  const scopes = h("div", { class: "scopes", role: "group", "aria-label": "Scope" },
+    ...list.map((q, i) => h("button", {
+      id: `scope-${i}`, class: "scopebtn", "aria-current": current(q) ? "true" : false, title: q.identity ?? undefined, onclick: () => selectProject(q),
+    }, q.identity ? q.name : "User scope")));
+  const input = h("input", { placeholder: "Checkout path", "aria-label": "Checkout path on the hub" }) as HTMLInputElement;
+  const openForm = fold("open-path", "Open path…",
+    h("form", { class: "openpath", onsubmit: (e: Event) => { e.preventDefault(); if (input.value.trim()) openPath(input.value.trim()); } },
+      input, h("button", { class: "btn" }, "Open")));
+  openForm.classList.add("pathfold");
+  // Another device's column is only worth a control when there is another device to show.
+  const device = o.devices.length > 1
+    ? h("select", { id: "reach-device", "aria-label": "Device", onchange: (e: Event) => reselect(state.project, (e.target as HTMLSelectElement).value) },
+      ...o.devices.map((d) => h("option", { value: d, selected: d === shown }, d === o.device ? d : `${d} (read-only)`)))
+    : null;
+  const filter = (g?.rows.length ?? 0) > 10 || state.filter
+    ? (h("input", { id: "reach-filter", type: "search", placeholder: "Filter items", value: state.filter, "aria-label": "Filter items" }) as HTMLInputElement)
+    : null;
+  if (filter) {
+    filter.addEventListener("input", () => {
+      state.filter = filter.value;
+      const at = filter.selectionStart;
+      render();
+      const again = document.getElementById("reach-filter") as HTMLInputElement | null;
+      again?.focus();
+      again?.setSelectionRange(at, at);
+    });
+  }
+
   const body: HTMLElement[] = [];
   for (const [group, title] of GROUPS) {
     const in_ = rows.filter((r) => r.group === group);
     if (!in_.length) continue;
     body.push(h("tr", { class: "group" }, h("th", { colspan: o.agents.length + 2, scope: "colgroup" }, title)));
     for (const r of in_) {
+      const some = partial(r, agents);
+      const all = allLabel(r, agents);
       body.push(h("tr", {},
-        h("th", { class: "item", scope: "row" }, h("button", { title: `Explain ${r.item}`, onclick: () => explain(r) }, r.item)),
-        ...o.agents.map((a) => h("td", {}, cellButton(r, a.id))),
-        h("td", { class: "rowall" }, viewOnly ? null : h("button", { class: "allbtn", title: `Toggle ${r.item} for every agent`, onclick: () => toggle(r, o.agents.map((a) => a.id)) }, "All"))));
+        h("th", { class: "item", scope: "row" },
+          h("button", { id: `explain-${r.item}`, title: `Explain ${r.item}`, "aria-label": `Explain ${r.item}`, onclick: () => explain(r) }, r.group === "plugin" && r.item.startsWith("plugin:") ? r.item : shortItem(r.item)),
+          some ? h("span", { class: "partial" }, some) : null),
+        ...o.agents.map((a) => h("td", { class: "cellcol" }, cellButton(r, a.id, viewOnly))),
+        h("td", { class: "rowall" }, viewOnly ? null : h("button", {
+          id: `all-${r.item}`, class: "allbtn", "aria-label": `${all} for ${r.item}`, title: all === "All" ? `Cycle ${r.item} for every agent` : `${all} for ${r.item}`,
+          onclick: () => toggle(r, agents),
+        }, all))));
     }
   }
-  const filter = h("input", { type: "search", placeholder: "Filter items", value: state.filter, "aria-label": "Filter items" }) as HTMLInputElement;
-  filter.addEventListener("input", () => {
-    state.filter = filter.value;
-    const at = filter.selectionStart;
-    render();
-    const again = document.querySelector<HTMLInputElement>(".gridhead input[type=search]");
-    again?.focus();
-    again?.setSelectionRange(at, at);
-  });
-  // Another device's column is only worth a control when there is another device to show.
-  const device = o.devices.length > 1
-    ? h("select", { "aria-label": "Device", onchange: (e: Event) => reselect(state.project, (e.target as HTMLSelectElement).value) },
-      ...o.devices.map((d) => h("option", { value: d, selected: d === shown }, d === o.device ? d : `${d} (read-only)`)))
-    : null;
+
+  // The legend names only what this table shows; on and off read for themselves.
+  const states = new Set(rows.flatMap((r) => agents.map((a) => r.cells[a]?.state)));
+  const marks = rows.flatMap((r) => agents.map((a) => r.cells[a])).filter((c): c is Cell => !!c);
+  const hasT = marks.some((c) => c.tracked);
+  const hasR = !viewOnly && marks.some((c) => !c.tracked && c.readOnly && c.state !== "plugin" && c.state !== "n/a");
+  const legend = [
+    ...LEGEND.filter(([s]) => states.has(s)).map(([s, text]) => h("span", {}, h("span", { class: `cell static ${cellClass(s)}` }, GLYPH[s]), text)),
+    hasR ? h("span", {}, h("span", { class: "mark" }, "R"), "read-only") : null,
+    hasT ? h("span", {}, h("span", { class: "mark" }, "T"), "set by a tracked file") : null,
+  ].filter((x): x is HTMLElement => !!x);
+
+  const scopeName = p.identity ? p.name : "user scope";
   return h("section", { class: "panel grid" },
-    h("div", { class: "gridhead" },
-      h("div", { class: "title" }, h("h2", {}, p.identity ? p.name : "User scope"), p.identity ? h("div", { class: "id" }, p.identity) : null),
-      h("div", { class: "tools" }, filter, device)),
+    h("div", { class: "reachbar" }, scopes, openForm, h("div", { class: "spacer" }), filter, device),
     viewOnly ? h("p", { class: "viewonly" }, `${shown}'s last recorded inventory. Read-only.`) : null,
     h("div", { class: "scroll" }, g
       ? rows.length
-        ? h("table", { class: "reach" },
-          h("tr", {}, h("th", { scope: "col" }, "Item"), ...o.agents.map((a) => h("th", { scope: "col" }, a.label)), h("th", { scope: "col", class: "allhead" }, h("span", { class: "sr" }, "Every agent"))),
+        ? h("table", { class: "reach", "aria-label": `What reaches each agent in ${scopeName} on ${shown}` },
+          h("tr", {},
+            h("th", { scope: "col", class: "itemhead" }, h("span", { class: "sr" }, "Item")),
+            ...o.agents.map((a) => h("th", { scope: "col", class: "agent" }, h("span", { class: "full" }, a.label), h("abbr", { class: "short", title: a.label }, short[a.id]))),
+            h("th", { scope: "col", class: "allhead" }, h("span", { class: "sr" }, "Every agent"))),
           ...body)
         : h("p", { class: "empty" }, g.rows.length ? `No item matches “${state.filter}”.` : "No managed items here.")
       : h("p", { class: "empty" }, "Loading…")),
     h("div", { class: "legend" },
-      ...([["on", "on"], ["off", "off"], ["repo", "repo's own copy"], ["unset", "no entry"], ["plugin", "from a plugin"], ["na", "not installed"]] as const)
-        .map(([cls, text]) => h("span", {}, h("span", { class: `cell static ${cls}` }, GLYPH[cls === "na" ? "n/a" : cls]), text)),
-      h("span", {}, h("span", { class: "mark" }, "R"), "read-only"),
-      h("span", {}, h("span", { class: "mark" }, "T"), "set by a tracked file")));
-}
-
-function reachView(): HTMLElement {
-  const o = state.overview!;
-  const list = [...o.projects, ...state.opened.filter((x) => !o.projects.some((p) => sameProject(p, x)))];
-  const input = h("input", { placeholder: "Checkout path", "aria-label": "Checkout path on the hub" }) as HTMLInputElement;
-  const current = (p: Project) => !!state.project && (p.identity === null ? state.project.identity === null : sameProject(state.project, p));
-  return h("div", { class: "layout" },
-    h("nav", { class: "panel projects", "aria-label": "Scopes" },
-      h("ul", {}, ...list.map((p) => h("li", {}, h("button", {
-        "aria-current": current(p) ? "true" : false, title: p.identity ?? undefined, onclick: () => selectProject(p),
-      }, p.identity ? p.name : "User scope")))),
-      h("form", { onsubmit: (e: Event) => { e.preventDefault(); if (input.value.trim()) openPath(input.value.trim()); } },
-        input, h("button", { class: "btn" }, "Open"))),
-    gridView());
+      h("span", { class: "hint" }, viewOnly ? "Click an item name to explain it." : "Click a cell to toggle. Click an item name to explain it."),
+      ...legend));
 }
 
 // ---- sources ------------------------------------------------------------------------------------------------
@@ -543,42 +638,57 @@ function diffView(alias: string, o: SourceDiffOutcome): HTMLElement {
     outside.length ? h("ul", { class: "files" }, ...outside.map((f) => h("li", {}, h("code", {}, f.path), ` ${f.status}`))) : null);
 }
 
+// The last two path segments name a repository well enough on one line; the title and Copy carry the full URL.
+function urlTail(url: string): string {
+  const parts = url.replace(/[/\\]+$/, "").split(/[/\\]/);
+  return parts.length > 3 ? `…/${parts.slice(-2).join("/")}` : url;
+}
+
 function sourceCard(s: SourceView): HTMLElement {
   const diff = state.diffs[s.alias];
   const behind = s.behind === null
-    ? h("span", { class: "pill" }, "not fetched")
+    ? h("span", { class: "pill" }, "Not fetched")
     : s.behind
-      ? h("span", { class: "pill planned" }, `${s.behind} behind`)
-      : h("span", { class: "pill applied" }, "up to date");
-  const button = (text: string, argv: string[], extra: Record<string, unknown> = {}) =>
-    h("button", { class: "btn", disabled: state.busy, onclick: () => sourceRun(s.alias, argv), ...extra }, text);
+      ? h("span", { class: "pill warn" }, `${plural(s.behind, "commit")} behind ${s.ref}`)
+      : h("span", { class: "pill applied" }, "Up to date");
+  const quiet = (text: string, argv: string[], title?: string) =>
+    h("button", { class: "linkbtn", disabled: state.busy, title, onclick: () => sourceRun(s.alias, argv) }, text);
   const modes = Object.entries(s.modes).filter(([, m]) => m !== "flat");
   const row = (k: string, v: Child) => [h("dt", {}, k), h("dd", {}, v)];
-  return h("section", { class: "panel source" },
+  const pin = s.pin.slice(0, 7);
+  const delta = s.behind && s.head && s.head !== s.pin
+    ? [h("code", {}, pin), " → ", h("code", { title: s.head }, s.head.slice(0, 7))]
+    : [h("code", { title: s.pin }, pin)];
+  const reach = s.reach === "on" ? "On everywhere" : s.reach === "off" ? "Off" : "On for some";
+  const changed = new Set(s.changedSkills);
+  const names = [...new Set([...(s.skills ?? []), ...s.changedSkills])];
+  return h("section", { class: "panel source", id: `source-${s.alias}`, tabindex: -1, "aria-label": `Source ${s.alias}` },
     h("div", { class: "sourcehead" },
       h("div", { class: "title" },
-        h("h2", {}, h("code", {}, `source:${s.alias}`)),
-        h("div", { class: "pills" },
-          behind,
-          h("span", { class: "pill", title: s.pin }, s.follow ? `follows ${s.ref}` : `pinned on ${s.ref}`, h("code", {}, s.pin.slice(0, 7))),
-          h("span", { class: `pill ${s.reach === "off" ? "refused" : ""}` }, s.reach === "on" ? "on everywhere" : s.reach === "off" ? "off" : "on for some"))),
+        h("h2", {}, h("code", {}, s.alias), behind),
+        h("p", { class: "meta" }, s.follow ? `Follows ${s.ref} at ` : `Pinned on ${s.ref} at `, ...delta, h("span", { "aria-hidden": "true" }, " · "), reach)),
       h("div", { class: "sourceactions" },
-        h("button", { class: "btn", disabled: state.busy, onclick: () => checkUpstream(s.alias), title: `Fetch ${s.ref} and show changes since the pin` }, "Check upstream"),
-        button(s.behind ? `Update to ${s.ref}` : "Update pin", ["update", s.alias], {
-          class: `btn${s.behind ? " primary" : ""}`,
-          title: s.follow ? "Move the pin now instead of at the next sync" : undefined,
-        }),
-        button(s.follow ? "Stop following" : `Follow ${s.ref}`, ["update", s.alias, s.follow ? "--no-follow" : "--follow"]),
-        s.reach === "on" ? null : button(s.reach === "some" ? "On everywhere" : "Turn on", ["on", s.alias]),
-        s.reach === "off" ? null : button("Turn off", ["off", s.alias]))),
+        h("button", { class: "btn", disabled: state.busy, onclick: () => checkUpstream(s.alias), title: `Fetch ${s.ref} and show changes since the pin` }, s.behind ? "Inspect diff" : "Check upstream"),
+        s.behind
+          ? h("button", { class: "btn primary", disabled: state.busy, onclick: () => sourceRun(s.alias, ["update", s.alias]), title: s.follow ? "Move the pin now instead of at the next sync" : undefined }, `Update to ${s.ref}`)
+          : null)),
     h("dl", { class: "kv" },
-      ...row("Repository", h("code", {}, s.repo)),
-      ...row("Skills", s.skills
-        ? `${s.skills.length} in ${s.skillsPath || "the repo root"}${s.pick ? `, taking only ${s.pick.join(", ")}` : ""}`
-        : "Not fetched"),
-      ...(s.changedSkills.length ? row("Changed upstream", s.changedSkills.join(", ")) : []),
+      ...row(`Skills${s.skills ? ` (${s.skills.length})` : ""}`, s.skills || names.length
+        ? h("div", { class: "chips" },
+          ...names.map((n) => h("span", { class: `chip2${changed.has(n) ? " changed" : ""}` }, h("code", {}, n), changed.has(n) ? h("span", { class: "note" }, "changed upstream") : null)),
+          s.pick ? h("span", { class: "muted" }, `taking only ${s.pick.join(", ")}`) : null,
+          s.skillsPath ? h("span", { class: "muted" }, `in ${s.skillsPath}`) : null)
+        : h("span", { class: "muted" }, "Not fetched")),
       ...(s.exclude.length ? row("Left out", s.exclude.join(", ")) : []),
-      ...(modes.length ? row("Native for", modes.map(([a]) => label(a)).join(", ")) : [])),
+      ...(modes.length ? row("Native for", modes.map(([a]) => label(a)).join(", ")) : []),
+      ...row("Repository", h("div", { class: "repo" }, h("code", { class: "tail", title: s.repo }, urlTail(s.repo)), copyButton(s.repo, "Copy", `Copy the repository URL of ${s.alias}`)))),
+    h("div", { class: "sourcefoot" },
+      h("span", { class: "muted" }, s.follow ? `Each sync moves the pin to the head of ${s.ref}.` : "The pin moves only when you update it."),
+      h("div", { class: "spacer" }),
+      s.behind ? null : quiet("Update pin", ["update", s.alias], s.follow ? "Move the pin now instead of at the next sync" : undefined),
+      quiet(s.follow ? "Stop following" : `Follow ${s.ref}`, ["update", s.alias, s.follow ? "--no-follow" : "--follow"]),
+      s.reach === "on" ? null : quiet(s.reach === "some" ? "On everywhere" : "Turn on", ["on", s.alias]),
+      s.reach === "off" ? null : quiet("Turn off", ["off", s.alias])),
     diff === "checking" ? h("p", { class: "diff muted" }, `Fetching ${s.ref}…`) : diff ? diffView(s.alias, diff) : null);
 }
 
@@ -586,10 +696,15 @@ function sourcesView(): HTMLElement {
   const sources = need("sources");
   if (!sources) return failed.sources ? h("p", { class: "empty error" }, failed.sources) : h("p", { class: "empty" }, "Loading…");
   if (!sources.length) {
-    return h("section", { class: "panel section" }, h("h2", {}, "No sources"),
+    return h("section", { class: "panel section narrow" }, h("h2", {}, "No sources"),
       h("p", { class: "muted" }, "Add one on the hub with ", h("code", {}, "agentcfg source add <alias> <repo-url>"), "."));
   }
-  return h("div", { class: "stack" }, ...sources.map(sourceCard));
+  return h("div", { class: "stack narrow" }, ...sources.map(sourceCard));
+}
+
+function openSource(alias: string | undefined) {
+  state.focusNext = alias ? `source-${alias}` : "";
+  go("sources");
 }
 
 // ---- health -------------------------------------------------------------------------------------------------
@@ -604,17 +719,87 @@ function ago(iso: string): string {
 
 const when = (iso: string) => h("time", { datetime: iso, title: new Date(iso).toLocaleString() }, ago(iso));
 
+// A clock time today, or a date and time before that, in the browser's zone.
+function localTime(iso: string): string {
+  const d = new Date(iso);
+  const today = d.toDateString() === new Date().toDateString();
+  return d.toLocaleString(undefined, today ? { hour: "numeric", minute: "2-digit" } : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+const STOP_WORDS = new Set(["again", "then", "there", "to", "and", "on", "with", "from", "in", "once", "or", "for", "first", "here"]);
+
+// Splits CLI text into plain runs, agentcfg commands and ISO timestamps, so commands read as code and times as local times.
+function richText(text: string): { parts: Child[]; commands: string[] } {
+  const parts: Child[] = [];
+  const commands: string[] = [];
+  const re = /(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)|\bagentcfg(?= )/g;
+  let at = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (m[1]) {
+      parts.push(text.slice(at, m.index), h("time", { datetime: m[1], title: new Date(m[1]).toLocaleString() }, `${localTime(m[1])} (${ago(m[1])})`));
+      at = re.lastIndex;
+      continue;
+    }
+    const words: string[] = [];
+    const word = /\s+(\S+)/y;
+    word.lastIndex = re.lastIndex;
+    let end = re.lastIndex;
+    for (let w = word.exec(text); w; w = word.exec(text)) {
+      const core = w[1]!.replace(/[,.;:)]+$/, "");
+      if (!core || STOP_WORDS.has(core) || /^[A-Z(]/.test(core)) break;
+      words.push(core);
+      end = w.index + w[0].length - (w[1]!.length - core.length);
+      if (core !== w[1]) break;
+    }
+    if (!words.length) continue;
+    const command = `agentcfg ${words.join(" ")}`;
+    parts.push(text.slice(at, m.index), h("code", {}, command));
+    commands.push(command);
+    at = end;
+    re.lastIndex = end;
+  }
+  parts.push(text.slice(at));
+  return { parts, commands };
+}
+
+interface NeedItem {
+  code: string;
+  text: string;
+}
+
 // Everything that needs a person, from the hub's status and from memory sync, in one list.
-function needsItems(): { pending: boolean; failure: string | null; items: string[] } {
+function needsItems(): { pending: boolean; failure: string | null; items: NeedItem[] } {
   const status = need("status");
   const memory = need("memory");
   const r = status?.result;
-  const items = [
-    ...(r ? [...new Set(r.needs_you.map((n) => n.action))] : []),
-    ...(memory?.needs ?? []).map((n) => `${n.text}.`),
-  ];
+  const seen = new Set<string>();
+  const items: NeedItem[] = [];
+  for (const n of r?.needs_you ?? []) {
+    if (seen.has(n.action)) continue;
+    seen.add(n.action);
+    items.push({ code: n.reason_code, text: n.action });
+  }
+  for (const n of memory?.needs ?? []) items.push({ code: n.reason_code, text: `${n.text}.` });
   const failure = failed.status ?? (status && !r ? status.error ?? "Status failed" : null) ?? failed.memory ?? null;
   return { pending: !status || !memory, failure, items };
+}
+
+// A Needs you item that a dashboard view or action settles links to it, from the text the item already carries.
+function needAction(n: NeedItem): { text: string; name: string; run: () => void } | null {
+  if (n.code === "source_behind") {
+    const alias = /^source:(\S+) is /.exec(n.text)?.[1];
+    return { text: "Open in Sources", name: `Open ${alias ? `source ${alias}` : "the source"} in Sources`, run: () => openSource(alias) };
+  }
+  if (n.code === "config_drift") return { text: "Sync now", name: "Sync now to render the current policy", run: sync };
+  return null;
+}
+
+function refreshButton(): HTMLElement {
+  const checking = pending.has("status") || pending.has("memory");
+  return h("button", {
+    id: "needs-refresh", class: "linkbtn", disabled: state.busy || checking, "aria-label": checking ? "Checking" : "Check health again",
+    onclick: () => { invalidate("status", "memory", "trends"); render(); },
+  }, checking ? "Checking…" : "↻ Refresh");
 }
 
 function needsSection(): HTMLElement {
@@ -623,38 +808,64 @@ function needsSection(): HTMLElement {
   const r = need("status")?.result;
   const notes = r?.unchanged.filter((u) => u.reason_code !== "in_sync") ?? [];
   const inSync = r?.unchanged.find((u) => u.reason_code === "in_sync");
-  const checking = pending.has("status") || pending.has("memory");
-  return h("section", { class: "panel section", id: "needs", tabindex: -1, "aria-label": "Needs you" },
+  const notesLine = notes.length
+    ? h("p", { class: "notes" }, h("span", { class: "noteslabel" }, "Notes"), ...notes.flatMap((u) => [h("span", {}, ...richText(`${u.reason}.`).parts)]))
+    : null;
+  const attrs = { id: "needs", tabindex: -1, "aria-label": "Needs you" };
+  if (!items.length && !failure) {
+    return h("section", { ...attrs, class: "panel section needsok" },
+      h("div", { class: "okline" },
+        h("span", { class: `dot ${loading ? "" : "ok"}`, "aria-hidden": "true" }),
+        loading ? h("span", { class: "muted" }, "Checking…") : h("strong", {}, `${o.device} is healthy`),
+        !loading && inSync ? h("span", { class: "muted" }, `${inSync.reason}.`) : null,
+        h("div", { class: "spacer" }), refreshButton()),
+      notesLine);
+  }
+  return h("section", { ...attrs, class: "panel section needspanel" },
     h("div", { class: "sectionhead" },
-      h("div", { class: "title" }, h("h2", {}, items.length ? "Needs you" : `${o.device} is healthy`)),
-      h("div", { class: "sourceactions" },
-        h("button", { class: "btn", disabled: state.busy || checking, onclick: () => { invalidate("status", "memory", "trends"); render(); } }, checking ? "Checking…" : "Check again"))),
+      h("div", { class: "title" }, h("h2", {}, "Needs you", items.length ? h("span", { class: "count" }, String(items.length)) : null)),
+      refreshButton()),
     failure ? h("p", { class: "error" }, failure) : null,
-    items.length ? h("ul", { class: "needs" }, ...items.map((a) => h("li", {}, a)))
-    : loading ? h("p", { class: "muted" }, "Checking…")
-    : inSync ? h("p", { class: "healthy" }, `${inSync.reason}.`) : null,
-    notes.length ? h("ul", { class: "muted notes" }, ...notes.map((u) => h("li", {}, `${u.reason}.`))) : null);
+    items.length ? h("ul", { class: "needs" }, ...items.map((n) => {
+      const { parts, commands } = richText(n.text);
+      const act = needAction(n);
+      return h("li", {}, h("div", { class: "needtext" }, ...parts),
+        act || commands.length ? h("div", { class: "needacts" },
+          act ? h("button", { class: "btn small", "aria-label": act.name, disabled: state.busy, onclick: act.run }, act.text) : null,
+          commands.length ? copyButton(commands.join("\n"), commands.length === 1 ? "Copy" : "Copy both", `Copy ${commands.join(" and ")}`) : null) : null);
+    })) : null,
+    notesLine);
 }
 
-const tile = (labelText: string, value: Child, sub: Child, tone = "") =>
-  h("div", { class: `panel tile ${tone}` }, h("div", { class: "tilelabel" }, labelText), h("div", { class: "tilevalue" }, value), sub ? h("div", { class: "tilesub" }, sub) : null);
+// A phone shows the short label in place of the full one.
+const kpi = (labelText: string, short: string, value: Child, sub: string | null, tone: "ok" | "warn" | "") =>
+  h("div", { class: "kpi" },
+    h("div", { class: "kpilabel" }, h("span", { class: `dot ${tone}`, "aria-hidden": "true" }),
+      h("span", { class: "full" }, labelText), h("span", { class: "short" }, short), tone === "warn" ? h("span", { class: "sr" }, ", needs attention") : null),
+    h("div", { class: "kpivalue" }, value),
+    sub ? h("div", { class: "kpisub", title: sub }, sub) : null);
 
-// Three answers before any detail: is the hub's sync loop running, is memory moving, is anything waiting on you.
+// Three figures before any chart. Each turns amber from the same Needs you reason codes the list shows, so the two never disagree.
 function tilesSection(): HTMLElement {
   const t = need("trends");
   const m = need("memory");
+  const status = need("status")?.result;
   const lastOk = t?.totals.lastOkSync;
-  const stale = (iso: string | null | undefined) => !iso || Date.now() - Date.parse(iso) > 86_400_000;
-  const failures = t ? t.totals.syncFailed : 0;
+  const runs = t?.totals.syncRuns ?? 0;
+  const failures = t?.totals.syncFailed ?? 0;
+  const days = t ? `in ${t.days.length} days` : "";
+  const syncTone = !t || !status ? "" : status.needs_you.some((n) => n.reason_code === "sync_stale") ? "warn" : lastOk ? "ok" : "";
+  const memCodes = new Set((m?.needs ?? []).map((n) => n.reason_code));
+  const memTone = !m || !m.installed ? "" : memCodes.has("memory_stale") || memCodes.has("memory_watcher_off") ? "warn" : "ok";
   const conflicts = m ? m.conflicts.memory + m.conflicts.instructions : 0;
-  return h("div", { class: "tiles" },
-    tile("Last good hub sync", t ? (lastOk ? ago(lastOk) : "Never") : "…",
-      t ? `${!t.totals.syncRuns ? "No runs" : failures ? `${failures} of ${plural(t.totals.syncRuns, "run")} failed` : "No failed runs"} in ${t.days.length} days` : null,
-      t && stale(lastOk) ? "warn" : ""),
-    tile("Memory last pushed", m ? (!m.installed ? "Not set up" : m.lastPush ? ago(m.lastPush) : "Never") : "…",
-      m?.installed && !m.watcher ? "Watcher off" : null,
-      m && m.installed && (stale(m.lastPush) || !m.watcher) ? "warn" : ""),
-    tile("Conflict copies waiting", m ? String(conflicts) : "…", null, conflicts ? "warn" : ""));
+  return h("div", { class: "panel kpis", role: "group", "aria-label": "Health figures" },
+    kpi("Last good hub sync", "Hub sync", t ? (lastOk ? ago(lastOk) : "Never") : "…",
+      t ? (runs ? `${failures} of ${runs} failed ${days}` : `No runs ${days}`) : null, syncTone),
+    kpi("Memory last pushed", "Memory", m ? (!m.installed ? "Not set up" : m.lastPush ? ago(m.lastPush) : "Never") : "…",
+      m?.installed && t ? `${plural(t.totals.memoryCommits, "commit")} ${days}` : null, memTone),
+    kpi("Conflict copies", "Conflicts", m ? String(conflicts) : "…",
+      conflicts ? [m!.conflicts.memory && `${m!.conflicts.memory} memory`, m!.conflicts.instructions && plural(m!.conflicts.instructions, "instruction file")].filter(Boolean).join(", ") : null,
+      !m || !m.installed ? "" : conflicts ? "warn" : "ok"));
 }
 
 // No record says whether a device has applied the hub's latest change, so no column claims it.
@@ -666,25 +877,27 @@ function devicesSection(): HTMLElement {
   const freshness = (iso: string | null) => iso ? h("span", { class: "when" }, when(iso)) : h("span", { class: "muted" }, "Never");
   const names = [...new Set([...(ds ?? []).map((d) => d.device), ...(m?.devices ?? []).map((d) => d.device)])];
   const memory = !!m?.installed;
+  const pluginLine = (p: DeviceView["plugins"][number]) =>
+    h("li", { title: `${label(p.agent)}, ${p.scope}` }, h("code", {}, p.id), p.enabled ? null : h("span", { class: "muted" }, " (disabled)"));
   return h("section", { class: "panel section" },
     h("div", { class: "sectionhead" }, h("div", { class: "title" }, h("h2", {}, "Devices"))),
     failed.devices ? h("p", { class: "error" }, failed.devices)
     : !ds ? h("p", { class: "muted" }, "Loading…")
     : h("div", { class: "scroll" }, h("table", { class: "devicetable" },
-      h("tr", {}, ...["Device", "Inventory changed", memory && "Last memory commit", "Plugins"].filter((x) => x).map((x) => h("th", { scope: "col" }, x as string))),
+      h("tr", {}, ...["Device", memory && "Last memory commit", "Plugins"].filter((x) => x).map((x) => h("th", { scope: "col" }, x as string))),
       ...names.map((name) => {
         const d = ds.find((x) => x.device === name);
+        const count = (d?.plugins.length ?? 0) + (d?.external.length ?? 0);
         const agents = [...new Set((d?.plugins ?? []).map((p) => p.agent))];
-        const plugins = d && (agents.length || d.external.length)
-          ? fold(`device-${name}`, plural(d.plugins.length, "plugin"),
+        // One or two read in place; three or more fold so a busy device does not stretch the row.
+        const plugins = !d || !count ? h("span", { class: "muted" }, "None")
+          : count < 3 ? h("ul", { class: "inline" }, ...d.plugins.map(pluginLine), ...d.external.map((x) => h("li", {}, h("code", {}, x))))
+          : fold(`device-${name}`, plural(count, "plugin or connector", "plugins and connectors"),
             ...agents.map((a) => h("div", { class: "group" }, h("h3", {}, label(a)),
               h("ul", {}, ...d.plugins.filter((p) => p.agent === a).map((p) => h("li", {}, h("code", {}, p.id), ` ${p.scope}${p.enabled ? "" : ", disabled"}`))))),
-            d.external.length ? h("div", { class: "group" }, h("h3", {}, "Connectors and team skills"), h("ul", {}, ...d.external.map((x) => h("li", {}, h("code", {}, x))))) : null)
-          : h("span", { class: "muted" }, "None");
+            d.external.length ? h("div", { class: "group" }, h("h3", {}, "Connectors and team skills"), h("ul", {}, ...d.external.map((x) => h("li", {}, h("code", {}, x))))) : null);
         return h("tr", {},
           h("th", { scope: "row" }, h("span", { class: "name" }, name), " ", d?.hub || o.hub?.device === name ? h("span", { class: "pill hub" }, "hub") : null),
-          // A device writes a record only once it has a plugin or connector to record.
-          h("td", {}, freshness(d?.observedAt || null)),
           memory ? h("td", {}, freshness(memoryOf(name))) : null,
           h("td", {}, plugins));
       }))));
@@ -698,19 +911,27 @@ interface Series {
   values: number[];
 }
 
-// A clean top for the y axis: 1, 2 or 5 times a power of ten.
+// A clean top for the y axis: 1, 1.5, 2, 3 or 5 times a power of ten.
 function niceMax(n: number): number {
   if (n <= 0) return 1;
   const p = 10 ** Math.floor(Math.log10(n));
-  return [1, 2, 5, 10].map((m) => m * p).find((v) => v >= n)!;
+  return [1, 1.5, 2, 3, 5, 10].map((m) => m * p).find((v) => v >= n)!;
+}
+
+// Ticks at whole numbers only: halves when the top splits evenly, thirds when it splits by three, else just the ends.
+function ticksFor(top: number): number[] {
+  if (Number.isInteger(top / 2)) return [top, top / 2, 0];
+  if (Number.isInteger(top / 3)) return [top, (top * 2) / 3, top / 3, 0];
+  return [top, 0];
 }
 
 const shortDay = (day: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
 
 // Stacked columns, one per day, from a shared baseline; the whole day slot is the hover and focus target.
-function columnChart(title: string, sub: string | null, days: string[], series: Series[], unit: string): HTMLElement {
+function columnChart(title: string, days: string[], series: Series[], unit: string): HTMLElement {
   const totals = days.map((_, i) => series.reduce((s, x) => s + x.values[i]!, 0));
   const top = niceMax(Math.max(...totals));
+  const ticks = ticksFor(top);
   const tip = h("div", { class: "tip", role: "status", hidden: true });
   const show = (i: number, slot: HTMLElement) => {
     tip.replaceChildren(
@@ -733,104 +954,157 @@ function columnChart(title: string, sub: string | null, days: string[], series: 
     slot.addEventListener("blur", hide);
     return slot;
   });
-  const ticks = [top, top / 2, 0];
+  const at = (t: number) => `top:${(1 - t / top) * 100}%`;
   const labelAt = (i: number) => i === 0 || i === days.length - 1 || i === Math.floor((days.length - 1) / 2);
+  const sum = (s: Series) => s.values.reduce((a, b) => a + b, 0);
   return h("section", { class: "panel chart" },
-    h("h3", { class: "charttitle" }, title),
-    sub ? h("p", { class: "muted chartsub" }, sub) : null,
-    series.length > 1 ? h("div", { class: "legend" }, ...series.map((s) => h("span", {}, h("span", { class: `swatch ${s.cls}` }), s.label))) : null,
+    h("div", { class: "charthead" },
+      h("h3", { class: "charttitle" }, title, h("span", { class: "muted" }, ` (${days.length} d)`)),
+      h("div", { class: "legend" }, ...series.map((s) => h("span", {}, h("span", { class: `swatch ${s.cls}` }), `${s.label} (${sum(s)})`)))),
     !totals.some((t) => t > 0) ? h("p", { class: "muted empty" }, `No ${unit} in ${days.length} days.`) : h("div", { class: "plotwrap" },
-      h("div", { class: "yaxis", "aria-hidden": "true" }, ...ticks.map((t) => h("span", {}, String(t)))),
-      h("div", { class: "plot" }, ...ticks.map((_, i) => h("div", { class: "grid", style: `top:${(i / (ticks.length - 1)) * 100}%` })), ...cols, tip),
+      h("div", { class: "yaxis", "aria-hidden": "true" }, ...ticks.map((t) => h("span", { style: at(t) }, String(t)))),
+      h("div", { class: "plot" }, ...ticks.map((t) => h("div", { class: "grid", style: at(t) })), ...cols, tip),
       h("div", { class: "xaxis", "aria-hidden": "true" }, ...days.map((d, i) => h("span", {}, labelAt(i) ? shortDay(d) : "")))),
-    fold(`table-${title}`, "Table",
-      h("div", { class: "scroll" }, h("table", {},
-        h("tr", {}, h("th", { scope: "col" }, "Day"), ...series.map((s) => h("th", { scope: "col" }, s.label))),
-        ...days.map((d, i) => h("tr", {}, h("td", {}, shortDay(d)), ...series.map((s) => h("td", {}, String(s.values[i])))))))));
+    // The day-by-day numbers for screen readers; sighted readers get them from the bars' hover.
+    h("table", { class: "sr" },
+      h("caption", {}, `${title}, by day`),
+      h("tr", {}, h("th", { scope: "col" }, "Day"), ...series.map((s) => h("th", { scope: "col" }, s.label))),
+      ...days.map((d, i) => h("tr", {}, h("th", { scope: "row" }, shortDay(d)), ...series.map((s) => h("td", {}, String(s.values[i])))))));
 }
 
 function trendsSection(): HTMLElement {
   const t = need("trends");
   if (!t) return h("p", { class: "muted" }, failed.trends ?? "Loading…");
   return h("div", { class: "charts" },
-    columnChart("Hub sync runs", null, t.days, [
-        { label: "Succeeded", cls: "s1", values: t.sync.map((d) => d.ok) },
-        { label: "Failed", cls: "bad", values: t.sync.map((d) => d.failed) },
-        { label: "Push refused", cls: "amber", values: t.sync.map((d) => d.pushRefused) },
-      ], "sync runs"),
-    columnChart("Memory commits synced", t.totals.memoryFailed ? `${plural(t.totals.memoryFailed, "pass", "passes")} failed` : null, t.days, [{ label: "Commits", cls: "s1", values: t.memory.map((d) => d.commits) }], "memory commits"));
+    columnChart("Hub sync runs", t.days, [
+      { label: "Succeeded", cls: "s1", values: t.sync.map((d) => d.ok) },
+      { label: "Failed", cls: "bad", values: t.sync.map((d) => d.failed) },
+      { label: "Push refused", cls: "amber", values: t.sync.map((d) => d.pushRefused) },
+    ], "sync runs"),
+    columnChart("Memory sync", t.days, [
+      { label: "Commits", cls: "s1", values: t.memory.map((d) => d.commits) },
+      { label: "Failed passes", cls: "bad", values: t.memory.map((d) => d.failed) },
+      { label: "Conflict copies", cls: "amber", values: t.memory.map((d) => d.conflicts) },
+    ], "memory activity"));
 }
 
 // Read-only: settling a conflict copy means reading the two versions, and their names and contents stay on the hub.
-// The tiles carry the last push and the conflict count, and Needs you says how to settle them.
+// The figures above carry the last push and the conflict count, and Needs you says how to settle them.
 function memorySection(): HTMLElement {
   const m = need("memory");
-  const row = (k: string, v: Child) => [h("dt", {}, k), h("dd", {}, v)];
+  const STORE_STATE = { ok: "syncing", off: "off", skipped: "skipped" } as const;
   return h("section", { class: "panel section" },
     h("div", { class: "sectionhead" }, h("div", { class: "title" }, h("h2", {}, "Memory"))),
     failed.memory ? h("p", { class: "error" }, failed.memory)
     : !m ? h("p", { class: "muted" }, "Loading…")
     : !m.installed ? h("p", { class: "muted" }, `${m.why}.`)
     : h("div", {},
-      h("ul", { class: "stores" }, ...m.stores.map((s) => h("li", {},
-        h("code", {}, s.id),
-        h("span", { class: `pill ${s.state === "ok" ? "applied" : s.state === "skipped" ? "warn" : ""}` }, s.state === "ok" ? "syncing" : s.state === "off" ? "off" : "skipped"),
-        h("span", { class: "muted" }, plural(s.folders, "folder"))))),
-      h("dl", { class: "kv" },
-        ...row("Last pull", m.lastPull ? when(m.lastPull) : "Never"),
-        ...row("Held for other devices", plural(m.held, "project")),
-        ...row("Unresolved folders", String(m.unresolved)))));
+      h("ul", { class: "chips stores", "aria-label": "Memory stores" }, ...m.stores.map((s) => {
+        // A store that syncs nothing yet reads muted, so green means memory is moving.
+        const tone = s.state === "skipped" ? "warn" : s.state === "ok" && s.folders ? "ok" : "";
+        return h("li", { class: `chip2${tone ? "" : " quiet"}` },
+          h("span", { class: `dot ${tone}`, "aria-hidden": "true" }),
+          h("code", {}, s.id), h("span", { class: "muted" }, plural(s.folders, "folder")),
+          s.state === "ok" ? h("span", { class: "sr" }, STORE_STATE.ok) : h("span", { class: "note" }, STORE_STATE[s.state]));
+      })),
+      h("ul", { class: "facts" },
+        m.lastPull && (!m.lastPush || ago(m.lastPull) !== ago(m.lastPush)) ? h("li", {}, "Pulled ", when(m.lastPull)) : null,
+        m.held ? h("li", {}, `${plural(m.held, "project")} held for other devices`) : null,
+        m.unresolved ? h("li", {}, `${plural(m.unresolved, "unresolved folder")}`) : null)));
 }
 
-// One render writes a link per item and agent; rows that share a moment and a change read as one.
+// One render writes a link per item and agent; rows that share a moment and a change read as one, and a failure that
+// repeats reads as one row with a count.
 interface Batch {
   first: LogEvent;
   items: string[];
   agents: string[];
+  count: number;
 }
+
+const FAILED_MEMORY = new Set(["memory_sync_failed", "memory_central_unreachable"]);
+const isFailure = (e: LogEvent) => e.event === "push_rejected" || (e.event === "memory_sync" && FAILED_MEMORY.has(e.reason_code ?? ""));
+// A pass that moved commits with no failure and no conflict copy.
+const isRoutine = (e: LogEvent) => e.event === "memory_sync" && !isFailure(e) && !e.fellBack;
 
 function batches(events: LogEvent[]): Batch[] {
   const out: Batch[] = [];
   const same = (a: LogEvent, b: LogEvent) => a.event !== "commit" && b.event !== "commit" &&
     a.timestamp === b.timestamp && a.event === b.event && a.scope === b.scope && a.before === b.before && a.after === b.after && a.reason_code === b.reason_code;
+  const repeat = (a: Batch, b: LogEvent) => isFailure(a.first) && isFailure(b) &&
+    a.first.event === b.event && a.first.item === b.item && a.first.scope === b.scope && a.first.reason_code === b.reason_code;
   for (const e of events) {
     const last = out.at(-1);
     if (last && same(last.first, e)) {
       if (e.item && !last.items.includes(e.item)) last.items.push(e.item);
       if (e.agent && !last.agents.includes(e.agent)) last.agents.push(e.agent);
-    } else out.push({ first: e, items: e.item ? [e.item] : [], agents: e.agent ? [e.agent] : [] });
+    } else if (last && repeat(last, e)) last.count++;
+    else out.push({ first: e, items: e.item ? [e.item] : [], agents: e.agent ? [e.agent] : [], count: 1 });
   }
   return out;
+}
+
+const words = (s: string) => s.replace(/_/g, " ");
+const cap = (s: string) => (s ? s[0]!.toUpperCase() + s.slice(1) : s);
+const scopeText = (s: string | undefined) => (s ?? "").replace(/^(device|repo):/, "");
+
+// Journal values in words: absent to linked reads Linked, linked to absent reads Removed.
+function changeText(e: LogEvent): string {
+  if (e.event === "push_rejected") return "Push rejected";
+  const b = e.before ?? "";
+  const a = e.after ?? "";
+  if (!a || a === "absent") return b ? "Removed" : "";
+  if (!b || b === "absent" || b === a) return cap(words(a));
+  return `${cap(words(b))} → ${words(a)}`;
 }
 
 function activitySection(): HTMLElement {
   const log = need("log");
   const all = state.overview!.agents.length;
-  const events = batches([...(log?.result?.events ?? [])].sort((a, b) => b.timestamp.localeCompare(a.timestamp)));
+  const sorted = [...(log?.result?.events ?? [])].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  const routine = sorted.filter(isRoutine).length;
+  const events = batches(state.routine ? sorted : sorted.filter((e) => !isRoutine(e)));
   const shown = events.slice(0, state.logLimit);
-  const line = ({ first: e, items, agents }: Batch) => e.event === "commit"
-    ? h("tr", { class: "commitrow" }, h("td", {}, when(e.timestamp)), h("td", { colspan: 3 }, h("code", {}, (e.after ?? "").slice(0, 7)), " ", e.subject ?? ""))
-    : e.event === "memory_sync"
-      ? h("tr", {}, h("td", {}, when(e.timestamp)), h("td", {}, "Memory sync"), h("td", {}, (e.scope ?? "").replace(/^device:/, "")),
-        h("td", {}, `${plural(e.pushed ?? 0, "commit")} pushed, ${e.pulled ?? 0} pulled${e.fellBack ? `, ${plural(e.fellBack, "conflict copy", "conflict copies")}` : ""}`,
-          e.reason_code ? h("span", { class: "muted" }, ` ${e.reason_code}`) : null))
-      : h("tr", {}, h("td", {}, when(e.timestamp)),
-        h("td", { class: "items" }, ...items.map((i) => h("code", {}, i))),
-        h("td", {}, `${agents.length === all && all > 1 ? "Every agent" : agents.map(label).join(", ")}, ${e.scope ?? ""}`),
-        h("td", {}, `${e.before ?? ""} → ${e.after ?? ""}`, e.reason_code ? h("span", { class: "muted" }, ` ${e.reason_code}`) : null));
+  const times = (b: Batch) => b.count > 1 ? h("span", { class: "times" }, ` ×${b.count}`) : null;
+  // A reason that only repeats the change, as push_rejected does, adds nothing.
+  const reason = (e: LogEvent) => e.reason_code && cap(words(e.reason_code)) !== changeText(e) ? h("span", { class: "muted" }, ` ${cap(words(e.reason_code))}`) : null;
+  const who = (agents: string[]) => agents.includes("all") || (agents.length === all && all > 1) ? "Every agent" : agents.map(label).join(", ");
+  const line = (b: Batch) => {
+    const { first: e, items, agents } = b;
+    if (e.event === "commit") {
+      return h("tr", { class: "commitrow" }, h("td", {}, when(e.timestamp)), h("td", { colspan: 3 }, h("code", {}, (e.after ?? "").slice(0, 7)), " ", e.subject ?? ""));
+    }
+    if (e.event === "memory_sync") {
+      return h("tr", {}, h("td", {}, when(e.timestamp)), h("td", {}, "Memory sync"), h("td", {}, scopeText(e.scope)),
+        h("td", {}, `${e.pushed ?? 0} pushed, ${e.pulled ?? 0} pulled`,
+          e.fellBack ? h("span", { class: "pill warn" }, plural(e.fellBack, "conflict copy", "conflict copies")) : null,
+          isFailure(e) ? reason(e) : null, times(b)));
+    }
+    return h("tr", {}, h("td", {}, when(e.timestamp)),
+      h("td", { class: "items" }, ...items.flatMap((i, n) => [n ? h("span", { class: "sep", "aria-hidden": "true" }, ", ") : null, h("code", {}, i)])),
+      h("td", {}, `${who(agents)}, ${scopeText(e.scope)}`),
+      h("td", {}, changeText(e), reason(e), times(b)));
+  };
+  const toggleRoutine = h("label", { class: "check" },
+    h("input", { type: "checkbox", id: "routine-toggle", checked: state.routine, onchange: (ev: Event) => { state.routine = (ev.target as HTMLInputElement).checked; render(); } }),
+    `Show routine memory passes${routine ? ` (${routine})` : ""}`);
+  const rest = events.length - shown.length;
   return h("section", { class: "panel section" },
-    h("div", { class: "sectionhead" }, h("div", { class: "title" }, h("h2", {}, "Recent activity"))),
+    h("div", { class: "sectionhead" }, h("div", { class: "title" }, h("h2", {}, "Recent activity")), log?.result ? toggleRoutine : null),
     failed.log ? h("p", { class: "error" }, failed.log)
     : !log ? h("p", { class: "muted" }, "Loading…")
-    : !events.length ? h("p", { class: "muted" }, "No activity yet.")
+    : !events.length ? h("p", { class: "muted" }, routine ? "Only routine memory passes." : "No activity yet.")
     : h("div", {},
-      h("div", { class: "scroll" }, h("table", { class: "activity" }, h("tr", {}, ...["When", "Item", "Agent, scope", "Change"].map((t) => h("th", { scope: "col" }, t))), ...shown.map(line))),
-      events.length > shown.length
-        ? h("button", { class: "btn more", onclick: () => { state.logLimit += 50; render(); } }, `Show ${Math.min(50, events.length - shown.length)} more`)
+      h("div", { class: "scroll" }, h("table", { class: "activity" },
+        h("tr", {}, ...[["When", "c-when"], ["Item", "c-item"], ["Agent, scope", "c-who"], ["Change", "c-change"]].map(([t, c]) => h("th", { scope: "col", class: c }, t))),
+        ...shown.map(line))),
+      rest > 0
+        ? h("button", { id: "log-more", class: "linkbtn more", onclick: () => { state.logLimit += 25; render(); } }, `Show ${Math.min(25, rest)} more`)
         : null));
 }
 
-const healthView = () => h("div", { class: "stack" }, tilesSection(), trendsSection(), needsSection(), devicesSection(), memorySection(), activitySection());
+const healthView = () => h("div", { class: "stack" }, tilesSection(), trendsSection(), needsSection(),
+  h("div", { class: "pair" }, devicesSection(), memorySection()), activitySection());
 
 // ---- shell --------------------------------------------------------------------------------------------------
 
@@ -840,15 +1114,16 @@ function openNeeds() {
   const panel = document.getElementById("needs");
   if (!panel) return;
   panel.focus({ preventScroll: true });
-  // The header is sticky, so stop below it rather than under it.
-  const header = document.querySelector("header")?.offsetHeight ?? 0;
-  window.scrollTo({ top: panel.getBoundingClientRect().top + window.scrollY - header - 12 });
+  // A sticky header covers the top of the page, so stop below it rather than under it; a static one scrolls away.
+  const header = document.querySelector("header");
+  const offset = header && getComputedStyle(header).position === "sticky" ? header.offsetHeight : 0;
+  window.scrollTo({ top: panel.getBoundingClientRect().top + window.scrollY - offset - 12 });
 }
 
 function healthChip(): HTMLElement {
   const { pending: loading, failure, items } = needsItems();
   const n = items.length;
-  const [cls, text] = failure ? ["error", "Status failed"] : n ? ["planned", `${n} need${n === 1 ? "s" : ""} you`] : loading ? ["", "Checking…"] : ["applied", "Healthy"];
+  const [cls, text] = failure ? ["error", "Status failed"] : n ? ["warn", `${n} need${n === 1 ? "s" : ""} you`] : loading ? ["", "Checking…"] : ["quiet", "Healthy"];
   return h("button", { class: `chip pill ${cls}`, onclick: openNeeds, title: "Go to Needs you" }, text);
 }
 
@@ -882,17 +1157,22 @@ function render() {
   const header = h("header", {},
     h("div", { class: "brand" },
       h("span", { class: "logo" }, "agentcfg"),
-      h("span", { class: "where" }, o.device, o.hub?.device === o.device ? h("span", { class: "pill hub" }, "hub") : null),
+      h("span", { class: "where" }, o.hub?.device === o.device ? `${o.device} · hub` : o.device),
       elsewhere ? h("a", { class: "pill", href: `${elsewhere.url}/`, title: `Changes made here stay on ${o.device} until it syncs` }, `Hub: ${elsewhere.device}`) : null),
     h("nav", { class: "tabs", "aria-label": "Views" },
-      ...TABS.map(([id, text]) => h("button", { "aria-current": state.tab === id ? "page" : false, onclick: () => go(id) }, text))),
+      ...TABS.map(([id, text]) => h("button", { "aria-current": state.tab === id ? "page" : false, onclick: () => { state.focusNext = ""; go(id); } }, text))),
     h("div", { class: "status" }, healthChip(),
-      h("button", { class: "btn primary", disabled: state.busy, onclick: sync }, state.busy ? "Working…" : "Sync now")));
+      h("button", { class: "btn", disabled: state.busy, onclick: sync }, state.busy ? "Working…" : "Sync now")));
   // A re-render replaces every element, so focus on an element with an id moves to its replacement.
   const focused = document.activeElement?.id;
   app.replaceChildren(header, h("main", { class: state.busy ? "busy" : "", "aria-busy": state.busy ? "true" : false },
     state.notice ? noticeView(state.notice) : null, VIEWS[state.tab]()));
   if (focused) document.getElementById(focused)?.focus({ preventScroll: true });
+  const next = state.focusNext && document.getElementById(state.focusNext);
+  if (next) {
+    state.focusNext = "";
+    next.focus();
+  }
 }
 
 function boot() {
