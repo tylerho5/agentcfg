@@ -215,19 +215,17 @@ Each device's sync writes what it observes (plugins and packages with the skills
 
 ## The dashboard
 
-`agentcfg ui` opens a browser dashboard that lists the projects agentcfg has seen on the device that serves it and shows one project's items against each agent. Each toggle runs the same `give` or `deny` the matching command would, then commits and pushes. A change that needs `--yes` shows its plan and waits for you to apply it.
+`agentcfg ui` opens a browser dashboard for the device that serves it. You see what reaches each agent in each scope, change it, and check that the change reached your other devices. Each change runs the same command the CLI would, then commits and pushes. A change that needs `--yes` opens its plan in a dialog, and nothing is written until you apply it.
 
 | View | Shows |
 |---|---|
-| Projects | Every item by agent for user scope or one project, with toggles; a project's checkout path opens one outside the list. Click an item to explain it in that scope |
-| Sources | Each `[sources]` entry: its repo, branch, pin, whether it follows the branch, its reach, and how far the pin is behind the last fetched head. `Check upstream` runs `source diff` and shows the commits, a patch per changed skill and the files changed outside the skills folder. `Update pin`, `Follow` or `Stop following`, and `Turn on` or `Turn off` run `source update` and `source on` or `off` |
-| Status | `agentcfg status` on the serving device, with Needs you |
-| Devices | Each device's `devices/<device>.toml` record: plugins by agent, connectors and team skills, and when it was recorded |
-| Log | Recent events and policy commits, as `agentcfg log` lists them |
+| Reach | Every item by agent for user scope or one project, with toggles. A checkout path opens a project outside the list. Click an item to see why each agent has it |
+| Sources | Each `[sources]` entry: how far its pin is behind the last fetched head, its branch and pin, whether it follows the branch, and its reach. `Check upstream` runs `source diff` and shows the commits, a patch per changed skill and the files changed outside the skills folder. `Update pin`, `Follow` or `Stop following`, and `Turn on` or `Turn off` run `source update` and `source on` or `off` |
+| Sync | The hub's `agentcfg status` with Needs you; each device from `devices/<device>.toml` with when it last recorded and its plugins, connectors and team skills; and recent activity from `agentcfg log`, with the links one render wrote grouped into one row |
 
-`Sync now` runs `agentcfg sync` on the serving device and shows its outcome, including whether it pushed.
+The header carries a health chip, which counts the Needs you items from `status` and opens Sync, and `Sync now`, which runs `agentcfg sync` on the hub. The outcome of each change stays above the view until you dismiss it: what changed, the entry before and after, anything that needs you, and whether the commit was pushed.
 
-A cell shows `on`, `off`, `repo` (the agent uses the repo's own copy), `·` (the item has no entry), `plugin` (a plugin delivers the skill) or `n/a` (no device has that plugin installed for the agent). A faded `on` is a plugin with no entry, left as installed. `· R` marks a read-only cell and `· T` a cell that a tracked project file sets; hover a cell for the reason. `all` toggles the row for every agent and leaves out `n/a` cells. In a project whose repo ships the item (see [Items a repo ships](#items-a-repo-ships)), a cell cycles `on` (override), `repo` (subscribe), `off` (disable), running `give`, `give --repo-copy` and `deny`; an item only repos ship cycles `repo` and `off`. Choosing another device shows its recorded inventory, read-only.
+A cell shows `on`, `off`, `repo` (the agent uses the repo's own copy), `·` (the item has no entry), `plugin` (a plugin delivers the skill) or `n/a` (no device has that plugin installed for the agent). A faded `on` is a plugin with no entry, left as installed. `R` marks a read-only cell and `T` a cell that a tracked project file sets; hover a cell for the reason, or click it to see the reason above the grid. `All` toggles the row for every agent and leaves out `n/a` cells. In a project whose repo ships the item (see [Items a repo ships](#items-a-repo-ships)), a cell cycles `on` (override), `repo` (subscribe), `off` (disable), running `give`, `give --repo-copy` and `deny`; an item only repos ship cycles `repo` and `off`. When another device has a `devices/` record, a menu over the grid shows its recorded inventory, read-only.
 
 ### Serving it to other devices
 
