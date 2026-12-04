@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { basename, join } from "node:path";
@@ -19,8 +19,8 @@ import { listenPlan, localUrl, readOrCreateToken, sameToken } from "./hub.js";
 import { grid, projects, toggle, USER_SCOPE, type Project } from "./model.js";
 import { PAGE } from "./page.js";
 
-// Runs one CLI command in-process through the CLI's own command path, as `runResult(argv, deps)` does.
-export type Exec = (argv: string[]) => Promise<RunResult>;
+// Runs one CLI command in-process through the CLI's own command path, as `runResult(argv, deps, { expect })` does.
+export type Exec = (argv: string[], expect?: string) => Promise<RunResult>;
 
 export interface ServerOptions {
   token: string;
@@ -37,7 +37,7 @@ const MAX_BODY = 64 * 1024;
 
 // A write the CLI would apply at once (a narrow toggle, a pin update) runs at once. One the CLI says needs --yes comes back
 // as a plan, and /api/run applies it only with the id the server issued for that exact argv, once, within PLAN_TTL_MS, and
-// only if a fresh dry run still shows the effects the plan showed (an upstream that moved in between gets a new plan).
+// only if the command, after its pull and source fetch, still computes the plan digest the user was shown.
 const PLAN_TTL_MS = 5 * 60_000;
 const MAX_PLANS = 64;
 const isChange = ([cmd, sub]: string[]) => cmd === "give" || cmd === "deny" || (cmd === "source" && ["on", "off", "update"].includes(sub ?? ""));
@@ -188,23 +188,26 @@ export function dashboardServer(o: ServerOptions): Server {
     if (!("policy" in ws)) throw new HttpError(503, renderText(ws).trim());
     return ws;
   };
-  const exec = async (argv: string[], flag?: "--dry-run" | "--yes") => outcome(argv, await o.exec([...argv, "--json", ...(flag ? [flag] : [])]));
+  const call = async (argv: string[], flag?: "--dry-run" | "--yes", expect?: string) => {
+    const r = await o.exec([...argv, "--json", ...(flag ? [flag] : [])], expect);
+    return { out: outcome(argv, r), digest: r.planDigest };
+  };
+  const exec = async (argv: string[]) => (await call(argv)).out;
 
-  // What a plan shows the user: the dry run's whole result, which carries each effect and any resolved target, such as a source's new pin.
-  const digestOf = (o: Outcome) => createHash("sha256").update(JSON.stringify([o.code, o.result, o.error, o.confirm])).digest("hex");
+  // A plan id holds the digest the command computed for the plan it showed: its effect rows and the source commits it installs.
   const plans = new Map<string, { argv: string; digest: string; expires: number }>();
-  const issue = (argv: string[], shown: Outcome): string => {
+  const issue = (argv: string[], digest: string): string => {
     const now = Date.now();
     for (const [id, p] of plans) if (p.expires <= now) plans.delete(id);
     while (plans.size >= MAX_PLANS) plans.delete(plans.keys().next().value!);
     const id = randomBytes(16).toString("hex");
-    plans.set(id, { argv: JSON.stringify(argv), digest: digestOf(shown), expires: now + PLAN_TTL_MS });
+    plans.set(id, { argv: JSON.stringify(argv), digest, expires: now + PLAN_TTL_MS });
     return id;
   };
-  // The CLI's own --dry-run writes nothing to the policy, the skills repo or agent config and skips the pull guard; a source preview
-  // may still fetch into agentcfg's source cache to resolve the target it shows.
-  const preview = (argv: string[]) => exec(argv, "--dry-run");
-  // Runs inside the write queue.
+  const withPlan = (argv: string[], r: { out: Outcome; digest?: string }): Outcome =>
+    r.out.confirm && r.digest ? { ...r.out, plan: issue(argv, r.digest) } : r.out;
+  // Runs inside the write queue. The CLI's own --dry-run writes nothing to the policy, the skills repo or agent config and skips the
+  // pull guard; a source preview may still fetch into agentcfg's source cache to resolve the target it shows.
   const change = async (argv: string[], plan?: string): Promise<Outcome> => {
     if (plan !== undefined) {
       const issued = plans.get(plan);
@@ -212,18 +215,18 @@ export function dashboardServer(o: ServerOptions): Server {
       if (!issued || issued.expires <= Date.now() || issued.argv !== JSON.stringify(argv)) {
         throw new HttpError(409, "There is no current plan for this change. Ask for the plan again before applying it");
       }
-      const fresh = await preview(argv);
-      if (digestOf(fresh) !== issued.digest) {
+      // The command pulls, resolves its sources and plans again, and writes only if that plan digests as the one shown.
+      const done = await call(argv, "--yes", issued.digest);
+      if (done.out.confirm) {
         const error = "The plan changed since you reviewed it, so nothing was applied. Review the new plan";
-        throw new HttpError(409, error, { ...fresh, planChanged: true, error, ...(fresh.confirm ? { plan: issue(argv, fresh) } : {}) });
+        throw new HttpError(409, error, { ...withPlan(argv, done), planChanged: true, error });
       }
-      return exec(argv, "--yes");
+      return done.out;
     }
     if (!isChange(argv)) return exec(argv);
-    const shown = await preview(argv);
-    if (shown.confirm) return { ...shown, plan: issue(argv, shown) };
-    const done = await exec(argv);
-    return done.confirm ? { ...done, plan: issue(argv, shown) } : done;
+    const shown = await call(argv, "--dry-run");
+    if (shown.out.confirm) return withPlan(argv, shown);
+    return withPlan(argv, await call(argv));
   };
 
   const routes: Record<string, (q: URLSearchParams, body: unknown) => Promise<unknown>> = {

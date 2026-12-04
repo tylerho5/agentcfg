@@ -14,6 +14,7 @@ import { entryRef, entryText, expandItems, explain, literalRepos, type EntryRef,
 import { USER_SCOPE, parseItemId, type External, type Policy } from "../policy/types.js";
 import { loadState, seenCheckouts } from "../state.js";
 import { readDevice, type SyncDeps } from "../sync.js";
+import type { Approval } from "./approval.js";
 import { findSecret, secretRefusal } from "./secret.js";
 import { parsePolicyAt } from "../sources/catalog.js";
 
@@ -27,6 +28,7 @@ export interface Invocation {
   argv: string[];
   flags: Flags;
   deps: SyncDeps;
+  approval?: Approval;
 }
 
 export interface Workspace {

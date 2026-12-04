@@ -24,6 +24,7 @@ import {
 } from "./common.js";
 import { findSecret, secretRefusal } from "./secret.js";
 import { parsePolicyAt } from "../sources/catalog.js";
+import { planDigest } from "./approval.js";
 
 export interface Proposal {
   op: string;
@@ -341,7 +342,13 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
     needsYou: cannot, next: [`Fix the items under Needs you, then retry.`],
   });
   const wide = !p.skipPlan && (!!p.confirm || needsPlan(ws, p, after, items, scopes));
+  const digest = inv.approval && planDigest(inv.argv, rows("planned"), after, items);
+  if (digest) inv.approval!.seen?.(digest);
   if (inv.flags.dryRun || (wide && !inv.flags.yes)) return planned(inv, rows("planned"), wide, p.hint);
+  // The plan after the pull is not the one confirmed: hand it back to confirm instead of writing.
+  if (inv.approval?.expect !== undefined && inv.approval.expect !== digest) {
+    return planned({ ...inv, argv: inv.argv.filter((a) => a !== "--yes"), flags: { ...inv.flags, yes: false } }, rows("planned"), true, p.hint);
+  }
 
   try {
     p.beforeWrite?.();
