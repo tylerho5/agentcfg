@@ -570,7 +570,7 @@ function reachView(): HTMLElement {
       body.push(h("tr", {},
         h("th", { class: "item", scope: "row" },
           h("button", { id: `explain-${r.item}`, title: `Explain ${r.item}`, "aria-label": `Explain ${r.item}`, onclick: () => explain(r) }, r.group === "plugin" && r.item.startsWith("plugin:") ? r.item : shortItem(r.item)),
-          some ? h("span", { class: "partial" }, some) : null),
+          some ? " " : null, some ? h("span", { class: "partial" }, some) : null),
         ...o.agents.map((a) => h("td", { class: "cellcol" }, cellButton(r, a.id, viewOnly))),
         h("td", { class: "rowall" }, viewOnly ? null : h("button", {
           id: `all-${r.item}`, class: "allbtn", "aria-label": `${all} for ${r.item}`, title: all === "All" ? `Cycle ${r.item} for every agent` : `${all} for ${r.item}`,
@@ -799,7 +799,7 @@ function refreshButton(): HTMLElement {
   return h("button", {
     id: "needs-refresh", class: "linkbtn", disabled: state.busy || checking, "aria-label": checking ? "Checking" : "Check health again",
     onclick: () => { invalidate("status", "memory", "trends"); render(); },
-  }, checking ? "Checking…" : "↻ Refresh");
+  }, checking ? "Checking…" : "Refresh");
 }
 
 function needsSection(): HTMLElement {
@@ -974,7 +974,8 @@ function columnChart(title: string, days: string[], series: Series[], unit: stri
 
 function trendsSection(): HTMLElement {
   const t = need("trends");
-  if (!t) return h("p", { class: "muted" }, failed.trends ?? "Loading…");
+  // The placeholder holds the charts' height, so the sections below do not jump when the data lands.
+  if (!t) return h("div", { class: "charts" }, h("p", { class: `chartwait ${failed.trends ? "error" : "muted"}` }, failed.trends ?? "Loading…"));
   return h("div", { class: "charts" },
     columnChart("Hub sync runs", t.days, [
       { label: "Succeeded", cls: "s1", values: t.sync.map((d) => d.ok) },
@@ -1165,7 +1166,7 @@ function render() {
       h("button", { class: "btn", disabled: state.busy, onclick: sync }, state.busy ? "Working…" : "Sync now")));
   // A re-render replaces every element, so focus on an element with an id moves to its replacement.
   const focused = document.activeElement?.id;
-  app.replaceChildren(header, h("main", { class: state.busy ? "busy" : "", "aria-busy": state.busy ? "true" : false },
+  app.replaceChildren(header, h("main", { class: `view-${state.tab}${state.busy ? " busy" : ""}`, "aria-busy": state.busy ? "true" : false },
     state.notice ? noticeView(state.notice) : null, VIEWS[state.tab]()));
   if (focused) document.getElementById(focused)?.focus({ preventScroll: true });
   const next = state.focusNext && document.getElementById(state.focusNext);
