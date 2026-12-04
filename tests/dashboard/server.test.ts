@@ -108,6 +108,35 @@ it("a plan that needs --yes comes back to confirm, writes nothing, and applies w
   expect(states(user, "skill:pr")).toEqual({ antigravity: "off", claude: "off", codex: "off", pi: "off" });
 });
 
+it("an upstream that moves between the plan and the apply gets a fresh plan and nothing is applied", async () => {
+  const { call, fx, up, pinned } = await withSource();
+  const first = up.commit({ "skills/grilling/SKILL.md": SKILL("ask harder") });
+  const apply = (body: unknown) => call<Outcome>("POST", "/api/run", body);
+
+  const plan = (await apply({ argv: ["source", "update", "matt"] })).body;
+  expect(plan.confirm).toEqual(["source", "update", "matt"]);
+  expect(plan.result?.effect[0]).toMatchObject({ before: pinned.slice(0, 7), after: first.slice(0, 7) });
+  const before = fx.policy();
+
+  const second = up.commit({ "skills/grilling/SKILL.md": SKILL("ask harder still") });
+  const stale = await apply({ argv: plan.confirm, plan: plan.plan });
+  expect(stale.status).toBe(409);
+  expect(stale.body.planChanged).toBe(true);
+  expect(stale.body.result?.status).toBe("planned");
+  expect(stale.body.result?.effect[0]).toMatchObject({ after: second.slice(0, 7) });
+  expect(stale.body.plan).toMatch(/^[0-9a-f]{32}$/);
+  expect(stale.body.plan).not.toBe(plan.plan);
+  expect(fx.policy()).toBe(before);
+  expect(fx.remotePolicy()).toBe(before.trimEnd());
+
+  // the old id is spent; the new one applies the commit the user was then shown
+  expect((await apply({ argv: plan.confirm, plan: plan.plan })).body.planChanged).toBeUndefined();
+  const applied = await apply({ argv: stale.body.confirm, plan: stale.body.plan });
+  expect(applied.status).toBe(200);
+  expect(applied.body.result?.status).toBe("applied");
+  expect(fx.remotePolicy()).toMatch(new RegExp(`pin\\s*=\\s*"${second}"`));
+});
+
 it("refuses a toggle on a read-only cell with its reason and writes nothing", async () => {
   const { call, fx } = await start(BASE_POLICY.replace("pr  = {}", "pr  = {}\ngrill-with-docs = { lifecycle = \"retired\" }"));
   const before = fx.policy();
@@ -250,7 +279,7 @@ it("never sends a memory file's name or contents to the browser", async () => {
   expect((await call("POST", "/api/run", { argv: ["memory", "conflicts", "list"] })).status).toBe(403);
 });
 
-it("buckets the hub's journal into daily sync and memory activity, with a give's refused push apart from any run", async () => {
+it("buckets the hub's journal into daily sync and memory activity, with every refused push in its own series", async () => {
   const { call } = await start();
   const ev = (timestamp: string, event: string, before: string, extra: Record<string, unknown> = {}) =>
     JSON.stringify({ timestamp, event, item: "library", agent: "all", scope: "device:macbook", layer: "git", before, after: "", reason_code: null, ...extra });
@@ -260,6 +289,7 @@ it("buckets the hub's journal into daily sync and memory activity, with a give's
     ev("2026-10-30T10:00:00Z", "sync", "fetch_failed"),
     ev("2026-10-31T09:00:00Z", "sync", "ok"),
     ev("2026-10-31T09:00:05Z", "push_rejected", "local:abc1234", { reason_code: "rejected" }),
+    ev("2026-10-31T15:00:00Z", "push_rejected", "local:aaa1111", { reason_code: "rejected" }),
     ev("2026-11-01T08:00:00Z", "sync", "ok"),
     ev("2026-11-01T08:01:00Z", "memory_sync", "", { item: "memory", layer: "memory", pushed: 2, pulled: 1, resolved: 1, fellBack: 1 }),
     ev("2026-11-01T09:00:00Z", "sync", "ok", { reason_code: "render_failed" }),
@@ -269,12 +299,20 @@ it("buckets the hub's journal into daily sync and memory activity, with a give's
   ].join("\n") + "\n");
   const t = (await call<Trends>("GET", "/api/trends?days=7")).body;
   expect(t.days).toEqual(["2026-10-26", "2026-10-27", "2026-10-28", "2026-10-29", "2026-10-30", "2026-10-31", "2026-11-01"]);
-  // The clean run beside the refused push at 09:00:05 stays clean: the push was a give's, so it is counted apart.
-  expect(t.sync.slice(-3)).toEqual([{ ok: 1, failed: 1, pushRefused: 0 }, { ok: 1, failed: 0, pushRefused: 1 }, { ok: 1, failed: 2, pushRefused: 0 }]);
+  // Every refused push is its own count whatever runs sit beside it; a run is failed only by its own reason_code.
+  expect(t.sync.slice(-3)).toEqual([{ ok: 1, failed: 1, pushRefused: 0 }, { ok: 1, failed: 0, pushRefused: 2 }, { ok: 1, failed: 2, pushRefused: 1 }]);
   expect(t.memory.at(-1)).toEqual({ commits: 3, conflicts: 1, failed: 0 });
   expect(t.totals).toMatchObject({
-    syncRuns: 6, syncFailed: 3, pushesRefused: 1, lastOkSync: "2026-11-01T08:00:00Z", memoryActivePasses: 1, memoryCommits: 3, merges: 1, conflictCopies: 1,
+    syncRuns: 6, syncFailed: 3, pushesRefused: 3, lastOkSync: "2026-11-01T08:00:00Z", memoryActivePasses: 1, memoryCommits: 3, merges: 1, conflictCopies: 1,
   });
+});
+
+it("a refused push is counted on its own, with no run near it or after it", async () => {
+  const { call } = await start();
+  writeFileSync(journalFile(), JSON.stringify({ timestamp: "2026-11-01T10:00:00Z", event: "push_rejected", item: "library", agent: "all", scope: "device:macbook", layer: "git", before: "local:abc1234", after: "local:abc1234", reason_code: "rejected" }) + "\n");
+  const t = (await call<Trends>("GET", "/api/trends?days=7")).body;
+  expect(t.sync.at(-1)).toEqual({ ok: 0, failed: 0, pushRefused: 1 });
+  expect(t.totals).toMatchObject({ syncRuns: 0, syncFailed: 0, pushesRefused: 1 });
 });
 
 const head = (fx: Fixture) => git(fx.clone, "rev-parse", "HEAD");

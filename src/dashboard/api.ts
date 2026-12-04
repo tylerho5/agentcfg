@@ -77,6 +77,8 @@ export interface Outcome {
   confirm?: string[];
   // issued by the server for exactly this argv; good once, for a few minutes
   plan?: string;
+  // set on the 409 an apply gets when the plan changed since it was shown: the body is the fresh plan, with a new id when it still needs --yes
+  planChanged?: boolean;
   refused?: string;
 }
 
@@ -127,7 +129,7 @@ export interface MemoryView {
 // The hub's own history from its journal, one entry per UTC day, oldest first.
 export interface Trends {
   days: string[];
-  // runs by outcome, and pushes a give or deny made that the remote refused, which no run owns
+  // runs by outcome, and every push the remote refused, which no run owns: a sync run whose push failed is also a failed run
   sync: { ok: number; failed: number; pushRefused: number }[];
   // commits moved by the passes the journal holds, which are only those that moved something
   memory: { commits: number; conflicts: number; failed: number }[];

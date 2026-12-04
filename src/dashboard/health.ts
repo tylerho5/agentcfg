@@ -93,12 +93,10 @@ export async function memoryView(ws: Workspace, deps: SyncDeps): Promise<MemoryV
 type MemoryEvent = JournalEvent & { pushed?: number; pulled?: number; resolved?: number; fellBack?: number };
 const day = (iso: string) => iso.slice(0, 10);
 const GOOD_PULL = new Set(["ok", "ahead"]);
-// A sync run's own refused push is journaled beside it, a few seconds apart.
-const SAME_RUN_MS = 120_000;
 
-// A sync event holds the pull outcome in `before` and, since a run names its failed stage, that stage in `reason_code`.
-// An older event has no stage, so its run counts as the pull says. A push_rejected event is either the sync run's own
-// (that run reports commit_failed) or a give or deny's, which is counted apart and never marks a sync run failed.
+// A sync event holds the pull outcome in `before` and, when the run failed a stage or stopped early, that reason in `reason_code`;
+// an older event has no reason, so its run counts as the pull says. Every push_rejected event, a sync run's own or a give or
+// deny's, is counted in its own series and never attached to a run: a run whose push failed already reports commit_failed.
 export function trends(ws: Workspace, days: number, now: Date, events: JournalEvent[] = readJournal()): Trends {
   const self = `device:${ws.device.device}`;
   const end = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
@@ -111,10 +109,7 @@ export function trends(ws: Workspace, days: number, now: Date, events: JournalEv
   };
   const mine = events.filter((e) => e.scope === self);
   const runs = mine.filter((e) => e.event === "sync").map((e) => ({ e, ok: GOOD_PULL.has(e.before) && !e.reason_code }));
-  const pushFailedRuns = runs.filter((r) => r.e.reason_code === "commit_failed").map((r) => Date.parse(r.e.timestamp));
   for (const r of mine.filter((e) => e.event === "push_rejected")) {
-    const at = Date.parse(r.timestamp);
-    if (pushFailedRuns.some((t) => Math.abs(t - at) <= SAME_RUN_MS)) continue;
     const i = index.get(day(r.timestamp));
     if (i === undefined) continue;
     sync[i]!.pushRefused++;
