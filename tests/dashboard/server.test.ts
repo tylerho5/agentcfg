@@ -2,9 +2,13 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 import { run, runResult } from "../../src/cli.js";
-import type { DeviceView, Grid, Outcome, Overview, SourceDiffOutcome, SourceView } from "../../src/dashboard/api.js";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { DeviceView, Grid, MemoryView, Outcome, Overview, SourceDiffOutcome, SourceView, Trends } from "../../src/dashboard/api.js";
+import { journalFile } from "../../src/journal.js";
 import { dashboardServer } from "../../src/dashboard/server.js";
 import { BASE_POLICY, setupCli, type Fixture } from "../helpers/cli-fixture.js";
+import { git } from "../helpers/git.js";
 import { makeUpstream } from "../helpers/upstream.js";
 
 // A toggle commits, pushes and renders through the command layer, which spawns git many times.
@@ -190,4 +194,74 @@ it("source update and off run through the command layer, off as a plan to confir
     expect((await call("POST", "/api/run", { argv, yes: true })).status).toBe(403);
   }
   expect(fx.policy()).toContain("[sources.matt]");
+});
+
+// A memory repo with a live fact, a conflict copy of it and of an instruction file, and a commit from a second device.
+const FACT = "launch-codes-fact";
+const BODY = "classified-body-text";
+async function withMemory() {
+  return start(BASE_POLICY, {}, async (f) => {
+    const root = dirname(f.home);
+    const bare = join(root, "memory.git");
+    git(root, "init", "-q", "--bare", "-b", "main", bare);
+    const seed = join(root, "memory-seed");
+    git(root, "clone", "-q", bare, seed);
+    writeFileSync(join(seed, "memory.toml"), `central = ${JSON.stringify(`remote:${bare}`)}\n\n[devices.macbook]\n\n[devices.laptop]\n`);
+    git(seed, "add", "-A");
+    git(seed, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "seed");
+    git(seed, "push", "-q", "origin", "HEAD:main");
+    expect((await run(["memory", "install", bare, "--json"], f.deps)).code).toBeLessThan(2);
+    const clone = join(f.home, "agent-memory");
+    const put = (rel: string, text: string) => {
+      mkdirSync(dirname(join(clone, rel)), { recursive: true });
+      writeFileSync(join(clone, rel), text);
+    };
+    put(`claude/github.com/acme/billing-worker/${FACT}.md`, `---\nname: x\n---\n${BODY}\n`);
+    put(`.conflicts/claude/github.com/acme/billing-worker/${FACT}.md.laptop.20261101T110000Z.md`, `${BODY} from laptop\n`);
+    put(".conflicts/user-instructions/claude/CLAUDE.md.laptop.20261101T110500Z.md", `${BODY} instructions\n`);
+    git(clone, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "agentcfg: memory from laptop");
+  });
+}
+
+it("reports memory sync health as counts, stores and each device's last memory push", async () => {
+  const { call } = await withMemory();
+  const m = (await call<MemoryView>("GET", "/api/memory")).body;
+  expect(m.installed).toBe(true);
+  expect(m.conflicts).toEqual({ memory: 1, instructions: 1 });
+  expect(m.stores.map((s) => s.id)).toEqual(expect.arrayContaining(["claude", "user-instructions", "project-instructions"]));
+  expect(m.devices.find((d) => d.device === "laptop")?.lastPush).toMatch(/^\d{4}-\d\d-\d\dT/);
+  expect(m.needs.find((n) => n.reason_code === "memory_conflict_copies")).toMatchObject({ count: 2 });
+});
+
+it("never sends a memory file's name or contents to the browser", async () => {
+  const { call } = await withMemory();
+  const reads = ["/api/memory", "/api/trends", "/api/overview", "/api/devices", "/api/sources", "/api/grid?project=", `/api/grid?project=${BILLING}`];
+  const bodies = await Promise.all(reads.map(async (path) => JSON.stringify((await call("GET", path)).body)));
+  for (const argv of [["status"], ["log"]]) bodies.push(JSON.stringify((await call("POST", "/api/run", { argv })).body));
+  for (const [i, body] of bodies.entries()) {
+    for (const secret of [FACT, BODY, "CLAUDE.md.laptop", ".conflicts"]) expect(body, `${reads[i] ?? "run"} leaks ${secret}`).not.toContain(secret);
+  }
+  expect((await call("POST", "/api/run", { argv: ["memory", "status"] })).status).toBe(403);
+  expect((await call("POST", "/api/run", { argv: ["memory", "conflicts", "list"] })).status).toBe(403);
+});
+
+it("buckets the hub's journal into daily sync and memory activity, counting a refused push against its run", async () => {
+  const { call } = await start();
+  const ev = (timestamp: string, event: string, before: string, extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ timestamp, event, item: "library", agent: "all", scope: "device:macbook", layer: "git", before, after: "", reason_code: null, ...extra });
+  writeFileSync(journalFile(), [
+    ev("2026-10-20T10:00:00Z", "sync", "ok"),
+    ev("2026-10-30T09:00:00Z", "sync", "ok"),
+    ev("2026-10-30T10:00:00Z", "sync", "fetch_failed"),
+    ev("2026-10-31T09:00:00Z", "sync", "ok"),
+    ev("2026-10-31T09:00:05Z", "push_rejected", "local:abc1234", { reason_code: "rejected" }),
+    ev("2026-11-01T08:00:00Z", "sync", "ok"),
+    ev("2026-11-01T08:01:00Z", "memory_sync", "", { item: "memory", layer: "memory", pushed: 2, pulled: 1, resolved: 1, fellBack: 1 }),
+    JSON.stringify({ timestamp: "2026-11-01T08:00:00Z", event: "sync", item: "library", agent: "all", scope: "device:laptop", layer: "git", before: "ok", after: "", reason_code: null }),
+  ].join("\n") + "\n");
+  const t = (await call<Trends>("GET", "/api/trends?days=7")).body;
+  expect(t.days).toEqual(["2026-10-26", "2026-10-27", "2026-10-28", "2026-10-29", "2026-10-30", "2026-10-31", "2026-11-01"]);
+  expect(t.sync.slice(-3)).toEqual([{ ok: 1, failed: 1 }, { ok: 0, failed: 1 }, { ok: 1, failed: 0 }]);
+  expect(t.memory.at(-1)).toEqual({ files: 3, conflicts: 1, failed: 0 });
+  expect(t.totals).toMatchObject({ syncRuns: 4, syncFailed: 2, pushesRefused: 1, lastOkSync: "2026-11-01T08:00:00Z", merges: 1, conflictCopies: 1 });
 });
