@@ -1,28 +1,42 @@
 // Runs in the browser. tsc compiles it to dist/dashboard/client.js, which the server sends as /client.js.
 import type { Cell, CommandJson, DeviceView, Grid, LogEvent, Outcome, Overview, Project, Row, SourceDiffOutcome, SourceView } from "./api.js";
 
-type Tab = "projects" | "sources" | "status" | "devices" | "log";
+// Reach answers what each agent gets and changes it; Sources keeps upstream skills current; Sync shows whether the
+// hub, and the devices that pull from it, have caught up.
+type Tab = "reach" | "sources" | "sync";
 type Child = Node | string | null | undefined | false;
 
 interface Opened extends Project {
   opened: true;
 }
 
+// The outcome of the last action, shown above the view until dismissed or replaced.
+interface Notice {
+  title: string;
+  tone: "ok" | "attn" | "error";
+  outcome?: Outcome;
+  message?: string;
+}
+
+const TABS: [Tab, string][] = [["reach", "Reach"], ["sources", "Sources"], ["sync", "Sync"]];
+
 const state = {
   token: "",
-  tab: "projects" as Tab,
+  // why the token form is showing again, when a saved token stopped working
+  authError: "",
+  tab: "reach" as Tab,
   overview: null as Overview | null,
   project: null as Project | null,
   device: "",
   grid: null as Grid | null,
   filter: "",
   opened: [] as Opened[],
-  banner: null as { title: string; body: Node; attn: boolean } | null,
-  // null until the Sources tab loads them, and again after any write so the tab reads them fresh
-  sources: null as SourceView[] | null,
+  notice: null as Notice | null,
   diffs: {} as Record<string, SourceDiffOutcome | "checking">,
+  // <details> that are open, by key, so a re-render keeps them open
+  folds: new Set<string>(),
+  logLimit: 50,
   busy: false,
-  view: null as Node | null,
 };
 
 const store = {
@@ -56,14 +70,35 @@ function h(tag: string, attrs: Record<string, unknown> = {}, ...children: Child[
   return el;
 }
 
+function closeIcon(): SVGElement {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  for (const [k, v] of Object.entries({ viewBox: "0 0 16 16", width: "16", height: "16", fill: "none", stroke: "currentColor", "stroke-width": "1.5", "stroke-linecap": "round", "aria-hidden": "true" })) svg.setAttribute(k, v);
+  svg.innerHTML = '<path d="M4 4l8 8M12 4l-8 8"/>';
+  return svg;
+}
+
+const closeButton = (label: string, onclick: () => void) => h("button", { class: "iconbtn", "aria-label": label, title: label, onclick }, closeIcon());
+
+function fold(id: string, summary: Child | Child[], ...body: Child[]): HTMLElement {
+  const d = h("details", { open: state.folds.has(id) }, h("summary", {}, ...[summary].flat()), ...body) as HTMLDetailsElement;
+  d.addEventListener("toggle", () => (d.open ? state.folds.add(id) : state.folds.delete(id)));
+  return d;
+}
+
 class Unauthorized extends Error {}
 
 async function api<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
-  const r = await fetch(path, {
-    method,
-    headers: { authorization: `Bearer ${state.token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let r: Response;
+  try {
+    r = await fetch(path, {
+      method,
+      headers: { authorization: `Bearer ${state.token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    const hub = state.overview?.device ?? "the hub";
+    throw new Error(`Could not reach the dashboard at ${location.host}. Check that agentcfg serve is still running on ${hub}.`);
+  }
   const value = (await r.json().catch(() => ({ error: `HTTP ${r.status}` }))) as T & { error?: string };
   if (r.status === 401) throw new Unauthorized(value.error ?? "Unauthorized");
   if (!r.ok) throw new Error(value.error ?? `HTTP ${r.status}`);
@@ -73,6 +108,51 @@ async function api<T>(method: "GET" | "POST", path: string, body?: unknown): Pro
 const run = (argv: string[], yes = false) => api<Outcome>("POST", "/api/run", { argv, yes });
 const key = (p: Project) => ("opened" in p && p.path ? p.path : p.identity ?? "");
 const sameProject = (a: Project | null, b: Project) => !!a && (a.identity ?? "").toLowerCase() === (b.identity ?? "").toLowerCase();
+const label = (agent: string) => state.overview?.agents.find((a) => a.id === agent)?.label ?? agent;
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+function signOut(why: string) {
+  state.token = "";
+  state.authError = why;
+  store.set("agentcfg-token", null);
+}
+
+// ---- data the Sources and Sync views read -------------------------------------------------------------------
+
+// Each loads on first use and again after any write; a reload keeps showing the last value until the new one lands.
+const loads = {
+  status: () => run(["status"]),
+  devices: () => api<DeviceView[]>("GET", "/api/devices"),
+  log: () => run(["log"]),
+  sources: () => api<SourceView[]>("GET", "/api/sources"),
+};
+type LoadKey = keyof typeof loads;
+type Loaded = { [K in LoadKey]: Awaited<ReturnType<(typeof loads)[K]>> };
+const data: Partial<Loaded> = {};
+const failed: Partial<Record<LoadKey, string>> = {};
+const fresh = new Set<LoadKey>();
+const pending = new Set<LoadKey>();
+
+function need<K extends LoadKey>(k: K): Loaded[K] | undefined {
+  if (!fresh.has(k) && !pending.has(k) && state.token) {
+    pending.add(k);
+    (loads[k]() as Promise<Loaded[K]>).then((v) => {
+      data[k] = v;
+      delete failed[k];
+    }, (e: unknown) => {
+      if (e instanceof Unauthorized) signOut("The hub did not accept the saved token. Enter the current one.");
+      else failed[k] = message(e);
+    }).finally(() => {
+      pending.delete(k);
+      fresh.add(k);
+      render();
+    });
+  }
+  return data[k];
+}
+
+const invalidate = (...keys: LoadKey[]) => (keys.length ? keys : (Object.keys(loads) as LoadKey[])).forEach((k) => fresh.delete(k));
 
 // One job at a time: a second click while a toggle runs would toggle again from the state the first one leaves.
 async function work(job: () => Promise<void>) {
@@ -82,97 +162,13 @@ async function work(job: () => Promise<void>) {
   try {
     await job();
   } catch (e) {
-    if (e instanceof Unauthorized) {
-      state.token = "";
-      store.set("agentcfg-token", null);
-    } else {
-      state.banner = { title: "Something went wrong", body: h("p", { class: "error" }, e instanceof Error ? e.message : String(e)), attn: true };
-    }
+    if (e instanceof Unauthorized) signOut("The hub did not accept the saved token. Enter the current one.");
+    else state.notice = { title: "That did not go through", tone: "error", message: message(e) };
   } finally {
     state.busy = false;
     render();
   }
 }
-
-// ---- results ------------------------------------------------------------------------------------------------
-
-// A plan shows every effect, since it is what you confirm; elsewhere a long effect list starts folded.
-function resultView(r: CommandJson, opts: { plan?: boolean } = {}): HTMLElement {
-  const section = (title: string, body: Child) => [h("h3", {}, title), body];
-  const changed = r.changed.length
-    ? h("ul", {}, ...r.changed.map((c) => h("li", {}, c.summary, c.entry ? h("pre", {}, `before: ${c.entry.before ?? "(no entry)"}\nafter:  ${c.entry.after ?? "(no entry)"}`) : null)))
-    : h("p", { class: "muted" }, "Nothing.");
-  const table = h("div", { class: "scroll" }, h("table", {},
-    h("tr", {}, ...["Item", "Agent", "Scope", "Layer", "Before", "After"].map((t) => h("th", {}, t))),
-    ...r.effect.map((e) => h("tr", {}, h("td", {}, h("code", {}, e.item)), h("td", {}, label(e.agent)), h("td", {}, e.scope), h("td", {}, `${e.layer}${e.state === "planned" ? ", planned" : ""}`), h("td", {}, e.before), h("td", {}, e.after)))));
-  const effects = !r.effect.length ? [] : opts.plan || r.effect.length <= 4
-    ? section("Effect", table)
-    : [h("details", {}, h("summary", {}, `Effect: ${r.effect.length} rows`), table)];
-  const pushed = r.commit ? h("p", { class: "muted" }, `Commit ${r.commit.slice(0, 8)}${r.pushed ? ", pushed. Other devices take it at their next sync." : r.pushed === false ? ", not pushed yet." : "."}`) : null;
-  return h("div", { class: "result" },
-    h("p", {}, "Status: ", h("span", { class: `status ${r.status}` }, r.status.replace("_", " "))),
-    ...(r.needs_you.length ? section("Needs you", h("ul", { class: "needs" }, ...[...new Set(r.needs_you.map((n) => n.action))].map((a) => h("li", {}, a)))) : []),
-    ...section("Changed", changed),
-    ...effects,
-    ...(r.unchanged.length ? section("Unchanged", h("ul", {}, ...r.unchanged.map((u) => h("li", {}, u.reason)))) : []),
-    ...(r.next.length && !opts.plan ? section("Next", h("ul", {}, ...r.next.map((n) => h("li", {}, n)))) : []),
-    pushed,
-  );
-}
-
-function outcomeView(o: Outcome): Node {
-  if (o.refused) return h("p", {}, o.refused);
-  if (!o.result) return h("pre", { class: "error" }, o.error ?? `exit ${o.code}`);
-  return resultView(o.result);
-}
-
-function showOutcome(title: string, o: Outcome) {
-  const attn = !!o.refused || !o.result || o.result.status === "refused" || o.result.status === "conflict" || o.result.needs_you.length > 0;
-  state.banner = { title, body: outcomeView(o), attn };
-}
-
-function confirmPlan(o: Outcome): Promise<boolean> {
-  return new Promise((resolve) => {
-    const dialog = h("dialog", {}) as HTMLDialogElement;
-    const close = (yes: boolean) => {
-      dialog.close();
-      dialog.remove();
-      resolve(yes);
-    };
-    dialog.append(
-      h("div", { class: "body" },
-        h("h2", {}, "This change needs confirmation"),
-        h("p", { class: "muted" }, h("code", {}, `agentcfg ${o.argv.join(" ")}`), " planned the following. Nothing is written until you apply it."),
-        o.result ? resultView(o.result, { plan: true }) : null),
-      h("div", { class: "actions" },
-        h("button", { class: "btn", onclick: () => close(false) }, "Cancel"),
-        h("button", { class: "btn primary", onclick: () => close(true) }, "Apply")),
-    );
-    dialog.addEventListener("cancel", () => close(false));
-    document.body.append(dialog);
-    dialog.showModal();
-  });
-}
-
-// A toggle or a rerun: a plan that needs --yes goes through the dialog, then the same argv runs with yes.
-async function settle(title: string, o: Outcome) {
-  if (o.confirm) {
-    if (!(await confirmPlan(o))) {
-      state.banner = { title, body: h("p", {}, "Cancelled. Nothing was written."), attn: false };
-      return;
-    }
-    o = await run(o.confirm, true);
-  }
-  showOutcome(title, o);
-  if (o.result && o.result.status !== "refused") {
-    state.sources = null;
-    await refresh();
-  }
-}
-
-// ---- data ---------------------------------------------------------------------------------------------------
-
-const label = (agent: string) => state.overview?.agents.find((a) => a.id === agent)?.label ?? agent;
 
 async function refresh() {
   state.overview = await api<Overview>("GET", "/api/overview");
@@ -180,6 +176,124 @@ async function refresh() {
   const p = state.project ?? state.overview.projects[0]!;
   state.grid = await api<Grid>("GET", `/api/grid?project=${encodeURIComponent(key(p))}&device=${encodeURIComponent(state.device)}`);
   state.project = "opened" in p ? p : state.grid.project;
+}
+
+// ---- results ------------------------------------------------------------------------------------------------
+
+function effectTable(r: CommandJson): HTMLElement {
+  return h("div", { class: "scroll" }, h("table", { class: "effects" },
+    h("tr", {}, ...["Item", "Agent", "Scope", "Layer", "Before", "After"].map((t) => h("th", {}, t))),
+    ...r.effect.map((e) => h("tr", {},
+      h("td", {}, h("code", {}, e.item)), h("td", {}, e.agent === "all" ? "all agents" : label(e.agent)), h("td", {}, e.scope),
+      h("td", {}, e.layer), h("td", {}, e.before), h("td", {}, e.after)))));
+}
+
+const needsList = (r: CommandJson, skip: string[] = []) => {
+  const actions = [...new Set(r.needs_you.filter((n) => !skip.includes(n.reason_code)).map((n) => n.action))];
+  return actions.length ? h("ul", { class: "needs" }, ...actions.map((a) => h("li", {}, a))) : null;
+};
+
+const entryDiff = (r: CommandJson) => r.changed.filter((c) => c.entry).map((c) =>
+  h("pre", { class: "entry" }, `before: ${c.entry!.before ?? "(no entry)"}\nafter:  ${c.entry!.after ?? "(no entry)"}`));
+
+function commitLine(r: CommandJson): HTMLElement | null {
+  if (!r.commit) return null;
+  const sha = h("code", {}, r.commit.slice(0, 7));
+  if (r.pushed) return h("p", { class: "commit" }, "Committed ", sha, " and pushed. Other devices take it at their next sync.");
+  if (r.pushed === false) return h("p", { class: "commit" }, "Committed ", sha, ". It is not pushed yet; the next sync retries.");
+  return h("p", { class: "commit" }, "Committed ", sha, ".");
+}
+
+const STATUS_TEXT: Record<CommandJson["status"], string> = { applied: "Applied", planned: "Planned", no_change: "No change", refused: "Refused", conflict: "Conflict" };
+
+function noticeView(n: Notice): HTMLElement {
+  const o = n.outcome;
+  const r = o?.result ?? null;
+  // A commit the remote refused is written here but has not reached other devices; say that before "applied".
+  const unpushed = !!r?.commit && r.pushed === false;
+  const pill = r ? h("span", { class: `pill ${unpushed ? "warn" : r.status}` }, unpushed ? "Not pushed" : STATUS_TEXT[r.status]) : null;
+  const lead = n.message ?? o?.refused ?? (r
+    ? r.changed.map((c) => c.summary).join(" ") || r.unchanged.map((u) => u.reason).slice(0, 1).join("")
+    : o?.error ?? "");
+  const details = r && (r.effect.length || r.unchanged.length)
+    ? fold("notice-details", "Details",
+      r.effect.length ? effectTable(r) : null,
+      r.unchanged.length ? h("ul", { class: "muted" }, ...r.unchanged.map((u) => h("li", {}, u.reason))) : null)
+    : null;
+  return h("div", { class: `notice ${n.tone}`, role: n.tone === "error" ? "alert" : "status" },
+    h("div", { class: "noticehead" }, h("strong", {}, n.title), pill, h("div", { class: "spacer" }),
+      closeButton("Dismiss", () => {
+        state.notice = null;
+        render();
+      })),
+    lead ? h("p", {}, lead.endsWith(".") ? lead : `${lead}.`) : null,
+    ...(r ? entryDiff(r) : []),
+    r ? needsList(r) : null,
+    r ? commitLine(r) : null,
+    details);
+}
+
+function notify(title: string, o: Outcome) {
+  const r = o.result;
+  const tone = !r || o.refused || r.status === "refused" || r.status === "conflict" ? (r ? "attn" : "error") : r.needs_you.length ? "attn" : "ok";
+  state.notice = { title, tone, outcome: o };
+}
+
+// ---- dialogs ------------------------------------------------------------------------------------------------
+
+function dialog(body: Child[], actions: (close: (value: boolean) => void) => HTMLElement[]): Promise<boolean> {
+  return new Promise((resolve) => {
+    const d = h("dialog", {}) as HTMLDialogElement;
+    const close = (value: boolean) => {
+      d.close();
+      d.remove();
+      resolve(value);
+    };
+    d.append(h("div", { class: "body" }, ...body), h("div", { class: "actions" }, ...actions(close)));
+    d.addEventListener("cancel", () => close(false));
+    d.addEventListener("click", (e) => e.target === d && close(false));
+    document.body.append(d);
+    d.showModal();
+  });
+}
+
+// The plan is what you confirm, so it leads with every effect; the CLI's own --yes wording stays out of it.
+function confirmPlan(o: Outcome): Promise<boolean> {
+  const r = o.result!;
+  return dialog([
+    h("h2", {}, "Confirm this change"),
+    h("p", { class: "muted" }, h("code", {}, `agentcfg ${o.argv.join(" ")}`), ` makes ${plural(r.effect.length, "change")}. Nothing is written until you apply it.`),
+    needsList(r, ["confirmation_required"]),
+    ...entryDiff(r),
+    r.effect.length ? effectTable(r) : null,
+  ], (close) => [
+    h("button", { class: "btn", onclick: () => close(false) }, "Cancel"),
+    h("button", { class: "btn primary", onclick: () => close(true), autofocus: true }, "Apply and push"),
+  ]);
+}
+
+// A toggle or a rerun: a plan that needs --yes goes through the dialog, then the same argv runs with yes.
+async function settle(title: string, o: Outcome) {
+  if (o.confirm && o.result) {
+    if (!(await confirmPlan(o))) {
+      state.notice = { title, tone: "ok", message: "Cancelled. Nothing was written" };
+      return;
+    }
+    o = await run(o.confirm, true);
+  }
+  notify(title, o);
+  if (o.result && o.result.status !== "refused") {
+    invalidate();
+    await refresh();
+  }
+}
+
+// ---- actions ------------------------------------------------------------------------------------------------
+
+function go(tab: Tab) {
+  state.tab = tab;
+  store.set("agentcfg-tab", tab);
+  render();
 }
 
 function selectProject(p: Project) {
@@ -206,7 +320,7 @@ function toggle(row: Row, agents: string[]) {
   const have = agents.filter((a) => row.cells[a]?.state !== "n/a");
   const locked = (have.length ? have : agents).map((a) => row.cells[a]?.readOnly).find((r) => r);
   if (locked) {
-    state.banner = { title: row.item, body: h("p", {}, `Read-only: ${locked.reason}.`), attn: true };
+    state.notice = { title: row.item, tone: "attn", message: `Read-only here: ${locked.reason}` };
     return render();
   }
   void work(async () => {
@@ -215,24 +329,28 @@ function toggle(row: Row, agents: string[]) {
   });
 }
 
+// Opens at once and fills in, so the click answers before explain returns.
 function explain(row: Row) {
   const p = state.project!;
   const repo = key(p);
-  void work(async () => {
-    const o = await run(["explain", row.item, ...(repo ? ["--repo", repo] : [])]);
-    const ro = Object.entries(row.cells).filter(([, c]) => c.readOnly).map(([a, c]) => h("li", {}, `${label(a)}: ${c.readOnly!.reason}`));
-    state.banner = {
-      title: `${row.item} in ${p.name}`,
-      body: h("div", {},
-        o.result ? h("div", { class: "result" },
-          h("div", { class: "scroll" }, h("table", {},
-            h("tr", {}, h("th", {}, "Agent"), h("th", {}, "Resolves to")),
-            ...o.result.effect.map((e) => h("tr", {}, h("td", {}, label(e.agent)), h("td", {}, e.after))))),
-          h("h3", {}, "Why"), h("ul", {}, ...o.result.unchanged.map((u) => h("li", {}, u.reason))),
-          ro.length ? h("h3", {}, "Read-only cells") : null, ro.length ? h("ul", {}, ...ro) : null) : outcomeView(o)),
-      attn: false,
-    };
-  });
+  const body = h("div", { class: "result" }, h("p", { class: "muted" }, "Explaining…"));
+  void dialog([h("h2", {}, h("code", {}, row.item)), h("p", { class: "muted" }, `In ${p.identity ? p.name : "user scope"} on ${state.device}`), body],
+    (close) => [h("button", { class: "btn", onclick: () => close(false), autofocus: true }, "Close")]);
+  run(["explain", row.item, ...(repo ? ["--repo", repo] : [])]).then((o) => {
+    if (!o.result) return body.replaceChildren(h("pre", { class: "error" }, o.error ?? `exit ${o.code}`));
+    const readOnly = Object.entries(row.cells).filter(([, c]) => c.readOnly);
+    body.replaceChildren(
+      h("div", { class: "scroll" }, h("table", {},
+        h("tr", {}, h("th", {}, "Agent"), h("th", {}, "Here"), h("th", {}, "Policy says")),
+        ...o.result.effect.map((e) => {
+          const c = row.cells[e.agent];
+          return h("tr", {}, h("td", {}, label(e.agent)), h("td", {}, c ? cellChip(c) : "–"), h("td", {}, e.after));
+        }))),
+      h("h3", {}, "Why"), h("ul", {}, ...o.result.unchanged.map((u) => h("li", {}, u.reason))),
+      ...(readOnly.length
+        ? [h("h3", {}, "Read-only here"), h("ul", {}, ...readOnly.map(([a, c]) => h("li", {}, `${label(a)}: ${c.readOnly!.reason}`)))]
+        : []));
+  }, (e: unknown) => body.replaceChildren(h("p", { class: "error" }, message(e))));
 }
 
 function sync() {
@@ -242,6 +360,7 @@ function sync() {
 // Check upstream fetches the source, so the cached behind count the tab lists is reloaded after it.
 function checkUpstream(alias: string) {
   state.diffs[alias] = "checking";
+  state.folds.add(`diff-${alias}`);
   void work(async () => {
     try {
       state.diffs[alias] = await api<SourceDiffOutcome>("GET", `/api/sources/diff?alias=${encodeURIComponent(alias)}`);
@@ -249,7 +368,7 @@ function checkUpstream(alias: string) {
       delete state.diffs[alias];
       throw e;
     }
-    state.sources = null;
+    invalidate("sources", "status");
   });
 }
 
@@ -260,18 +379,23 @@ function sourceRun(alias: string, argv: string[]) {
   });
 }
 
-// ---- views --------------------------------------------------------------------------------------------------
+// ---- reach --------------------------------------------------------------------------------------------------
 
 const GLYPH: Record<Cell["state"], string> = { on: "on", observed: "on", off: "off", repo: "repo", unset: "·", plugin: "plugin", "n/a": "n/a" };
+const cellClass = (s: Cell["state"]) => (s === "n/a" ? "na" : s);
+const cellChip = (c: Cell) => h("span", { class: `cell static ${cellClass(c.state)}` }, GLYPH[c.state]);
 
 function cellButton(row: Row, agent: string): HTMLElement {
   const c = row.cells[agent]!;
-  const marks = c.tracked ? "T" : c.readOnly && c.state !== "plugin" && c.state !== "n/a" ? "R" : "";
-  const title = [`${row.item} for ${label(agent)}: ${c.state === "observed" ? "on, as installed (no entry)" : c.state}`, c.readOnly ? `read-only: ${c.readOnly.reason}` : c.ships ? "the repo ships this item; click cycles on, repo, off" : "click to toggle"].join("\n");
+  const mark = c.tracked ? "T" : c.readOnly && c.state !== "plugin" && c.state !== "n/a" ? "R" : "";
+  const title = [
+    `${row.item} for ${label(agent)}: ${c.state === "observed" ? "on, as installed (no entry)" : c.state}`,
+    c.readOnly ? `Read-only: ${c.readOnly.reason}` : c.ships ? "The repo ships this item; click cycles on, repo, off" : "Click to toggle",
+  ].join("\n");
   return h("button", {
-    class: `cell ${c.state === "n/a" ? "na" : c.state}`, title, "aria-label": title, disabled: !!c.readOnly,
+    class: `cell ${cellClass(c.state)}`, title, "aria-label": title, "aria-disabled": c.readOnly ? "true" : false,
     onclick: () => toggle(row, [agent]),
-  }, GLYPH[c.state], marks ? h("span", { class: "mark" }, marks === "T" ? "· T" : "· R") : null);
+  }, GLYPH[c.state], mark ? h("span", { class: "mark", "aria-hidden": "true" }, mark) : null);
 }
 
 const GROUPS: [Row["group"], string][] = [["plugin", "Plugins and sources"], ["mcp", "MCP servers"], ["skill", "Skills"]];
@@ -286,12 +410,12 @@ function gridView(): HTMLElement {
   for (const [group, title] of GROUPS) {
     const in_ = rows.filter((r) => r.group === group);
     if (!in_.length) continue;
-    body.push(h("tr", { class: "group" }, h("td", { colspan: o.agents.length + 2 }, title)));
+    body.push(h("tr", { class: "group" }, h("th", { colspan: o.agents.length + 2, scope: "colgroup" }, title)));
     for (const r of in_) {
       body.push(h("tr", {},
-        h("td", { class: "item" }, h("button", { title: "Explain this item", onclick: () => explain(r) }, r.item)),
+        h("th", { class: "item", scope: "row" }, h("button", { title: `Explain ${r.item}`, onclick: () => explain(r) }, r.item)),
         ...o.agents.map((a) => h("td", {}, cellButton(r, a.id))),
-        h("td", {}, viewOnly ? null : h("button", { class: "allbtn", title: "Toggle for every agent", onclick: () => toggle(r, o.agents.map((a) => a.id)) }, "all"))));
+        h("td", { class: "rowall" }, viewOnly ? null : h("button", { class: "allbtn", title: `Toggle ${r.item} for every agent`, onclick: () => toggle(r, o.agents.map((a) => a.id)) }, "All"))));
     }
   }
   const filter = h("input", { type: "search", placeholder: "Filter items", value: state.filter, "aria-label": "Filter items" }) as HTMLInputElement;
@@ -303,81 +427,98 @@ function gridView(): HTMLElement {
     again?.focus();
     again?.setSelectionRange(at, at);
   });
-  const device = h("select", { "aria-label": "Device", onchange: (e: Event) => { state.device = (e.target as HTMLSelectElement).value; void work(refresh); } },
-    ...o.devices.map((d) => h("option", { value: d, selected: d === state.device }, d === o.device ? `${d} (this device)` : `${d} (view only)`)));
-  return h("section", { class: "panel" },
+  // Another device's column is only worth a control when there is another device to show.
+  const device = o.devices.length > 1
+    ? h("select", { "aria-label": "Show the inventory of", onchange: (e: Event) => { state.device = (e.target as HTMLSelectElement).value; void work(refresh); } },
+      ...o.devices.map((d) => h("option", { value: d, selected: d === state.device }, d === o.device ? `${d} (this hub)` : `${d} (view only)`)))
+    : null;
+  return h("section", { class: "panel grid" },
     h("div", { class: "gridhead" },
-      h("div", {}, h("h2", {}, p.name), p.identity ? h("div", { class: "id" }, p.identity) : h("div", { class: "id" }, "every agent, outside any repo")),
-      h("div", { class: "spacer" }), filter, device),
+      h("div", { class: "title" }, h("h2", {}, p.identity ? p.name : "User scope"), h("div", { class: "id" }, p.identity ?? "Every agent, outside any repo")),
+      h("div", { class: "tools" }, filter, device)),
+    viewOnly ? h("p", { class: "viewonly" }, `Showing what ${state.device} last recorded. Cells are read-only; changes apply on ${o.device}.`) : null,
     h("div", { class: "scroll" }, g
       ? rows.length
-        ? h("table", {}, h("tr", {}, h("th", {}, "Item"), ...o.agents.map((a) => h("th", {}, a.label)), h("th", {}, "")), ...body)
-        : h("p", { class: "empty" }, g.rows.length ? "No item matches the filter." : "No managed items in this project.")
+        ? h("table", { class: "reach" },
+          h("tr", {}, h("th", { scope: "col" }, "Item"), ...o.agents.map((a) => h("th", { scope: "col" }, a.label)), h("th", { scope: "col", class: "allhead" }, h("span", { class: "sr" }, "Every agent"))),
+          ...body)
+        : h("p", { class: "empty" }, g.rows.length ? `No item matches “${state.filter}”.` : "No managed items in this scope.")
       : h("p", { class: "empty" }, "Loading…")),
     h("div", { class: "legend" },
-      ...([["on", "on"], ["off", "off"], ["repo", "repo copy"], ["unset", "no entry"], ["plugin", "from a plugin"], ["na", "not installed"]] as const)
-        .map(([cls, text]) => h("span", {}, h("span", { class: `cell ${cls}` }, GLYPH[cls === "na" ? "n/a" : cls]), " ", text)),
-      h("span", {}, "· R read-only, · T set by a tracked project file. Hover a cell for its reason.")),
-    h("p", { class: "note" }, viewOnly ? `Viewing ${state.device}'s recorded inventory. Cells are read-only; toggles apply on ${o.device}.` : o.note));
+      ...([["on", "on"], ["off", "off"], ["repo", "repo's own copy"], ["unset", "no entry"], ["plugin", "from a plugin"], ["na", "not installed"]] as const)
+        .map(([cls, text]) => h("span", {}, h("span", { class: `cell static ${cls}` }, GLYPH[cls === "na" ? "n/a" : cls]), text)),
+      h("span", {}, h("span", { class: "mark" }, "R"), "read-only"),
+      h("span", {}, h("span", { class: "mark" }, "T"), "set by a tracked project file")),
+    viewOnly ? null : h("p", { class: "note" }, o.note));
 }
 
-function projectsView(): HTMLElement {
+function reachView(): HTMLElement {
   const o = state.overview!;
   const list = [...o.projects, ...state.opened.filter((x) => !o.projects.some((p) => sameProject(p, x)))];
-  const input = h("input", { placeholder: "Open a checkout path…", "aria-label": "Checkout path on the hub" }) as HTMLInputElement;
+  const input = h("input", { placeholder: "Checkout path", "aria-label": "Open a checkout by its path on the hub" }) as HTMLInputElement;
+  const current = (p: Project) => !!state.project && (p.identity === null ? state.project.identity === null : sameProject(state.project, p));
   return h("div", { class: "layout" },
-    h("aside", { class: "panel projects" },
-      h("h2", {}, "Projects"),
+    h("nav", { class: "panel projects", "aria-label": "Scopes" },
       h("ul", {}, ...list.map((p) => h("li", {}, h("button", {
-        "aria-current": state.project && (p.identity === null ? state.project.identity === null : sameProject(state.project, p)) ? "true" : "false",
-        title: p.identity ?? "user scope", onclick: () => selectProject(p),
-      }, p.name)))),
-      h("form", { onsubmit: (e: Event) => { e.preventDefault(); if (input.value.trim()) openPath(input.value.trim()); } }, input, h("button", { class: "btn" }, "Open"))),
+        "aria-current": current(p) ? "true" : false, title: p.identity ?? "Every agent, outside any repo", onclick: () => selectProject(p),
+      }, p.identity ? p.name : "User scope")))),
+      h("form", { onsubmit: (e: Event) => { e.preventDefault(); if (input.value.trim()) openPath(input.value.trim()); } },
+        input, h("button", { class: "btn" }, "Open"))),
     gridView());
 }
 
-function diffView(o: SourceDiffOutcome): HTMLElement {
+// ---- sources ------------------------------------------------------------------------------------------------
+
+// Colors added and removed lines; hunk headers stay muted.
+function patchView(patch: string): HTMLElement {
+  if (!patch) return h("pre", { class: "patch" }, "(no textual change)");
+  const kind = (l: string) => (l.startsWith("+++") || l.startsWith("---") || l.startsWith("diff ") || l.startsWith("index ") ? "meta"
+    : l.startsWith("@@") ? "hunk" : l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : "");
+  return h("pre", { class: "patch" }, ...patch.replace(/\n$/, "").split("\n").map((l) => h("span", { class: kind(l) }, `${l}\n`)));
+}
+
+function diffView(alias: string, o: SourceDiffOutcome): HTMLElement {
   const r = o.result;
-  if (!r || r.status === "refused") return h("div", { class: "diff" }, outcomeView(o));
+  if (!r || r.status === "refused") {
+    return h("div", { class: "diff" }, h("p", { class: "error" }, o.refused ?? r?.unchanged[0]?.reason ?? o.error ?? "The diff failed."));
+  }
   const commits = r.commits ?? [];
   const skills = r.skills ?? [];
   const outside = r.outside ?? [];
-  return h("div", { class: "diff result" },
+  return h("div", { class: "diff" },
     ...r.unchanged.map((u) => h("p", { class: "muted" }, `${u.reason}.`)),
     commits.length ? h("h3", {}, `Commits since the pin (${commits.length})`) : null,
-    commits.length ? h("ul", { class: "commits" }, ...commits.map((c) => h("li", {}, h("code", {}, c.sha.slice(0, 7)), " ", c.subject))) : null,
+    commits.length ? h("ul", { class: "commits" }, ...commits.map((c) => h("li", {}, h("code", {}, c.sha.slice(0, 7)), h("span", {}, c.subject)))) : null,
     skills.length ? h("h3", {}, "Changed skills") : null,
-    ...skills.map((s) => h("details", { class: "patch" },
-      h("summary", {}, h("code", {}, s.name), " ", h("span", { class: `badge ${s.status}` }, s.status)),
-      h("pre", {}, s.patch || "(no textual change)"))),
+    ...skills.map((s) => fold(`patch-${alias}-${s.name}`, [h("code", {}, s.name), " ", h("span", { class: `pill ${s.status}` }, s.status)],
+      patchView(s.patch))),
     outside.length ? h("h3", {}, "Outside the skills folder") : null,
-    outside.length ? h("ul", {}, ...outside.map((f) => h("li", {}, h("code", {}, f.path), ` ${f.status}`))) : null);
+    outside.length ? h("ul", { class: "files" }, ...outside.map((f) => h("li", {}, h("code", {}, f.path), ` ${f.status}`))) : null);
 }
 
 function sourceCard(s: SourceView): HTMLElement {
   const diff = state.diffs[s.alias];
   const behind = s.behind === null
-    ? h("span", { class: "badge" }, "not fetched")
+    ? h("span", { class: "pill" }, "not fetched")
     : s.behind
-      ? h("span", { class: "badge warn" }, `${s.behind} behind`)
-      : h("span", { class: "badge ok" }, "up to date");
-  const modes = Object.entries(s.modes);
-  const row = (k: string, v: Child) => [h("dt", {}, k), h("dd", {}, v)];
+      ? h("span", { class: "pill planned" }, `${s.behind} behind`)
+      : h("span", { class: "pill applied" }, "up to date");
   const button = (text: string, argv: string[], extra: Record<string, unknown> = {}) =>
     h("button", { class: "btn", disabled: state.busy, onclick: () => sourceRun(s.alias, argv), ...extra }, text);
+  const modes = Object.entries(s.modes).filter(([, m]) => m !== "flat");
+  const row = (k: string, v: Child) => [h("dt", {}, k), h("dd", {}, v)];
   return h("section", { class: "panel source" },
     h("div", { class: "sourcehead" },
-      h("div", {},
+      h("div", { class: "title" },
         h("h2", {}, h("code", {}, `source:${s.alias}`)),
-        h("div", { class: "badges" },
-          h("span", { class: `badge${s.follow ? " hub" : ""}` }, s.follow ? `follows ${s.ref}` : `pinned on ${s.ref}`),
-          h("span", { class: "badge", title: s.pin }, h("code", {}, s.pin.slice(0, 7))),
+        h("div", { class: "pills" },
           behind,
-          h("span", { class: `badge reach-${s.reach}` }, s.reach === "some" ? "on for some" : s.reach))),
-      h("div", { class: "spacer" }),
+          h("span", { class: "pill" }, s.follow ? `follows ${s.ref}` : `pinned on ${s.ref}`),
+          h("span", { class: "pill", title: s.pin }, h("code", {}, s.pin.slice(0, 7))),
+          h("span", { class: `pill ${s.reach === "off" ? "refused" : ""}` }, s.reach === "on" ? "on everywhere" : s.reach === "off" ? "off" : "on for some"))),
       h("div", { class: "sourceactions" },
         h("button", { class: "btn", disabled: state.busy, onclick: () => checkUpstream(s.alias), title: `Fetch ${s.ref} and list what changed since the pin` }, "Check upstream"),
-        button("Update pin", ["update", s.alias], {
+        button(s.behind ? `Update to ${s.ref}` : "Update pin", ["update", s.alias], {
           class: `btn${s.behind ? " primary" : ""}`,
           title: s.follow ? "Move the pin to the head now instead of at the next sync" : `Move the pin to the head of ${s.ref}`,
         }),
@@ -387,119 +528,183 @@ function sourceCard(s: SourceView): HTMLElement {
     h("dl", { class: "kv" },
       ...row("Repository", h("code", {}, s.repo)),
       ...row("Skills", s.skills
-        ? `${s.skills.length} in ${s.skillsPath || "the repo root"}${s.pick ? `, picking ${s.pick.join(", ")}` : ""}`
-        : "Not fetched on this device yet"),
+        ? `${s.skills.length} in ${s.skillsPath || "the repo root"}${s.pick ? `, taking only ${s.pick.join(", ")}` : ""}`
+        : "Not fetched on this hub yet"),
+      ...(s.changedSkills.length ? row("Changed upstream", s.changedSkills.join(", ")) : []),
       ...(s.exclude.length ? row("Left out", s.exclude.join(", ")) : []),
-      ...(modes.length ? row("Modes", modes.map(([a, m]) => `${label(a)} ${m}`).join(", ")) : []),
-      ...(s.changedSkills.length ? row("Changed upstream", s.changedSkills.join(", ")) : [])),
-    diff === "checking" ? h("p", { class: "muted diff" }, `Fetching ${s.ref}…`) : diff ? diffView(diff) : null);
+      ...(modes.length ? row("Native for", modes.map(([a]) => label(a)).join(", ")) : [])),
+    diff === "checking" ? h("p", { class: "diff muted" }, `Fetching ${s.ref}…`) : diff ? diffView(s.alias, diff) : null);
 }
-
-// Renders run often; one list request is in flight at a time.
-let loadingSources = false;
 
 function sourcesView(): HTMLElement {
-  if (!state.sources) {
-    if (!loadingSources) {
-      loadingSources = true;
-      void api<SourceView[]>("GET", "/api/sources").then((s) => {
-        state.sources = s;
-      }, (e: unknown) => {
-        state.banner = { title: "Sources", body: h("p", { class: "error" }, String(e)), attn: true };
-        state.sources = [];
-      }).finally(() => {
-        loadingSources = false;
-        render();
-      });
-    }
-    return h("p", { class: "empty" }, "Loading…");
+  const sources = need("sources");
+  if (!sources) return failed.sources ? h("p", { class: "empty error" }, failed.sources) : h("p", { class: "empty" }, "Loading…");
+  if (!sources.length) {
+    return h("section", { class: "panel section" }, h("h2", {}, "No upstream sources"),
+      h("p", { class: "muted" }, "A source pins another repo's skills. Add one on the hub with ", h("code", {}, "agentcfg source add <alias> <repo-url>"), "."));
   }
-  if (!state.sources.length) {
-    return h("section", { class: "panel section" }, h("h2", {}, "Upstream sources"),
-      h("p", { class: "muted" }, "No sources in the policy. Add one with ", h("code", {}, "agentcfg source add <alias> <repo-url>"), "."));
+  return h("div", { class: "stack" },
+    h("p", { class: "lede" }, `Behind counts come from the last fetch on ${state.overview!.device}. Check upstream fetches and shows the patch of each changed skill.`),
+    ...sources.map(sourceCard));
+}
+
+// ---- sync ---------------------------------------------------------------------------------------------------
+
+function ago(iso: string): string {
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 90) return "just now";
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 129600) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} d ago`;
+}
+
+const when = (iso: string) => h("time", { datetime: iso, title: new Date(iso).toLocaleString() }, ago(iso));
+
+function hubSection(): HTMLElement {
+  const o = state.overview!;
+  const status = need("status");
+  const r = status?.result;
+  const needs = r ? needsList(r) : null;
+  const healthy = r && !r.needs_you.length;
+  const notes = r?.unchanged.filter((u) => u.reason_code !== "in_sync") ?? [];
+  const inSync = r?.unchanged.find((u) => u.reason_code === "in_sync");
+  return h("section", { class: "panel section" },
+    h("div", { class: "sectionhead" },
+      h("div", { class: "title" }, h("h2", {}, `Health of ${o.device}`),
+        h("p", { class: "muted" }, "Sync now pulls other devices' changes, commits this hub's, pushes them and renders agent config.")),
+      h("div", { class: "sourceactions" },
+        h("button", { class: "btn", disabled: state.busy || pending.has("status"), onclick: () => { invalidate("status"); render(); } }, pending.has("status") ? "Checking…" : "Check again"))),
+    failed.status ? h("p", { class: "error" }, failed.status)
+    : !r ? h("p", { class: "muted" }, status ? status.error ?? "Status failed." : "Checking…")
+    : healthy ? h("p", { class: "healthy" }, inSync ? `${inSync.reason}.` : "Nothing needs you.")
+    : h("div", {}, h("h3", {}, "Needs you"), needs),
+    notes.length ? h("ul", { class: "muted notes" }, ...notes.map((u) => h("li", {}, `${u.reason}.`))) : null);
+}
+
+function devicesSection(): HTMLElement {
+  const ds = need("devices");
+  const o = state.overview!;
+  return h("section", { class: "panel section" },
+    h("div", { class: "sectionhead" }, h("div", { class: "title" }, h("h2", {}, "Devices"),
+      h("p", { class: "muted" }, "Each device records what it has installed when it syncs. A device that recorded after your change has it."))),
+    failed.devices ? h("p", { class: "error" }, failed.devices)
+    : !ds ? h("p", { class: "muted" }, "Loading…")
+    : h("ul", { class: "devices" }, ...ds.map((d) => {
+      const agents = [...new Set(d.plugins.map((p) => p.agent))];
+      const summary = [
+        h("span", { class: "name" }, d.device),
+        d.hub ? h("span", { class: "pill hub" }, "hub") : null,
+        d.self && !d.hub ? h("span", { class: "pill" }, "serving") : null,
+        h("span", { class: "spacer" }),
+        h("span", { class: "muted" }, plural(d.plugins.length, "plugin")),
+        h("span", { class: "muted when" }, d.observedAt ? when(d.observedAt) : "never recorded"),
+      ];
+      const body = agents.length || d.external.length
+        ? [
+          ...agents.map((a) => h("div", { class: "group" }, h("h3", {}, label(a)),
+            h("ul", {}, ...d.plugins.filter((p) => p.agent === a).map((p) => h("li", {}, h("code", {}, p.id), ` ${p.scope}${p.enabled ? "" : ", disabled"}`))))),
+          d.external.length ? h("div", { class: "group" }, h("h3", {}, "Connectors and team skills"), h("ul", {}, ...d.external.map((x) => h("li", {}, h("code", {}, x))))) : null,
+        ]
+        : [h("p", { class: "muted" }, d.observedAt ? "No plugins or connectors recorded." : `${d.device === o.device ? "This hub" : d.device} has no devices/ record until its next sync.`)];
+      return h("li", {}, fold(`device-${d.device}`, summary, ...body));
+    })));
+}
+
+// One render writes a link per item and agent; rows that share a moment and a change read as one.
+interface Batch {
+  first: LogEvent;
+  items: string[];
+  agents: string[];
+}
+
+function batches(events: LogEvent[]): Batch[] {
+  const out: Batch[] = [];
+  const same = (a: LogEvent, b: LogEvent) => a.event !== "commit" && b.event !== "commit" &&
+    a.timestamp === b.timestamp && a.event === b.event && a.scope === b.scope && a.before === b.before && a.after === b.after && a.reason_code === b.reason_code;
+  for (const e of events) {
+    const last = out.at(-1);
+    if (last && same(last.first, e)) {
+      if (e.item && !last.items.includes(e.item)) last.items.push(e.item);
+      if (e.agent && !last.agents.includes(e.agent)) last.agents.push(e.agent);
+    } else out.push({ first: e, items: e.item ? [e.item] : [], agents: e.agent ? [e.agent] : [] });
   }
-  return h("div", {},
-    h("p", { class: "note intro" }, `Behind counts come from the last fetch on ${state.overview!.device}. Check upstream fetches the branch and shows the patch of each changed skill. Each change commits and pushes like any other edit.`),
-    ...state.sources.map(sourceCard));
+  return out;
 }
 
-function statusView(): HTMLElement {
-  const holder = h("div", {}, h("p", { class: "muted" }, "Checking…"));
-  void run(["status"]).then(
-    (o) => holder.replaceChildren(outcomeView(o)),
-    (e: unknown) => holder.replaceChildren(h("p", { class: "error" }, String(e))),
-  );
-  return h("section", { class: "panel section" }, h("h2", {}, `Status on ${state.overview!.device}`), holder);
+function activitySection(): HTMLElement {
+  const log = need("log");
+  const all = state.overview!.agents.length;
+  const events = batches([...(log?.result?.events ?? [])].sort((a, b) => b.timestamp.localeCompare(a.timestamp)));
+  const shown = events.slice(0, state.logLimit);
+  const line = ({ first: e, items, agents }: Batch) => e.event === "commit"
+    ? h("tr", { class: "commitrow" }, h("td", {}, when(e.timestamp)), h("td", { colspan: 3 }, h("code", {}, (e.after ?? "").slice(0, 7)), " ", e.subject ?? ""))
+    : h("tr", {}, h("td", {}, when(e.timestamp)),
+      h("td", { class: "items" }, ...items.map((i) => h("code", {}, i))),
+      h("td", {}, `${agents.length === all && all > 1 ? "Every agent" : agents.map(label).join(", ")}, ${e.scope ?? ""}`),
+      h("td", {}, `${e.before ?? ""} → ${e.after ?? ""}`, e.reason_code ? h("span", { class: "muted" }, ` ${e.reason_code}`) : null));
+  return h("section", { class: "panel section" },
+    h("div", { class: "sectionhead" }, h("div", { class: "title" }, h("h2", {}, "Recent activity"),
+      h("p", { class: "muted" }, `Policy commits and the changes ${state.overview!.device} wrote to agent config, newest first.`))),
+    failed.log ? h("p", { class: "error" }, failed.log)
+    : !log ? h("p", { class: "muted" }, "Loading…")
+    : !events.length ? h("p", { class: "muted" }, "Nothing recorded on this hub yet.")
+    : h("div", {},
+      h("div", { class: "scroll" }, h("table", { class: "activity" }, h("tr", {}, ...["When", "Item", "Agent, scope", "Change"].map((t) => h("th", { scope: "col" }, t))), ...shown.map(line))),
+      events.length > shown.length
+        ? h("button", { class: "btn more", onclick: () => { state.logLimit += 50; render(); } }, `Show ${Math.min(50, events.length - shown.length)} more of ${events.length - shown.length}`)
+        : null));
 }
 
-function devicesView(): HTMLElement {
-  const holder = h("div", { class: "devices" }, h("p", { class: "muted" }, "Loading…"));
-  void api<DeviceView[]>("GET", "/api/devices").then((ds) => holder.replaceChildren(...ds.map((d) => {
-    const agents = [...new Set(d.plugins.map((p) => p.agent))];
-    return h("section", { class: "panel" },
-      h("h3", {}, d.device, d.hub ? h("span", { class: "badge hub" }, "hub") : null, d.self ? h("span", { class: "badge" }, "this device") : null),
-      h("p", { class: "muted" }, d.observedAt ? `Last recorded ${new Date(d.observedAt).toLocaleString()}` : "No devices/ record yet"),
-      ...agents.map((a) => h("div", {}, h("h4", { class: "muted" }, label(a)),
-        h("ul", {}, ...d.plugins.filter((p) => p.agent === a).map((p) => h("li", {}, h("code", {}, p.id), ` ${p.scope}${p.enabled ? "" : ", disabled"}`))))),
-      d.external.length ? h("div", {}, h("h4", { class: "muted" }, "Connectors and team skills"), h("ul", {}, ...d.external.map((x) => h("li", {}, h("code", {}, x))))) : null,
-      !agents.length && !d.external.length ? h("p", { class: "muted" }, "No plugins or connectors recorded.") : null);
-  })), (e: unknown) => holder.replaceChildren(h("p", { class: "error" }, String(e))));
-  return holder;
-}
+const syncView = () => h("div", { class: "stack" }, hubSection(), devicesSection(), activitySection());
 
-function logView(): HTMLElement {
-  const holder = h("div", {}, h("p", { class: "muted" }, "Loading…"));
-  const line = (e: LogEvent) => e.event === "commit"
-    ? h("tr", {}, h("td", {}, e.timestamp), h("td", {}, "commit"), h("td", { colspan: 3 }, h("code", {}, e.after ?? ""), ` ${e.subject ?? ""}`))
-    : h("tr", {}, h("td", {}, e.timestamp), h("td", {}, e.event), h("td", {}, h("code", {}, e.item ?? "")), h("td", {}, `${label(e.agent ?? "")} × ${e.scope ?? ""}`),
-      h("td", {}, `${e.before ?? ""} → ${e.after ?? ""}${e.reason_code ? ` (${e.reason_code})` : ""}`));
-  void run(["log"]).then((o) => {
-    const events = [...(o.result?.events ?? [])].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 300);
-    holder.replaceChildren(events.length
-      ? h("div", { class: "scroll" }, h("table", {}, h("tr", {}, ...["Time (UTC)", "Event", "Item", "Agent × scope", "Change"].map((t) => h("th", {}, t))), ...events.map(line)))
-      : h("p", { class: "muted" }, "No events recorded on this device."));
-  }, (e: unknown) => holder.replaceChildren(h("p", { class: "error" }, String(e))));
-  return h("section", { class: "panel section" }, h("h2", {}, `Recent events on ${state.overview!.device}`), holder);
+// ---- shell --------------------------------------------------------------------------------------------------
+
+function healthChip(): HTMLElement {
+  const s = need("status");
+  const r = s?.result;
+  const n = r ? new Set(r.needs_you.map((x) => x.action)).size : 0;
+  const [cls, text] = failed.status || (s && !r) ? ["error", "Status failed"] : !r ? ["", "Checking…"] : n ? ["planned", `${n} need${n === 1 ? "s" : ""} you`] : ["applied", "Healthy"];
+  return h("button", { class: `chip pill ${cls}`, onclick: () => go("sync"), title: "Open Sync" }, text);
 }
 
 function loginView(): HTMLElement {
-  const input = h("input", { type: "password", placeholder: "Dashboard token", "aria-label": "Dashboard token", autocomplete: "off" }) as HTMLInputElement;
+  const input = h("input", { type: "password", placeholder: "Dashboard token", "aria-label": "Dashboard token", autocomplete: "off", autofocus: true }) as HTMLInputElement;
   return h("form", {
     class: "panel login",
     onsubmit: (e: Event) => {
       e.preventDefault();
+      if (!input.value.trim()) return;
       state.token = input.value.trim();
+      state.authError = "";
       store.set("agentcfg-token", state.token);
       boot();
     },
   },
-  h("h2", {}, "agentcfg dashboard"),
-  h("p", { class: "muted" }, "Enter this hub's dashboard token. Run ", h("code", {}, "agentcfg ui --print"), " on the hub to see a link that carries it."),
-  input, h("button", { class: "btn primary" }, "Continue"));
+  h("h1", {}, "agentcfg"),
+  state.authError ? h("p", { class: "error", role: "alert" }, state.authError) : null,
+  h("p", { class: "muted" }, "Enter the hub's dashboard token. On the hub, ", h("code", { class: "nowrap" }, "agentcfg ui --print"), " prints a link that carries it."),
+  input, h("button", { class: "btn primary" }, "Open the dashboard"));
 }
 
-const TABS: [Tab, string, () => HTMLElement][] = [["projects", "Projects", projectsView], ["sources", "Sources", sourcesView], ["status", "Status", statusView], ["devices", "Devices", devicesView], ["log", "Log", logView]];
+const VIEWS: Record<Tab, () => HTMLElement> = { reach: reachView, sources: sourcesView, sync: syncView };
 
 function render() {
   const app = document.getElementById("app")!;
   if (!state.token) return app.replaceChildren(loginView());
   const o = state.overview;
-  if (!o) return app.replaceChildren(h("p", { class: "empty" }, "Loading…"));
+  if (!o) return app.replaceChildren(state.notice ? h("main", {}, noticeView(state.notice)) : h("p", { class: "empty" }, "Loading…"));
+  const elsewhere = o.hub && o.hub.device !== o.device ? o.hub : null;
   const header = h("header", {},
-    h("h1", {}, "agentcfg"),
-    h("span", { class: "where" }, o.device, " ", o.hub?.device === o.device ? h("span", { class: "badge hub" }, "hub") : null),
-    h("nav", {}, ...TABS.map(([id, text]) => h("button", { "aria-current": state.tab === id ? "page" : false, onclick: () => { state.tab = id; state.view = null; render(); } }, text))),
-    h("div", { class: "spacer" }),
-    h("button", { class: "btn primary", disabled: state.busy, onclick: sync, title: "Pull, adopt, capture, render and push on this device" }, state.busy ? "Working…" : "Sync now"));
-  const b = state.banner;
-  const banner = b ? h("div", { class: `banner${b.attn ? " attn" : ""}`, role: "status" },
-    h("button", { class: "close", "aria-label": "Dismiss", onclick: () => { state.banner = null; render(); } }, "×"),
-    h("strong", {}, b.title), b.body) : null;
-  // Status, devices and log load once per visit to the tab, not on every render.
-  if (state.tab === "projects") state.view = projectsView();
-  else if (state.tab === "sources") state.view = sourcesView();
-  else state.view ??= TABS.find(([id]) => id === state.tab)![2]();
-  app.replaceChildren(header, h("main", { class: state.busy ? "busy" : "" }, banner, state.view));
+    h("div", { class: "brand" },
+      h("span", { class: "logo" }, "agentcfg"),
+      h("span", { class: "where" }, o.device, o.hub?.device === o.device ? h("span", { class: "pill hub" }, "hub") : null),
+      elsewhere ? h("a", { class: "pill", href: `${elsewhere.url}/`, title: `The hub is ${elsewhere.device}; changes made here stay on ${o.device} until it syncs` }, `Hub: ${elsewhere.device}`) : null),
+    h("nav", { class: "tabs", "aria-label": "Views" },
+      ...TABS.map(([id, text]) => h("button", { "aria-current": state.tab === id ? "page" : false, onclick: () => go(id) }, text))),
+    h("div", { class: "status" }, healthChip(),
+      h("button", { class: "btn primary", disabled: state.busy, onclick: sync, title: "Pull, commit and push this hub's policy, then render it" }, state.busy ? "Working…" : "Sync now")));
+  app.replaceChildren(header, h("main", { class: state.busy ? "busy" : "", "aria-busy": state.busy ? "true" : false },
+    state.notice ? noticeView(state.notice) : null, VIEWS[state.tab]()));
 }
 
 function boot() {
@@ -512,6 +717,8 @@ if (fromHash) {
   history.replaceState(null, "", location.pathname);
 }
 state.token = store.get("agentcfg-token") ?? "";
+const savedTab = store.get("agentcfg-tab");
+if (TABS.some(([id]) => id === savedTab)) state.tab = savedTab as Tab;
 try {
   state.opened = JSON.parse(store.get("agentcfg-opened") ?? "[]") as Opened[];
 } catch {
