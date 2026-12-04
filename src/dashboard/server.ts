@@ -48,8 +48,8 @@ class HttpError extends Error {
   }
 }
 
-// tsc writes the client next to this module in dist; tests run this module from src, two levels down like dist.
-const CLIENT = new URL("../../dist/dashboard/client.js", import.meta.url);
+// tsc writes the client modules next to this one in dist; tests run this module from src, two levels down like dist.
+const CLIENT: Record<string, URL> = Object.fromEntries(["client.js", "prose.js"].map((f) => [`GET /${f}`, new URL(`../../dist/dashboard/${f}`, import.meta.url)]));
 
 function reachNote(ws: Workspace): string {
   const live = ws.agents.filter((a) => reloadOf(ws.registry[a]) === "live").map(agentLabel);
@@ -286,10 +286,10 @@ export function dashboardServer(o: ServerOptions): Server {
       }
       const key = `${req.method} ${url.pathname}`;
       if (key === "GET /") return send(res, 200, "text/html; charset=utf-8", PAGE);
-      if (key === "GET /client.js") {
+      if (Object.hasOwn(CLIENT, key)) {
         let client: string;
         try {
-          client = readFileSync(CLIENT, "utf8");
+          client = readFileSync(CLIENT[key]!, "utf8");
         } catch {
           throw new HttpError(500, "The dashboard client is not built. Run npm run build");
         }
