@@ -241,6 +241,8 @@ search_roots = []
     expect(existsSync(join(a.home, ".claude.json"))).toBe(false);
     const state = JSON.parse(readFileSync(join(a.home, ".config/agentcfg/owned.json"), "utf8"));
     expect(JSON.stringify(state)).not.toContain("claude:user");
+    const events = readFileSync(join(a.home, ".config/agentcfg/journal.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { event: string; reason_code: string | null });
+    expect(events.filter((e) => e.event === "sync").map((e) => e.reason_code)).toEqual(["render_failed"]);
   });
 
   it("commits its own earlier edits once the git identity is set, and calls a failed stage failed", async () => {
