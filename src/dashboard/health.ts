@@ -24,7 +24,7 @@ function memoryNeeds(view: Omit<MemoryView, "needs">, codes: string[], hub: stri
   const conflicts = view.conflicts.memory + view.conflicts.instructions;
   if (conflicts) {
     add("memory_conflict_copies", conflicts,
-      `${plural(conflicts, "conflict copy", "conflict copies")} ${conflicts === 1 ? "waits" : "wait"} to be settled (${view.conflicts.memory} memory, ${view.conflicts.instructions} instruction ${view.conflicts.instructions === 1 ? "file" : "files"}). On ${hub}, run ${NAME} memory conflicts list, then resolve each`);
+      `${plural(conflicts, "conflict copy", "conflict copies")} to settle (${view.conflicts.memory} memory, ${view.conflicts.instructions} instruction ${view.conflicts.instructions === 1 ? "file" : "files"}). On ${hub}, run ${NAME} memory conflicts list, then resolve each`);
   }
   if (view.unresolved) {
     add("memory_folder_unresolved", view.unresolved,
@@ -37,7 +37,7 @@ function memoryNeeds(view: Omit<MemoryView, "needs">, codes: string[], hub: stri
     add("memory_mirror_diverged", 1, `The memory mirror has history ${hub} cannot merge. Run ${NAME} memory status there for the command that settles it`);
   }
   if (!view.watcher) {
-    add("memory_watcher_off", 1, `The watcher is off on ${hub}, so memory syncs only when someone runs ${NAME} memory sync there. Turn it on with ${NAME} install <repo-url> --watch`);
+    add("memory_watcher_off", 1, `The watcher is off on ${hub}, so memory syncs only on demand. Turn it on with ${NAME} install <repo-url> --watch`);
   } else if (!view.lastPush || now - Date.parse(view.lastPush) > STALE_MS) {
     add("memory_stale", 1, `Memory on ${hub} has not pushed ${view.lastPush ? "for over a day" : "yet"}. Run ${NAME} memory sync there and read its Needs you`);
   }

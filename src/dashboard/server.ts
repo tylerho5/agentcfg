@@ -213,7 +213,7 @@ export function dashboardServer(o: ServerOptions): Server {
       const issued = plans.get(plan);
       plans.delete(plan);
       if (!issued || issued.expires <= Date.now() || issued.argv !== JSON.stringify(argv)) {
-        throw new HttpError(409, "There is no current plan for this change. Ask for the plan again before applying it");
+        throw new HttpError(409, "This plan expired or was already used. Run the change again");
       }
       // The command pulls, resolves its sources and plans again, and writes only if that plan digests as the one shown.
       const done = await call(argv, "--yes", issued.digest);
