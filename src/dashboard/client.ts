@@ -106,7 +106,7 @@ async function api<T>(method: "GET" | "POST", path: string, body?: unknown): Pro
     });
   } catch {
     const hub = state.overview?.device ?? "the hub";
-    throw new Error(`Could not reach the dashboard at ${location.host}. Check that agentcfg serve is still running on ${hub}.`);
+    throw new Error(`Could not reach ${location.host}. Check that agentcfg serve is running on ${hub}.`);
   }
   const value = (await r.json().catch(() => ({ error: `HTTP ${r.status}` }))) as T & { error?: string };
   if (r.status === 401) throw new Unauthorized(value.error ?? "Unauthorized");
@@ -153,7 +153,7 @@ function need<K extends LoadKey>(k: K): Loaded[K] | undefined {
       data[k] = v;
       delete failed[k];
     }, (e: unknown) => {
-      if (e instanceof Unauthorized) signOut("The hub did not accept the saved token. Enter the current one.");
+      if (e instanceof Unauthorized) signOut("The saved token was rejected. Enter the current one.");
       else failed[k] = message(e);
     }).finally(() => {
       pending.delete(k);
@@ -174,8 +174,8 @@ async function work(job: () => Promise<void>) {
   try {
     await job();
   } catch (e) {
-    if (e instanceof Unauthorized) signOut("The hub did not accept the saved token. Enter the current one.");
-    else state.notice = { title: "That did not go through", tone: "error", message: message(e) };
+    if (e instanceof Unauthorized) signOut("The saved token was rejected. Enter the current one.");
+    else state.notice = { title: "Action failed", tone: "error", message: message(e) };
   } finally {
     state.busy = false;
     render();
@@ -229,8 +229,8 @@ const entryDiff = (r: CommandJson) => r.changed.filter((c) => c.entry).map((c) =
 function commitLine(r: CommandJson): HTMLElement | null {
   if (!r.commit) return null;
   const sha = h("code", {}, r.commit.slice(0, 7));
-  if (r.pushed) return h("p", { class: "commit" }, "Committed ", sha, " and pushed. Other devices take it at their next sync.");
-  if (r.pushed === false) return h("p", { class: "commit" }, "Committed ", sha, ". It is not pushed yet; the next sync retries.");
+  if (r.pushed) return h("p", { class: "commit" }, "Committed ", sha, " and pushed.");
+  if (r.pushed === false) return h("p", { class: "commit" }, "Committed ", sha, ". Not pushed yet; the next sync retries.");
   return h("p", { class: "commit" }, "Committed ", sha, ".");
 }
 
@@ -291,9 +291,9 @@ function dialog(body: Child[], actions: (close: (value: boolean) => void) => HTM
 function confirmPlan(o: Outcome, changed: boolean): Promise<boolean> {
   const r = o.result!;
   return dialog([
-    h("h2", {}, "Confirm this change"),
-    changed ? h("p", { class: "notice attn", role: "status" }, "The plan changed since you last looked. Review it again.") : null,
-    h("p", { class: "muted" }, h("code", {}, `agentcfg ${o.argv.join(" ")}`), ` makes ${plural(r.effect.length, "change")}. Your policy, skills repo and agent config stay as they are until you apply it.`),
+    h("h2", {}, "Confirm change"),
+    changed ? h("p", { class: "notice attn", role: "status" }, "The plan changed. Review it again.") : null,
+    h("p", { class: "muted" }, h("code", {}, `agentcfg ${o.argv.join(" ")}`), ` makes ${plural(r.effect.length, "change")}.`),
     needsList(r, ["confirmation_required"]),
     ...entryDiff(r),
     r.effect.length ? effectTable(r) : null,
@@ -309,7 +309,7 @@ async function settle(title: string, o: Outcome) {
   let changed = false;
   while (o.confirm && o.plan && o.result) {
     if (!(await confirmPlan(o, changed))) {
-      state.notice = { title, tone: "ok", message: "Cancelled. Your policy, skills repo and agent config are unchanged" };
+      state.notice = { title, tone: "ok", message: "Cancelled. Nothing changed" };
       return;
     }
     try {
@@ -319,7 +319,7 @@ async function settle(title: string, o: Outcome) {
       o = e.outcome;
       changed = true;
       if (!(o.confirm && o.plan && o.result)) {
-        state.notice = { title, tone: "attn", message: "The plan changed since you reviewed it, so nothing was applied. Run the change again", outcome: o };
+        state.notice = { title, tone: "attn", message: "The plan changed, so nothing was applied. Run the change again", outcome: o };
         return;
       }
     }
@@ -365,7 +365,7 @@ function toggle(row: Row, agents: string[]) {
   const have = agents.filter((a) => row.cells[a]?.state !== "n/a");
   const locked = (have.length ? have : agents).map((a) => row.cells[a]?.readOnly).find((r) => r);
   if (locked) {
-    state.notice = { title: row.item, tone: "attn", message: `Read-only here: ${locked.reason}` };
+    state.notice = { title: row.item, tone: "attn", message: `Read-only: ${locked.reason}` };
     return render();
   }
   void work(async () => {
@@ -380,7 +380,7 @@ function explain(row: Row) {
   if (!g) return;
   const p = g.project;
   const repo = state.gridKey;
-  const body = h("div", { class: "result" }, h("p", { class: "muted" }, "Explaining…"));
+  const body = h("div", { class: "result" }, h("p", { class: "muted" }, "Loading…"));
   void dialog([h("h2", {}, h("code", {}, row.item)), h("p", { class: "muted" }, `In ${p.identity ? p.name : "user scope"} on ${g.device}`), body],
     (close) => [h("button", { class: "btn", onclick: () => close(false), autofocus: true }, "Close")]);
   run(["explain", row.item, ...(repo ? ["--repo", repo] : [])]).then((o) => {
@@ -391,11 +391,11 @@ function explain(row: Row) {
         h("tr", {}, h("th", {}, "Agent"), h("th", {}, "Here"), h("th", {}, "Policy says")),
         ...o.result.effect.map((e) => {
           const c = row.cells[e.agent];
-          return h("tr", {}, h("td", {}, label(e.agent)), h("td", {}, c ? cellChip(c) : "–"), h("td", {}, e.after));
+          return h("tr", {}, h("td", {}, label(e.agent)), h("td", {}, c ? cellChip(c) : null), h("td", {}, e.after));
         }))),
       h("h3", {}, "Why"), h("ul", {}, ...o.result.unchanged.map((u) => h("li", {}, u.reason))),
       ...(readOnly.length
-        ? [h("h3", {}, "Read-only here"), h("ul", {}, ...readOnly.map(([a, c]) => h("li", {}, `${label(a)}: ${c.readOnly!.reason}`)))]
+        ? [h("h3", {}, "Read-only"), h("ul", {}, ...readOnly.map(([a, c]) => h("li", {}, `${label(a)}: ${c.readOnly!.reason}`)))]
         : []));
   }, (e: unknown) => body.replaceChildren(h("p", { class: "error" }, message(e))));
 }
@@ -430,17 +430,17 @@ function sourceRun(alias: string, argv: string[]) {
 
 const GLYPH: Record<Cell["state"], string> = { on: "on", observed: "on", off: "off", repo: "repo", unset: "·", plugin: "plugin", "n/a": "n/a" };
 const cellClass = (s: Cell["state"]) => (s === "n/a" ? "na" : s);
+const STATE_TEXT: Record<Cell["state"], string> = { on: "on", observed: "on", off: "off", repo: "repo's own copy", unset: "no entry", plugin: "from a plugin", "n/a": "not installed" };
 const cellChip = (c: Cell) => h("span", { class: `cell static ${cellClass(c.state)}` }, GLYPH[c.state]);
 
 function cellButton(row: Row, agent: string): HTMLElement {
   const c = row.cells[agent]!;
   const mark = c.tracked ? "T" : c.readOnly && c.state !== "plugin" && c.state !== "n/a" ? "R" : "";
-  const title = [
-    `${row.item} for ${label(agent)}: ${c.state === "observed" ? "on, as installed (no entry)" : c.state}`,
-    c.readOnly ? `Read-only: ${c.readOnly.reason}` : c.ships ? "The repo ships this item; click cycles on, repo, off" : "Click to toggle",
-  ].join("\n");
+  // The glyph and the row and column already show the state, so the tooltip carries only what they do not.
+  const title = c.readOnly ? `Read-only: ${c.readOnly.reason}` : c.state === "observed" ? "No entry, on as installed" : c.ships ? "Cycles on, repo, off" : null;
   return h("button", {
-    class: `cell ${cellClass(c.state)}`, title, "aria-label": title, "aria-disabled": c.readOnly ? "true" : false,
+    class: `cell ${cellClass(c.state)}`, title, "aria-label": `${row.item}, ${label(agent)}: ${STATE_TEXT[c.state]}${title ? `. ${title}` : ""}`,
+    "aria-disabled": c.readOnly ? "true" : false,
     onclick: () => toggle(row, [agent]),
   }, GLYPH[c.state], mark ? h("span", { class: "mark", "aria-hidden": "true" }, mark) : null);
 }
@@ -477,38 +477,37 @@ function gridView(): HTMLElement {
   });
   // Another device's column is only worth a control when there is another device to show.
   const device = o.devices.length > 1
-    ? h("select", { "aria-label": "Show the inventory of", onchange: (e: Event) => reselect(state.project, (e.target as HTMLSelectElement).value) },
-      ...o.devices.map((d) => h("option", { value: d, selected: d === shown }, d === o.device ? `${d} (this hub)` : `${d} (view only)`)))
+    ? h("select", { "aria-label": "Device", onchange: (e: Event) => reselect(state.project, (e.target as HTMLSelectElement).value) },
+      ...o.devices.map((d) => h("option", { value: d, selected: d === shown }, d === o.device ? d : `${d} (read-only)`)))
     : null;
   return h("section", { class: "panel grid" },
     h("div", { class: "gridhead" },
-      h("div", { class: "title" }, h("h2", {}, p.identity ? p.name : "User scope"), h("div", { class: "id" }, p.identity ?? "Every agent, outside any repo")),
+      h("div", { class: "title" }, h("h2", {}, p.identity ? p.name : "User scope"), p.identity ? h("div", { class: "id" }, p.identity) : null),
       h("div", { class: "tools" }, filter, device)),
-    viewOnly ? h("p", { class: "viewonly" }, `Showing what ${shown} last recorded. Cells are read-only; changes apply on ${o.device}.`) : null,
+    viewOnly ? h("p", { class: "viewonly" }, `${shown}'s last recorded inventory. Read-only.`) : null,
     h("div", { class: "scroll" }, g
       ? rows.length
         ? h("table", { class: "reach" },
           h("tr", {}, h("th", { scope: "col" }, "Item"), ...o.agents.map((a) => h("th", { scope: "col" }, a.label)), h("th", { scope: "col", class: "allhead" }, h("span", { class: "sr" }, "Every agent"))),
           ...body)
-        : h("p", { class: "empty" }, g.rows.length ? `No item matches “${state.filter}”.` : "No managed items in this scope.")
+        : h("p", { class: "empty" }, g.rows.length ? `No item matches “${state.filter}”.` : "No managed items here.")
       : h("p", { class: "empty" }, "Loading…")),
     h("div", { class: "legend" },
       ...([["on", "on"], ["off", "off"], ["repo", "repo's own copy"], ["unset", "no entry"], ["plugin", "from a plugin"], ["na", "not installed"]] as const)
         .map(([cls, text]) => h("span", {}, h("span", { class: `cell static ${cls}` }, GLYPH[cls === "na" ? "n/a" : cls]), text)),
       h("span", {}, h("span", { class: "mark" }, "R"), "read-only"),
-      h("span", {}, h("span", { class: "mark" }, "T"), "set by a tracked project file")),
-    viewOnly ? null : h("p", { class: "note" }, o.note));
+      h("span", {}, h("span", { class: "mark" }, "T"), "set by a tracked file")));
 }
 
 function reachView(): HTMLElement {
   const o = state.overview!;
   const list = [...o.projects, ...state.opened.filter((x) => !o.projects.some((p) => sameProject(p, x)))];
-  const input = h("input", { placeholder: "Checkout path", "aria-label": "Open a checkout by its path on the hub" }) as HTMLInputElement;
+  const input = h("input", { placeholder: "Checkout path", "aria-label": "Checkout path on the hub" }) as HTMLInputElement;
   const current = (p: Project) => !!state.project && (p.identity === null ? state.project.identity === null : sameProject(state.project, p));
   return h("div", { class: "layout" },
     h("nav", { class: "panel projects", "aria-label": "Scopes" },
       h("ul", {}, ...list.map((p) => h("li", {}, h("button", {
-        "aria-current": current(p) ? "true" : false, title: p.identity ?? "Every agent, outside any repo", onclick: () => selectProject(p),
+        "aria-current": current(p) ? "true" : false, title: p.identity ?? undefined, onclick: () => selectProject(p),
       }, p.identity ? p.name : "User scope")))),
       h("form", { onsubmit: (e: Event) => { e.preventDefault(); if (input.value.trim()) openPath(input.value.trim()); } },
         input, h("button", { class: "btn" }, "Open"))),
@@ -519,7 +518,7 @@ function reachView(): HTMLElement {
 
 // Colors added and removed lines; hunk headers stay muted.
 function patchView(patch: string): HTMLElement {
-  if (!patch) return h("pre", { class: "patch" }, "(no textual change)");
+  if (!patch) return h("pre", { class: "patch" }, "No text changes");
   const kind = (l: string) => (l.startsWith("+++") || l.startsWith("---") || l.startsWith("diff ") || l.startsWith("index ") ? "meta"
     : l.startsWith("@@") ? "hunk" : l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : "");
   return h("pre", { class: "patch" }, ...patch.replace(/\n$/, "").split("\n").map((l) => h("span", { class: kind(l) }, `${l}\n`)));
@@ -561,14 +560,13 @@ function sourceCard(s: SourceView): HTMLElement {
         h("h2", {}, h("code", {}, `source:${s.alias}`)),
         h("div", { class: "pills" },
           behind,
-          h("span", { class: "pill" }, s.follow ? `follows ${s.ref}` : `pinned on ${s.ref}`),
-          h("span", { class: "pill", title: s.pin }, h("code", {}, s.pin.slice(0, 7))),
+          h("span", { class: "pill", title: s.pin }, s.follow ? `follows ${s.ref}` : `pinned on ${s.ref}`, h("code", {}, s.pin.slice(0, 7))),
           h("span", { class: `pill ${s.reach === "off" ? "refused" : ""}` }, s.reach === "on" ? "on everywhere" : s.reach === "off" ? "off" : "on for some"))),
       h("div", { class: "sourceactions" },
-        h("button", { class: "btn", disabled: state.busy, onclick: () => checkUpstream(s.alias), title: `Fetch ${s.ref} and list what changed since the pin` }, "Check upstream"),
+        h("button", { class: "btn", disabled: state.busy, onclick: () => checkUpstream(s.alias), title: `Fetch ${s.ref} and show changes since the pin` }, "Check upstream"),
         button(s.behind ? `Update to ${s.ref}` : "Update pin", ["update", s.alias], {
           class: `btn${s.behind ? " primary" : ""}`,
-          title: s.follow ? "Move the pin to the head now instead of at the next sync" : `Move the pin to the head of ${s.ref}`,
+          title: s.follow ? "Move the pin now instead of at the next sync" : undefined,
         }),
         button(s.follow ? "Stop following" : `Follow ${s.ref}`, ["update", s.alias, s.follow ? "--no-follow" : "--follow"]),
         s.reach === "on" ? null : button(s.reach === "some" ? "On everywhere" : "Turn on", ["on", s.alias]),
@@ -577,7 +575,7 @@ function sourceCard(s: SourceView): HTMLElement {
       ...row("Repository", h("code", {}, s.repo)),
       ...row("Skills", s.skills
         ? `${s.skills.length} in ${s.skillsPath || "the repo root"}${s.pick ? `, taking only ${s.pick.join(", ")}` : ""}`
-        : "Not fetched on this hub yet"),
+        : "Not fetched"),
       ...(s.changedSkills.length ? row("Changed upstream", s.changedSkills.join(", ")) : []),
       ...(s.exclude.length ? row("Left out", s.exclude.join(", ")) : []),
       ...(modes.length ? row("Native for", modes.map(([a]) => label(a)).join(", ")) : [])),
@@ -588,12 +586,10 @@ function sourcesView(): HTMLElement {
   const sources = need("sources");
   if (!sources) return failed.sources ? h("p", { class: "empty error" }, failed.sources) : h("p", { class: "empty" }, "Loading…");
   if (!sources.length) {
-    return h("section", { class: "panel section" }, h("h2", {}, "No upstream sources"),
-      h("p", { class: "muted" }, "A source pins another repo's skills. Add one on the hub with ", h("code", {}, "agentcfg source add <alias> <repo-url>"), "."));
+    return h("section", { class: "panel section" }, h("h2", {}, "No sources"),
+      h("p", { class: "muted" }, "Add one on the hub with ", h("code", {}, "agentcfg source add <alias> <repo-url>"), "."));
   }
-  return h("div", { class: "stack" },
-    h("p", { class: "lede" }, `Behind counts come from the last fetch on ${state.overview!.device}. Check upstream fetches and shows the patch of each changed skill.`),
-    ...sources.map(sourceCard));
+  return h("div", { class: "stack" }, ...sources.map(sourceCard));
 }
 
 // ---- health -------------------------------------------------------------------------------------------------
@@ -630,19 +626,18 @@ function needsSection(): HTMLElement {
   const checking = pending.has("status") || pending.has("memory");
   return h("section", { class: "panel section", id: "needs", tabindex: -1, "aria-label": "Needs you" },
     h("div", { class: "sectionhead" },
-      h("div", { class: "title" }, h("h2", {}, items.length ? "Needs you" : `${o.device} is healthy`),
-        h("p", { class: "muted" }, "From agentcfg status and memory status on the hub.")),
+      h("div", { class: "title" }, h("h2", {}, items.length ? "Needs you" : `${o.device} is healthy`)),
       h("div", { class: "sourceactions" },
         h("button", { class: "btn", disabled: state.busy || checking, onclick: () => { invalidate("status", "memory", "trends"); render(); } }, checking ? "Checking…" : "Check again"))),
     failure ? h("p", { class: "error" }, failure) : null,
     items.length ? h("ul", { class: "needs" }, ...items.map((a) => h("li", {}, a)))
     : loading ? h("p", { class: "muted" }, "Checking…")
-    : h("p", { class: "healthy" }, inSync ? `${inSync.reason}. Memory sync has nothing waiting.` : "Nothing needs you."),
+    : inSync ? h("p", { class: "healthy" }, `${inSync.reason}.`) : null,
     notes.length ? h("ul", { class: "muted notes" }, ...notes.map((u) => h("li", {}, `${u.reason}.`))) : null);
 }
 
 const tile = (labelText: string, value: Child, sub: Child, tone = "") =>
-  h("div", { class: `panel tile ${tone}` }, h("div", { class: "tilelabel" }, labelText), h("div", { class: "tilevalue" }, value), h("div", { class: "tilesub" }, sub));
+  h("div", { class: `panel tile ${tone}` }, h("div", { class: "tilelabel" }, labelText), h("div", { class: "tilevalue" }, value), sub ? h("div", { class: "tilesub" }, sub) : null);
 
 // Three answers before any detail: is the hub's sync loop running, is memory moving, is anything waiting on you.
 function tilesSection(): HTMLElement {
@@ -652,41 +647,31 @@ function tilesSection(): HTMLElement {
   const stale = (iso: string | null | undefined) => !iso || Date.now() - Date.parse(iso) > 86_400_000;
   const failures = t ? t.totals.syncFailed : 0;
   const conflicts = m ? m.conflicts.memory + m.conflicts.instructions : 0;
-  const collided = t ? t.totals.merges + t.totals.conflictCopies : 0;
   return h("div", { class: "tiles" },
     tile("Last good hub sync", t ? (lastOk ? ago(lastOk) : "Never") : "…",
-      t ? `${failures ? `${plural(failures, "failed run")} of ${t.totals.syncRuns}` : `${plural(t.totals.syncRuns, "run")}, none failed`} in ${t.days.length} days` : "",
+      t ? `${!t.totals.syncRuns ? "No runs" : failures ? `${failures} of ${plural(t.totals.syncRuns, "run")} failed` : "No failed runs"} in ${t.days.length} days` : null,
       t && stale(lastOk) ? "warn" : ""),
     tile("Memory last pushed", m ? (!m.installed ? "Not set up" : m.lastPush ? ago(m.lastPush) : "Never") : "…",
-      m ? (!m.installed ? "No memory repo on the hub" : m.watcher ? "The watcher syncs memory on change" : "Watcher off: syncs only on demand") : "",
+      m?.installed && !m.watcher ? "Watcher off" : null,
       m && m.installed && (stale(m.lastPush) || !m.watcher) ? "warn" : ""),
-    tile("Conflict copies waiting", m ? String(conflicts) : "…",
-      t && collided ? `${t.totals.conflictCopies} of ${plural(collided, "colliding edit")} in ${t.days.length} days needed a person` : m ? "No colliding edits recorded" : "",
-      conflicts ? "warn" : ""));
+    tile("Conflict copies waiting", m ? String(conflicts) : "…", null, conflicts ? "warn" : ""));
 }
 
-// One row per device with the times the repos record. None of them says a device has applied the hub's latest change:
-// only the hub's own journal records sync runs, and no record holds the revision another device applied.
+// No record says whether a device has applied the hub's latest change, so no column claims it.
 function devicesSection(): HTMLElement {
   const ds = need("devices");
   const m = need("memory");
-  const t = need("trends");
   const o = state.overview!;
   const memoryOf = (d: string) => m?.devices.find((x) => x.device === d)?.lastCommit ?? null;
-  const freshness = (iso: string | null, never: string) => iso
-    ? h("span", { class: "when" }, when(iso))
-    : h("span", { class: "muted" }, never);
-  const caughtUp = (name: string) => name === o.device
-    ? (t?.totals.lastOkSync ? h("span", { class: "when" }, "Last good sync ", when(t.totals.lastOkSync)) : h("span", { class: "muted" }, t ? "No good sync recorded" : "…"))
-    : h("span", { class: "muted", title: "No record shows the revision this device applied or when it last synced successfully" }, "Unknown");
+  const freshness = (iso: string | null) => iso ? h("span", { class: "when" }, when(iso)) : h("span", { class: "muted" }, "Never");
   const names = [...new Set([...(ds ?? []).map((d) => d.device), ...(m?.devices ?? []).map((d) => d.device)])];
+  const memory = !!m?.installed;
   return h("section", { class: "panel section" },
-    h("div", { class: "sectionhead" }, h("div", { class: "title" }, h("h2", {}, "Devices"),
-      h("p", { class: "muted" }, `Whether another device has taken a change is not recorded, so it shows as unknown. Config changed is when its inventory last differed; it does not move while nothing changes. Last memory commit is when a memory pass last committed there, before it pushed. Only ${o.device}'s own sync runs are journaled.`))),
+    h("div", { class: "sectionhead" }, h("div", { class: "title" }, h("h2", {}, "Devices"))),
     failed.devices ? h("p", { class: "error" }, failed.devices)
     : !ds ? h("p", { class: "muted" }, "Loading…")
     : h("div", { class: "scroll" }, h("table", { class: "devicetable" },
-      h("tr", {}, ...["Device", "Config changed", "Last memory commit", "Caught up with the hub", "Plugins"].map((t) => h("th", { scope: "col" }, t))),
+      h("tr", {}, ...["Device", "Inventory changed", memory && "Last memory commit", "Plugins"].filter((x) => x).map((x) => h("th", { scope: "col" }, x as string))),
       ...names.map((name) => {
         const d = ds.find((x) => x.device === name);
         const agents = [...new Set((d?.plugins ?? []).map((p) => p.agent))];
@@ -695,13 +680,12 @@ function devicesSection(): HTMLElement {
             ...agents.map((a) => h("div", { class: "group" }, h("h3", {}, label(a)),
               h("ul", {}, ...d.plugins.filter((p) => p.agent === a).map((p) => h("li", {}, h("code", {}, p.id), ` ${p.scope}${p.enabled ? "" : ", disabled"}`))))),
             d.external.length ? h("div", { class: "group" }, h("h3", {}, "Connectors and team skills"), h("ul", {}, ...d.external.map((x) => h("li", {}, h("code", {}, x))))) : null)
-          : h("span", { class: "muted" }, "None recorded");
+          : h("span", { class: "muted" }, "None");
         return h("tr", {},
           h("th", { scope: "row" }, h("span", { class: "name" }, name), " ", d?.hub || o.hub?.device === name ? h("span", { class: "pill hub" }, "hub") : null),
           // A device writes a record only once it has a plugin or connector to record.
-          h("td", {}, freshness(d?.observedAt || null, "No record yet")),
-          h("td", {}, m?.installed ? freshness(memoryOf(name), "None") : h("span", { class: "muted" }, "–")),
-          h("td", {}, caughtUp(name)),
+          h("td", {}, freshness(d?.observedAt || null)),
+          memory ? h("td", {}, freshness(memoryOf(name))) : null,
           h("td", {}, plugins));
       }))));
 }
@@ -724,7 +708,7 @@ function niceMax(n: number): number {
 const shortDay = (day: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
 
 // Stacked columns, one per day, from a shared baseline; the whole day slot is the hover and focus target.
-function columnChart(title: string, sub: string, days: string[], series: Series[], unit: string): HTMLElement {
+function columnChart(title: string, sub: string | null, days: string[], series: Series[], unit: string): HTMLElement {
   const totals = days.map((_, i) => series.reduce((s, x) => s + x.values[i]!, 0));
   const top = niceMax(Math.max(...totals));
   const tip = h("div", { class: "tip", role: "status", hidden: true });
@@ -753,9 +737,9 @@ function columnChart(title: string, sub: string, days: string[], series: Series[
   const labelAt = (i: number) => i === 0 || i === days.length - 1 || i === Math.floor((days.length - 1) / 2);
   return h("section", { class: "panel chart" },
     h("h3", { class: "charttitle" }, title),
-    h("p", { class: "muted chartsub" }, sub),
+    sub ? h("p", { class: "muted chartsub" }, sub) : null,
     series.length > 1 ? h("div", { class: "legend" }, ...series.map((s) => h("span", {}, h("span", { class: `swatch ${s.cls}` }), s.label))) : null,
-    !totals.some((t) => t > 0) ? h("p", { class: "muted empty" }, `No ${unit} recorded in these ${days.length} days.`) : h("div", { class: "plotwrap" },
+    !totals.some((t) => t > 0) ? h("p", { class: "muted empty" }, `No ${unit} in ${days.length} days.`) : h("div", { class: "plotwrap" },
       h("div", { class: "yaxis", "aria-hidden": "true" }, ...ticks.map((t) => h("span", {}, String(t)))),
       h("div", { class: "plot" }, ...ticks.map((_, i) => h("div", { class: "grid", style: `top:${(i / (ticks.length - 1)) * 100}%` })), ...cols, tip),
       h("div", { class: "xaxis", "aria-hidden": "true" }, ...days.map((d, i) => h("span", {}, labelAt(i) ? shortDay(d) : "")))),
@@ -767,27 +751,23 @@ function columnChart(title: string, sub: string, days: string[], series: Series[
 
 function trendsSection(): HTMLElement {
   const t = need("trends");
-  if (!t) return h("p", { class: "muted" }, failed.trends ?? "Loading history…");
-  const refused = t.totals.pushesRefused ? `. ${plural(t.totals.pushesRefused, "push", "pushes")} was refused by the remote` : "";
+  if (!t) return h("p", { class: "muted" }, failed.trends ?? "Loading…");
   return h("div", { class: "charts" },
-    columnChart("Hub sync runs per day", `${plural(t.totals.syncRuns, "run")}, ${t.totals.syncFailed} did not finish cleanly${refused}. A run fails when its pull, commit or render fails, when its push is refused, or when the policy could not be read or is invalid. Every refused push is also counted in its own series. A day with no runs means the hub's sync loop did not run.`,
-      t.days, [
+    columnChart("Hub sync runs", null, t.days, [
         { label: "Succeeded", cls: "s1", values: t.sync.map((d) => d.ok) },
         { label: "Failed", cls: "bad", values: t.sync.map((d) => d.failed) },
         { label: "Push refused", cls: "amber", values: t.sync.map((d) => d.pushRefused) },
       ], "sync runs"),
-    columnChart("Memory commits synced per day", `${plural(t.totals.memoryCommits, "commit")} pushed or pulled in ${plural(t.totals.memoryActivePasses, "pass", "passes")} that moved something, ${plural(t.totals.conflictCopies, "conflict copy", "conflict copies")}, ${t.totals.memoryFailed} failed. Passes that found nothing to do are not recorded.`,
-      t.days, [{ label: "Commits", cls: "s1", values: t.memory.map((d) => d.commits) }], "memory commits"));
+    columnChart("Memory commits synced", t.totals.memoryFailed ? `${plural(t.totals.memoryFailed, "pass", "passes")} failed` : null, t.days, [{ label: "Commits", cls: "s1", values: t.memory.map((d) => d.commits) }], "memory commits"));
 }
 
 // Read-only: settling a conflict copy means reading the two versions, and their names and contents stay on the hub.
+// The tiles carry the last push and the conflict count, and Needs you says how to settle them.
 function memorySection(): HTMLElement {
   const m = need("memory");
-  const o = state.overview!;
   const row = (k: string, v: Child) => [h("dt", {}, k), h("dd", {}, v)];
   return h("section", { class: "panel section" },
-    h("div", { class: "sectionhead" }, h("div", { class: "title" }, h("h2", {}, "Memory stores"),
-      h("p", { class: "muted" }, `Read-only here. File names and contents stay on ${o.device}; settle conflict copies there with agentcfg memory conflicts list and resolve.`))),
+    h("div", { class: "sectionhead" }, h("div", { class: "title" }, h("h2", {}, "Memory"))),
     failed.memory ? h("p", { class: "error" }, failed.memory)
     : !m ? h("p", { class: "muted" }, "Loading…")
     : !m.installed ? h("p", { class: "muted" }, `${m.why}.`)
@@ -798,10 +778,8 @@ function memorySection(): HTMLElement {
         h("span", { class: "muted" }, plural(s.folders, "folder"))))),
       h("dl", { class: "kv" },
         ...row("Last pull", m.lastPull ? when(m.lastPull) : "Never"),
-        ...row("Last push", m.lastPush ? when(m.lastPush) : "Never"),
         ...row("Held for other devices", plural(m.held, "project")),
-        ...row("Unresolved folders", String(m.unresolved)),
-        ...row("Conflict copies", `${m.conflicts.memory} memory, ${m.conflicts.instructions} instruction ${m.conflicts.instructions === 1 ? "file" : "files"}`))));
+        ...row("Unresolved folders", String(m.unresolved)))));
 }
 
 // One render writes a link per item and agent; rows that share a moment and a change read as one.
@@ -841,15 +819,14 @@ function activitySection(): HTMLElement {
         h("td", {}, `${agents.length === all && all > 1 ? "Every agent" : agents.map(label).join(", ")}, ${e.scope ?? ""}`),
         h("td", {}, `${e.before ?? ""} → ${e.after ?? ""}`, e.reason_code ? h("span", { class: "muted" }, ` ${e.reason_code}`) : null));
   return h("section", { class: "panel section" },
-    h("div", { class: "sectionhead" }, h("div", { class: "title" }, h("h2", {}, "Recent activity"),
-      h("p", { class: "muted" }, `Policy commits, memory passes and the changes ${state.overview!.device} wrote to agent config, newest first.`))),
+    h("div", { class: "sectionhead" }, h("div", { class: "title" }, h("h2", {}, "Recent activity"))),
     failed.log ? h("p", { class: "error" }, failed.log)
     : !log ? h("p", { class: "muted" }, "Loading…")
-    : !events.length ? h("p", { class: "muted" }, "Nothing recorded on this hub yet.")
+    : !events.length ? h("p", { class: "muted" }, "No activity yet.")
     : h("div", {},
       h("div", { class: "scroll" }, h("table", { class: "activity" }, h("tr", {}, ...["When", "Item", "Agent, scope", "Change"].map((t) => h("th", { scope: "col" }, t))), ...shown.map(line))),
       events.length > shown.length
-        ? h("button", { class: "btn more", onclick: () => { state.logLimit += 50; render(); } }, `Show ${Math.min(50, events.length - shown.length)} more of ${events.length - shown.length}`)
+        ? h("button", { class: "btn more", onclick: () => { state.logLimit += 50; render(); } }, `Show ${Math.min(50, events.length - shown.length)} more`)
         : null));
 }
 
@@ -872,7 +849,7 @@ function healthChip(): HTMLElement {
   const { pending: loading, failure, items } = needsItems();
   const n = items.length;
   const [cls, text] = failure ? ["error", "Status failed"] : n ? ["planned", `${n} need${n === 1 ? "s" : ""} you`] : loading ? ["", "Checking…"] : ["applied", "Healthy"];
-  return h("button", { class: `chip pill ${cls}`, onclick: openNeeds, title: "Open Needs you" }, text);
+  return h("button", { class: `chip pill ${cls}`, onclick: openNeeds, title: "Go to Needs you" }, text);
 }
 
 function loginView(): HTMLElement {
@@ -890,8 +867,8 @@ function loginView(): HTMLElement {
   },
   h("h1", {}, "agentcfg"),
   state.authError ? h("p", { class: "error", role: "alert" }, state.authError) : null,
-  h("p", { class: "muted" }, "Enter the hub's dashboard token. On the hub, ", h("code", { class: "nowrap" }, "agentcfg ui --print"), " prints a link that carries it."),
-  input, h("button", { class: "btn primary" }, "Open the dashboard"));
+  h("p", { class: "muted" }, "Enter the dashboard token. ", h("code", { class: "nowrap" }, "agentcfg ui --print"), " on the hub prints a link with it."),
+  input, h("button", { class: "btn primary" }, "Open dashboard"));
 }
 
 const VIEWS: Record<Tab, () => HTMLElement> = { reach: reachView, sources: sourcesView, health: healthView };
@@ -906,11 +883,11 @@ function render() {
     h("div", { class: "brand" },
       h("span", { class: "logo" }, "agentcfg"),
       h("span", { class: "where" }, o.device, o.hub?.device === o.device ? h("span", { class: "pill hub" }, "hub") : null),
-      elsewhere ? h("a", { class: "pill", href: `${elsewhere.url}/`, title: `The hub is ${elsewhere.device}; changes made here stay on ${o.device} until it syncs` }, `Hub: ${elsewhere.device}`) : null),
+      elsewhere ? h("a", { class: "pill", href: `${elsewhere.url}/`, title: `Changes made here stay on ${o.device} until it syncs` }, `Hub: ${elsewhere.device}`) : null),
     h("nav", { class: "tabs", "aria-label": "Views" },
       ...TABS.map(([id, text]) => h("button", { "aria-current": state.tab === id ? "page" : false, onclick: () => go(id) }, text))),
     h("div", { class: "status" }, healthChip(),
-      h("button", { class: "btn primary", disabled: state.busy, onclick: sync, title: "Pull, commit and push this hub's policy, then render it" }, state.busy ? "Working…" : "Sync now")));
+      h("button", { class: "btn primary", disabled: state.busy, onclick: sync }, state.busy ? "Working…" : "Sync now")));
   // A re-render replaces every element, so focus on an element with an id moves to its replacement.
   const focused = document.activeElement?.id;
   app.replaceChildren(header, h("main", { class: state.busy ? "busy" : "", "aria-busy": state.busy ? "true" : false },

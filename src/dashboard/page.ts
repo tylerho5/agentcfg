@@ -97,7 +97,6 @@ main.busy { opacity: .72; }
 .panel { background: var(--panel); border-radius: var(--r-panel); box-shadow: var(--shadow-border); }
 .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .empty { padding: 28px 16px; color: var(--muted); }
-.lede { margin: 0; color: var(--muted); }
 
 /* Notice: the outcome of the last action */
 .notice { margin-bottom: 16px; padding: 12px 12px 12px 16px; border-radius: var(--r-panel); background: var(--panel); box-shadow: var(--shadow-border); border-left: 3px solid var(--ok); }
@@ -129,7 +128,7 @@ tr:last-child > td, tr:last-child > th { border-bottom: 0; }
   transition: background-color 100ms ease-out; }
 .projects li button:hover { background: var(--hover); }
 .projects li button[aria-current="true"] { background: var(--repo-bg); color: var(--repo); font-weight: 600; }
-.projects form { display: flex; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.projects form { display: flex; gap: 6px; margin-top: 8px; }
 .projects input { flex: 1; min-width: 0; font-size: 13px; border-radius: var(--r-inner); }
 .projects .btn { border-radius: var(--r-inner); }
 .gridhead { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 16px; border-bottom: 1px solid var(--line); }
@@ -171,7 +170,6 @@ button.cell:hover { border-color: currentColor; }
 .allbtn:hover { background: var(--hover); color: var(--ink); }
 .legend { display: flex; gap: 6px 16px; flex-wrap: wrap; align-items: center; padding: 12px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12.5px; }
 .legend > span { display: inline-flex; align-items: center; gap: 6px; }
-.note { margin: 0; padding: 0 16px 14px; color: var(--muted); font-size: 12.5px; }
 
 /* Sources */
 .source .sourcehead, .sectionhead { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
@@ -221,8 +219,8 @@ ul.stores li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 /* Health: charts (series blue and critical red, validated in both modes) */
 .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
 .chart { padding: 16px; min-width: 0; }
-.charttitle { margin: 0; font-size: 15px; font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--ink); }
-.chartsub { margin: 4px 0 10px; font-size: 12.5px; }
+.charttitle { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
+.chartsub { margin: -6px 0 10px; font-size: 12.5px; }
 .chart .legend { padding: 0; margin: 0 0 10px; border: 0; }
 .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
 .s1 { background: var(--s1); }
