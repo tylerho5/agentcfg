@@ -31,6 +31,13 @@ it("ends a bare command at prose and punctuation, reads timestamps apart from co
   ]);
 });
 
+it("does not offer to copy a bare command whose arguments the prose cannot delimit", () => {
+  const copies = (text: string) => code(text).map((c) => c.copy);
+  expect(copies("notes.md changed after agentcfg edited it, so agentcfg left it. Run agentcfg park C:\\work\\app\\notes.md to keep your version.")).toEqual([false]);
+  expect(copies("Run agentcfg park /work/my app/notes.md to keep your version.")).toEqual([false]);
+  expect(copies("Run `agentcfg park /work/app/notes.md` to keep your version.")).toEqual([true]);
+});
+
 it("labels each copy button by the fewest words that tell the commands apart", () => {
   expect(copyLabels(["agentcfg sync"])).toEqual(["Copy"]);
   expect(copyLabels(["agentcfg memory status", "agentcfg memory sync"])).toEqual(["Copy memory status", "Copy memory sync"]);

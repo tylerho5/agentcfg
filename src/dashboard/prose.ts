@@ -36,7 +36,8 @@ function complete(command: string): boolean {
   return false;
 }
 
-// A backticked span is code exactly as written. Outside one, "agentcfg <command>" runs to the first word that reads as prose.
+// A backticked span is code exactly as written. Outside one, "agentcfg <command>" runs to the first word that reads as prose,
+// and is copyable only if it ends at a clean boundary and names no path, since unquoted prose cannot show where a path ends.
 export function prose(text: string): Span[] {
   const out: Span[] = [];
   const quoted = /`([^`\n]+)`/g;
@@ -64,9 +65,11 @@ function bare(text: string, out: Span[]) {
     const word = /\s+(\S+)/y;
     word.lastIndex = re.lastIndex;
     let end = re.lastIndex;
+    let clean = true;
     for (let w = word.exec(text); w; w = word.exec(text)) {
       const core = w[1]!.replace(/[,.;:)]+$/, "");
-      if (!core || core.includes("`") || STOP_WORDS.has(core) || /^[A-Z(]/.test(core)) break;
+      if (STOP_WORDS.has(core)) break;
+      if (!core || core.includes("`") || /^[A-Z(]/.test(core)) { clean = false; break; }
       words.push(core);
       end = w.index + w[0].length - (w[1]!.length - core.length);
       if (core !== w[1]) break;
@@ -74,7 +77,8 @@ function bare(text: string, out: Span[]) {
     // "agentcfg leaves it off" is prose about the tool, not a command.
     if (!COMMAND_NAMES.has(words[0] ?? "")) continue;
     const code = `agentcfg ${words.join(" ")}`;
-    out.push({ text: text.slice(at, m.index) }, { code, copy: complete(code) });
+    const path = words.slice(1).some((w) => /[\\/~]|^[A-Za-z]:/.test(w));
+    out.push({ text: text.slice(at, m.index) }, { code, copy: clean && !path && complete(code) });
     at = end;
     re.lastIndex = end;
   }
