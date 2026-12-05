@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { run } from "../../src/cli.js";
-import { COMMAND_NAMES, copyLabels, prose } from "../../src/dashboard/prose.js";
+import { COMMANDS, copyLabels, prose } from "../../src/dashboard/prose.js";
 
 const code = (text: string) => prose(text).flatMap((s) => ("code" in s ? [s] : []));
 
@@ -22,11 +22,11 @@ it("does not offer to copy a command with a placeholder, backticked or not", () 
   expect(code("Run `agentcfg source add <alias> <repo-url>` on the hub")).toEqual([{ code: "agentcfg source add <alias> <repo-url>", copy: false }]);
 });
 
-it("ends a bare command at prose and punctuation, and reads timestamps apart from commands", () => {
+it("ends a bare command at prose and punctuation, reads timestamps apart from commands, and copies only a command its words complete", () => {
   const text = "The last successful sync was at 2026-11-01T10:00:00Z, over an hour ago. Run agentcfg install-device again, then agentcfg sync.";
   expect(prose(text).filter((s) => !("text" in s))).toEqual([
     { time: "2026-11-01T10:00:00Z" },
-    { code: "agentcfg install-device", copy: true },
+    { code: "agentcfg install-device", copy: false },
     { code: "agentcfg sync", copy: true },
   ]);
 });
@@ -36,8 +36,28 @@ it("labels each copy button by the fewest words that tell the commands apart", (
   expect(copyLabels(["agentcfg memory status", "agentcfg memory sync"])).toEqual(["Copy memory status", "Copy memory sync"]);
 });
 
-it("knows the same top-level commands as agentcfg --help", async () => {
-  const help = (await run(["--help"])).stdout;
-  const listed = help.slice(help.indexOf("Commands:")).split("\n").flatMap((l) => /^ {2}([a-z][\w-]*)/.exec(l)?.[1] ?? []).filter((c) => c !== "help");
-  expect([...COMMAND_NAMES].sort()).toEqual(listed.sort());
+it("offers to copy a command only when the words before its options fill its arguments", () => {
+  const copies = (text: string) => code(text).map((c) => c.copy);
+  expect(copies("Run `agentcfg memory check-store notes --config memory.toml` there")).toEqual([true]);
+  expect(copies("Run `agentcfg source add tools` first")).toEqual([false]);
+  expect(copies("Run `agentcfg memory` to see")).toEqual([false]);
+  expect(copies("Run `agentcfg sync now`")).toEqual([false]);
+  expect(copies("Run `agentcfg park a.json b.json`")).toEqual([true]);
+});
+
+// Walks agentcfg --help down to each command that runs and reads the arguments it lists.
+async function helpArgs(path: string[] = [], out: Record<string, string> = {}): Promise<Record<string, string>> {
+  const help = (await run([...path, "--help"])).stdout;
+  for (const line of help.slice(help.indexOf("Commands:")).split("\n")) {
+    const m = /^ {2}([a-z][\w-]*)((?: (?:\[options\]|<[^>]+>|\[[^\]]+\]))*)/.exec(line);
+    if (!m || m[1] === "help") continue;
+    const sub = [...path, m[1]!];
+    if ((await run([...sub, "--help"])).stdout.includes("\nCommands:")) await helpArgs(sub, out);
+    else out[sub.join(" ")] = m[2]!.replace(" [options]", "").trim();
+  }
+  return out;
+}
+
+it("knows every command and its arguments as agentcfg --help lists them", async () => {
+  expect({ ...COMMANDS }).toEqual(await helpArgs());
 });
