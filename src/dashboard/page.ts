@@ -274,13 +274,12 @@ ul.facts { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-w
 .needspanel ul.needs li { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; padding: 4px 0; border-bottom: 1px dashed var(--line); }
 .needspanel ul.needs li:last-child { border-bottom: 0; }
 .needspanel ul.needs li::before { display: none; }
-.needtext { flex: 1 1 28ch; min-width: 0; }
+/* Needs you text and notes can carry long paths with no break point. */
+.needtext { flex: 1 1 28ch; min-width: 0; overflow-wrap: anywhere; }
 .needacts { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
-.needtext code, .notes code { overflow-wrap: anywhere; }
 .okline { display: flex; align-items: center; gap: 4px 1ch; flex-wrap: wrap; min-height: 24px; }
 .okline strong { font-weight: 600; }
 p.notes { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 12px 0 0; font-size: 12.5px; color: var(--muted); }
-/* Notes can carry long paths with no break point. */
 p.notes > span { min-width: 0; overflow-wrap: anywhere; }
 .noteslabel { font-weight: 600; color: var(--ink); }
 
