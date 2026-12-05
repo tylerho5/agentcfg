@@ -3,15 +3,38 @@
 // A run of CLI text: plain words, an ISO timestamp, or code. copy is true only for an agentcfg command that runs as written.
 export type Span = { text: string } | { time: string } | { code: string; copy: boolean };
 
-// The CLI's top-level commands; a test keeps this in step with agentcfg --help.
-export const COMMAND_NAMES = new Set([
-  "give", "only", "deny", "revoke", "fmt", "ignore", "unignore", "new", "adopt", "retire", "install", "group", "sync", "export-patch", "status",
-  "park", "login", "restore", "explain", "matrix", "log", "import", "install-device", "source", "secret", "memory", "serve", "ui", "watch",
-]);
+// Each command that runs, with its positional arguments as agentcfg --help prints them; a test keeps this in step with the CLI.
+export const COMMANDS: Readonly<Record<string, string>> = {
+  give: "<item>", only: "<item>", deny: "<item>", revoke: "<item>", fmt: "", ignore: "<item>", unignore: "<item>", new: "<skill>", adopt: "<path>",
+  retire: "<skill>", install: "<repo-url>", "group add": "<name>", "group edit": "<name>", "group remove": "<name>", sync: "", "export-patch": "<skill>",
+  status: "", park: "[files...]", login: "<server>", restore: "<server>", explain: "<item>", matrix: "", log: "", import: "", "install-device": "<repo-url>",
+  "source add": "<alias> <repo>", "source remove": "<alias>", "source on": "<alias>", "source off": "<alias>", "source mode": "<alias>",
+  "source update": "<alias>", "source diff": "<alias>", "secret set": "<name>", "memory install": "<repo-url>", "memory sync": "", "memory status": "",
+  "memory check-store": "<id>", "memory conflicts list": "", "memory conflicts show": "<conflict>", "memory conflicts resolve": "<conflict>",
+  "memory rm": "<path>", "memory instructions list": "", "memory instructions add": "<id>", "memory instructions remove": "<id>", serve: "", ui: "", watch: "",
+};
+const ARGS = new Map(Object.entries(COMMANDS));
+const COMMAND_NAMES = new Set([...ARGS.keys()].map((k) => k.split(" ")[0]!));
 
 const STOP_WORDS = new Set(["again", "then", "there", "to", "and", "on", "with", "from", "in", "once", "or", "for", "first", "here"]);
 const PLACEHOLDER = /<[^<>\s]+>/;
-const runnable = (command: string) => COMMAND_NAMES.has(command.split(/\s+/)[1] ?? "") && !PLACEHOLDER.test(command);
+
+// Runs as written: it names a whole command, the words before any option fill that command's arguments, and none is a <placeholder>.
+function complete(command: string): boolean {
+  if (PLACEHOLDER.test(command)) return false;
+  const words = command.split(/\s+/).slice(1);
+  for (let n = 1; n <= words.length; n++) {
+    const usage = ARGS.get(words.slice(0, n).join(" "));
+    if (usage === undefined) continue;
+    const rest = words.slice(n);
+    const option = rest.findIndex((w) => w.startsWith("-"));
+    const given = option < 0 ? rest.length : option;
+    const slots = usage.split(" ").filter(Boolean);
+    const most = slots.some((s) => s.endsWith("...]") || s.endsWith("...>")) ? Infinity : slots.length;
+    return given >= slots.filter((s) => s.startsWith("<")).length && given <= most;
+  }
+  return false;
+}
 
 // A backticked span is code exactly as written. Outside one, "agentcfg <command>" runs to the first word that reads as prose.
 export function prose(text: string): Span[] {
@@ -21,7 +44,7 @@ export function prose(text: string): Span[] {
   for (let m = quoted.exec(text); m; m = quoted.exec(text)) {
     bare(text.slice(at, m.index), out);
     const code = m[1]!.trim();
-    out.push({ code, copy: /^agentcfg\s/.test(code) && runnable(code) });
+    out.push({ code, copy: /^agentcfg\s/.test(code) && complete(code) });
     at = quoted.lastIndex;
   }
   bare(text.slice(at), out);
@@ -51,7 +74,7 @@ function bare(text: string, out: Span[]) {
     // "agentcfg leaves it off" is prose about the tool, not a command.
     if (!COMMAND_NAMES.has(words[0] ?? "")) continue;
     const code = `agentcfg ${words.join(" ")}`;
-    out.push({ text: text.slice(at, m.index) }, { code, copy: runnable(code) });
+    out.push({ text: text.slice(at, m.index) }, { code, copy: complete(code) });
     at = end;
     re.lastIndex = end;
   }
