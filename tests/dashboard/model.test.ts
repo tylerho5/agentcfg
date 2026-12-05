@@ -6,7 +6,7 @@ import type { Workspace } from "../../src/commands/common.js";
 import { checkoutAt, type Checkout } from "../../src/device.js";
 import type { PluginEntry } from "../../src/inventory.js";
 import { parsePolicy } from "../../src/policy/parse.js";
-import { grid, projects, toggle, USER_SCOPE, type Project, type Row } from "../../src/ui/model.js";
+import { grid, projects, toggle, USER_SCOPE, type Project, type Row } from "../../src/dashboard/model.js";
 import { git, tempDir } from "../helpers/git.js";
 
 const ENV_KEYS = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR"];

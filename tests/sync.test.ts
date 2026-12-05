@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Runner } from "../src/exec.js";
 import { exitCode, renderJson, renderText } from "../src/output.js";
 import { ensureIgnore, machineId } from "../src/repo.js";
-import { log } from "../src/journal.js";
+import type { Workspace } from "../src/commands/common.js";
+import { trends } from "../src/dashboard/health.js";
+import { log, readJournal } from "../src/journal.js";
 import { treeHash, withStamp } from "../src/render/exports.js";
 import { status } from "../src/status.js";
 import { sync, type SyncDeps } from "../src/sync.js";
@@ -241,7 +243,38 @@ search_roots = []
     expect(existsSync(join(a.home, ".claude.json"))).toBe(false);
     const state = JSON.parse(readFileSync(join(a.home, ".config/agentcfg/owned.json"), "utf8"));
     expect(JSON.stringify(state)).not.toContain("claude:user");
+    const events = readFileSync(join(a.home, ".config/agentcfg/journal.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { event: string; reason_code: string | null });
+    expect(events.filter((e) => e.event === "sync").map((e) => e.reason_code)).toEqual(["render_failed"]);
   });
+
+  it("journals the reason on the sync event when a clean pull brings a policy that does not parse, and Health counts the run failed", async () => {
+    const bare = remote("this is = not [ valid\n");
+    const a = device("a", bare);
+    a.use();
+    const r = await sync({ scope: "all", quiet: true }, a.deps());
+    expect(r.needsYou.map((n) => n.reason_code)).toContain("policy_invalid");
+    const runs = readJournal().filter((e) => e.event === "sync");
+    expect(runs).toEqual([expect.objectContaining({ before: "ok", reason_code: "policy_invalid" })]);
+    const t = trends({ device: { device: "a" } } as unknown as Workspace, 7, later());
+    expect(t.totals).toMatchObject({ syncRuns: 1, syncFailed: 1, lastOkSync: null });
+  }, 60_000);
+
+  it("journals the commit stage as failed when the run's own push is refused, and Health counts that run failed", async () => {
+    const bare = remote();
+    writeFileSync(join(bare, "hooks", "pre-receive"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(bare, "hooks", "pre-receive"), 0o755);
+    const a = device("a", bare);
+    a.use();
+    skillFolder(join(a.home, ".claude/skills"), "mcp-builder");
+    const r = await sync({ scope: "all", quiet: true }, a.deps());
+    expect(r.pushed).toBe(false);
+    expect(r.needsYou.map((n) => n.reason_code)).toContain("push_rejected");
+    const events = readJournal();
+    expect(events.filter((e) => e.event === "sync").map((e) => e.reason_code)).toEqual(["commit_failed"]);
+    expect(events.filter((e) => e.event === "push_rejected")).toHaveLength(1);
+    const t = trends({ device: { device: "a" } } as unknown as Workspace, 7, later());
+    expect(t.totals).toMatchObject({ syncRuns: 1, syncFailed: 1, pushesRefused: 1, lastOkSync: null });
+  }, 60_000);
 
   it("commits its own earlier edits once the git identity is set, and calls a failed stage failed", async () => {
     const bare = remote();

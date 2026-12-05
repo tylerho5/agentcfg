@@ -64,7 +64,7 @@ describe("installDevice", () => {
 
     const clone = join(home, "skills");
     expect(readFileSync(join(home, ".config/agentcfg/device.toml"), "utf8")).toBe(
-      `device       = "testbox"\nrepo         = ${JSON.stringify(clone)}\nsearch_roots = ["~/code"]\nlink_kind    = "symlink"\n\n[triggers]\ntimer     = true\nwatch     = true\ngit_hooks = true\n`,
+      `device       = "testbox"\nrepo         = ${JSON.stringify(clone)}\nsearch_roots = ["~/code"]\nlink_kind    = "symlink"\n\n[triggers]\ntimer     = true\nwatch     = true\ngit_hooks = true\nserve     = false\n`,
     );
     expect(existsSync(join(home, "code/proj/.git/hooks/post-checkout"))).toBe(true);
     for (const f of [".claude/settings.json", ".codex/hooks.json"]) {

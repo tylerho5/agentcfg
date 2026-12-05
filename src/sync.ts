@@ -333,7 +333,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     if (ctx.opts.restore) clearRemoved(state, ctx.opts.restore.names, ctx.opts.restore.kinds);
   } catch (e) {
     out.needsYou.push({ reason_code: "state_unreadable", action: `Could not read the ownership state (${safeMessage(e)}); fix it, then sync again.` });
-    return finish(ctx, device, out, notes, undefined);
+    return finish(ctx, device, out, notes, undefined, false, "state_unreadable");
   }
   const { scoped, here, needsYou: unreadable } = await scopeCheckouts(ctx, device, state, notes);
   out.needsYou.push(...unreadable);
@@ -402,7 +402,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     text = readFileSync(policyFile, "utf8");
   } catch (e) {
     out.needsYou.push({ reason_code: "policy_unreadable", action: `Could not read ${policyFile} (${safeMessage(e)}); fix it, then sync again.` });
-    return finish(ctx, device, out, notes, pullState, false);
+    return finish(ctx, device, out, notes, pullState, false, "policy_unreadable");
   }
   let followed: { text: string; moves: PinMove[] } = { text, moves: [] };
   try {
@@ -416,7 +416,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
   const initial = parseWithFallback(repo, text);
   if (!initial.ok) {
     out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${initial.error}); fix it, then sync again.` });
-    return finish(ctx, device, out, notes, pullState, false);
+    return finish(ctx, device, out, notes, pullState, false, "policy_invalid");
   }
   let policy = initial.policy;
   let missingSkills = initial.missingSkills;
@@ -598,7 +598,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
         text = readFileSync(policyFile, "utf8");
       } catch (e) {
         out.needsYou.push({ reason_code: "policy_unreadable", action: `Could not read ${policyFile} (${safeMessage(e)}); fix it, then sync again.` });
-        return finish(ctx, device, out, notes, pullState, false);
+        return finish(ctx, device, out, notes, pullState, false, "policy_unreadable");
       }
       try {
         const refreshed = await refreshSources(text, { follow: false });
@@ -612,7 +612,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
       const reparsed = parseWithFallback(repo, text);
       if (!reparsed.ok) {
         out.needsYou.push({ reason_code: "policy_invalid", action: `${POLICY_FILE} has errors (${reparsed.error}); fix it, then sync again.` });
-        return finish(ctx, device, out, notes, pullState, false);
+        return finish(ctx, device, out, notes, pullState, false, "policy_invalid");
       }
       policy = reparsed.policy;
       if (reparsed.missingSkills) {
@@ -877,7 +877,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     !keptNeeds.some((n) => n.reason_code !== "pi_approval") &&
     discovered &&
     !missingSkills;
-  return finish(ctx, device, out, notes, pullState, renderClean);
+  return finish(ctx, device, out, notes, pullState, renderClean, missingSkills ? "skill_missing" : undefined);
 }
 
 type ParsedPolicy =
@@ -1183,16 +1183,19 @@ function changedLine(out: SyncResult): string {
   ].join(". ") + ".";
 }
 
-async function finish(ctx: Ctx, device: Device, out: SyncResult, notes: Unchanged[], pullState: PullState | undefined, renderClean = false): Promise<SyncResult> {
+async function finish(ctx: Ctx, device: Device, out: SyncResult, notes: Unchanged[], pullState: PullState | undefined, renderClean = false, stopped?: string): Promise<SyncResult> {
   const head = await git(device.repo, ["rev-parse", "--short", "HEAD"]);
   const ts = utc(ctx.now());
+  // The pull outcome is in before. A later stage that failed, or the reason the run stopped or skipped its write stages, is named here
+  // so a reader can tell a clean run from one that did not finish.
+  const failedStage = (["intake", "capture", "external", "commit", "render"] as const).find((s) => out.stages[s] === "failed");
   try {
     const blocked = appendJournal([
       ...out.effect.filter((e) => e.state !== "unchanged").map((e): JournalEvent => ({
         timestamp: ts, event: e.layer === "policy" ? "captured" : "applied", item: e.item, agent: e.agent, scope: e.scope,
         layer: e.layer, before: e.before, after: e.after, reason_code: null,
       })),
-      { timestamp: ts, event: "sync", item: "library", agent: "all", scope: `device:${device.device}`, layer: "git", before: pullState ?? "not_run", after: head ?? "", reason_code: null },
+      { timestamp: ts, event: "sync", item: "library", agent: "all", scope: `device:${device.device}`, layer: "git", before: pullState ?? "not_run", after: head ?? "", reason_code: failedStage ? `${failedStage}_failed` : stopped ?? null },
     ]);
     storeNote(out, blocked);
     out.stages.journal = blocked ? "failed" : "done";

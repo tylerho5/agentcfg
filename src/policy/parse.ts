@@ -390,6 +390,11 @@ export function parsePolicy(
     policy.exports[name] = v as Record<string, string>;
   }
 
+  if (doc.dashboard !== undefined) {
+    const d = readDashboard(doc.dashboard, err);
+    if (d) policy.dashboard = d;
+  }
+
   for (const [alias, v] of Object.entries(tableOf("sources"))) {
     const def = readSource(alias, v, policy, sourceSkills, err);
     if (!def) continue;
@@ -435,6 +440,27 @@ const wideRepos = (a: Axis, groups: Record<string, string[]>) => {
   const star = (xs: string[] | null) => xs === null || xs.some((t) => isStar(t) || (groups[t] ?? []).some(isStar));
   return a.kind === "all" || (a.kind === "except" ? star(a.in) : star(a.items) && a.items.length > 0);
 };
+
+// The device that serves the dashboard and the address other devices open it at.
+function readDashboard(v: unknown, err: (l: string, m: string) => void): Policy["dashboard"] {
+  if (!isTable(v)) { err("dashboard", "[dashboard] must be a table"); return undefined; }
+  const extra = Object.keys(v).find((k) => k !== "hub" && k !== "url");
+  if (extra !== undefined) { err("dashboard", `unknown key ${extra}; [dashboard] takes hub and url`); return undefined; }
+  const hub = field(v, "hub", "string", "dashboard", err);
+  const url = field(v, "url", "string", "dashboard", err);
+  if (hub === undefined || url === undefined) { err("dashboard", "[dashboard] needs hub, a device name, and url, where other devices open it"); return undefined; }
+  let u: URL | null = null;
+  try {
+    u = new URL(url);
+  } catch {
+    // reported below
+  }
+  if (!u || u.protocol !== "http:" || !u.port || u.username || u.password || u.pathname !== "/" || u.search || u.hash) {
+    err("dashboard.url", "url must be http://<host>:<port>, with no path, user or token");
+    return undefined;
+  }
+  return { hub, url: u.origin };
+}
 
 function readAxis(v: unknown, loc: string, key: "agents" | "repos", err: (l: string, m: string) => void): Axis | undefined {
   if (v === undefined) return { kind: "all", written: "omitted" };
