@@ -15,8 +15,9 @@ npm i -g agentcfg && agentcfg install <repo-url>
 | `--timer` | A sync every 20 minutes |
 | `--watch` | The watcher, which syncs after a config or skill edit and soon after another device pushes |
 | `--git-hooks` | `post-checkout` and `post-merge` hooks in checkouts under `search_roots` |
+| `--serve` | The dashboard server (see [The dashboard](#the-dashboard)), started at login and restarted when it exits |
 
-`install --no-timer`, `--no-watch` and `--no-git-hooks` remove what the flag added. The choice is kept in the `[triggers]` table of `~/.config/agentcfg/device.toml`, so running `install` again without a flag keeps it. A device file from before `[triggers]` existed counts as all three on. `agentcfg import` writes a first policy file from the skills and MCP servers already on the machine. Node 20 or later is required.
+`install --no-timer`, `--no-watch`, `--no-git-hooks` and `--no-serve` remove what the flag added. The choice is kept in the `[triggers]` table of `~/.config/agentcfg/device.toml`, so running `install` again without a flag keeps it. A device file from before `[triggers]` existed counts as timer, watch and git hooks on. `agentcfg import` writes a first policy file from the skills and MCP servers already on the machine. Node 20 or later is required.
 
 To install from a checkout, run `npm run package` and install the tarball it writes. The version in `package.json` is the release version; a build from any commit without the matching `v<version>` tag gets `<version>-dev.<commit count>.g<short sha>`, so each commit is a new version to npm and to the bundled `managing-agent-config` skill. `agentcfg --version` prints it.
 
@@ -152,7 +153,8 @@ Capture skips an ignored server for that agent, and render neither writes nor re
 | `import [--force]` | Write a first policy from this machine's current state |
 | `install <repo-url>` | Set up this device from your skills repo |
 | `install-device <repo-url>` | Same as `install` |
-| `ui` | Browse projects and toggle items per agent in a terminal UI |
+| `serve` | Serve the dashboard (`--host`, `--port`): on loopback, or on every interface on the `[dashboard]` hub |
+| `ui` | Open the dashboard in a browser: the hub's from any other device, otherwise this device's, which it starts when none answers; `--print` prints the link |
 | `watch` | Watch agent config and skill folders and sync on change |
 
 `give`, `only` and `deny` take `--agent <id>` and `--repo <repo>`, each repeatable; a flag left out means every agent or every scope. `--repo` takes a `[groups]` name, `user`, a folder name, a path to a checkout (absolute, or starting with `./`, `../` or `~`), or a remote URL, and writes a group name or the full repo identity into the entry. Each edit reads the item's entry, makes the smallest change that gives the new reach, and prints the entry before and after:
@@ -164,7 +166,7 @@ Changed: Denied skill:trace-debug for api.
   after:  trace-debug = { agents = { except = ["claude"] }, repos = { except = ["github.com/me/api"] } }
 ```
 
-An edit keeps the form the entry already has, so it never rewrites `["codex", "pi"]` as `{ except = ["claude"] }`. When one rectangle cannot hold the new reach, it adds a rectangle under `on` and says so. A `deny` of a plugin no entry names starts from every agent everywhere, so the plugin stays on outside the target. `sync` accepts any valid policy, and `status` reports a file that `fmt` would change. Every command except `ui` and `watch` accepts `--json`, `--dry-run` and `--yes`. A change that touches more than one repo, removes an item from every agent, or involves a `sensitive` server prints a plan and needs `--yes`.
+An edit keeps the form the entry already has, so it never rewrites `["codex", "pi"]` as `{ except = ["claude"] }`. When one rectangle cannot hold the new reach, it adds a rectangle under `on` and says so. A `deny` of a plugin no entry names starts from every agent everywhere, so the plugin stays on outside the target. `sync` accepts any valid policy, and `status` reports a file that `fmt` would change. Every command except `serve`, `ui` and `watch` accepts `--json`, `--dry-run` and `--yes`. A change that touches more than one repo, removes an item from every agent, or involves a `sensitive` server prints a plan and needs `--yes`.
 
 ## Sources
 
@@ -211,26 +213,38 @@ A plugin's copy of a skill wins over agentcfg's link (`duplicate_skipped`).
 
 Each device's sync writes what it observes (plugins and packages with the skills and servers they provide, connectors, team-committed skills) to `devices/<device>.toml` in the skills repo. An entry can name a plugin that only another device has; a device renders only what it has installed. The old `[external]` table in `agentcfg.toml` is gone. The first sync on the new version removes it (reported once as `external_moved`) without copying its entries; each device's sync finds its own observations again and writes them to its device file.
 
-## The terminal UI
+## The dashboard
 
-`agentcfg ui` lists the projects agentcfg has seen on this device and shows one project's items against each agent. Each toggle makes the same entry edit the matching command would, then commits and pushes.
+`agentcfg ui` opens a browser dashboard for the device that serves it. You see what reaches each agent in each scope, change it, and check that the hub's config and memory sync are working and that your other devices have caught up. Each change runs the same command the CLI would, then commits and pushes. A change the CLI applies at once, such as a narrow toggle or `Sync now`, applies at once. A change that needs `--yes` opens its plan in a dialog first. The plan comes from the command's `--dry-run`, which writes nothing to the policy, the skills repo or agent config. A source preview is the one exception: it may fetch into agentcfg's source cache to resolve the commit it shows. The dashboard applies a plan only with the plan id it issued for that exact command, once and within five minutes. When you apply, the command pulls the skills repo and resolves the source commit, then compares its plan with the one you reviewed: the effects, plus the policy definition of each source, server, skill or plugin the change touches, such as a source's pin and delivery modes or a server's command and URL, and every `[agents.<name>]` table, such as where an agent keeps its MCP config file or which agent it extends. When they differ, for example because an upstream branch moved to a new commit or another device changed a source's delivery mode or an agent's settings, it writes nothing and shows the new plan for you to confirm. An edit to a source, server, skill or plugin the change does not touch does not count. An edit to any agent's settings does, because those decide where every change is written. The pull runs before the comparison, so it can advance the skills repo even when the change is then refused or turns out to write nothing.
 
-| Key | Action |
+| View | Shows |
 |---|---|
-| `space` | Toggle the item for the focused agent |
-| `a` | Toggle the item for every agent |
-| `u` | Switch to user scope |
-| `e` | Explain the focused cell |
-| `/` | Filter items |
-| `d` | Switch device |
-| `tab` | Move between the project list and the grid |
-| `q` | Quit |
+| Health | The view the dashboard opens on. A summary of three figures, one per line, leads it: the last good hub sync, when memory last pushed, and conflict copies waiting. A figure is marked `!` and turns amber on the same Needs you item the list shows, such as a sync older than an hour. Below them, two 14-day charts from the hub's journal, then Needs you from `agentcfg status` and from memory sync. Each Needs you item shows its commands as code with a Copy button, and an item a view settles links to it, such as a source that is behind to Sources. Formatting notes, such as a policy file out of `fmt` order, sit on a Notes line under the list. Each device with when memory last committed there (its latest `memory from <device>` commit, made before the push) and its plugins and connectors. No record says whether another device has taken a change, so the table has no column for it. The charts show sync runs per day, succeeded or failed (a pull, commit or render that failed, a refused push, or a policy that could not be read or was invalid), with every push the remote refused also counted in its own series; and memory commits pushed or pulled per day, with failed passes and conflict copies, from the passes the journal holds, which are those that moved something. A sync run that predates the journal's stage record counts by its pull alone. The memory stores with their state and folder counts, held projects and unresolved folders. A memory repo the device has but cannot read is listed under Needs you. Recent activity from `agentcfg log`, which hides memory passes that only moved commits until you choose to show them |
+| Reach | Every item by agent for user scope or one project, with toggles. `Open path…` takes a checkout path to open a project outside the list. Click an item to see why each agent has it |
+| Sources | Each `[sources]` entry: how far its pin is behind the last fetched head, its branch and pin, whether it follows the branch, its reach, and its skills, with those changed upstream marked. `Check upstream`, or `Inspect diff` when the pin is behind, runs `source diff` and shows the commits, a patch per changed skill and the files changed outside the skills folder. `Update to <branch>` or `Update pin`, `Follow` or `Stop following`, and `Turn on` or `Turn off` run `source update` and `source on` or `off` |
 
-A cell shows `on`, `off`, `repo` (the agent uses the repo's own copy), `·` (the item has no entry), `(plg)` (a plugin delivers the skill) or `n/a` (no device has that plugin installed for the agent). A dim `on` is a plugin with no entry, left as installed. `·R` marks a read-only cell and `·T` a cell that a tracked project file sets and agentcfg cannot edit there (the file has uncommitted changes, for example). `n/a` cells are read-only, and `a` leaves them out.
+The header carries a health chip, which counts the Needs you items from `status` and memory sync and opens Health, and `Sync now`, which runs `agentcfg sync` on the hub. The outcome of each change stays above the view until you dismiss it: what changed, the entry before and after, anything that needs you, and whether the commit was pushed.
 
-In a project whose repo ships the item (see [Items a repo ships](#items-a-repo-ships)), `space` cycles a cell `on` (override), `repo` (subscribe), `off` (disable), running `give`, `give --repo-copy` and `deny`. An item only repos ship cycles `repo` and `off`. agentcfg learns what a repo ships from its checkout on this device, or from the device's record in `devices/<device>.toml` when no checkout is here. `a` follows the cells that cycle, and when they hold different values it sends them all to the start of the cycle, `on`, or `repo` for an item only repos ship.
+Memory is read-only in the dashboard. It shows counts, store ids, device names and times, never a memory file's name or contents, so settling a conflict copy, which means reading both versions, stays on the hub: `agentcfg memory conflicts list`, then `resolve`. The hub's watcher runs memory sync; with it off, memory syncs only when someone runs `agentcfg memory sync` on the hub, and Health says so.
 
-`+ add path…` opens a project by typed path. Other devices are view-only. A retired skill's cells, and cells agentcfg cannot enforce, are read-only. A change is written to agent config at once for user scope, for checkouts under `search_roots`, and for every checkout recorded on this device. To write a checkout outside `search_roots`, run `agentcfg sync` in it once. Agents read the change at their next session start, except that Claude picks up changes live.
+A cell shows `[x] on`, `[ ] off`, `[r] repo` (the agent uses the repo's own copy), `·` (the item has no entry), `[p] plugin` (a plugin delivers the skill) or `n/a` (no device has that plugin installed for the agent). A faded `[~] on` is a plugin with no entry, left as installed. `R` marks a read-only cell on this device and `T` a cell that a tracked project file sets; hover a cell for the reason, or click it to see the reason above the grid. The legend under the grid lists only the states the table shows. `All on` or `All off` sets the row for every agent and leaves out `n/a` cells; a row that is partly on shows how many agents have it. In a project whose repo ships the item (see [Items a repo ships](#items-a-repo-ships)), a cell cycles `on` (override), `repo` (subscribe), `off` (disable), running `give`, `give --repo-copy` and `deny`; an item only repos ship cycles `repo` and `off`. When another device has a `devices/` record, a menu over the grid shows its recorded inventory, read-only.
+
+### Serving it to other devices
+
+One device, the hub, serves the dashboard to the others. Name it in `agentcfg.toml`, which every device reads:
+
+```toml
+[dashboard]
+hub = "desk"
+url = "http://desk.tail1234.ts.net:47811"
+```
+
+`url` is where the other devices open it, such as a Tailscale MagicDNS name or a LAN address, and its port is the port the hub listens on. On the hub, `agentcfg serve` listens on every interface at that port; `--host` limits it to one address. On any other device, `serve` listens on `127.0.0.1:47811` only, and `ui` opens the hub's `url`. Run `agentcfg install <repo-url> --serve` on the hub to keep the server running in the background.
+
+Every request to the dashboard's API carries a token, on loopback too. Each device keeps its own in `~/.config/agentcfg/dashboard.token`, created on first use and never committed. `agentcfg ui --print` on the hub prints a link that carries it; the browser keeps the token after the first visit. Anyone with the token can change the policy, so share it only with your own devices. The server speaks plain HTTP: reach it over a network you trust, such as a tailnet.
+
+A change made in the hub's dashboard is written on the hub and pushed; other devices take it at their next sync.
+
 
 ## How sync runs
 

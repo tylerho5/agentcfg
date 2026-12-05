@@ -20,7 +20,7 @@ describe("install triggers", () => {
     const f = installFixture();
     const r = await installDevice({ repoUrl: f.bare }, f.deps);
     expect(r.status).not.toBe("refused");
-    expect(loadDevice().triggers).toEqual({ timer: false, watch: false, gitHooks: false });
+    expect(loadDevice().triggers).toEqual({ timer: false, watch: false, gitHooks: false, serve: false });
     expect(existsSync(plist(f.home, "sync"))).toBe(false);
     expect(existsSync(plist(f.home, "watch"))).toBe(false);
     expect(f.calls.filter((c) => c[0] === "launchctl" && c[1] === "bootstrap")).toEqual([]);
@@ -65,7 +65,7 @@ describe("install triggers", () => {
     const file = join(f.home, ".config/agentcfg/device.toml");
     writeFileSync(file, readFileSync(file, "utf8").replace(/\n\[triggers\][\s\S]*$/, "\n"));
     await installDevice({ repoUrl: f.bare }, f.deps);
-    expect(loadDevice().triggers).toEqual({ timer: true, watch: true, gitHooks: true });
+    expect(loadDevice().triggers).toEqual({ timer: true, watch: true, gitHooks: true, serve: false });
     expect(existsSync(plist(f.home, "watch"))).toBe(true);
     expect(existsSync(hook(f.home))).toBe(true);
   }, 60_000);

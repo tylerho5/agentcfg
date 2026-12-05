@@ -108,6 +108,8 @@ export interface Policy {
   repoCopy?: Record<string, Reach>;
   // item ids that only repos ship: a team-committed skill or a server with no command or url
   repoOnly?: string[];
+  // [dashboard]: hub is the device that serves the dashboard, url is its origin as other devices reach it
+  dashboard?: { hub: string; url: string };
 }
 
 export class PolicyError extends Error {

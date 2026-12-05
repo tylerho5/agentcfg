@@ -4,6 +4,7 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError } from "commander";
 import { failed } from "./commands/change.js";
+import type { Approval } from "./commands/approval.js";
 import type { Invocation } from "./commands/common.js";
 import { importCommand } from "./commands/import.js";
 import { ignoreCommand } from "./commands/ignore.js";
@@ -55,7 +56,7 @@ interface CommandSpec {
   options?: [string, string, "list"?][];
   subcommands?: CommandSpec[];
   handler?: Handler;
-  raw?: (args: string[], deps: SyncDeps) => Promise<void>;
+  raw?: (args: string[], deps: SyncDeps, opts: Opts) => Promise<void>;
   hidden?: boolean;
 }
 
@@ -76,11 +77,15 @@ const TRIGGER_FLAGS: CommandSpec["options"] = [
   ["--no-watch", "Stop and remove the watcher"],
   ["--git-hooks", "Add post-checkout and post-merge hooks to checkouts under search_roots"],
   ["--no-git-hooks", "Remove agentcfg's post-checkout and post-merge hooks"],
+  ["--serve", "Keep the dashboard server running in the background"],
+  ["--no-serve", "Stop and remove the background dashboard server"],
 ];
 
 const installHandler: Handler = (inv, [url], o) => installDevice({
   repoUrl: url!, dryRun: inv.flags.dryRun,
-  triggers: { timer: o.timer as boolean | undefined, watch: o.watch as boolean | undefined, gitHooks: o.gitHooks as boolean | undefined },
+  triggers: {
+    timer: o.timer as boolean | undefined, watch: o.watch as boolean | undefined, gitHooks: o.gitHooks as boolean | undefined, serve: o.serve as boolean | undefined,
+  },
 }, inv.deps);
 
 const COMMANDS: CommandSpec[] = [
@@ -307,7 +312,16 @@ const COMMANDS: CommandSpec[] = [
       },
     ],
   },
-  { name: "ui", description: "Browse projects and toggle items per agent", raw: async (_a, deps) => (await import("./ui/app.js")).uiMain(deps) },
+  {
+    name: "serve", description: "Serve the dashboard: loopback here, every interface on the [dashboard] hub",
+    options: [["--host <addr>", "The address to listen on"], ["--port <n>", "The port to listen on"]],
+    raw: async (_a, deps, o) => (await import("./dashboard/cli.js")).serveCommand(deps, runResult, o),
+  },
+  {
+    name: "ui", description: "Open the dashboard: the hub's, or this device's, which it starts when none answers",
+    options: [["--print", "Print the dashboard URL instead of opening it"], ["--port <n>", "The port of this device's dashboard"]],
+    raw: async (_a, deps, o) => (await import("./dashboard/cli.js")).uiCommand(deps, runResult, o),
+  },
   { name: "watch", description: "Watch agent config and skill folders and sync on change", raw: (_a, deps) => watchMain(deps) },
   { name: "hook", args: "[args...]", description: "Entry point for agent and git hooks", hidden: true, raw: hook },
 ];
@@ -338,7 +352,38 @@ async function hook([kind, ...rest]: string[], deps: SyncDeps): Promise<void> {
 
 const collect = (v: string, prev: string[] = []) => [...prev, v];
 
+// What a command returned, for a caller that wants the result itself rather than its printed text.
+export interface RunResult {
+  code: number;
+  // null for a usage error or a raw command, which print without a Result
+  result: Result | null;
+  // fields a command adds to its --json output beside the result's own
+  extra: Record<string, unknown>;
+  // a plan that exits 2 until it is run again with --yes
+  needsYes: boolean;
+  stderr: string;
+  // the digest of the plan the command computed, which a later run's expect must match for it to write
+  planDigest?: string;
+}
+
 export async function run(argv: string[], deps: SyncDeps = {}): Promise<RunOutput> {
+  return (await execute(argv, deps)).out;
+}
+
+// expect makes a write that can need --yes run only if its plan, computed after the pull, digests to expect.
+export async function runResult(argv: string[], deps: SyncDeps = {}, o: { expect?: string } = {}): Promise<RunResult> {
+  let planDigest: string | undefined;
+  const approval: Approval = { ...(o.expect !== undefined ? { expect: o.expect } : {}), seen: (d) => void (planDigest = d) };
+  const { out, printed } = await execute(argv, deps, approval);
+  const result = printed?.result ?? null;
+  return {
+    code: out.code, result, extra: printed?.json ?? {}, needsYes: result?.status === "planned" && out.code === 2, stderr: out.stderr,
+    ...(planDigest ? { planDigest } : {}),
+  };
+}
+
+async function execute(argv: string[], deps: SyncDeps, approval?: Approval): Promise<{ out: RunOutput; printed: Printed | null }> {
+  let printed: Printed | null = null;
   let stdout = "";
   let stderr = "";
   let code = 0;
@@ -356,22 +401,22 @@ export async function run(argv: string[], deps: SyncDeps = {}): Promise<RunOutpu
       return;
     }
     if (spec.args) cmd.arguments(spec.args);
+    for (const [flags, desc, kind] of spec.options ?? []) {
+      if (kind === "list") cmd.option(flags, desc, collect, []);
+      else cmd.option(flags, desc);
+    }
     if (spec.raw) {
       const raw = spec.raw;
       cmd.allowUnknownOption().action(async (...params: unknown[]) => {
         const args = params.slice(0, cmd.registeredArguments.length).flat().filter((a): a is string => typeof a === "string");
         try {
-          await raw(args, deps);
+          await raw(args, deps, cmd.opts());
         } catch (e) {
           stderr += `${NAME} ${spec.name}: ${e instanceof Error ? e.message : String(e)}\n`;
           code = 2;
         }
       });
       return;
-    }
-    for (const [flags, desc, kind] of spec.options ?? []) {
-      if (kind === "list") cmd.option(flags, desc, collect, []);
-      else cmd.option(flags, desc);
     }
     cmd.option("--json", "Print the result as JSON").option("--dry-run", "Show the planned effects and write nothing").option("--yes", "Confirm a plan");
     cmd.action(async (...params: unknown[]) => {
@@ -382,7 +427,7 @@ export async function run(argv: string[], deps: SyncDeps = {}): Promise<RunOutpu
         code = 2;
         return;
       }
-      const inv: Invocation = { argv, flags: { json: !!opts.json, dryRun: !!opts.dryRun, yes: !!opts.yes }, deps };
+      const inv: Invocation = { argv, flags: { json: !!opts.json, dryRun: !!opts.dryRun, yes: !!opts.yes }, deps, ...(approval ? { approval } : {}) };
       let out: Result | Printed;
       try {
         out = await spec.handler(inv, args, opts);
@@ -390,6 +435,7 @@ export async function run(argv: string[], deps: SyncDeps = {}): Promise<RunOutpu
         out = failed(e);
       }
       const p: Printed = "result" in out ? out : { result: out };
+      printed = p;
       stdout += inv.flags.json
         ? `${JSON.stringify({ ...JSON.parse(renderJson(p.result)), ...(p.json ?? {}) }, null, 2)}\n`
         : renderText(p.result) + (p.lines?.length ? `${p.lines.join("\n")}\n` : "");
@@ -402,10 +448,10 @@ export async function run(argv: string[], deps: SyncDeps = {}): Promise<RunOutpu
   try {
     await program.parseAsync(argv, { from: "user" });
   } catch (e) {
-    if (e instanceof CommanderError) return { code: e.exitCode === 0 ? 0 : 2, stdout, stderr };
+    if (e instanceof CommanderError) return { out: { code: e.exitCode === 0 ? 0 : 2, stdout, stderr }, printed };
     throw e;
   }
-  return { code, stdout, stderr, page };
+  return { out: { code, stdout, stderr, page }, printed };
 }
 
 function pageOut(text: string): boolean {
