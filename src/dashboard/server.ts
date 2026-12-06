@@ -15,7 +15,7 @@ import { changedSkillFolders, commitsBehind, refHead } from "../sources/cache.js
 import type { SyncDeps } from "../sync.js";
 import type { CommandJson, DeviceView, Grid, Outcome, Overview, RunRequest, SourceDiffOutcome, SourceView, ToggleRequest } from "./api.js";
 import { memoryView, trends } from "./health.js";
-import { listenPlan, localUrl, readOrCreateToken, sameToken } from "./hub.js";
+import { deviceTokenHashes, listenPlan, localUrl, readOrCreateToken, tokenAccepted } from "./hub.js";
 import { grid, projects, toggle, USER_SCOPE, type Project } from "./model.js";
 import { PAGE } from "./page.js";
 
@@ -24,6 +24,8 @@ export type Exec = (argv: string[], deps: SyncDeps, o: { expect?: string }) => P
 
 export interface ServerOptions {
   token: string;
+  // The skills repo whose recorded device token hashes the server also accepts.
+  repo?: string;
   deps: SyncDeps;
   exec: Exec;
 }
@@ -299,7 +301,7 @@ export function dashboardServer(o: ServerOptions): Server {
       const route = routes[key];
       if (!route) return json(res, 404, { error: `No route for ${key}` });
       const auth = /^Bearer (.+)$/.exec(req.headers.authorization ?? "");
-      if (!auth || !sameToken(auth[1]!, o.token)) return json(res, 401, { error: "Missing or wrong dashboard token" });
+      if (!auth || !tokenAccepted(auth[1]!, o.token, o.repo ? deviceTokenHashes(o.repo) : new Set())) return json(res, 401, { error: "Missing or wrong dashboard token" });
       readBody(req)
         .then((body) => route(url.searchParams, body))
         .then((value) => json(res, 200, value))
@@ -328,7 +330,7 @@ export async function serveMain(o: ServeOptions): Promise<void> {
   const plan = listenPlan(ws.policy, ws.device.device, { host: o.host, port: o.port });
   if ("refused" in plan) throw new Error(plan.refused);
   const token = readOrCreateToken();
-  const server = dashboardServer({ token, deps: o.deps, exec: o.exec });
+  const server = dashboardServer({ token, repo: ws.device.repo, deps: o.deps, exec: o.exec });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(plan.port, plan.host, () => resolve());

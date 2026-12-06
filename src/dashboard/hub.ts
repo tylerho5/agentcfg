@@ -1,8 +1,9 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { configDir } from "../device.js";
 import type { Runner } from "../exec.js";
+import { DEVICES_DIR } from "../inventory.js";
 import { NAME, POLICY_FILE } from "../name.js";
 import type { Policy } from "../policy/types.js";
 import type { Hub } from "./api.js";
@@ -29,6 +30,53 @@ export function sameToken(given: string, token: string): boolean {
   const b = Buffer.from(token);
   return a.length === b.length && timingSafeEqual(a, b);
 }
+
+// Each device records a hash of its own token in the skills repo, so the hub accepts a link made on any of them.
+const TOKEN_SUFFIX = ".dashboard-token";
+export const deviceTokenFile = (device: string) => `${DEVICES_DIR}/${device}${TOKEN_SUFFIX}`;
+export const tokenHash = (token: string) => `sha256:${createHash("sha256").update(token).digest("hex")}`;
+
+// Writes this device's token hash into the repo; true when the file changed.
+export function recordDeviceToken(repo: string, device: string, token: string): boolean {
+  const file = join(repo, ...deviceTokenFile(device).split("/"));
+  const next = `${tokenHash(token)}
+`;
+  try {
+    if (readFileSync(file, "utf8") === next) return false;
+  } catch {
+    // not recorded yet
+  }
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, next);
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+  return true;
+}
+
+export function deviceTokenHashes(repo: string): Set<string> {
+  let names: string[];
+  try {
+    names = readdirSync(join(repo, DEVICES_DIR)).filter((n) => n.endsWith(TOKEN_SUFFIX));
+  } catch {
+    return new Set();
+  }
+  const out = new Set<string>();
+  for (const n of names) {
+    try {
+      out.add(readFileSync(join(repo, DEVICES_DIR, n), "utf8").trim());
+    } catch {
+      continue;
+    }
+  }
+  return out;
+}
+
+export const tokenAccepted = (given: string, own: string, hashes: Set<string>) => sameToken(given, own) || hashes.has(tokenHash(given));
 
 const isLoopback = (host: string) => host === "localhost" || host === "::1" || /^127\./.test(host);
 

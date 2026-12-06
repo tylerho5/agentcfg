@@ -8,6 +8,7 @@ import { capture } from "./capture.js";
 import { checkoutAt, configDir, discoverCheckouts, expandHome, listLibrary, loadDevice, triggersOf, type Checkout, type Device } from "./device.js";
 import type { Runner } from "./exec.js";
 import { runCommand } from "./exec.js";
+import { deviceTokenFile, readOrCreateToken, recordDeviceToken } from "./dashboard/hub.js";
 import { discoverInventory } from "./external.js";
 import { DEVICES_DIR, inventoryFile, readInventories, writeInventory } from "./inventory.js";
 import { ensureGitHooks } from "./hooks/git.js";
@@ -559,6 +560,7 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
         out.needsYou.push({ reason_code: "repo_skill_gone", action: `No checkout on this device ships skill:${n} any more, but the policy still has an entry for it. Run ${NAME} revoke skill:${n} to remove it.` });
       }
       if (writeInventory(repo, inv)) written.push(inventoryFile(device.device));
+      if (current.policy.dashboard && recordDeviceToken(repo, device.device, readOrCreateToken())) written.push(deviceTokenFile(device.device));
       const next = stripExternal(text);
       if (next === text || !persistPolicy(next)) return;
       notes.push(note("external_moved", `${POLICY_FILE} had an [external] section from an older ${NAME} build. ${NAME} removed it; each device records what it observes in ${DEVICES_DIR}/<device>.toml`));
