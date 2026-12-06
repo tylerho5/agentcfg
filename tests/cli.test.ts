@@ -267,6 +267,26 @@ describe("item commands", () => {
   });
 });
 
+describe("agent homes", () => {
+  // A second Claude account runs its sessions with its own CLAUDE_CONFIG_DIR, which has no organization settings.
+  it("a sync started with another account's CLAUDE_CONFIG_DIR records the org plugins of the device's Claude home", async () => {
+    const claude = join(fx.home, ".claude");
+    const install = join(claude, "plugins/cache/acme/org-tools/1.0.0");
+    skill(join(install, "skills"), "release-notes");
+    writeFileSync(join(claude, "remote-settings.json"), JSON.stringify({ enabledPlugins: { "org-tools@acme": true } }));
+    writeFileSync(join(claude, "plugins/installed_plugins.json"),
+      JSON.stringify({ version: 2, plugins: { "org-tools@acme": [{ scope: "managed", installPath: install }] } }));
+    const other = join(fx.home, ".claude-other");
+    mkdirSync(other, { recursive: true });
+    process.env.CLAUDE_CONFIG_DIR = other;
+
+    expect((await cmd("sync")).code).toBe(0);
+    const inventory = readFileSync(join(fx.clone, "devices/mbp.toml"), "utf8");
+    expect(inventory).toContain('id = "org-tools@acme"');
+    expect(inventory).toContain('[external."plugin:org-tools"]');
+  });
+});
+
 describe("an entry edit prints the entry before and after", () => {
   it.each([
     ["give", ["give", "skill:rpr", "--repo", "side-project"], 'rpr = { repos = ["billing"] }', 'rpr = { repos = ["billing", "side-project"] }'],

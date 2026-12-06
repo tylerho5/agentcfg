@@ -13,6 +13,33 @@ export interface Device {
   linkKind: "symlink" | "junction";
   memoryRepo?: string;
   triggers?: Triggers;
+  // An agent left out uses its default home, whatever the calling process inherited.
+  homes?: Partial<Record<HomeAgent, string>>;
+}
+
+// The variable each agent reads its home from; the device sets it, since a caller can carry another account's.
+export const HOME_VARS = { claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME", pi: "PI_CODING_AGENT_DIR" } as const;
+export type HomeAgent = keyof typeof HOME_VARS;
+
+function parseHomes(file: string, h: unknown): Partial<Record<HomeAgent, string>> | undefined {
+  if (h === undefined) return undefined;
+  if (typeof h !== "object" || h === null || Array.isArray(h)) throw new Error(`${file}: [homes] must be a table`);
+  const out: Partial<Record<HomeAgent, string>> = {};
+  for (const [key, v] of Object.entries(h)) {
+    if (!(key in HOME_VARS)) throw new Error(`${file}: homes.${key} is not one of ${Object.keys(HOME_VARS).join(", ")}`);
+    if (typeof v !== "string") throw new Error(`${file}: homes.${key} must be a string`);
+    out[key as HomeAgent] = expandHome(v);
+  }
+  return out;
+}
+
+// Sets each agent's home variable to the device's value, and removes one the device leaves out.
+export function pinHomes(env: NodeJS.ProcessEnv, homes: Device["homes"] = {}): void {
+  for (const [agent, name] of Object.entries(HOME_VARS) as [HomeAgent, string][]) {
+    const home = homes[agent];
+    if (home === undefined) delete env[name];
+    else env[name] = home;
+  }
 }
 
 // What starts a sync without the user running one. Each is off unless install was given its flag.
@@ -96,9 +123,11 @@ export function loadDevice(file = join(configDir(), DEVICE_FILE)): Device {
   const linkKind = t.link_kind ?? "symlink";
   if (linkKind !== "symlink" && linkKind !== "junction") throw new Error(`${file}: link_kind must be symlink or junction`);
   if (t.memory_repo !== undefined && typeof t.memory_repo !== "string") throw new Error(`${file}: memory_repo must be a string`);
+  const homes = parseHomes(file, t.homes);
   return {
     device: str("device"), repo: expandHome(str("repo")), searchRoots: roots.map(expandHome), linkKind,
     triggers: parseTriggers(file, t.triggers),
+    ...(homes ? { homes } : {}),
     ...(t.memory_repo !== undefined ? { memoryRepo: expandHome(t.memory_repo as string) } : {}),
   };
 }
