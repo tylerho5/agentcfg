@@ -7,6 +7,7 @@ import type { Runner } from "../../src/exec.js";
 import { dirname, join } from "node:path";
 import type { DeviceView, Grid, MemoryView, Outcome, Overview, SourceDiffOutcome, SourceView, Trends } from "../../src/dashboard/api.js";
 import { journalFile } from "../../src/journal.js";
+import { deviceTokenFile, tokenHash } from "../../src/dashboard/hub.js";
 import { dashboardServer, type Exec } from "../../src/dashboard/server.js";
 import { NAME } from "../../src/name.js";
 import { BASE_POLICY, okRunner, setupCli, type Fixture } from "../helpers/cli-fixture.js";
@@ -32,7 +33,7 @@ async function start(policy = BASE_POLICY, files: Record<string, string> = {}, p
   fx = setupCli(policy, files);
   const deps = fx.deps;
   await prepare?.(fx);
-  server = dashboardServer({ token: TOKEN, deps, exec });
+  server = dashboardServer({ token: TOKEN, repo: fx.clone, deps, exec });
   await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const call = async <T>(method: string, path: string, body?: unknown, token: string | null = TOKEN) => {
@@ -62,6 +63,12 @@ it("serves the page and client to anyone, and the API only with the token", asyn
   expect((await call("GET", "/api/overview", undefined, "wrong-token")).status).toBe(401);
   expect((await call("POST", "/api/run", { argv: ["sync"] }, null)).status).toBe(401);
   expect((await call("GET", "/api/overview")).status).toBe(200);
+});
+
+it("accepts the token of any device that recorded its hash in the repo", async () => {
+  const { call } = await start(BASE_POLICY, { [deviceTokenFile("laptop")]: `${tokenHash("laptop-token")}\n` });
+  expect((await call("GET", "/api/overview", undefined, "laptop-token")).status).toBe(200);
+  expect((await call("GET", "/api/overview", undefined, "other-token")).status).toBe(401);
 });
 
 it("lists projects and agents, and the grid shows each item's state per agent in a scope", async () => {
