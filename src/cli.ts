@@ -369,12 +369,13 @@ export interface RunResult {
 
 // A run started from another account's session must see the device's agent homes, as the watcher does.
 function pinDeviceHomes(deps: SyncDeps): void {
-  let homes;
-  try {
-    homes = loadDevice().homes;
-  } catch {
-    return; // no device yet (install), or a broken file the command itself reports
-  }
+  const homes = (() => {
+    try {
+      return loadDevice().homes;
+    } catch {
+      return undefined; // no device yet (install writes one with no [homes]), or a broken file the command reports
+    }
+  })();
   pinHomes(process.env, homes);
   if (deps.env && deps.env !== process.env) pinHomes(deps.env, homes);
 }

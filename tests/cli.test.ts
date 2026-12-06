@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { run } from "../src/cli.js";
@@ -284,6 +284,13 @@ describe("agent homes", () => {
     const inventory = readFileSync(join(fx.clone, "devices/mbp.toml"), "utf8");
     expect(inventory).toContain('id = "org-tools@acme"');
     expect(inventory).toContain('[external."plugin:org-tools"]');
+  });
+
+  it("a command run before the device file exists, like the first install, uses the default homes", async () => {
+    rmSync(join(fx.home, ".config", NAME, "device.toml"));
+    process.env.CLAUDE_CONFIG_DIR = join(fx.home, ".claude-other");
+    await cmd("status");
+    expect(process.env.CLAUDE_CONFIG_DIR).toBeUndefined();
   });
 });
 
