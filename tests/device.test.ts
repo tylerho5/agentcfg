@@ -32,30 +32,18 @@ describe("device", () => {
   it("pins each agent home to [homes], and drops an inherited one the device leaves out", () => {
     mkdirSync(join(home, ".config/agentcfg"), { recursive: true });
     const file = join(home, ".config/agentcfg/device.toml");
-    writeFileSync(file, `device = "mac"
-repo = "~/skills"
-
-[homes]
-codex = "~/work/.codex"
-`);
+    const withHomes = (line: string) => writeFileSync(file, `device = "mac"\nrepo = "~/skills"\n\n[homes]\n${line}\n`);
+    withHomes(`codex = "~/work/.codex"`);
     const env: NodeJS.ProcessEnv = { CLAUDE_CONFIG_DIR: "/other/.claude", CODEX_HOME: "/other/.codex", PATH: "/bin" };
     pinHomes(env, loadDevice().homes);
     expect(env).toEqual({ CODEX_HOME: join(home, "work/.codex"), PATH: "/bin" });
-    writeFileSync(file, `device = "mac"
-repo = "~/skills"
-
-[homes]
-cursor = "~/.cursor"
-`);
+    withHomes(`cursor = "~/.cursor"`);
     expect(() => loadDevice()).toThrow(/homes\.cursor is not one of claude, codex, pi/);
-    // A relative home would resolve against each caller's working directory, so two syncs could pick different homes.
-    writeFileSync(file, `device = "mac"
-repo = "~/skills"
-
-[homes]
-claude = ".claude-work"
-`);
-    expect(() => loadDevice()).toThrow(/homes\.claude must be an absolute path or start with ~/);
+    // A relative home, or on Windows one rooted without a drive, resolves differently for different callers.
+    for (const value of [`".claude-work"`, String.raw`'\agent'`]) {
+      withHomes(`claude = ${value}`);
+      expect(() => loadDevice()).toThrow(/homes\.claude must be an absolute path or start with ~/);
+    }
   });
 
   it("re-reads [homes] on each pin, so a running watcher follows an edit to the device file", () => {

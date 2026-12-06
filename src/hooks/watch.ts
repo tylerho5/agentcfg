@@ -243,8 +243,10 @@ function safe(fn: () => string): string {
 }
 
 export async function watchTargets(env: Env = process.env): Promise<WatchTarget[]> {
+  const deviceFile = { path: join(configDir(), DEVICE_FILE) };
   const loaded = readDevice();
-  if (!("device" in loaded)) return [];
+  // A device file that fails to parse stays watched, so the edit that repairs it still starts a sync.
+  if (!("device" in loaded)) return [deviceFile];
   const device = loaded.device;
   const policyFile = join(device.repo, POLICY_FILE);
   let registry: Record<string, AgentDef> = builtinAgents(env);
@@ -270,7 +272,7 @@ export async function watchTargets(env: Env = process.env): Promise<WatchTarget[
   }));
   const roots = [...new Set(agents.flatMap((a) => registry[a]!.skillRoots.user.map((r) => expandHome(r.path))))];
   // A [homes] edit moves the files below, so it must start a sync even while the watcher is idle.
-  return [{ path: policyFile }, { path: join(configDir(), DEVICE_FILE) }, ...files, ...roots.map((path) => ({ path }))];
+  return [{ path: policyFile }, deviceFile, ...files, ...roots.map((path) => ({ path }))];
 }
 
 export async function watchMain(deps: SyncDeps = {}): Promise<void> {

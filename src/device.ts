@@ -21,6 +21,9 @@ export interface Device {
 export const HOME_VARS = { claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME", pi: "PI_CODING_AGENT_DIR" } as const;
 export type HomeAgent = keyof typeof HOME_VARS;
 
+// On Windows a rooted path without a drive (\agent) resolves against the caller's current drive.
+const fullPath = (p: string) => (process.platform === "win32" ? /^([A-Za-z]:[\\/]|[\\/]{2})/.test(p) : isAbsolute(p));
+
 function parseHomes(file: string, h: unknown): Partial<Record<HomeAgent, string>> | undefined {
   if (h === undefined) return undefined;
   if (typeof h !== "object" || h === null || Array.isArray(h)) throw new Error(`${file}: [homes] must be a table`);
@@ -28,7 +31,7 @@ function parseHomes(file: string, h: unknown): Partial<Record<HomeAgent, string>
   for (const [key, v] of Object.entries(h)) {
     if (!(key in HOME_VARS)) throw new Error(`${file}: homes.${key} is not one of ${Object.keys(HOME_VARS).join(", ")}`);
     if (typeof v !== "string") throw new Error(`${file}: homes.${key} must be a string`);
-    if (!HOME_PREFIX.test(v) && !isAbsolute(v)) throw new Error(`${file}: homes.${key} must be an absolute path or start with ~`);
+    if (!HOME_PREFIX.test(v) && !fullPath(v)) throw new Error(`${file}: homes.${key} must be an absolute path or start with ~`);
     out[key as HomeAgent] = expandHome(v);
   }
   return out;

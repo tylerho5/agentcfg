@@ -25,3 +25,11 @@ it("watches the device file, so a [homes] edit starts a sync while the watcher i
   const targets = (await watchTargets({ HOME: home, USERPROFILE: home })).map((t) => t.path);
   expect(targets).toContain(join(cfg, "device.toml"));
 });
+
+it("keeps watching a device file that fails to parse, so the edit that repairs it starts a sync", async () => {
+  const cfg = join(home, ".config/agentcfg");
+  mkdirSync(cfg, { recursive: true });
+  writeFileSync(join(cfg, "device.toml"), `device = "mac"\nrepo = "~/skills"\n\n[homes]\nclaude = "relative"\n`);
+  const targets = (await watchTargets({ HOME: home, USERPROFILE: home })).map((t) => t.path);
+  expect(targets).toEqual([join(cfg, "device.toml")]);
+});
