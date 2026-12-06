@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { listLibrary, loadDevice, withTopLevel, withTriggers } from "../src/device.js";
+import { listLibrary, loadDevice, pinHomes, withTopLevel, withTriggers } from "../src/device.js";
 import { tempDir } from "./helpers/git.js";
 
 let saved: [string | undefined, string | undefined];
@@ -27,6 +27,27 @@ describe("device", () => {
       device: "mac", repo: join(home, "skills"), searchRoots: [join(home, "code"), resolve("/srv/dev")], linkKind: "symlink",
       triggers: { timer: true, watch: true, gitHooks: true, serve: false },
     });
+  });
+
+  it("pins each agent home to [homes], and drops an inherited one the device leaves out", () => {
+    mkdirSync(join(home, ".config/agentcfg"), { recursive: true });
+    const file = join(home, ".config/agentcfg/device.toml");
+    writeFileSync(file, `device = "mac"
+repo = "~/skills"
+
+[homes]
+codex = "~/work/.codex"
+`);
+    const env: NodeJS.ProcessEnv = { CLAUDE_CONFIG_DIR: "/other/.claude", CODEX_HOME: "/other/.codex", PATH: "/bin" };
+    pinHomes(env, loadDevice().homes);
+    expect(env).toEqual({ CODEX_HOME: join(home, "work/.codex"), PATH: "/bin" });
+    writeFileSync(file, `device = "mac"
+repo = "~/skills"
+
+[homes]
+cursor = "~/.cursor"
+`);
+    expect(() => loadDevice()).toThrow(/homes\.cursor is not one of claude, codex, pi/);
   });
 
   it("reads [triggers], with a key left out as off and a file without the table as all on", () => {

@@ -19,6 +19,13 @@ npm i -g agentcfg && agentcfg install <repo-url>
 
 `install --no-timer`, `--no-watch`, `--no-git-hooks` and `--no-serve` remove what the flag added. The choice is kept in the `[triggers]` table of `~/.config/agentcfg/device.toml`, so running `install` again without a flag keeps it. A device file from before `[triggers]` existed counts as timer, watch and git hooks on. `agentcfg import` writes a first policy file from the skills and MCP servers already on the machine. Node 20 or later is required.
 
+Each command uses the device's agent homes, not the ones its caller inherited. A second Claude login that runs with its own `CLAUDE_CONFIG_DIR`, for example, can start a sync without that sync reading or writing the second account's files. An agent uses its default home (`~/.claude`, `~/.codex`, `~/.pi/agent`) unless the `[homes]` table of `device.toml` names another:
+
+```toml
+[homes]
+claude = "~/.claude-work"   # read as CLAUDE_CONFIG_DIR; codex is CODEX_HOME, pi is PI_CODING_AGENT_DIR
+```
+
 To install from a checkout, run `npm run package` and install the tarball it writes. The version in `package.json` is the release version; a build from any commit without the matching `v<version>` tag gets `<version>-dev.<commit count>.g<short sha>`, so each commit is a new version to npm and to the bundled `managing-agent-config` skill. `agentcfg --version` prints it.
 
 ## The policy file
