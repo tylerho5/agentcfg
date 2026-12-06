@@ -29,7 +29,7 @@ import { memoryStatus, type MemoryStatus } from "./memory/status.js";
 import { memorySync } from "./memory/sync.js";
 import { NAME } from "./name.js";
 import { exitCode, renderJson, renderText, type Result } from "./output.js";
-import { loadDevice, pinHomes } from "./device.js";
+import { pinDeviceHomes } from "./device.js";
 import { sync, type SyncDeps } from "./sync.js";
 import { packageVersion } from "./version.js";
 
@@ -367,19 +367,6 @@ export interface RunResult {
   planDigest?: string;
 }
 
-// A run started from another account's session must see the device's agent homes, as the watcher does.
-function pinDeviceHomes(deps: SyncDeps): void {
-  const homes = (() => {
-    try {
-      return loadDevice().homes;
-    } catch {
-      return undefined; // no device yet (install writes one with no [homes]), or a broken file the command reports
-    }
-  })();
-  pinHomes(process.env, homes);
-  if (deps.env && deps.env !== process.env) pinHomes(deps.env, homes);
-}
-
 export async function run(argv: string[], deps: SyncDeps = {}): Promise<RunOutput> {
   return (await execute(argv, deps)).out;
 }
@@ -397,7 +384,8 @@ export async function runResult(argv: string[], deps: SyncDeps = {}, o: { expect
 }
 
 async function execute(argv: string[], deps: SyncDeps, approval?: Approval): Promise<{ out: RunOutput; printed: Printed | null }> {
-  pinDeviceHomes(deps);
+  // A run started from another account's session must see the device's agent homes, as the watcher does.
+  pinDeviceHomes(process.env, deps.env);
   let printed: Printed | null = null;
   let stdout = "";
   let stderr = "";
