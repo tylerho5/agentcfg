@@ -29,7 +29,7 @@
    device re-adds the key, which is one transient extra commit, not a claim that
    commits never move after a withdrawal.
 
-   Sources followed (the integrated C6 work plus commit b6352be, "fix(sync):
+   Sources followed (the integrated C6 work plus commit 8798800, "fix(sync):
    retain connector removal authority only for introducers"):
      src/sync.ts:120-125     canonicalExternal: sorted-key JSON of every entry, so
                              a commit happens exactly when a connector set changes

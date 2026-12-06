@@ -37,19 +37,19 @@ To install from a checkout, run `npm run package` and install the tarball it wri
 acme = ["github.com/acme/*"]
 
 [skills]
-pr          = {}
-grill-with-docs   = { agents = ["claude", "pi"] }
-webapp-testing = { agents = { except = ["claude"] }, repos = { except = ["github.com/me/api"] } }
+pr                     = {}
+grill-with-docs        = { agents = ["claude", "pi"] }
+webapp-testing         = { agents = { except = ["claude"] }, repos = { except = ["github.com/me/api"] } }
 requesting-code-review = { on = [
   { agents = ["claude"], repos = ["acme"] },
   { agents = ["codex", "pi"], repos = ["user"] },
 ] }
-old-notes   = { lifecycle = "retired", since = "2026-11-12" }
+old-notes              = { lifecycle = "retired", since = "2026-11-12" }
 
-[mcp.datadog]
-command = "{home}/.local/bin/node"
-args    = ["{home}/code/datadog-mcp/index.js"]
-env     = ["DATADOG_TOKEN"]            # names only; values stay in the device's credential store
+[mcp.context7]
+command = "npx"
+args    = ["-y", "@upstash/context7-mcp"]
+env     = ["CONTEXT7_API_KEY"]         # names only; values stay in the device's credential store
 agents  = ["pi"]
 repos   = ["github.com/friend/side-project"]
 
@@ -186,11 +186,11 @@ ref         = "main"                  # the branch `source diff` compares agains
 follow      = true                    # optional: every sync moves the pin to the head of ref
 pin         = "<40-character sha>"    # written by `source add`, `source update` and follow
 skills_path = "skills"                # searched recursively for folders holding SKILL.md
-pick        = ["grilling"]            # optional: take only these skills
+pick        = ["grill-with-docs"]     # optional: take only these skills
 modes       = { claude = "flat", codex = "flat", pi = "flat" }
 ```
 
-`agentcfg source add matt <repo> --pick grilling` writes the table, pinned to the head of `ref`, with no reach keys, so it reaches every agent everywhere. The table takes the same `agents`, `repos` and `on` keys as any entry. `source:matt` stands for its skills, which follow the source's reach. `exclude = ["<name>"]` leaves one skill of a flat source out, and `deny skill:<name>` with no `--agent` or `--repo` writes it there.
+`agentcfg source add matt <repo> --pick grill-with-docs` writes the table, pinned to the head of `ref`, with no reach keys, so it reaches every agent everywhere. The table takes the same `agents`, `repos` and `on` keys as any entry. `source:matt` stands for its skills, which follow the source's reach. `exclude = ["<name>"]` leaves one skill of a flat source out, and `deny skill:<name>` with no `--agent` or `--repo` writes it there.
 
 Each agent takes a source in one of two modes. In `flat` mode agentcfg links each skill folder from the pinned tree into the agent's skill folders, as it does for library skills; hooks, subagent definitions, commands and MCP servers in the source are not delivered. In `native` mode agentcfg installs the source through the agent's own plugin (Claude Code, Codex) or package (Pi) entry, from a local marketplace named `agentcfg-<alias>` that points at the pinned tree, so hooks keep working. `--native <agent>=<id>` records the agent's own id for the source (for example `superpowers@claude-plugins-official`), and `--adopt` lets agentcfg replace an existing install of that id; `source remove` puts the original back. `source mode <alias>` changes these later: `--mode codex=native --native codex=<id> --adopt` moves Codex to native without touching the other agents. If two providers give one skill name to an agent (two sources, or a source and the library), agentcfg links neither and lists both under Needs you. A plugin that is on for an agent, at user scope or in a checkout, also counts as a provider. When a plugin and an agentcfg link would give an agent the same skill, agentcfg skips its link there (`duplicate_skipped` under Unchanged, with the `deny plugin:<name>` command that would bring the link back); when two plugins give the same skill, it lists them under Needs you (`duplicate_plugins`).
 
