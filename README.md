@@ -154,7 +154,7 @@ Capture skips an ignored server for that agent, and render neither writes nor re
 | `install <repo-url>` | Set up this device from your skills repo |
 | `install-device <repo-url>` | Same as `install` |
 | `serve` | Serve the dashboard (`--host`, `--port`): on loopback, or on every interface on the `[dashboard]` hub |
-| `ui` | Open the dashboard in a browser: the hub's from any other device, otherwise this device's, which it starts when none answers; `--print` prints the link |
+| `ui` | Open the dashboard in a browser: the hub's from any other device, otherwise this device's, which it starts when none answers; `--print` prints the link, with this device's token |
 | `watch` | Watch agent config and skill folders and sync on change |
 
 `give`, `only` and `deny` take `--agent <id>` and `--repo <repo>`, each repeatable; a flag left out means every agent or every scope. `--repo` takes a `[groups]` name, `user`, a folder name, a path to a checkout (absolute, or starting with `./`, `../` or `~`), or a remote URL, and writes a group name or the full repo identity into the entry. Each edit reads the item's entry, makes the smallest change that gives the new reach, and prints the entry before and after:
@@ -241,7 +241,7 @@ url = "http://desk.tail1234.ts.net:47811"
 
 `url` is where the other devices open it, such as a Tailscale MagicDNS name or a LAN address, and its port is the port the hub listens on. On the hub, `agentcfg serve` listens on every interface at that port; `--host` limits it to one address. On any other device, `serve` listens on `127.0.0.1:47811` only, and `ui` opens the hub's `url`. Run `agentcfg install <repo-url> --serve` on the hub to keep the server running in the background.
 
-Every request to the dashboard's API carries a token, on loopback too. Each device keeps its own in `~/.config/agentcfg/dashboard.token`, created on first use and never committed. `agentcfg ui --print` on the hub prints a link that carries it; the browser keeps the token after the first visit. Anyone with the token can change the policy, so share it only with your own devices. The server speaks plain HTTP: reach it over a network you trust, such as a tailnet.
+Every request to the dashboard's API carries a token, on loopback too. Each device keeps its own in `~/.config/agentcfg/dashboard.token`, created on first use and never committed. Once `[dashboard]` names a hub, each sync writes a SHA-256 hash of the device's token to `devices/<device>.dashboard-token`, and the hub accepts the token of any device whose hash it has pulled. `agentcfg ui --print` on any device prints a link to the hub that carries that device's token; the browser keeps the token after the first visit. To revoke a device, delete its `.dashboard-token` file and commit. Anyone with a token can change the policy, so keep tokens on your own devices. The server speaks plain HTTP: reach it over a network you trust, such as a tailnet.
 
 A change made in the hub's dashboard is written on the hub and pushed; other devices take it at their next sync.
 

@@ -3,7 +3,7 @@ import { runCommand } from "../exec.js";
 import { NAME } from "../name.js";
 import { renderText } from "../output.js";
 import type { SyncDeps } from "../sync.js";
-import { answers, listenPlan, localUrl, openBrowser, readOrCreateToken, tokenFile } from "./hub.js";
+import { answers, deviceTokenHashes, listenPlan, localUrl, openBrowser, readOrCreateToken, tokenHash } from "./hub.js";
 import { serveMain, type Exec } from "./server.js";
 
 type Opts = Record<string, unknown>;
@@ -27,11 +27,18 @@ export async function uiCommand(deps: SyncDeps, exec: Exec, o: Opts): Promise<vo
   const hub = ws.policy.dashboard;
   const self = ws.device.device;
   if (hub && hub.hub !== self) {
-    say(`The dashboard runs on ${hub.hub}: ${hub.url}/`);
-    say(`It asks for the token in ${tokenFile()} on ${hub.hub}; ${NAME} ui --print there shows a link that carries it.`);
-    if (o.print) return;
+    const token = readOrCreateToken();
+    const link = `${hub.url}/#token=${token}`;
+    if (!deviceTokenHashes(ws.device.repo).has(tokenHash(token))) {
+      say(`${hub.hub} accepts this link once it has this device's token: run ${NAME} sync here, and ${hub.hub} takes it at its next sync.`);
+    }
+    if (o.print) {
+      say(link);
+      return;
+    }
     if (!(await answers(hub.url))) throw new Error(`${hub.hub} did not answer at ${hub.url}. Start ${NAME} serve there, or run ${NAME} install <repo-url> --serve on it`);
-    await open(`${hub.url}/`);
+    say(`Opening the dashboard on ${hub.hub}`);
+    await open(link);
     return;
   }
   const plan = listenPlan(ws.policy, self, { port: port(o.port) });
