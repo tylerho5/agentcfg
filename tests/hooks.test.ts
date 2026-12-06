@@ -214,6 +214,33 @@ describe("timer and watcher", () => {
     expect(syncs).toBe(1);
   });
 
+  const overflow = async (change: boolean) => {
+    const dir = tempDir();
+    const file = join(dir, "agentcfg.toml");
+    writeFileSync(file, "a = 1\n");
+    let fire: (event: string, name: string | null) => void = () => undefined;
+    const watch = ((_dir: string, _opts: unknown, cb: typeof fire) => {
+      fire = cb;
+      return { close: () => undefined, on: () => undefined };
+    }) as unknown as typeof import("node:fs").watch;
+    let syncs = 0;
+    const w = startWatch({ paths: async () => [{ path: file }], sync: async () => void syncs++, debounceMs: 20, watch });
+    await new Promise((r) => setTimeout(r, 20));
+    if (change) writeFileSync(file, "a = 2\n");
+    fire("change", null);
+    await new Promise((r) => setTimeout(r, 100));
+    w.close();
+    return syncs;
+  };
+
+  it("runs no sync when a folder overflows with no filename and its targets are unchanged", async () => {
+    expect(await overflow(false)).toBe(0);
+  });
+
+  it("runs one sync when a folder overflows with no filename and a target changed", async () => {
+    expect(await overflow(true)).toBe(1);
+  });
+
   it("stops the watcher once when the build it started from is replaced", async () => {
     let build: string | null = "0.14.0|100";
     let stale = 0;
