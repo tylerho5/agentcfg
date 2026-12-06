@@ -42,6 +42,18 @@ export function pinHomes(env: NodeJS.ProcessEnv, homes: Device["homes"] = {}): v
   }
 }
 
+// Pins each env to the device file's homes, read now so an edit reaches a long-running watcher; no file means defaults.
+export function pinDeviceHomes(...envs: (NodeJS.ProcessEnv | undefined)[]): void {
+  const homes = (() => {
+    try {
+      return loadDevice().homes;
+    } catch {
+      return undefined;
+    }
+  })();
+  for (const env of new Set(envs)) if (env) pinHomes(env, homes);
+}
+
 // What starts a sync without the user running one. Each is off unless install was given its flag.
 export interface Triggers {
   timer: boolean;

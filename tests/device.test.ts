@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { listLibrary, loadDevice, pinHomes, withTopLevel, withTriggers } from "../src/device.js";
+import { listLibrary, loadDevice, pinDeviceHomes, pinHomes, withTopLevel, withTriggers } from "../src/device.js";
 import { tempDir } from "./helpers/git.js";
 
 let saved: [string | undefined, string | undefined];
@@ -48,6 +48,18 @@ repo = "~/skills"
 cursor = "~/.cursor"
 `);
     expect(() => loadDevice()).toThrow(/homes\.cursor is not one of claude, codex, pi/);
+  });
+
+  it("re-reads [homes] on each pin, so a running watcher follows an edit to the device file", () => {
+    mkdirSync(join(home, ".config/agentcfg"), { recursive: true });
+    const file = join(home, ".config/agentcfg/device.toml");
+    const env: NodeJS.ProcessEnv = {};
+    writeFileSync(file, `device = "mac"\nrepo = "~/skills"\n\n[homes]\nclaude = "~/.claude-work"\n`);
+    pinDeviceHomes(env);
+    expect(env.CLAUDE_CONFIG_DIR).toBe(join(home, ".claude-work"));
+    writeFileSync(file, `device = "mac"\nrepo = "~/skills"\n`);
+    pinDeviceHomes(env);
+    expect(env.CLAUDE_CONFIG_DIR).toBeUndefined();
   });
 
   it("reads [triggers], with a key left out as off and a file without the table as all on", () => {
