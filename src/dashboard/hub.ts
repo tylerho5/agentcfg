@@ -39,8 +39,7 @@ export const tokenHash = (token: string) => `sha256:${createHash("sha256").updat
 // Writes this device's token hash into the repo; true when the file changed.
 export function recordDeviceToken(repo: string, device: string, token: string): boolean {
   const file = join(repo, ...deviceTokenFile(device).split("/"));
-  const next = `${tokenHash(token)}
-`;
+  const next = `${tokenHash(token)}\n`;
   try {
     if (readFileSync(file, "utf8") === next) return false;
   } catch {
