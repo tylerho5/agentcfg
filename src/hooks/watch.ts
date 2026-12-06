@@ -79,14 +79,15 @@ export function startWatch(opts: WatchOptions): { close: () => void; poke: () =>
       if (!closed) later = setTimeout(fire, settle);
       return schedule();
     }
-    const t = name ? d.files.get(name) : undefined;
-    if (!t && name) return;
-    if (t?.digest) {
-      const now = safe(t.digest);
-      if (seen.get(t.path) === now) return;
-      seen.set(t.path, now);
-    }
-    schedule();
+    // A null name means the OS overflowed and dropped the event list, so any target here may have changed.
+    const targets = name === null ? [...d.files.values()] : [d.files.get(name)].filter((t) => t !== undefined);
+    if (targets.map(changed).includes(true)) schedule();
+  };
+  const changed = (t: WatchTarget) => {
+    const now = digestOf(t);
+    if (seen.get(t.path) === now) return false;
+    seen.set(t.path, now);
+    return true;
   };
 
   async function refresh() {
@@ -104,7 +105,7 @@ export function startWatch(opts: WatchOptions): { close: () => void; poke: () =>
       if (files === null) continue;
       files!.set(basename(t.path), t);
       want.set(dir, files!);
-      if (t.digest && !seen.has(t.path)) seen.set(t.path, safe(t.digest));
+      if (!seen.has(t.path)) seen.set(t.path, digestOf(t));
     }
     for (const [dir, d] of dirs) {
       if (!want.has(dir)) {
@@ -227,6 +228,10 @@ function isDir(p: string): boolean {
   } catch {
     return false;
   }
+}
+
+function digestOf(t: WatchTarget): string {
+  return safe(t.digest ?? (() => readFileSync(t.path, "utf8")));
 }
 
 function safe(fn: () => string): string {
