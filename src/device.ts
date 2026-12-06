@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { repoIdentity } from "./identity.js";
 import { CONFIG_DIR_NAME, DEVICE_FILE } from "./name.js";
@@ -13,6 +13,49 @@ export interface Device {
   linkKind: "symlink" | "junction";
   memoryRepo?: string;
   triggers?: Triggers;
+  // An agent left out uses its default home, whatever the calling process inherited.
+  homes?: Partial<Record<HomeAgent, string>>;
+}
+
+// The variable each agent reads its home from; the device sets it, since a caller can carry another account's.
+export const HOME_VARS = { claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME", pi: "PI_CODING_AGENT_DIR" } as const;
+export type HomeAgent = keyof typeof HOME_VARS;
+
+// On Windows a rooted path without a drive (\agent) resolves against the caller's current drive.
+const fullPath = (p: string) => (process.platform === "win32" ? /^([A-Za-z]:[\\/]|[\\/]{2})/.test(p) : isAbsolute(p));
+
+function parseHomes(file: string, h: unknown): Partial<Record<HomeAgent, string>> | undefined {
+  if (h === undefined) return undefined;
+  if (typeof h !== "object" || h === null || Array.isArray(h)) throw new Error(`${file}: [homes] must be a table`);
+  const out: Partial<Record<HomeAgent, string>> = {};
+  for (const [key, v] of Object.entries(h)) {
+    if (!(key in HOME_VARS)) throw new Error(`${file}: homes.${key} is not one of ${Object.keys(HOME_VARS).join(", ")}`);
+    if (typeof v !== "string") throw new Error(`${file}: homes.${key} must be a string`);
+    if (!HOME_PREFIX.test(v) && !fullPath(v)) throw new Error(`${file}: homes.${key} must be an absolute path or start with ~`);
+    out[key as HomeAgent] = expandHome(v);
+  }
+  return out;
+}
+
+// Sets each agent's home variable to the device's value, and removes one the device leaves out.
+export function pinHomes(env: NodeJS.ProcessEnv, homes: Device["homes"] = {}): void {
+  for (const [agent, name] of Object.entries(HOME_VARS) as [HomeAgent, string][]) {
+    const home = homes[agent];
+    if (home === undefined) delete env[name];
+    else env[name] = home;
+  }
+}
+
+// Pins each env to the device file's homes, read now so an edit reaches a long-running watcher; no file means defaults.
+export function pinDeviceHomes(...envs: (NodeJS.ProcessEnv | undefined)[]): void {
+  const homes = (() => {
+    try {
+      return loadDevice().homes;
+    } catch {
+      return undefined;
+    }
+  })();
+  for (const env of new Set(envs)) if (env) pinHomes(env, homes);
 }
 
 // What starts a sync without the user running one. Each is off unless install was given its flag.
@@ -78,8 +121,10 @@ export interface Checkout {
 
 export const configDir = () => join(homedir(), ".config", CONFIG_DIR_NAME);
 
+const HOME_PREFIX = /^(~|\{home\})(?=$|[\\/])/;
+
 export function expandHome(p: string): string {
-  const m = /^(~|\{home\})(?=$|[\\/])/.exec(p);
+  const m = HOME_PREFIX.exec(p);
   return resolve(m ? homedir() + p.slice(m[0].length) : p);
 }
 
@@ -96,9 +141,11 @@ export function loadDevice(file = join(configDir(), DEVICE_FILE)): Device {
   const linkKind = t.link_kind ?? "symlink";
   if (linkKind !== "symlink" && linkKind !== "junction") throw new Error(`${file}: link_kind must be symlink or junction`);
   if (t.memory_repo !== undefined && typeof t.memory_repo !== "string") throw new Error(`${file}: memory_repo must be a string`);
+  const homes = parseHomes(file, t.homes);
   return {
     device: str("device"), repo: expandHome(str("repo")), searchRoots: roots.map(expandHome), linkKind,
     triggers: parseTriggers(file, t.triggers),
+    ...(homes ? { homes } : {}),
     ...(t.memory_repo !== undefined ? { memoryRepo: expandHome(t.memory_repo as string) } : {}),
   };
 }

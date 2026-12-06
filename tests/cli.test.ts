@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { run } from "../src/cli.js";
@@ -264,6 +264,33 @@ describe("item commands", () => {
     expect(r.code).toBe(0);
     expect(policyText()).toBe(POLICY);
     expect(existsSync(join(fx.home, "code/billing-worker/.claude/skills/grill-with-docs"))).toBe(false);
+  });
+});
+
+describe("agent homes", () => {
+  // A second Claude account runs its sessions with its own CLAUDE_CONFIG_DIR, which has no organization settings.
+  it("a sync started with another account's CLAUDE_CONFIG_DIR records the org plugins of the device's Claude home", async () => {
+    const claude = join(fx.home, ".claude");
+    const install = join(claude, "plugins/cache/acme/org-tools/1.0.0");
+    skill(join(install, "skills"), "release-notes");
+    writeFileSync(join(claude, "remote-settings.json"), JSON.stringify({ enabledPlugins: { "org-tools@acme": true } }));
+    writeFileSync(join(claude, "plugins/installed_plugins.json"),
+      JSON.stringify({ version: 2, plugins: { "org-tools@acme": [{ scope: "managed", installPath: install }] } }));
+    const other = join(fx.home, ".claude-other");
+    mkdirSync(other, { recursive: true });
+    process.env.CLAUDE_CONFIG_DIR = other;
+
+    expect((await cmd("sync")).code).toBe(0);
+    const inventory = readFileSync(join(fx.clone, "devices/macbook.toml"), "utf8");
+    expect(inventory).toContain('id = "org-tools@acme"');
+    expect(inventory).toContain('[external."plugin:org-tools"]');
+  });
+
+  it("a command run before the device file exists, like the first install, uses the default homes", async () => {
+    rmSync(join(fx.home, ".config", NAME, "device.toml"));
+    process.env.CLAUDE_CONFIG_DIR = join(fx.home, ".claude-other");
+    await cmd("status");
+    expect(process.env.CLAUDE_CONFIG_DIR).toBeUndefined();
   });
 });
 

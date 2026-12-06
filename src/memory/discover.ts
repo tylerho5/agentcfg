@@ -149,12 +149,8 @@ export async function discover(
         storeRoot = normalize(root);
         next = await folderEntries(spec, state, cfg, env, home, now, pass);
       }
-      // A folder store's root can change between runs (CLAUDE_CONFIG_DIR), so folders mapped under another root stay while they exist.
-      for (const [id, f] of Object.entries(state.folders)) {
-        if (f.store !== spec.id) continue;
-        if (storeRoot !== null && !isWithin(storeRoot, f.folder) && existsSync(f.folder)) continue;
-        delete state.folders[id];
-      }
+      // The device pins the store's root, so a folder mapped under another root is stale (and may alias one under this root).
+      for (const [id, f] of Object.entries(state.folders)) if (f.store === spec.id) delete state.folders[id];
       Object.assign(state.folders, next);
       result.stores[spec.id] = Object.values(next);
     } catch (e) {

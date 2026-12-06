@@ -29,6 +29,7 @@ import { memoryStatus, type MemoryStatus } from "./memory/status.js";
 import { memorySync } from "./memory/sync.js";
 import { NAME } from "./name.js";
 import { exitCode, renderJson, renderText, type Result } from "./output.js";
+import { pinDeviceHomes } from "./device.js";
 import { sync, type SyncDeps } from "./sync.js";
 import { packageVersion } from "./version.js";
 
@@ -383,6 +384,8 @@ export async function runResult(argv: string[], deps: SyncDeps = {}, o: { expect
 }
 
 async function execute(argv: string[], deps: SyncDeps, approval?: Approval): Promise<{ out: RunOutput; printed: Printed | null }> {
+  // A run started from another account's session must see the device's agent homes, as the watcher does.
+  pinDeviceHomes(process.env, deps.env);
   let printed: Printed | null = null;
   let stdout = "";
   let stderr = "";
