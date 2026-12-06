@@ -382,7 +382,7 @@ describe("discover across CLAUDE_CONFIG_DIR roots", () => {
     state = loadMemoryState(join(dir, "memory.json"));
   });
 
-  it("keeps folders mapped under another root while they exist, and drops deleted ones under the active root", async () => {
+  it("drops folders mapped under another root once the store root moves, and deleted ones under the active root", async () => {
     const rootA = join(dir, "rootA");
     const rootB = join(dir, "rootB");
     const env = { HOME: home, USERPROFILE: home };
@@ -392,15 +392,10 @@ describe("discover across CLAUDE_CONFIG_DIR roots", () => {
     await discover(cfgFor(rootA), state, env, T0);
     expect(Object.values(state.folders).map((f) => f.folder)).toEqual([fa]);
     await discover(cfgFor(rootB), state, env, new Date(T0.getTime() + 60_000));
-    expect(Object.values(state.folders).map((f) => f.folder).sort()).toEqual([fa, fb].sort());
-    expect(state.folders[`pi:${fa}`]).toMatchObject({ status: "mapped", key: "home/pa" });
+    expect(Object.values(state.folders).map((f) => f.folder)).toEqual([fb]);
 
     rmSync(fb, { recursive: true });
     await discover(cfgFor(rootB), state, env, new Date(T0.getTime() + 120_000));
-    expect(Object.values(state.folders).map((f) => f.folder)).toEqual([fa]);
-
-    rmSync(fa, { recursive: true });
-    await discover(cfgFor(rootB), state, env, new Date(T0.getTime() + 180_000));
     expect(Object.values(state.folders)).toEqual([]);
   });
 });

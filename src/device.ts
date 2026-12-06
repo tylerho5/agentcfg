@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { repoIdentity } from "./identity.js";
 import { CONFIG_DIR_NAME, DEVICE_FILE } from "./name.js";
@@ -28,6 +28,7 @@ function parseHomes(file: string, h: unknown): Partial<Record<HomeAgent, string>
   for (const [key, v] of Object.entries(h)) {
     if (!(key in HOME_VARS)) throw new Error(`${file}: homes.${key} is not one of ${Object.keys(HOME_VARS).join(", ")}`);
     if (typeof v !== "string") throw new Error(`${file}: homes.${key} must be a string`);
+    if (!HOME_PREFIX.test(v) && !isAbsolute(v)) throw new Error(`${file}: homes.${key} must be an absolute path or start with ~`);
     out[key as HomeAgent] = expandHome(v);
   }
   return out;
@@ -117,8 +118,10 @@ export interface Checkout {
 
 export const configDir = () => join(homedir(), ".config", CONFIG_DIR_NAME);
 
+const HOME_PREFIX = /^(~|\{home\})(?=$|[\\/])/;
+
 export function expandHome(p: string): string {
-  const m = /^(~|\{home\})(?=$|[\\/])/.exec(p);
+  const m = HOME_PREFIX.exec(p);
   return resolve(m ? homedir() + p.slice(m[0].length) : p);
 }
 

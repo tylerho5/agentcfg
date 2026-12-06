@@ -6,7 +6,7 @@ import { startMemoryDaemon } from "../memory/daemon.js";
 import { isReady, memoryReady } from "../memory/ready.js";
 import { memorySync } from "../memory/sync.js";
 import { EDIT_SETTLE_MS, newestMtime, SETTLE_MS } from "../intake.js";
-import { POLICY_FILE } from "../name.js";
+import { DEVICE_FILE, POLICY_FILE } from "../name.js";
 import { dirtyPaths, remoteMoved } from "../repo.js";
 import { surfaces } from "../surfaces.js";
 import { readDevice, sync, type SyncDeps } from "../sync.js";
@@ -269,7 +269,8 @@ export async function watchTargets(env: Env = process.env): Promise<WatchTarget[
     },
   }));
   const roots = [...new Set(agents.flatMap((a) => registry[a]!.skillRoots.user.map((r) => expandHome(r.path))))];
-  return [{ path: policyFile }, ...files, ...roots.map((path) => ({ path }))];
+  // A [homes] edit moves the files below, so it must start a sync even while the watcher is idle.
+  return [{ path: policyFile }, { path: join(configDir(), DEVICE_FILE) }, ...files, ...roots.map((path) => ({ path }))];
 }
 
 export async function watchMain(deps: SyncDeps = {}): Promise<void> {

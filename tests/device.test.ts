@@ -48,6 +48,14 @@ repo = "~/skills"
 cursor = "~/.cursor"
 `);
     expect(() => loadDevice()).toThrow(/homes\.cursor is not one of claude, codex, pi/);
+    // A relative home would resolve against each caller's working directory, so two syncs could pick different homes.
+    writeFileSync(file, `device = "mac"
+repo = "~/skills"
+
+[homes]
+claude = ".claude-work"
+`);
+    expect(() => loadDevice()).toThrow(/homes\.claude must be an absolute path or start with ~/);
   });
 
   it("re-reads [homes] on each pin, so a running watcher follows an edit to the device file", () => {
