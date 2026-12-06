@@ -66,8 +66,7 @@ it("serves the page and client to anyone, and the API only with the token", asyn
 });
 
 it("accepts the token of any device that recorded its hash in the repo", async () => {
-  const { call } = await start(BASE_POLICY, { [deviceTokenFile("laptop")]: `${tokenHash("laptop-token")}
-` });
+  const { call } = await start(BASE_POLICY, { [deviceTokenFile("laptop")]: `${tokenHash("laptop-token")}\n` });
   expect((await call("GET", "/api/overview", undefined, "laptop-token")).status).toBe(200);
   expect((await call("GET", "/api/overview", undefined, "other-token")).status).toBe(401);
 });
