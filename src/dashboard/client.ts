@@ -513,7 +513,7 @@ function shortLabels(agents: { id: string; label: string }[]): Record<string, st
   return Object.fromEntries(agents.map((a) => [a.id, a.label]));
 }
 
-const GROUPS: [Row["group"], string][] = [["plugin", "Plugins and sources"], ["mcp", "MCP servers"], ["skill", "Skills"]];
+const GROUPS: [Row["group"], string][] = [["plugin", "Plugins and sources"], ["mcp", "MCP servers"], ["hook", "Hooks"], ["skill", "Skills"]];
 const LEGEND: [Cell["state"], string][] = [["observed", "on as installed, no entry"], ["repo", "repo's own copy"], ["unset", "no entry"], ["plugin", "from a plugin"], ["n/a", "not installed"]];
 
 function reachView(): HTMLElement {

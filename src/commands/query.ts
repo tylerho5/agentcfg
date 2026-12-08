@@ -31,6 +31,7 @@ function reason(ws: Workspace, item: string, agent: string, scope: Scope, e: Exp
   else if (e.entry) text = `${entryLocation(ws, e.entry)}, so ${item} is ${e.visible ? "on" : "off"} for ${where}`;
   else if (e.observed) text = `No entry names ${item}. ${NAME} leaves it as ${agentLabel(agent)} has it`;
   else text = `No entry names ${item}, so nothing selects it for ${where}`;
+  if (item.startsWith("hook:") && scope.repo !== null) text += ". A hook is delivered to each agent's user-level hooks, so no repo scope has it";
   if (item.startsWith("skill:")) {
     for (const alias of sourcesOf(ws.policy, item.slice("skill:".length))) {
       const src = ws.policy.sources[alias]!;

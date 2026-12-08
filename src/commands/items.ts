@@ -3,7 +3,7 @@ import type { Result } from "../output.js";
 import { defineItem, setGroup, setReach, setRepoCopy, writeSource } from "../policy/edit.js";
 import { deny, everywhere, give, holdsTarget, nowhere, only, sameReach, type Target } from "../policy/reach.js";
 import { entryName, entryRef, entryText, sourceReaches, sourcesOf } from "../policy/resolve.js";
-import { parseItemId, type Policy, type Reach, type SourceFields, type Verb } from "../policy/types.js";
+import { USER_SCOPE, parseItemId, type Policy, type Reach, type SourceFields, type Verb } from "../policy/types.js";
 import { propose, type Proposal } from "./change.js";
 import {
   EVERYWHERE, checkAgents, checkItem, closest, explainAt, listText, refused, resolveRepo, scopesFor, targetLabel, unknown, usage,
@@ -115,7 +115,7 @@ const retiredRefusal = (item: string): Result =>
 // Items with no copy of yours to choose between, for which --repo-copy means nothing.
 function noCopyOfYours(ws: Workspace, item: string): string | null {
   const parsed = parseItemId(item)!;
-  if (parsed.kind === "plugin" || parsed.kind === "source") return `a ${parsed.kind}`;
+  if (parsed.kind === "plugin" || parsed.kind === "source" || parsed.kind === "hook") return `a ${parsed.kind}`;
   if (isRetired(ws, item)) return "a retired skill";
   if (repoOnly(ws, item)) return parsed.kind === "skill" ? "a skill only repos ship" : "a server only repos define";
   return null;
@@ -138,6 +138,13 @@ export function reachCommand(inv: Invocation, verb: Verb, item: string, f: Targe
     const t = await resolveTarget(ws, f);
     if (!isResolved(t)) return t;
     const parsed = parseItemId(item)!;
+    if (parsed.kind === "hook" && t.target.repos?.some((r) => r !== USER_SCOPE)) {
+      return refused("hook_repo_scope", {
+        effectNote: "None. A hook reaches user scope only.",
+        unchanged: `${POLICY_FILE} and harness files. ${item} is delivered to each agent's user-level hooks, so it has no repo scope`,
+        needs: "Leave out --repo, or target user scope", next: `Run ${NAME} ${verb} ${item} with agent targets only`,
+      });
+    }
     if (f.repoCopy) {
       const why = noCopyOfYours(ws, item);
       if (why) {
@@ -217,7 +224,7 @@ export function revoke(inv: Invocation, item: string): Promise<Result> {
     if (isRetired(ws, item)) return retiredRefusal(item);
     const ref = entryRef(item)!;
     const before = ws.policy.reach[item];
-    const definition = ref.table === "mcp" || ref.table === "sources";
+    const definition = ref.table === "mcp" || ref.table === "hook" || ref.table === "sources";
     // For a skill, an entry that carries settings stays with agents = [] and repo_copy everywhere, so a repo's copy keeps loading.
     const settings = ref.table === "skills" ? Object.keys(ws.policy.skills[ref.key] ?? {}) : [];
     if (settings.length) {

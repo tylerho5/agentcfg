@@ -1,6 +1,6 @@
 export const BUILTIN_AGENT_IDS = ["claude", "pi", "codex", "antigravity", "generic"] as const;
 
-export type ItemKind = "skill" | "mcp" | "source" | "plugin";
+export type ItemKind = "skill" | "mcp" | "source" | "plugin" | "hook";
 
 // The edits a command makes to an entry's reach.
 export type Verb = "give" | "only" | "deny";
@@ -51,6 +51,21 @@ export interface McpDef {
 // Native keys the common model owns in some agent's spelling, so a native table may not set them.
 export const MCP_COMMON_KEYS = ["command", "args", "url", "env", "oauth", "type", "auth", "scopes"];
 
+// The canonical events and tool classes a managed hook is written against (src/hooks/managed/dialects.ts maps them per agent).
+export const HOOK_EVENTS = ["after_tool"] as const;
+export type HookEvent = (typeof HOOK_EVENTS)[number];
+export const HOOK_DEFAULT_TIMEOUT = 10;
+
+// command and args may hold {library}, {home} and a leading ~, which expand when the hook is rendered on a device.
+export interface HookDef {
+  event: HookEvent;
+  // omitted: every tool
+  tools?: string[];
+  command: string;
+  args: string[];
+  timeout: number;
+}
+
 export interface SkillSettings {
   invocation?: string;
   lifecycle?: string;
@@ -97,6 +112,7 @@ export type SourceFields = Omit<SourceDef, "skills">;
 export interface Policy {
   skills: Record<string, SkillSettings>;
   mcp: Record<string, McpDef>;
+  hook: Record<string, HookDef>;
   sources: Record<string, SourceDef>;
   agents: Record<string, AgentDef>;
   groups: Record<string, string[]>;
@@ -120,10 +136,10 @@ export class PolicyError extends Error {
 }
 
 export const emptyPolicy = (): Policy => ({
-  skills: {}, mcp: {}, sources: {}, agents: {}, groups: {}, reach: {}, exports: {},
+  skills: {}, mcp: {}, hook: {}, sources: {}, agents: {}, groups: {}, reach: {}, exports: {},
 });
 
 export function parseItemId(id: string): { kind: ItemKind; name: string } | undefined {
-  const m = /^(skill|mcp|source|plugin):(.+)$/.exec(id);
+  const m = /^(skill|mcp|source|plugin|hook):(.+)$/.exec(id);
   return m ? { kind: m[1] as ItemKind, name: m[2]! } : undefined;
 }
