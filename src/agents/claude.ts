@@ -29,6 +29,7 @@ export const claude = (env: Env): AgentDef => ({
   reload: "live",
   loadsSkillsBeforeSessionHook: true,
   requiresProjectTrust: false,
+  managedHooks: { dialect: "claude", path: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/settings.json` },
   hook: { kind: "claude-session-start", file: `${envDir(env, "CLAUDE_CONFIG_DIR", "~/.claude")}/settings.json` },
   nativeInstall: {
     kind: "claude-plugin",

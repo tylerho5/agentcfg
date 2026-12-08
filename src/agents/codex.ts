@@ -24,6 +24,7 @@ export const codex = (env: Env): AgentDef => {
     reload: "session",
     loadsSkillsBeforeSessionHook: true,
     requiresProjectTrust: false,
+    managedHooks: { dialect: "codex", path: `${dir}/hooks.json`, trust: { kind: "codex-hook-state", config: `${dir}/config.toml` } },
     hook: { kind: "codex-hook", file: `${dir}/hooks.json` },
     nativeInstall: { kind: "codex-plugin", config: `${dir}/config.toml` },
     instructions: { user: { dir, files: ["AGENTS.md", "AGENTS.override.md"] }, project: ["AGENTS.md", "AGENTS.override.md"] },
