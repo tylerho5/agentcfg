@@ -303,8 +303,9 @@ async function trustJob(job: Job, ctx: HooksCtx, res: HooksResult, doc: string) 
     return r.text;
   };
   try {
-    if (ctx.dryRun) wrote = transform(readOrNull(config)) !== undefined;
-    else wrote = await editFile(config, transform);
+    // A config with nothing to change is only read, so a user with no hooks never gets a git check of it.
+    wrote = transform(readOrNull(config)) !== undefined;
+    if (wrote && !ctx.dryRun) await editFile(config, transform);
   } catch (e) {
     if (!handled(e)) throw e;
     res.needsYou.push({
@@ -326,8 +327,9 @@ const jsonJob = (edit: (text: string | null, job: Job) => Edit) => async (job: J
   let last: Edit | undefined;
   const transform = (cur: string | null) => (last = edit(cur, job)).text;
   try {
-    if (ctx.dryRun) transform(readOrNull(job.file));
-    else await editFile(job.file, transform);
+    // A file with nothing to change is only read, so a user with no hooks never gets a git check of it.
+    transform(readOrNull(job.file));
+    if (last!.text !== undefined && !ctx.dryRun) await editFile(job.file, transform);
   } catch (e) {
     if (!handled(e)) throw e;
     failure(res, job, [...job.wants.keys()], `write the ${NAME} hooks`, e);
