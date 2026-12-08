@@ -5,7 +5,7 @@
 ## What `enplace` never touches
 
 - **Agent runtime preferences.** Permissions, model choices, auth tokens, and Pi approvals are never modified.
-- **Unrelated settings.** Agent configuration outside skills, MCP servers, plugins, and registered memory or instruction files is untouched.
+- **Unrelated settings.** Agent configuration outside skills, MCP servers, plugins, managed hooks, and registered memory or instruction files is untouched.
 - **Git-tracked files outside the policy repo, with one controlled exception.** Per-repo settings go into git-excluded local files whenever an agent provides one. When an agent only reads a tracked file (Pi's `.pi/settings.json`, Codex's `.codex/config.toml`, or a tracked Pi or Codex project MCP file), `enplace` edits it in place under `git update-index --skip-worktree`, only when the file is clean, the worktree does not use sparse checkout, the agent trusts the folder, and (for skill overrides) the repo's copy differs from yours. See [Repo items and tracked overlays](repo-items-and-overlays.md).
 - **Unowned native config entries, with one exception.** `enplace` records hashes of the keys and blocks it owns and leaves everything else intact. The one exception is an unowned MCP server entry that `enplace.toml` turns off for every agent reading that untracked file.
 - **Unmanaged plugins and packages.** Plugin entries are left alone unless named in `[plugins]` or `[sources.<alias>]`, created for a native source, or explicitly adopted (`adopt = true`).

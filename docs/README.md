@@ -11,6 +11,7 @@ Read the guides in order to set up `enplace`, or jump straight to the topic you 
 ## Managed items
 
 - [MCP servers](mcp-servers.md) covers local and remote servers, OAuth per agent, `native.<agent>` tables, capture rules, `ignore`, and `secret set`.
+- [Hooks](hooks.md) covers `[hook.<name>]` entries, what a hook script sees, the file each agent gets, ownership, and Codex trust.
 - [Sources and plugins](sources-and-plugins.md) covers pinned upstream skill repos (`flat` and `native` modes, `--follow` replay) and agent plugins.
 - [Repo items and tracked overlays](repo-items-and-overlays.md) covers repo-shipped skills and MCP servers (`--repo-copy`), `skip-worktree` overlays, and `park`.
 
