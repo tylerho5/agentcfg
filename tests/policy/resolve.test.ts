@@ -96,6 +96,7 @@ describe("effective", () => {
     expect(effective(policy, "pi", FLY)).toEqual({
       skills: ["brand-guidelines", "code-review-checks", "grill-with-docs", "pr", "to-spec"],
       mcp: ["context7", "datadog", "exa"],
+      hooks: [],
       sources: [],
       plugins: { on: [], off: [] },
     });

@@ -87,6 +87,24 @@ describe("editing a hook entry", () => {
   });
 });
 
+describe("explain and matrix on a hook", () => {
+  let fx: Fixture;
+  afterEach(() => fx?.restore());
+
+  it("say it is on at user scope for the agents it names and has no repo scope", async () => {
+    fx = setupCli(`${BASE_POLICY}
+${HOOK}`);
+    const user = (await run(["explain", "hook:github-outage", "--agent", "claude"], fx.deps)).stdout;
+    expect(user).toContain("hook.github-outage reaches claude and codex at user scope");
+    expect(user).toContain("hook:github-outage is on for Claude in user");
+    const repo = (await run(["explain", "hook:github-outage", "--agent", "claude", "--repo", "billing-worker"], fx.deps)).stdout;
+    expect(repo).toContain("is off for Claude");
+    expect(repo).toContain("user-level hooks");
+    const grid = JSON.parse((await run(["matrix", "--json"], fx.deps)).stdout) as { rows?: { item: string }[] };
+    expect(JSON.stringify(grid)).toContain("hook:github-outage");
+  }, 120_000);
+});
+
 describe("give, deny and revoke on a hook", () => {
   let fx: Fixture;
   afterEach(() => fx?.restore());

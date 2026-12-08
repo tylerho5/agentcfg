@@ -55,7 +55,9 @@ const itemOf = (e: EntryRef) => `${Object.entries(TABLE).find(([, t]) => t === e
 // "skills.x reaches every agent except claude everywhere".
 export function entryText(p: Policy, e: EntryRef): string {
   const reach = p.reach[itemOf(e)];
-  return `${entryName(e)} reaches ${reach ? describeReach(reach) : "nothing"}`;
+  // A hook has no repo scope, so "everywhere" for it means user scope.
+  const where = reach && (e.table === "hook" ? describeReach(reach).replace(/everywhere/g, "at user scope") : describeReach(reach));
+  return `${entryName(e)} reaches ${where ?? "nothing"}`;
 }
 
 // A source's skills, plus the source itself.
