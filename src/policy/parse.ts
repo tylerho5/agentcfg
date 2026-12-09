@@ -150,8 +150,8 @@ const tomlError = (e: unknown): string => {
 // The keys each table accepts, one constant per table. checkKeys rejects every other key.
 const REACH_AND_COPY = [...REACH_KEYS, REPO_COPY];
 const POLICY_KEYS = ["min_version", "groups", "skills", "mcp", "plugins", "agents", "exports", "dashboard", "sources"];
-// Accepted but not listed: [external] is what an older build wrote and sync removes; the others have their own error.
-const POLICY_HIDDEN_KEYS = ["external", "rule", "targets", "bundles"];
+// Accepted but not listed: [external] is what an older build wrote and sync removes, [hook] is read by a newer build; the others have their own error.
+const POLICY_HIDDEN_KEYS = ["external", "hook", "rule", "targets", "bundles"];
 const SKILL_KEYS = ["invocation", "lifecycle", "since", ...REACH_AND_COPY];
 const MCP_KEYS = ["command", "args", "url", "env", "sensitive", "skills", "oauth", "native", ...REACH_AND_COPY];
 const PLUGIN_KEYS = REACH_AND_COPY;
