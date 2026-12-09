@@ -258,12 +258,22 @@ function services(l: Launch, platform: NodeJS.Platform, uid: number, env: Env): 
 
 const digest = (s: Service) => createHash("sha256").update(JSON.stringify(s)).digest("hex");
 
+// schtasks /Delete's exit status is not read, so a Windows task is checked by asking whether it is still registered.
+const taskRegistered = async (s: Service, run: Runner) => (await run(s.loaded.cmd, s.loaded.args).catch(() => ({ status: -1 }))).status === 0;
+
 // A service whose trigger is off: unregistered and its files deleted, or left alone when none of it is there.
-async function removeService(s: Service, key: string, platform: NodeJS.Platform, deps: ServiceDeps, step: Step): Promise<void> {
+// With `verify`, a Windows task still registered afterwards is reported, and its files and record stay.
+async function removeService(s: Service, key: string, platform: NodeJS.Platform, deps: ServiceDeps, step: Step, verify = false): Promise<void> {
+  const check = verify && platform === "win32";
   const present = s.files.filter((f) => existsSync(f.path));
-  if (!present.length && deps.state.keys[key] === undefined) return;
+  if (!present.length && deps.state.keys[key] === undefined && !(check && (await taskRegistered(s, deps.run)))) return;
   for (const c of s.unload) await deps.run(c.cmd, c.args).catch(() => undefined);
   if (platform === "win32" && s.trigger !== "timer") await stopDaemonNode(deps.run, DAEMONS[s.trigger].pid);
+  if (check && (await taskRegistered(s, deps.run))) {
+    const task = s.loaded.args.at(-1)!;
+    step.needsYou.push({ reason_code: "service_failed", action: `Could not remove the ${NAME} ${s.name} scheduled task ${task}; delete it with schtasks /Delete /F /TN ${task}, then run ${NAME} uninstall again.` });
+    return;
+  }
   for (const f of present) rmSync(f.path, { force: true });
   delete deps.state.keys[key];
   step.changed.push({ operation: "service", item: `service:${s.name}`, summary: SUMMARY[s.trigger].removed });
@@ -291,20 +301,21 @@ export interface ServiceFootprint {
   name: string;
   files: string[];
   key: string;
+  loaded: { cmd: string; args: string[] };
 }
 
 export function serviceFootprints(l: Launch, deps: Pick<ServiceDeps, "platform" | "uid" | "env">): ServiceFootprint[] {
   const platform = deps.platform ?? process.platform;
   return services(l, platform, deps.uid ?? process.getuid?.() ?? 0, deps.env ?? process.env)
-    .map((s) => ({ name: s.name, files: s.files.map((f) => f.path), key: `service:${platform}:${s.name}` }));
+    .map((s) => ({ name: s.name, files: s.files.map((f) => f.path), key: `service:${platform}:${s.name}`, loaded: s.loaded }));
 }
 
 // Stops and unregisters the named service and deletes its files; one that is already gone is left alone.
-export async function removeServices(l: Launch, deps: ServiceDeps, names: string[]): Promise<Step> {
+export async function removeServices(l: Launch, deps: ServiceDeps, names: string[], opts: { verify?: boolean } = {}): Promise<Step> {
   const step = emptyStep();
   const platform = deps.platform ?? process.platform;
   for (const s of services(l, platform, deps.uid ?? process.getuid?.() ?? 0, deps.env ?? process.env)) {
-    if (names.includes(s.name)) await removeService(s, `service:${platform}:${s.name}`, platform, deps, step);
+    if (names.includes(s.name)) await removeService(s, `service:${platform}:${s.name}`, platform, deps, step, opts.verify);
   }
   return step;
 }

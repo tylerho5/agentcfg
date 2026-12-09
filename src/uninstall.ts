@@ -14,7 +14,7 @@ import { removeSessionHooks, sessionHookFiles } from "./hooks/session.js";
 import { removeServices, SERVE_PID, serviceFootprints, WATCH_PID } from "./hooks/timer.js";
 import { DEVICE_FILE, NAME, POLICY_FILE } from "./name.js";
 import type { Change, Effect, NeedsYou, Result, Unchanged } from "./output.js";
-import { overlayFiles, parkOverlays, readOverlay } from "./overlay.js";
+import { overlayFiles, parkOverlays, readOverlay, reopenFlagged, type Overlay } from "./overlay.js";
 import { emptyPolicy, type Policy } from "./policy/types.js";
 import { applyLinks, inside, planLinks } from "./render/links.js";
 import { applyMcp, planMcp } from "./render/mcp.js";
@@ -75,7 +75,10 @@ interface Artifact {
   purge?: boolean;
   // Config and state: kept when an earlier artifact could not be removed, so a rerun still finds what is left.
   last?: boolean;
+  // After a removal that finished, detect must find nothing: that is how a run knows a removal did not finish.
   detect: (c: Ctx) => Promise<string | null> | string | null;
+  // What the artifact becomes; "absent" unless it is trimmed.
+  after?: (c: Ctx) => Promise<string> | string;
   remove: (c: Ctx) => Promise<Step>;
 }
 
@@ -103,6 +106,27 @@ const fileArtifact = (id: string, layer: string, path: () => string, label: stri
   },
 });
 
+function openOverlays(state: State): { file: string; rec: Overlay }[] {
+  return overlayFiles(state).flatMap((file) => {
+    const rec = readOverlay(state, file);
+    return rec && !rec.parked && existsSync(rec.worktree) ? [{ file, rec }] : [];
+  });
+}
+
+// Records a plain uninstall removes with their artifacts; the rest describe what it leaves in the agents' configs.
+const TRIGGER_KEYS = ["service:", "overlay:", "hook:"];
+const withoutTriggers = (s: State): State => ({ ...s, keys: Object.fromEntries(Object.entries(s.keys).filter(([k]) => !TRIGGER_KEYS.some((p) => k.startsWith(p)))) });
+
+// What --purge would still remove, as the render ownership records in `state` say.
+async function leftInPlace(c: Ctx, state: State): Promise<string[]> {
+  const out: string[] = [];
+  for (const a of ARTIFACTS.filter((x) => x.purge && x.id !== "source-cache")) {
+    const d = await Promise.resolve(a.detect({ ...c, state })).catch(() => null);
+    if (d !== null) out.push(d);
+  }
+  return out;
+}
+
 const SERVICES = [
   { name: "sync", when: "every 20 minutes" },
   { name: "watch", when: "at login" },
@@ -113,11 +137,14 @@ const SERVICES = [
 const ARTIFACTS: Artifact[] = [
   ...SERVICES.map((s): Artifact => ({
     id: `service:${s.name}`, layer: "trigger",
-    detect: (c) => {
+    detect: async (c) => {
       const f = serviceFootprints(c.launch, c).find((x) => x.name === s.name)!;
-      return f.files.some((p) => existsSync(p)) || c.state.keys[f.key] !== undefined ? s.when : null;
+      if (f.files.some((p) => existsSync(p)) || c.state.keys[f.key] !== undefined) return s.when;
+      // schtasks /Delete can fail after the files and record are gone, so a Windows task is asked about directly.
+      if (c.platform === "win32" && (await c.run(f.loaded.cmd, f.loaded.args).catch(() => ({ status: -1 }))).status === 0) return `${s.when} (scheduled task registered)`;
+      return null;
     },
-    remove: (c) => removeServices(c.launch, { run: c.run, state: c.state, platform: c.platform, uid: c.uid, env: c.env }, [s.name]),
+    remove: (c) => removeServices(c.launch, { run: c.run, state: c.state, platform: c.platform, uid: c.uid, env: c.env }, [s.name], { verify: true }),
   })),
   {
     id: "git-hooks", layer: "trigger",
@@ -201,12 +228,21 @@ const ARTIFACTS: Artifact[] = [
   },
   {
     id: "tracked-overlays", layer: "overlay",
-    detect: (c) => detail(overlayFiles(c.state).filter((f) => !readOverlay(c.state, f)?.parked).length, "overlay"),
+    // An overlay whose checkout is gone has nothing left to hide from git.
+    detect: (c) => detail(openOverlays(c.state).length, "overlay"),
     remove: async (c) => {
+      const open = openOverlays(c.state);
       const res = await parkOverlays(c.state, () => true, false);
-      return persist(c, { ...emptyStep(), changed: parkChanges(res) });
+      // park takes git's refusal (a held index lock) as done, so the flags are read back.
+      const stuck = await reopenFlagged(c.state, open);
+      const step: Step = { ...emptyStep(), changed: parkChanges(res).filter((x) => !stuck.includes(x.item)) };
+      for (const file of stuck) {
+        step.needsYou.push({ reason_code: "overlay_failed", action: `git did not clear skip-worktree on ${file}, so ${NAME}'s edit is still hidden from git. Stop any git process using that checkout and remove its .git/index.lock if one is left, then run ${NAME} uninstall again.` });
+      }
+      return persist(c, step);
     },
   },
+  // Kept links and a Claude marketplace can still point into the cache, so it goes only after every purge step finished.
   { ...fileArtifact("source-cache", "cache", sourceCacheDir, "the source cache"), purge: true },
   fileArtifact("watch-pid", "state", () => join(configDir(), WATCH_PID), "the watcher's pid file"),
   fileArtifact("serve-pid", "state", () => join(configDir(), SERVE_PID), "the dashboard server's pid file"),
@@ -214,8 +250,36 @@ const ARTIFACTS: Artifact[] = [
   fileArtifact("bundled-staging", "state", () => join(configDir(), "bundled"), "the staging folder"),
   fileArtifact("memory-state", "state", memoryStateFile, "the memory sync state"),
   fileArtifact("journal", "state", journalFile, "the journal"),
-  fileArtifact("state", "state", stateFile, "the ownership state"),
-  fileArtifact("device", "config", () => join(configDir(), DEVICE_FILE), "the device config"),
+  {
+    // A plain run keeps the render ownership records, so a later --purge can still tell what is owned.
+    id: "state", layer: "state", last: true,
+    detect: async (c) => {
+      if (!existsSync(stateFile())) return null;
+      if (c.purge) return stateFile();
+      const t = withoutTriggers(c.state);
+      if (!(await leftInPlace(c, t)).length) return stateFile();
+      return Object.keys(t.keys).length !== Object.keys(c.state.keys).length ? stateFile() : null;
+    },
+    after: async (c) => ((await leftInPlace(c, withoutTriggers(c.state))).length && !c.purge ? "trimmed to the records of what stays" : "absent"),
+    remove: async (c) => {
+      const t = withoutTriggers(c.state);
+      if (c.purge || !(await leftInPlace(c, t)).length) {
+        rmSync(stateFile(), { force: true });
+        return { ...emptyStep(), changed: [{ operation: "remove", item: "state", summary: `Removed the ownership state ${stateFile()}` }] };
+      }
+      c.state.keys = t.keys;
+      return persist(c, { ...emptyStep(), changed: [{ operation: "trim", item: "state", summary: `Trimmed the ownership state ${stateFile()} to the records of the links, MCP entries, settings and plugins left in place` }] });
+    },
+  },
+  {
+    // A later --purge needs the repo and search roots in it to find the agents' checkouts and custom agents.
+    ...fileArtifact("device", "config", () => join(configDir(), DEVICE_FILE), "the device config"),
+    detect: async (c) => {
+      const file = join(configDir(), DEVICE_FILE);
+      if (!existsSync(file)) return null;
+      return !c.purge && (await leftInPlace(c, withoutTriggers(c.state))).length ? null : file;
+    },
+  },
 ];
 
 // A removal that reports one of these did not finish, so config and state stay for the rerun.
@@ -292,36 +356,50 @@ async function load(req: UninstallRequest, deps: InstallDeps): Promise<Ctx | Res
 interface Found {
   artifact: Artifact;
   detail: string;
+  after: string;
 }
 
 async function inspect(c: Ctx): Promise<Found[]> {
   const out: Found[] = [];
   for (const artifact of ARTIFACTS.filter((a) => c.purge || !a.purge)) {
     const found = await Promise.resolve(artifact.detect(c)).catch(() => null);
-    if (found !== null) out.push({ artifact, detail: found });
+    if (found !== null) out.push({ artifact, detail: found, after: (await artifact.after?.(c)) ?? "absent" });
   }
   return out;
 }
 
-const KEPT_LINKS = (c: Ctx) =>
-  `Rendered skill links and MCP entries stay in your agents so they keep working (${plural(Object.keys(c.state.links).length, "owned link")}, ${plural(count(c.state.hashes, "mcp:"), "owned MCP entry")} recorded). ` +
-  `Their ownership records go with the state, so ${NAME} cannot tell them from your own afterwards; run ${NAME} uninstall --purge to take them out in the same run`;
+// What a plain run leaves in place, by kind, as the purge artifacts see it now.
+async function keptNote(c: Ctx): Promise<Unchanged | null> {
+  if (c.purge) return null;
+  const items: string[] = [];
+  let records = false;
+  for (const a of ARTIFACTS.filter((x) => x.purge)) {
+    const d = await Promise.resolve(a.detect(c)).catch(() => null);
+    if (d === null) continue;
+    items.push(a.id === "source-cache" ? `the source cache (${d})` : d);
+    if (a.id !== "source-cache") records = true;
+  }
+  if (!items.length) return null;
+  return note("links_kept", `Kept in place so your agents keep working: ${items.join(", ")}. ` +
+    `${records ? `${NAME} also keeps their ownership records in ${stateFile()}${existsSync(join(configDir(), DEVICE_FILE)) ? ` and the device config ${join(configDir(), DEVICE_FILE)}` : ""}, so it can tell them from your own. ` : ""}` +
+    `Run ${NAME} uninstall --purge later to remove them`);
+}
 
 function untouched(c: Ctx): Unchanged {
   const kept = [c.device?.repo && `The skills repo ${c.device.repo}`, c.device?.memoryRepo && `the memory repo ${c.device.memoryRepo}`].filter(Boolean);
   return note("not_touched", kept.length ? `${kept.join(", ")} and stored credentials were not touched` : "Stored credentials were not touched");
 }
 
-function plan(c: Ctx, found: Found[], req: UninstallRequest): UninstallPrinted {
+function plan(c: Ctx, found: Found[], req: UninstallRequest, kept: Unchanged | null): UninstallPrinted {
   const scope = `device:${c.device?.device ?? "unknown"}`;
-  const effect: Effect[] = found.map((f) => ({ item: f.artifact.id, agent: "all", scope, layer: f.artifact.layer, before: f.detail, after: "absent", state: "planned" }));
+  const effect: Effect[] = found.map((f) => ({ item: f.artifact.id, agent: "all", scope, layer: f.artifact.layer, before: f.detail, after: f.after, state: "planned" }));
   const again = `${NAME} uninstall${req.purge ? " --purge" : ""} --yes`;
   const r = result("planned", {
     plannedExit: req.dryRun ? 0 : 2,
     effect,
     changedText: req.dryRun ? "Nothing. This is a dry run." : `Nothing. This is a plan; nothing changes until you pass --yes.`,
     unchanged: [
-      ...(c.purge ? [] : [note("links_kept", KEPT_LINKS(c))]),
+      ...(kept ? [kept] : []),
       untouched(c), ...c.notes,
     ],
     needsYou: credentialNeeds(c),
@@ -334,13 +412,17 @@ export async function uninstallDevice(req: UninstallRequest, deps: InstallDeps =
   const c = await load(req, deps);
   if ("status" in c) return { result: c, json: {} };
   const found = await inspect(c);
+  const kept = await keptNote(c);
   if (!found.length) {
     return {
-      result: result("no_change", { changedText: "Nothing.", effectNote: "None. Nothing it set up is left on this device.", unchanged: [note("already_gone", `Nothing ${NAME} set up was found on this device`), ...c.notes] }),
+      result: result("no_change", {
+        changedText: "Nothing.", effectNote: kept ? "None. What is left needs --purge." : "None. Nothing it set up is left on this device.",
+        unchanged: [note("already_gone", `Nothing ${NAME} set up was found on this device${kept ? " besides what --purge removes" : ""}`), ...(kept ? [kept] : []), ...c.notes],
+      }),
       json: { purge: c.purge, artifacts: [] },
     };
   }
-  if (req.dryRun || !req.yes) return plan(c, found, req);
+  if (req.dryRun || !req.yes) return plan(c, found, req, kept);
 
   const done = await withCommandLock(async (): Promise<UninstallPrinted> => {
     // The plan and the run can be minutes apart: read the device again under the lock.
@@ -377,18 +459,24 @@ async function apply(c: Ctx): Promise<UninstallPrinted> {
     } catch (e) {
       s = { ...emptyStep(), needsYou: [{ reason_code: "uninstall_failed", action: `Could not remove ${artifact.id} (${(e as Error).message}); fix it, then run ${NAME} uninstall again.` }] };
     }
+    // A removal is done when detect no longer finds it, whatever the planners reported.
+    const left = await Promise.resolve(artifact.detect(c)).catch(() => null);
+    if (left !== null && !incomplete(s)) {
+      s.needsYou.push({ reason_code: "uninstall_incomplete", action: `${artifact.id} is still on this device after ${NAME} tried to remove it (${left}). Fix what the other items under Needs you say, then run ${NAME} uninstall${c.purge ? " --purge" : ""} --yes again.` });
+    }
     addStep(step, s);
-    if (incomplete(s)) {
+    if (left !== null || incomplete(s)) {
       stuck = true;
       effect.push({ item: artifact.id, agent: "all", scope, layer: artifact.layer, before, after: before, state: "unchanged", reason: "could not be removed" });
     } else {
       removed.push(artifact.id);
-      effect.push({ item: artifact.id, agent: "all", scope, layer: artifact.layer, before, after: "absent", state: "applied" });
+      effect.push({ item: artifact.id, agent: "all", scope, layer: artifact.layer, before, after: (await artifact.after?.(c)) ?? "absent", state: "applied" });
     }
   }
 
   const unchanged: Unchanged[] = [...step.unchanged];
-  if (!c.purge) unchanged.push(note("links_kept", KEPT_LINKS(c)));
+  const keptNow = await keptNote(c);
+  if (keptNow) unchanged.push(keptNow);
   unchanged.push(untouched(c));
   if (kept.length) unchanged.push(note("kept_for_rerun", `${kept.join(", ")} stayed, so a rerun can find what is left`));
   unchanged.push(...c.notes);

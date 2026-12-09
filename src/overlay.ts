@@ -412,6 +412,19 @@ export async function inspectOverlays(state: State, inScope: (wt: string) => boo
   return report;
 }
 
+// parkOverlays does not read git's answers. Of the overlay files given, those git still holds skip-worktree on,
+// with their records put back so the next park tries again.
+export async function reopenFlagged(state: State, recs: { file: string; rec: Overlay }[]): Promise<string[]> {
+  const stuck: string[] = [];
+  for (const { file, rec } of recs) {
+    const e = await indexEntry(rec.worktree, rec.rel);
+    if (e !== undefined && !e?.flag) continue;
+    putOverlay(state, file, rec);
+    stuck.push(file);
+  }
+  return stuck;
+}
+
 export interface ParkResult {
   parked: string[];
   released: { file: string; items: string[] }[];

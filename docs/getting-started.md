@@ -53,11 +53,11 @@ It removes:
 - Every background trigger: the timer, the watcher, and the dashboard server
 - The `post-checkout` and `post-merge` hooks `enplace` added to checkouts, and session hooks an earlier build wrote into agent settings
 - Tracked-file overlays, as `enplace park --all` does
-- `~/.config/enplace/device.toml` and the state files beside it (ownership records, journal, memory sync state, dashboard token)
+- The state files in `~/.config/enplace/` (journal, memory sync state, dashboard token, and the ownership records of everything above)
 
-By default the skill links and MCP entries `enplace` rendered stay in your agents, so the agents keep working. Their ownership records go with the state, so `enplace` cannot tell them from your own afterwards. Pass `--purge` to remove, in the same run, the skill links, MCP entries, plugins, and settings that `enplace` owns. An entry it does not own stays, and so does one you edited by hand.
+By default the rendered skill links, MCP entries, skill visibility settings, plugin settings, plugins installed from a source, and the source cache stay in your agents, so the agents keep working. The output names each kind it kept. `enplace` also keeps their ownership records in `~/.config/enplace/owned.json`, and `device.toml` beside it, so it can still tell them from your own. Run `enplace uninstall --purge` later to remove them, along with the cache, `owned.json`, and `device.toml`. Pass `--purge` on the first run to remove them in the same run. An entry `enplace` does not own stays, and so does one you edited by hand.
 
-`uninstall` never touches your skills repo, your memory repo, or stored credentials. `Needs you` lists the credential names it knows of and the command that deletes each. If a step fails, the device config and state stay in place and a rerun finishes the job. Remove the program itself with `npm uninstall -g enplace`.
+`uninstall` never touches your skills repo, your memory repo, or stored credentials. `Needs you` lists the credential names it knows of and the command that deletes each. A step counts as done only when `enplace` no longer finds what it removed. If one did not finish, for example a config file that git tracks, a checkout whose `.git/index.lock` is held, or a Windows scheduled task that `schtasks` could not delete, the device config, ownership records, and source cache stay and a rerun finishes the job. Remove the program itself with `npm uninstall -g enplace`.
 
 ## Pin agent home directories
 

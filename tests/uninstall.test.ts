@@ -3,6 +3,8 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { run } from "../src/cli.js";
 import { installDevice, type InstallDeps } from "../src/install.js";
+import type { Runner } from "../src/exec.js";
+import { sourceCacheDir } from "../src/sources/cache.js";
 import { loadState } from "../src/state.js";
 import { git } from "./helpers/git.js";
 import { installFixture, restoreEnv, saveEnv, type InstallFixture } from "./helpers/install.js";
@@ -84,9 +86,9 @@ function snapshot(dir: string, out: Record<string, string> = {}): Record<string,
   return out;
 }
 
-const uninstall = (w: World, ...flags: string[]) => run(["uninstall", ...flags, "--json"], w.deps);
+const uninstall = (w: Pick<InstallFixture, "deps">, ...flags: string[]) => run(["uninstall", ...flags, "--json"], w.deps);
 const parse = (stdout: string) => JSON.parse(stdout) as {
-  status: string; changed: { item: string }[]; effect: { item: string; state: string }[]; needs_you: { reason_code: string; action: string }[];
+  status: string; changed: { item: string }[]; effect: { item: string; state: string; after: string }[]; needs_you: { reason_code: string; action: string }[];
   unchanged: { reason_code: string }[]; artifacts: { id: string }[];
 };
 
@@ -101,9 +103,10 @@ describe("uninstall", () => {
     expect(r.code).toBe(2);
     expect(out.status).toBe("planned");
     expect(out.artifacts.map((a) => a.id)).toEqual(expect.arrayContaining([
-      "service:sync", "service:watch", "service:serve", "git-hooks", "session-hooks", "tracked-overlays", "state", "device",
+      "service:sync", "service:watch", "service:serve", "git-hooks", "session-hooks", "tracked-overlays", "state",
     ]));
     expect(out.artifacts.map((a) => a.id)).not.toContain("skill-links");
+    expect(out.effect.find((e) => e.item === "state")).toMatchObject({ after: expect.stringContaining("trimmed") });
     expect(out.effect.every((e) => e.state === "planned")).toBe(true);
 
     expect(snapshot(w.home)).toEqual(before);
@@ -133,7 +136,8 @@ describe("uninstall", () => {
     expect(readFileSync(w.at(".claude/settings.json"), "utf8")).not.toContain("cli.js");
     expect(git(w.app, "ls-files", "-v", "--", ".pi/settings.json")).toMatch(/^H /);
     expect(readFileSync(join(w.app, ".pi/settings.json"), "utf8")).toBe(SETTINGS);
-    expect(existsSync(w.at(".config/enplace"))).toBe(false);
+    expect(existsSync(w.at(".config/enplace/device.toml"))).toBe(true);
+    expect(existsSync(w.at(".config/enplace/owned.json"))).toBe(true);
 
     expect(isLink(link(w))).toBe(true);
     expect(codex(w)).toContain("demo");
@@ -150,7 +154,6 @@ describe("uninstall", () => {
     expect(creds[0]!.action).toContain("DEMO_TOKEN");
     expect(creds[0]!.action).toContain("delete-generic-password");
     expect(readFileSync(w.at(".config/enplace/secrets.toml"), "utf8")).toBe(`DEMO_TOKEN = "value"\n`);
-    expect(existsSync(w.at(".config/enplace/device.toml"))).toBe(false);
   }, 90_000);
 
   it("--purge removes what it owns and leaves an unowned skill and server", async () => {
@@ -208,6 +211,114 @@ describe("uninstall", () => {
     expect(second.status).toBe("applied");
     expect(second.needs_you.map((n) => n.reason_code)).not.toContain("agent_hook_failed");
     expect(readFileSync(w.at(".claude/settings.json"), "utf8")).not.toContain("cli.js");
+  }, 120_000);
+
+  it("keeps state and the source cache when a removal the planner declined leaves an entry behind", async () => {
+    const w = await installed();
+    write(join(sourceCacheDir(), "demo", "file"), "cached");
+    // git tracks the codex config, so the planner declines to edit it and reports no *_failed code
+    git(w.at(".codex"), "init", "-q", "-b", "main");
+    git(w.at(".codex"), "add", "config.toml");
+    git(w.at(".codex"), "commit", "-q", "-m", "track");
+
+    const first = parse((await uninstall(w, "--purge", "--yes")).stdout);
+    expect(first.needs_you.map((n) => n.reason_code)).toContain("tracked_config");
+    expect(first.effect.find((e) => e.item === "mcp-entries")?.state).toBe("unchanged");
+    expect(codex(w)).toContain("demo");
+    expect(existsSync(w.at(".config/enplace/owned.json"))).toBe(true);
+    expect(existsSync(w.at(".config/enplace/device.toml"))).toBe(true);
+    expect(existsSync(join(sourceCacheDir(), "demo", "file"))).toBe(true);
+    expect(first.unchanged.map((u) => u.reason_code)).toContain("kept_for_rerun");
+
+    rmSync(w.at(".codex/.git"), { recursive: true, force: true });
+    const second = parse((await uninstall(w, "--purge", "--yes")).stdout);
+    expect(second.status).toBe("applied");
+    expect(codex(w)).not.toContain("demo");
+    expect(codex(w)).toContain("[mcp_servers.mine]");
+    expect(existsSync(sourceCacheDir())).toBe(false);
     expect(existsSync(w.at(".config/enplace"))).toBe(false);
+  }, 120_000);
+
+  it("keeps the overlay record when git refuses to clear its flag, and a rerun parks it", async () => {
+    const w = await installed();
+    const lock = join(w.app, ".git", "index.lock");
+    writeFileSync(lock, "");
+
+    const first = parse((await uninstall(w, "--yes")).stdout);
+    expect(first.needs_you.map((n) => n.reason_code)).toContain("overlay_failed");
+    expect(first.changed.map((c) => c.item)).not.toContain(join(w.app, ".pi/settings.json"));
+    expect(first.effect.find((e) => e.item === "tracked-overlays")?.state).toBe("unchanged");
+    rmSync(lock);
+    expect(git(w.app, "ls-files", "-v", "--", ".pi/settings.json")).toMatch(/^S /);
+    expect(Object.keys(loadState().keys).some((k) => k.startsWith("overlay:"))).toBe(true);
+    expect(existsSync(w.at(".config/enplace/device.toml"))).toBe(true);
+
+    const second = parse((await uninstall(w, "--yes")).stdout);
+    expect(second.status).toBe("applied");
+    expect(second.needs_you.map((n) => n.reason_code)).not.toContain("overlay_failed");
+    expect(git(w.app, "ls-files", "-v", "--", ".pi/settings.json")).toMatch(/^H /);
+    expect(readFileSync(join(w.app, ".pi/settings.json"), "utf8")).toBe(SETTINGS);
+    expect(Object.keys(loadState().keys).some((k) => k.startsWith("overlay:"))).toBe(false);
+  }, 120_000);
+
+  it("a plain run keeps only the render ownership records, so a later --purge removes them", async () => {
+    const w = await installed();
+    const out = parse((await uninstall(w, "--yes")).stdout);
+    const kept = out.unchanged.find((u) => u.reason_code === "links_kept") as { reason_code: string; reason?: string } | undefined;
+    expect(kept?.reason).toMatch(/skill link/);
+    expect(kept?.reason).toMatch(/MCP entry/);
+    expect(kept?.reason).toContain("uninstall --purge");
+
+    const state = loadState();
+    expect(Object.keys(state.links).length).toBeGreaterThan(0);
+    expect(Object.keys(state.hashes).some((k) => k.startsWith("mcp:"))).toBe(true);
+    expect(Object.keys(state.keys).filter((k) => /^(service|overlay|hook):/.test(k))).toEqual([]);
+    expect(existsSync(w.at(".config/enplace/device.toml"))).toBe(true);
+    expect(existsSync(w.at(".config/enplace/journal.jsonl"))).toBe(false);
+
+    const again = parse((await uninstall(w, "--yes")).stdout);
+    expect(again.status).toBe("no_change");
+    expect(again.unchanged.map((u) => u.reason_code)).toContain("links_kept");
+
+    const purged = parse((await uninstall(w, "--purge", "--yes")).stdout);
+    expect(purged.status).toBe("applied");
+    expect(isLink(link(w))).toBe(false);
+    expect(codex(w)).not.toContain("demo");
+    expect(codex(w)).toContain("[mcp_servers.mine]");
+    expect(existsSync(w.at(".config/enplace"))).toBe(false);
+  }, 120_000);
+
+  it("reports a Windows scheduled task that schtasks could not delete and keeps state for a rerun", async () => {
+    const f = installFixture(`[skills]\npr = {}\n`);
+    const tasks = new Set<string>();
+    let deleteFails = true;
+    const run: Runner = async (cmd, args) => {
+      f.calls.push([cmd, ...args]);
+      if (cmd !== "schtasks") return { status: 0, stdout: "", stderr: "" };
+      const name = args[args.indexOf("/TN") + 1]!;
+      if (args[0] === "/Create") tasks.add(name);
+      if (args[0] === "/Delete") {
+        if (deleteFails) return { status: 1, stdout: "", stderr: "Access is denied" };
+        tasks.delete(name);
+      }
+      return { status: args[0] === "/Query" && !tasks.has(name) ? 1 : 0, stdout: "", stderr: "" };
+    };
+    const deps: InstallDeps = { ...f.deps, run, platform: "win32" };
+    const w = { ...f, deps };
+    expect((await installDevice({ repoUrl: f.bare, triggers: { timer: true, watch: false, gitHooks: false, serve: false } }, deps)).status).not.toBe("refused");
+    expect(tasks.size).toBe(1);
+
+    const first = parse((await uninstall(w, "--purge", "--yes")).stdout);
+    expect(first.needs_you.map((n) => n.reason_code)).toContain("service_failed");
+    expect(first.effect.find((e) => e.item === "service:sync")?.state).toBe("unchanged");
+    expect(tasks.size).toBe(1);
+    expect(existsSync(join(f.home, ".config/enplace/owned.json"))).toBe(true);
+    expect(existsSync(join(f.home, ".config/enplace/device.toml"))).toBe(true);
+
+    deleteFails = false;
+    const second = parse((await uninstall(w, "--purge", "--yes")).stdout);
+    expect(second.status).toBe("applied");
+    expect(tasks.size).toBe(0);
+    expect(existsSync(join(f.home, ".config/enplace"))).toBe(false);
   }, 120_000);
 });

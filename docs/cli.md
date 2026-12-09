@@ -79,7 +79,7 @@ Edits preserve the entry's existing form. A list such as `["codex", "pi"]` is ne
 | `log [--since <date>]` | Show recent events from the local journal. |
 | `import [--yes] [--force]` | Preview a first policy from this machine's current state; pass `--yes` to write `enplace.toml` (`--force` replaces an existing one). |
 | `install <repo-url>` | Set up this device from your skills repo (alias `install-device`). Takes `--timer`, `--watch`, `--git-hooks`, `--serve`, and their `--no-*` counterparts. |
-| `uninstall` | Remove everything `enplace` set up on this device: background triggers, git hooks, tracked-file overlays, device config, and state. Always prints a plan and waits for `--yes`. `--purge` also removes the skill links, MCP entries, and plugins `enplace` owns in agent configs. |
+| `uninstall` | Remove everything `enplace` set up on this device: background triggers, git hooks, tracked-file overlays, and state. Always prints a plan and waits for `--yes`. It keeps the rendered links, MCP entries, settings, and plugins, with their ownership records and device config, until a later `--purge`, which also removes the device config. |
 | `serve` | Serve the web dashboard (`--host <addr>`, `--port <n>`). |
 | `ui` | Open the dashboard in a browser (`--print`, `--port <n>`). |
 | `watch` | Watch agent config and skill folders and sync on change. |
