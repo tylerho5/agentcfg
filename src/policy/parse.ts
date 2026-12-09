@@ -408,7 +408,7 @@ export function parsePolicy(
     if (!isTable(v)) { err(loc, "expected a table"); continue; }
     checkKeys(v, AGENT_KEYS, loc, err);
     const { mcp, instructions } = v;
-    const a: AgentDef = { extra: {} };
+    const a: AgentDef = {};
     const ext = field(v, "extends", "string", loc, err);
     const connectors = field(v, "connectors", "string", loc, err);
     if (ext !== undefined) a.extends = ext;

@@ -63,7 +63,6 @@ export interface AgentDef {
   // ignore: native server names that capture skips, such as servers the agent manages itself
   mcp?: { file?: string; format?: string; ignore?: string[] };
   instructions?: { user?: { dir: string; files: string[] }; project?: string[] };
-  extra: Record<string, unknown>;
 }
 
 export interface External {
