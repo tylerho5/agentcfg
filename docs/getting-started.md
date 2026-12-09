@@ -15,13 +15,14 @@ agentcfg install <repo-url>
 
 ## Import existing machine config
 
-If this device already has skills and MCP servers configured inside your agents, generate an initial `agentcfg.toml` from them:
+If this device already has skills and MCP servers configured inside your agents, preview a generated `agentcfg.toml` and write it once it looks right:
 
 ```sh
 agentcfg import
+agentcfg import --yes
 ```
 
-Pass `--force` to replace an existing `agentcfg.toml`.
+`import` prints a plan without writing until you pass `--yes`. Review the generated `agentcfg.toml`, commit and push it in your skills repo, and run `agentcfg sync`. Pass `--yes --force` to replace an existing `agentcfg.toml`.
 
 ## Turn on background triggers
 

@@ -77,7 +77,7 @@ Edits preserve the entry's existing form. A list such as `["codex", "pi"]` is ne
 | `explain <item>` | Explain why an item resolves the way it does (`--agent`, `--repo`). |
 | `matrix` | Show every item by agent and scope (`--agent` or `--repo`). |
 | `log [--since <date>]` | Show recent events from the local journal. |
-| `import [--force]` | Write a first policy from this machine's current state. |
+| `import [--yes] [--force]` | Preview a first policy from this machine's current state; pass `--yes` to write `agentcfg.toml` (`--force` replaces an existing one). |
 | `install <repo-url>` | Set up this device from your skills repo (alias `install-device`). Takes `--timer`, `--watch`, `--git-hooks`, `--serve`, and their `--no-*` counterparts. |
 | `serve` | Serve the web dashboard (`--host <addr>`, `--port <n>`). |
 | `ui` | Open the dashboard in a browser (`--print`, `--port <n>`). |
@@ -114,11 +114,12 @@ Rerun the exact command with `--yes` to apply the plan.
 Every standard command prints five sections in fixed order:
 
 ```text
-Changed: Gave skill:datadog-search to Pi in side-project.
+$ agentcfg give skill:sql-review --agent pi --repo web
+Changed: Gave skill:sql-review to Pi in web.
   before: (no entry)
-  after:  datadog-search = { agents = ["pi"], repos = ["side-project"] }
-Effect: skill:datadog-search | Pi x repo:github.com/friend/side-project | config | absent -> enabled.
-Unchanged: Claude and Codex. Neither is a target of this edit.
+  after:  sql-review = { agents = ["pi"], repos = ["github.com/acme/web"] }
+Effect: skill:sql-review | Pi x repo:github.com/acme/web | config | absent -> enabled.
+Unchanged: Antigravity, Claude and Codex. None is a target of this edit.
 Needs you: Nothing.
 Next: Nothing.
 ```

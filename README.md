@@ -1,19 +1,15 @@
 # agentcfg
 
-`agentcfg` manages skills, MCP servers, plugins, memory, and instruction files across coding agents (Claude Code, Codex, Pi, the Antigravity CLI `agy`, and any agent that reads `.agents/skills` and `.mcp.json`) on macOS, Linux, and Windows.
-
-It brings together up to three pieces:
-
-- **Skills git repo.** Holds your skill folders and one policy file, `agentcfg.toml`, at its root. Rendered skill links, MCP entries, and plugin settings derive from this repo, local agent additions are captured back into it, and git carries it between devices.
-- **Memory store (optional).** A separate repo for per-project agent memory and untracked `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md` files.
-- **Hub device (optional).** One designated device can serve the web dashboard to your other devices and host the central bare repo for memory sync over SSH, with an optional git mirror for backup and fallback. A hub setup fits an always-on machine well, though an always-on machine is not required.
+Every coding agent stores skills, MCP servers, and plugins in a different path and format. `agentcfg` manages them from a git repository you own, holding your skill folders and one policy file, `agentcfg.toml`. It supports Claude Code, Codex, Pi, the Antigravity CLI (`agy`), and generic `.agents/skills` and `.mcp.json` agents on macOS, Linux, and Windows, with optional cross-device sync for agent memory and instruction files.
 
 ## How it works
 
-Config sync renders each agent from your skills repo and captures local agent changes back into it:
+`agentcfg` renders each agent's local configuration from your skills repo, captures local agent additions back into it, and carries changes between devices through git.
 
 ```mermaid
 flowchart LR
+  Other["Other devices (via git)"] <--> Repo
+
   subgraph Repo["Your skills git repo"]
     Policy["agentcfg.toml"]
     Library["Skill folders"]
@@ -21,49 +17,46 @@ flowchart LR
 
   Sources["Upstream skill repos"] --> Sync
   Repo <--> Sync["agentcfg sync"]
-  Sync <--> Other["Other devices via git"]
 
-  Sync --> Claude["Claude Code (~/.claude)"]
-  Sync --> Codex["Codex (~/.codex)"]
-  Sync --> Pi["Pi (~/.pi/agent)"]
-  Sync --> Agy["Antigravity (~/.gemini/config)"]
-  Sync --> UI["Web dashboard (agentcfg ui)"]
+  Sync <--> Claude["Claude Code (~/.claude)"]
+  Sync <--> Codex["Codex (~/.codex)"]
+  Sync <--> Pi["Pi (~/.pi/agent)"]
+  Sync <--> Agy["Antigravity (~/.gemini/config)"]
 ```
 
-- **Declarative reach.** Each managed item in `agentcfg.toml` has one entry that says which agents and scopes (`user` or repos) receive it. Outside its entry it is off; an item with no entry is left alone.
-- **Two-way capture.** New skill folders and native MCP additions made inside an agent are captured back into your skills repo and pushed to your other devices.
-- **Remote or hub sync.** Config travels through your skills git remote. Memory and instruction sync can meet at a shared git remote or at a hub device over SSH, where the hub holds the central copy and a git mirror can serve as a backup or fallback when the hub is offline.
-- **Safe boundaries.** `agentcfg` never touches permissions, model choices, auth tokens, or raw secret values. Broad or destructive changes print a plan and wait for `--yes`.
+- **Declarative reach.** Each managed item in `agentcfg.toml` lists which agents and scopes (`user` or repos) receive it. Outside its entry it is off, and any item with no entry is unmanaged and left alone.
+- **Two-way capture.** New skill folders and native MCP servers added inside an agent flow back into your skills repo and push to your other devices.
+- **Safe boundaries.** `agentcfg` never touches permissions, model choices, auth tokens, or raw secret values. Broad or destructive changes print a plan and wait for `--yes`. See [Safety and platforms](docs/safety-and-platforms.md).
+- **Built for agents too.** Installing `agentcfg` adds the bundled `managing-agent-config` skill (`skills/managing-agent-config/`) to your library so your coding agents update config through the CLI instead of hand-editing dotfiles.
 
 ## Quick start
 
-Node 20 or later is required. Install the CLI and point it at the git repo that holds (or will hold) your skills and `agentcfg.toml`:
+Node 20 or later is required. Create an empty git repo or use an existing skills repo, install the CLI, and connect this device:
 
 ```sh
 npm i -g agentcfg
 agentcfg install <repo-url>
 ```
 
-If this machine already has skills and MCP servers configured, generate a first `agentcfg.toml` from them:
+If this machine already has skills or MCP servers configured, preview a generated `agentcfg.toml` and write it once it looks right:
 
 ```sh
 agentcfg import
+agentcfg import --yes
 ```
 
-`install` runs no background services unless you opt in with flags:
+Review `agentcfg.toml`, commit and push it in your skills repo, and run `agentcfg sync`. Then check your setup or open the browser dashboard:
 
-| Flag | Adds |
-|---|---|
-| `--timer` | A background sync every 20 minutes |
-| `--watch` | A file and remote watcher that syncs after edits and pushes |
-| `--git-hooks` | `post-checkout` and `post-merge` hooks in checkouts under `search_roots` |
-| `--serve` | The web dashboard server, started at login |
+```sh
+agentcfg status
+agentcfg ui
+```
 
-Pass `--no-timer`, `--no-watch`, `--no-git-hooks`, or `--no-serve` to remove a trigger. See [Getting started](docs/getting-started.md) for agent home pinning (`[homes]`) and building from a local checkout.
+`install` starts no background services by default. To enable automatic syncing or a hosted dashboard, opt in with `--timer`, `--watch`, `--git-hooks`, or `--serve`, and remove any trigger later with its `--no-*` flag. See [Getting started](docs/getting-started.md) for trigger options, pinned agent homes (`[homes]`), and local builds. See [Sync and triggers](docs/sync-and-triggers.md) for how the sync pipeline runs.
 
 ## Policy at a glance
 
-Each entry crosses `agents` with `repos` (or lists multiple rectangles under `on`). Omitting a dimension means all agents or all scopes, including `"user"`:
+Each entry in `agentcfg.toml` crosses `agents` with `repos` (scopes), or lists multiple rectangles under `on`. Omitting a dimension means all agents or all scopes, including `"user"`:
 
 ```toml
 [groups]
@@ -79,7 +72,7 @@ command = "npx"
 args    = ["-y", "@upstash/context7-mcp"]
 env     = ["CONTEXT7_API_KEY"]
 agents  = ["pi"]
-repos   = ["github.com/acme/web"]
+repos   = ["acme"]
 ```
 
 That policy resolves to this matrix:
@@ -90,64 +83,72 @@ That policy resolves to this matrix:
 | `skill:grill-with-docs` | `user`, `acme/web`, `acme/api` | on | off | on | off |
 | `skill:webapp-testing` | `user`, `acme/web` | off | on | on | on |
 | `skill:webapp-testing` | `acme/api` | off | off | off | off |
-| `mcp:context7` | `acme/web` | off | off | on | off |
+| `mcp:context7` | `acme/web`, `acme/api` | off | off | on | off |
+| `mcp:context7` | `user` | off | off | off | off |
 
 See [Policy reference](docs/policy.md) for globs, multi-rectangle `on` rules, retired skills, and parser validation rules.
 
-## Everyday commands
+## Everyday workflow
 
-Policy edits target items (`skill:<name>`, `mcp:<name>`, `plugin:<name>`, `source:<alias>`) with repeatable `--agent` and `--repo` flags:
+Policy commands target items by prefix (`skill:<name>`, `mcp:<name>`, `plugin:<name>`, `source:<alias>`) with repeatable `--agent` and `--repo` flags:
 
-| Command | What it does |
-|---|---|
-| `give <item>` | Widen an item's entry to the targeted agents and scopes (`--repo-copy` uses a repo's own copy) |
-| `only <item>` | Narrow an item's entry to only the targeted agents and scopes |
-| `deny <item>` | Remove the targeted agents and scopes from an item's entry |
-| `revoke <item>` | Drop an item's entry so `agentcfg` stops managing it |
-| `explain <item>` | Show why an item resolves the way it does |
-| `matrix` | Print every item by agent and scope (`--agent` or `--repo`) |
-| `status` | Check rendered agent configs against the policy |
-| `sync [--here]` | Pull, adopt, capture, render, and push |
-| `new <skill>` | Create a new skill folder in the library |
-| `source add <alias> <repo>` | Pin an upstream skill repo as a managed source |
-| `ui` | Open the browser dashboard for reach toggles, sources, and sync health |
-| `park` | Temporarily remove `agentcfg` edits from git-tracked project files |
+```sh
+# Widen, narrow, exclude, or stop managing an item
+agentcfg give skill:grill-with-docs --agent codex
+agentcfg only mcp:context7 --agent pi --repo acme
+agentcfg deny skill:webapp-testing --repo github.com/acme/api
+agentcfg revoke skill:old-notes
 
-Every command except `serve`, `ui`, and `watch` accepts `--dry-run`, `--json`, and `--yes`, and reports its result in five fixed sections:
+# Inspect and sync
+agentcfg explain skill:webapp-testing --repo github.com/acme/api
+agentcfg matrix --repo github.com/acme/web
+agentcfg status
+agentcfg sync
+
+# Add skills, pin upstream repos, or open the dashboard
+agentcfg new release-notes
+agentcfg source add community https://github.com/example/skills
+agentcfg ui
+```
+
+Every command except `serve`, `ui`, and `watch` accepts `--dry-run`, `--json`, and `--yes`, and prints five fixed sections so you see the exact policy edit and effect:
 
 ```text
-Changed: Gave skill:datadog-search to Pi in side-project.
+$ agentcfg give skill:sql-review --agent pi --repo web
+Changed: Gave skill:sql-review to Pi in web.
   before: (no entry)
-  after:  datadog-search = { agents = ["pi"], repos = ["side-project"] }
-Effect: skill:datadog-search | Pi x repo:github.com/friend/side-project | config | absent -> enabled.
-Unchanged: Claude and Codex. Neither is a target of this edit.
+  after:  sql-review = { agents = ["pi"], repos = ["github.com/acme/web"] }
+Effect: skill:sql-review | Pi x repo:github.com/acme/web | config | absent -> enabled.
+Unchanged: Antigravity, Claude and Codex. None is a target of this edit.
 Needs you: Nothing.
 Next: Nothing.
 ```
 
-See [CLI reference](docs/cli.md) for every command, flag, exit code, and `--json` field.
+See [CLI reference](docs/cli.md) for every command, flag, plan rule, exit code, and `--json` field.
 
-## Capabilities
+## Going further
 
-- **MCP servers and secrets.** Define local commands or remote OAuth servers once, render each agent's spelling, store secret values in your OS credential store with `agentcfg secret set`, and keep agent-managed servers on an ignore list. See [MCP servers](docs/mcp-servers.md).
+Add optional features as you need them:
+
+- **MCP servers and secrets.** Define local commands or remote OAuth servers once, render each agent's format, store secret values in your OS credential store with `agentcfg secret set`, and keep agent-managed servers on an ignore list. See [MCP servers](docs/mcp-servers.md).
 - **Upstream sources and plugins.** Pin external skill repos in `flat` (linked skills) or `native` (agent plugin or package) mode, inspect upstream diffs, follow branches automatically, and manage Claude, Codex, and Pi plugins per repo. See [Sources and plugins](docs/sources-and-plugins.md).
-- **Repo-shipped items and tracked overlays.** Choose per repo whether an agent uses the repo's copy, your copy, or neither. Edits to tracked project files use `git update-index --skip-worktree` and can be removed at any time with `agentcfg park`. See [Repo items and tracked overlays](docs/repo-items-and-overlays.md).
-- **Web dashboard.** Toggle reach per project, inspect and update upstream sources, and monitor hub and device sync health from one browser view served from a hub device over a trusted network. See [The dashboard](docs/dashboard.md).
-- **Memory and instruction file sync.** Sync per-project agent memory and untracked `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md` files across devices, meeting either at a shared git remote or at a central hub device over SSH with optional mirror fallback. See [Memory and instruction sync](docs/memory-sync.md).
-- **Bundled agent skill.** Installing `agentcfg` adds the `managing-agent-config` skill (`skills/managing-agent-config/`) to your library so your coding agents know how to manage their own config through the CLI.
+- **Repo-shipped items and tracked overlays.** Choose per repo whether an agent uses the repo's copy (`--repo-copy`), your copy, or neither. When an agent requires a change in a git-tracked file, `agentcfg` isolates the edit with `git update-index --skip-worktree` and lets you clear it at any time with `agentcfg park`. See [Repo items and tracked overlays](docs/repo-items-and-overlays.md).
+- **Web dashboard.** Toggle reach per scope, inspect and update upstream sources, and check sync health across devices in one browser view, locally or through a hub device. See [The dashboard](docs/dashboard.md).
+- **Memory and instruction sync.** Sync per-project agent memory and untracked `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md` files across devices through a separate memory store, meeting at a shared git remote or through a hub device. See [Memory and instruction sync](docs/memory-sync.md).
+- **Hub device.** Designate one machine to serve the web dashboard to your other devices over a trusted network and optionally host the central bare repo for memory sync over SSH, with an optional git mirror for backup and fallback. A hub setup fits an always-on machine well, though one is not required. See [The dashboard](docs/dashboard.md) and [Memory and instruction sync](docs/memory-sync.md).
 
 ## Documentation
 
-| Guide | Covers |
+| Guide | Topics |
 |---|---|
-| [Getting started](docs/getting-started.md) | Install, background triggers, `import`, pinned agent homes, building from source |
+| [Getting started](docs/getting-started.md) | Install, background triggers, `import`, pinned agent homes, local builds |
 | [Policy reference](docs/policy.md) | `agentcfg.toml` format, reach expressions, groups, validation, `devices/` inventory |
 | [CLI reference](docs/cli.md) | Full command table, flags, plan rules, output format, exit codes, JSON schema |
-| [MCP servers](docs/mcp-servers.md) | Commands, OAuth, `native.<agent>`, capture rules, local removal, `ignore`, secrets |
+| [MCP servers](docs/mcp-servers.md) | Local commands, OAuth, `native.<agent>`, capture rules, local removal, `ignore`, secrets |
 | [Sources and plugins](docs/sources-and-plugins.md) | Upstream skill repos, `flat` vs `native`, `--follow` replay, plugins, marketplaces |
 | [Repo items and tracked overlays](docs/repo-items-and-overlays.md) | Subscribe, override, disable, `repo_copy`, `skip-worktree` overlays, `park` |
-| [The dashboard](docs/dashboard.md) | Health, Reach, and Sources views, plan verification, hub serving, device tokens |
-| [Sync and triggers](docs/sync-and-triggers.md) | Sync pipeline, timers, watcher, git hooks, locking, checkout discovery, settle times |
+| [The dashboard](docs/dashboard.md) | Health, Reach, and Sources views, plan confirmation, hub serving, device tokens |
+| [Sync and triggers](docs/sync-and-triggers.md) | Sync pipeline, timers, watcher, git hooks, locking, checkout discovery, settle windows |
 | [Memory and instruction sync](docs/memory-sync.md) | Memory topologies, mirror fallback, conflict resolution, custom stores, instruction files |
 | [Safety and platforms](docs/safety-and-platforms.md) | What `agentcfg` never touches, credential stores, macOS, Linux, and Windows behavior |
 
