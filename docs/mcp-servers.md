@@ -87,9 +87,9 @@ Claude Code has no per-repo switch for a user-scope server. When a policy entry 
 
 For a server defined in a repo's own `.mcp.json`, Claude disables it through `disabledMcpjsonServers` in `.claude/settings.local.json`. For a tracked Codex or Pi project config, `agentcfg` disables (`enabled = false` or `"disabled": true`) or replaces the server in place under `skip-worktree`, then restores the repo's version when the policy no longer requires the override. See [Repo items and tracked overlays](repo-items-and-overlays.md).
 
-## Ignoring agent-managed servers
+## Ignoring servers an agent manages itself
 
-Servers that an agent manages internally belong on that agent's ignore list:
+Servers that a coding agent writes and maintains in its own config (such as Codex's `node_repl` or `computer-use`) belong on that agent's ignore list:
 
 ```sh
 agentcfg ignore mcp:node_repl --agent codex

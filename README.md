@@ -130,7 +130,7 @@ See [CLI reference](docs/cli.md) for every command, flag, plan rule, exit code, 
 
 Add optional features as you need them:
 
-- **MCP servers and secrets.** Define local commands or remote OAuth servers once, render each agent's format, store secret values in your OS credential store with `agentcfg secret set`, and keep agent-managed servers on an ignore list. See [MCP servers](docs/mcp-servers.md).
+- **MCP servers and secrets.** Define local commands or remote OAuth servers once, render each agent's format, store secret values in your OS credential store with `agentcfg secret set`, and ignore servers that an agent manages on its own (such as Codex's `node_repl`). See [MCP servers](docs/mcp-servers.md).
 - **Upstream sources and plugins.** Pin external skill repos in `flat` (linked skills) or `native` (agent plugin or package) mode, inspect upstream diffs, follow branches automatically, and manage Claude, Codex, and Pi plugins per repo. See [Sources and plugins](docs/sources-and-plugins.md).
 - **Repo-shipped items and tracked overlays.** Choose per repo whether an agent uses the repo's copy (`--repo-copy`), your copy, or neither. When an agent requires a change in a git-tracked file, `agentcfg` isolates the edit with `git update-index --skip-worktree` and lets you clear it at any time with `agentcfg park`. See [Repo items and tracked overlays](docs/repo-items-and-overlays.md).
 - **Web dashboard.** Toggle reach per scope, inspect and update upstream sources, and check sync health across devices in one browser view, locally or through a hub device. See [The dashboard](docs/dashboard.md).
