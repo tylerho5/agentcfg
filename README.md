@@ -1,6 +1,6 @@
 # agentcfg
 
-`agentcfg` manages skills, MCP servers, plugins, memory, and instruction files for coding agents from one git-backed policy file, `agentcfg.toml`. It writes each agent's native config for Claude Code, Codex, Pi, and the Antigravity CLI (`agy`), plus any agent that reads `.agents/skills` and `.mcp.json`. Changes an agent makes on its own are pulled back into the policy, and git carries the policy across macOS, Linux, and Windows.
+`agentcfg` treats your own skills git repository as the source of truth for your coding agents' skills, MCP servers, plugins, memory, and instruction files. That repository holds your skill folders and one policy file, `agentcfg.toml`, at its root. From it, `agentcfg` writes native config for Claude Code, Codex, Pi, and the Antigravity CLI (`agy`), plus any agent that reads `.agents/skills` and `.mcp.json`. Changes an agent makes locally are captured back into the repo, and git carries them across macOS, Linux, and Windows.
 
 ## How it works
 
@@ -22,7 +22,7 @@ flowchart LR
   Sync --> UI["Web dashboard (agentcfg ui)"]
 ```
 
-- **One policy repo.** `agentcfg.toml` sits at the root of your skills git repo alongside your skill folders.
+- **One source-of-truth repo.** Every rendered skill link, MCP entry, and plugin setting derives from `agentcfg.toml` and the skill folders in your skills git repo.
 - **Declarative reach.** Each managed item has one entry that says which agents and scopes (`user` or repos) receive it. Outside its entry it is off; an item with no entry is left alone.
 - **Two-way sync.** New skills and native MCP additions are captured back into the repo and pushed to your other devices.
 - **Safe boundaries.** `agentcfg` never touches permissions, model choices, auth tokens, or raw secret values. Broad or destructive changes print a plan and wait for `--yes`.
