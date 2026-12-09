@@ -20,6 +20,7 @@ import { gitHook, gitHookBounded } from "./hooks/git.js";
 import { CHECKOUT_FLAG, installedLaunch } from "./hooks/launch.js";
 import { watchMain } from "./hooks/watch.js";
 import { installDevice } from "./install.js";
+import { uninstallDevice } from "./uninstall.js";
 import { checkStore } from "./memory/check.js";
 import { memoryConflictsList, memoryConflictsResolve, memoryConflictsShow, memoryRm } from "./memory/conflicts.js";
 import { memoryInstall } from "./memory/install.js";
@@ -160,6 +161,11 @@ const COMMANDS: CommandSpec[] = [
   {
     name: "import", options: [["--force", "Replace an existing policy file"]],
     description: "Write a first policy from this machine's current state", handler: (inv, _a, o) => importCommand(inv, !!o.force),
+  },
+  {
+    name: "uninstall", options: [["--purge", "Also remove the skill links, MCP entries and plugins enplace owns in agent configs"]],
+    description: "Remove everything enplace set up on this device",
+    handler: (inv, _a, o) => uninstallDevice({ purge: !!o.purge, dryRun: inv.flags.dryRun, yes: inv.flags.yes }, inv.deps),
   },
   { name: "install-device", args: "<repo-url>", description: "Set up this device from your skills repo", options: TRIGGER_FLAGS, handler: installHandler },
   {

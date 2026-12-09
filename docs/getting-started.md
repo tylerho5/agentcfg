@@ -39,6 +39,26 @@ To remove a trigger later, rerun `install` with `--no-timer`, `--no-watch`, `--n
 
 Your choices are stored in the `[triggers]` table of `~/.config/enplace/device.toml`, so rerunning `install` without flags preserves them. A `device.toml` created before `[triggers]` existed counts as timer, watch, and git hooks enabled. See [Sync and triggers](sync-and-triggers.md) for how each trigger behaves.
 
+## Remove enplace from a device
+
+`uninstall` removes everything `enplace` set up on this device and nothing on other devices. It always prints a plan first and writes nothing until you pass `--yes`:
+
+```sh
+enplace uninstall
+enplace uninstall --yes
+```
+
+It removes:
+
+- Every background trigger: the timer, the watcher, and the dashboard server
+- The `post-checkout` and `post-merge` hooks `enplace` added to checkouts, and session hooks an earlier build wrote into agent settings
+- Tracked-file overlays, as `enplace park --all` does
+- `~/.config/enplace/device.toml` and the state files beside it (ownership records, journal, memory sync state, dashboard token)
+
+By default the skill links and MCP entries `enplace` rendered stay in your agents, so the agents keep working. Their ownership records go with the state, so `enplace` cannot tell them from your own afterwards. Pass `--purge` to remove, in the same run, the skill links, MCP entries, plugins, and settings that `enplace` owns. An entry it does not own stays, and so does one you edited by hand.
+
+`uninstall` never touches your skills repo, your memory repo, or stored credentials. `Needs you` lists the credential names it knows of and the command that deletes each. If a step fails, the device config and state stay in place and a rerun finishes the job. Remove the program itself with `npm uninstall -g enplace`.
+
 ## Pin agent home directories
 
 Each command reads the device's agent homes rather than environment variables inherited from the caller's shell. A second Claude account running with its own `CLAUDE_CONFIG_DIR`, for example, can trigger a sync without reading or writing that second account's files.

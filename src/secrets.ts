@@ -51,7 +51,9 @@ export const securityQuote = (s: string) => `"${s.replace(/["\\]/g, "\\$&")}"`;
 
 const UNAVAILABLE = /d-?bus|secret service|org\.freedesktop|keychain.*(locked|not available)|User interaction is not allowed/i;
 
-const fallbackFile = (opts: SecretOptions) => opts.file ?? join(configDir(), "secrets.toml");
+// Where a value goes when the platform credential store is unavailable.
+export const secretsFile = () => join(configDir(), "secrets.toml");
+const fallbackFile = (opts: SecretOptions) => opts.file ?? secretsFile();
 
 async function readFallback(file: string): Promise<Record<string, string>> {
   try {

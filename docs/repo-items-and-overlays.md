@@ -89,7 +89,7 @@ git pull
 - `enplace park` preserves hand edits to a flagged file so git shows your changes.
 - Before checking out a branch that modifies a flagged file, run `enplace park` first.
 - List every `skip-worktree` file in a worktree with `git ls-files -v | grep '^S'`.
-- Before uninstalling `enplace` from a device, run `enplace park --all`.
+- Before removing `enplace` by hand, run `enplace park --all`. `enplace uninstall` parks every overlay itself.
 
 ### Automatic release
 

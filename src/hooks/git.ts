@@ -146,6 +146,19 @@ export async function installGitHooks(checkouts: string[], l: Launch, platform: 
   return step;
 }
 
+// The hook files in these checkouts that hold an enplace block, which removeGitHooks would take out.
+export async function installedGitHooks(checkouts: string[], l: Launch, platform: NodeJS.Platform = process.platform): Promise<string[]> {
+  const out: string[] = [];
+  for (const dir of (await hookDirs(checkouts, l, platform)).dirs) {
+    for (const hook of HOOKS) {
+      const file = join(dir, hook);
+      const current = await readFile(file, "utf8").catch(() => null);
+      if (current !== null && current.indexOf(begin(hook)) >= 0 && current.indexOf(end(hook)) >= current.indexOf(begin(hook))) out.push(file);
+    }
+  }
+  return out;
+}
+
 // Takes enplace's block out of each hook and deletes a hook left with nothing but its shebang.
 export async function removeGitHooks(checkouts: string[], l: Launch, platform: NodeJS.Platform = process.platform): Promise<Step> {
   const step = emptyStep();

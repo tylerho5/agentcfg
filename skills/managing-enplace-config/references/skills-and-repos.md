@@ -44,6 +44,6 @@ Plugins are Claude plugins, Codex plugins, and Pi packages, named `plugin:<name>
 
 | Goal | Command |
 |---|---|
-| Remove `enplace` edits from tracked files | `enplace park [<file>...]` (current worktree or named files), `enplace park --all` (every file on this device, before removing `enplace`), `enplace park --undo` (let overlays return) |
+| Remove `enplace` edits from tracked files | `enplace park [<file>...]` (current worktree or named files), `enplace park --all` (every file on this device; `enplace uninstall` does this itself), `enplace park --undo` (let overlays return) |
 | Set up this device or change triggers | `enplace install <skills-repo-url> [--timer] [--watch] [--git-hooks] [--serve]` (`--no-*` removes a trigger) |
 | Generate a first policy from current state | `enplace import [--force]` |

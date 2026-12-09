@@ -286,6 +286,29 @@ async function stopDaemonNode(run: Runner, pidName: string): Promise<void> {
   rmSync(pidFile, { force: true });
 }
 
+// What a service leaves on this device: its files, and the state record that says it was started.
+export interface ServiceFootprint {
+  name: string;
+  files: string[];
+  key: string;
+}
+
+export function serviceFootprints(l: Launch, deps: Pick<ServiceDeps, "platform" | "uid" | "env">): ServiceFootprint[] {
+  const platform = deps.platform ?? process.platform;
+  return services(l, platform, deps.uid ?? process.getuid?.() ?? 0, deps.env ?? process.env)
+    .map((s) => ({ name: s.name, files: s.files.map((f) => f.path), key: `service:${platform}:${s.name}` }));
+}
+
+// Stops and unregisters the named service and deletes its files; one that is already gone is left alone.
+export async function removeServices(l: Launch, deps: ServiceDeps, names: string[]): Promise<Step> {
+  const step = emptyStep();
+  const platform = deps.platform ?? process.platform;
+  for (const s of services(l, platform, deps.uid ?? process.getuid?.() ?? 0, deps.env ?? process.env)) {
+    if (names.includes(s.name)) await removeService(s, `service:${platform}:${s.name}`, platform, deps, step);
+  }
+  return step;
+}
+
 // Loads a service only when its files or load commands changed since the last successful load.
 export async function installServices(l: Launch, deps: ServiceDeps): Promise<Step> {
   const step = emptyStep();
