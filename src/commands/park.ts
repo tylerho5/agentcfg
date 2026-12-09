@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { runGit } from "../git.js";
 import { NAME } from "../name.js";
 import type { Change, Result } from "../output.js";
-import { overlayFiles, parkOverlays, readOverlay } from "../overlay.js";
+import { overlayFiles, parkOverlays, readOverlay, type ParkResult } from "../overlay.js";
 import { withCommandLock } from "../repo.js";
 import { loadState, saveState } from "../state.js";
 import { busy } from "./change.js";
@@ -16,6 +16,15 @@ const real = (p: string) => {
     return resolve(p);
   }
 };
+
+export const parkChanges = (res: ParkResult): Change[] => [
+  ...res.parked.map((f) => ({ operation: "park", item: f, summary: `Parked ${f}: ${NAME} took its edits out, and git sees the repo's version until HEAD moves` })),
+  ...res.released.map((x) => ({
+    operation: "release", item: x.file,
+    summary: `Let go of ${x.file} and kept its content, which has edits besides ${NAME}'s; git sees it as changed${x.items.length ? `. ${NAME}'s entries in it were for ${x.items.join(", ")}` : ""}`,
+  })),
+  ...res.undone.map((f) => ({ operation: "unpark", item: f, summary: `${f} gets ${NAME}'s edits back at the next sync` })),
+];
 
 export async function parkCommand(inv: Invocation, files: string[], opts: { all: boolean; undo: boolean }): Promise<Result> {
   const cwd = inv.deps.cwd ?? process.cwd();
@@ -42,14 +51,7 @@ export async function parkCommand(inv: Invocation, files: string[], opts: { all:
     }
     const res = await parkOverlays(state, (f, rec) => pick(f, rec.worktree), opts.undo);
     const blocked = saveState(state);
-    const changed: Change[] = [
-      ...res.parked.map((f) => ({ operation: "park", item: f, summary: `Parked ${f}: ${NAME} took its edits out, and git sees the repo's version until HEAD moves` })),
-      ...res.released.map((x) => ({
-        operation: "release", item: x.file,
-        summary: `Let go of ${x.file} and kept its content, which has edits besides ${NAME}'s; git sees it as changed${x.items.length ? `. ${NAME}'s entries in it were for ${x.items.join(", ")}` : ""}`,
-      })),
-      ...res.undone.map((f) => ({ operation: "unpark", item: f, summary: `${f} gets ${NAME}'s edits back at the next sync` })),
-    ];
+    const changed = parkChanges(res);
     if (!changed.length) return result("no_change", { changedText: "Nothing.", unchanged: [note("no_overlay", "No overlay matched")], needsYou: blocked ? [blocked] : [] });
     return result("applied", {
       changed, needsYou: blocked ? [blocked] : [],

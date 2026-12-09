@@ -106,9 +106,7 @@ const editErrors = (e: unknown) =>
   e instanceof SyntaxError || e instanceof TrackedPathError || e instanceof TrackedCheckError || e instanceof EditConflictError || !!(e as NodeJS.ErrnoException).code;
 
 // Every agent in the registry, active or not: a hook an earlier build wrote outlives a policy that later dropped its agent.
-// An edited Pi extension is reported only when asked (install), so a sync does not repeat it every run.
-export async function removeSessionHooks(registry: Record<string, AgentDef>, state: State, reportEdited = false): Promise<Step> {
-  const step = emptyStep();
+function* hookTargets(registry: Record<string, AgentDef>): Generator<{ def: AgentDef; removal: Removal; file: string }> {
   const seen = new Set<string>();
   for (const def of Object.values(registry)) {
     const removal = def.hook && REMOVALS[def.hook.kind]?.(def);
@@ -116,6 +114,28 @@ export async function removeSessionHooks(registry: Record<string, AgentDef>, sta
     const file = expandHome(def.hook.file);
     if (seen.has(file) || !existsSync(file)) continue;
     seen.add(file);
+    yield { def, removal, file };
+  }
+}
+
+// The agent files that still hold an entry an earlier build wrote.
+export function sessionHookFiles(registry: Record<string, AgentDef>, state: State): string[] {
+  const out: string[] = [];
+  for (const { removal, file } of hookTargets(registry)) {
+    try {
+      const text = readFileSync(file, "utf8");
+      if (removal.kind === "file" ? isLegacyPiExtension(text) : removal.strip(text, state.keys[ownKey(file)]) !== undefined) out.push(file);
+    } catch {
+      // unreadable or not JSON: removeSessionHooks reports it
+    }
+  }
+  return out;
+}
+
+// An edited Pi extension is reported only when asked (install), so a sync does not repeat it every run.
+export async function removeSessionHooks(registry: Record<string, AgentDef>, state: State, reportEdited = false): Promise<Step> {
+  const step = emptyStep();
+  for (const { def, removal, file } of hookTargets(registry)) {
     try {
       if (removal.kind === "file") {
         const text = readFileSync(file, "utf8");

@@ -44,6 +44,7 @@ Plugins are Claude plugins, Codex plugins, and Pi packages, named `plugin:<name>
 
 | Goal | Command |
 |---|---|
-| Remove `enplace` edits from tracked files | `enplace park [<file>...]` (current worktree or named files), `enplace park --all` (every file on this device, before removing `enplace`), `enplace park --undo` (let overlays return) |
+| Remove `enplace` edits from tracked files | `enplace park [<file>...]` (current worktree or named files), `enplace park --all` (every file on this device; `enplace uninstall` does this itself), `enplace park --undo` (let overlays return) |
 | Set up this device or change triggers | `enplace install <skills-repo-url> [--timer] [--watch] [--git-hooks] [--serve]` (`--no-*` removes a trigger) |
 | Generate a first policy from current state | `enplace import [--force]` |
+| Remove `enplace` from this device | `enplace uninstall` **(plan)**: removes triggers, git and session hooks, tracked overlays, and state. Rendered skill links, MCP entries, plugin settings, and the source cache stay unless `--purge` is passed, which removes only what `enplace` owns. It never touches the skills repo, the memory repo, or stored credentials. When a step does not finish, relay `Needs you` and rerun the same command after the user fixes it. |

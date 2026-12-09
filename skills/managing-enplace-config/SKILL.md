@@ -19,7 +19,7 @@ description: Use for any request about coding agents' (Claude Code, Codex, Pi, A
 - **Flags.** Every command except `serve`, `ui`, and `watch` accepts `--dry-run` (preview only), `--json`, and `--yes`.
 - **Output.** Commands print five sections in order (`Changed`, `Effect`, `Unchanged`, `Needs you`, `Next`). Relay `Needs you` lines verbatim.
 - **Exit codes.** `0` done, `1` done with `Needs you`, `2` refused or plan waiting for `--yes`, `3` conflict between `enplace.toml` and an agent file (show both values and ask which to keep).
-- **Plan approval.** Changes marked **(plan)** print a plan and write nothing: changes spanning multiple repos, removing an item from every agent, touching a `sensitive` server, releasing an ignored server, overwriting a stored secret, deleting a memory folder, or turning off, re-moding, or following a source. Run a plan command as your last step without `--yes`, show the plan, and end your turn. Run `--yes` only in a later turn after the user approves; never queue `--yes` in the same list.
+- **Plan approval.** Changes marked **(plan)** print a plan and write nothing: changes spanning multiple repos, removing an item from every agent, touching a `sensitive` server, releasing an ignored server, overwriting a stored secret, deleting a memory folder, turning off, re-moding, or following a source, or uninstalling `enplace` from the device. Run a plan command as your last step without `--yes`, show the plan, and end your turn. Run `--yes` only in a later turn after the user approves; never queue `--yes` in the same list.
 - **Terminal-only commands.** Give `enplace ui`, `enplace login <server>` (`--agent <id>`, `--no-browser`), and `enplace secret set <NAME>` to the user to run in their terminal. Never put secret values in a command you run.
 
 ## Items and scopes
@@ -52,7 +52,7 @@ Read the matching reference before acting on any of these tasks:
 | Task | Read |
 |---|---|
 | Add, edit, sign in to, restore, or ignore an MCP server, or set a secret | [references/mcp-servers.md](references/mcp-servers.md) |
-| Create, adopt, retire, or patch a skill; repo-shipped items (`--repo-copy`); plugins; repo groups; `park`; `install` or `import` | [references/skills-and-repos.md](references/skills-and-repos.md) |
+| Create, adopt, retire, or patch a skill; repo-shipped items (`--repo-copy`); plugins; repo groups; `park`; `install`, `import`, or `uninstall` | [references/skills-and-repos.md](references/skills-and-repos.md) |
 | Add, diff, update, follow, toggle, re-mode, or remove an upstream skill source | [references/sources.md](references/sources.md) |
 | Sync memory or instruction files, settle conflict copies, delete synced memory, or exclude paths | [references/memory-and-instructions.md](references/memory-and-instructions.md) |
 | Connect another agent's memory store with a `[stores.<id>]` spec in `memory.toml` | [references/memory-stores.md](references/memory-stores.md) |
