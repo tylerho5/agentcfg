@@ -1,0 +1,98 @@
+# Repo items and tracked overlays
+
+Repositories can ship their own skills (`.agents/skills`, `.claude/skills`) and MCP servers (`.mcp.json`, `.codex/config.toml`, `.pi/mcp-adapter.json`). `agentcfg` lets you choose how your personal config interacts with those repo-shipped items, and uses `git update-index --skip-worktree` whenever a per-repo setting must be written to a git-tracked file.
+
+## Choosing between your copy and a repo's copy
+
+For any item a repo ships, choose one of three states per agent and repo:
+
+| Choice | Result | Command |
+|---|---|---|
+| **subscribe** | The agent uses the repo's copy | No entry needed for unmanaged items; `agentcfg give <item> --repo <r> [--agent <a>] --repo-copy` for managed items |
+| **override** | The agent uses your copy and the repo's copy is hidden | `agentcfg give <item> --repo <r> [--agent <a>]` |
+| **disable** | The item is off for that agent in that repo | `agentcfg deny <item> --repo <r> [--agent <a>]` |
+
+An item with no entry, or a retired skill, stays as the repo ships it.
+
+Passing `--repo-copy` writes the target into the entry's `repo_copy` key, which accepts the same `agents`, `repos`, and `on` forms as reach. `give` and `deny` remove the target from `repo_copy`, `only` narrows it, and `revoke` drops it with the entry. `repo_copy` applies only in repos that ship the item; elsewhere the main reach applies.
+
+```toml
+[skills]
+pr              = { repo_copy = { agents = ["pi"], repos = ["github.com/acme/app"] } }
+executing-plans = { agents = { except = ["codex"] } }
+```
+
+### Items that only repos ship
+
+A skill or server that only repos ship can still have a policy entry. It stays on inside the entry's reach and off outside it, and `agentcfg` never creates a personal copy.
+
+- Repo-only skills are recognized from the team-committed skills recorded in `devices/<device>.toml`.
+- Repo-only servers are declared as an `[mcp.<name>]` table with no `command` or `url`.
+- `repo_copy` is rejected on plugins, sources, retired skills, and repo-only items (`repo_copy_not_applicable`).
+- When no checkout on a device ships a repo-only skill any more, sync keeps its record in `devices/<device>.toml` so `agentcfg.toml` continues to parse, and reports a `Needs you` item to run `agentcfg revoke skill:<name>`.
+
+### How each agent enforces the choice
+
+| Item | Agent | Override | Disable |
+|---|---|---|---|
+| Skill | Pi | `"!<name>"` in `.pi/settings.json` `skills` | Same |
+| Skill | Codex | `[[skills.config]]` with the repo copy's path and `enabled = false` in `~/.codex/config.toml` | Same |
+| Skill | Claude | Both copies load | `skillOverrides` `"off"` in `.claude/settings.local.json` (turns every copy off) |
+| Server | Claude | Local-scope entry in `~/.claude.json` | `disabledMcpjsonServers` in `.claude/settings.local.json` |
+| Server | Codex, Pi | Repo definition replaced in place | `enabled = false` (Codex) or `"disabled": true` (Pi) on the repo definition |
+
+For subscribe, Pi and Codex receive no user link in that repo. Because Claude loads a same-named skill from both user and project scope and `skillOverrides` keys by name, a Claude subscribe where the two copies differ is reported as `cannot_enforce`. Pi applies the same override even when a repo copy matches yours byte for byte, so only your copy loads. Tracked Pi settings files require a trusted checkout and must pass the tracked-file checks below. Plugins support subscribe and disable only.
+
+## Tracked files `agentcfg` edits
+
+When a per-repo choice can only live in a file the repo tracks (such as `.pi/settings.json`, `.codex/config.toml`, or a tracked project MCP file), `agentcfg` writes the edit in place and sets `git update-index --skip-worktree` on that file in that worktree. `git status` stays clean and the edit cannot be committed by accident.
+
+```mermaid
+stateDiagram-v2
+  [*] --> Clean: Tracked project file
+  Clean --> Overlay: sync applies edit with skip-worktree
+  Overlay --> Parked: upstream changed file or agentcfg park
+  Parked --> Overlay: pull, merge, HEAD move, or park --undo
+  Overlay --> Clean: policy no longer needs edit or folder untrusted
+```
+
+`status` lists active overlays under `Unchanged` (`tracked_overlay`), and `agentcfg log` records every time an overlay is set, parked, or released.
+
+### Safety refusals
+
+`agentcfg` refuses to touch a tracked file and reports the reason under `Needs you` when any of these conditions holds:
+
+| Reason code | Cause |
+|---|---|
+| `tracked_file_dirty` | The file already has uncommitted local changes |
+| `sparse_checkout` | The worktree uses git sparse checkout |
+| `skip_worktree_foreign` | Something other than `agentcfg` set the `skip-worktree` flag |
+| `overlay_hand_edited` | You edited the file after `agentcfg` applied its overlay |
+
+`agentcfg` never overwrites your own edits.
+
+### Unblocking `git pull`, `checkout`, `rebase`, or `reset`
+
+Git refuses operations that would modify a `skip-worktree` file with `"Your local changes to the following files would be overwritten"` even though `git status` looks clean. When a fetch detects upstream changes to a flagged file, the next sync parks it automatically (restoring the repo's copy and clearing the flag) and `status` reports `overlay_blocks_pull` until then.
+
+To unblock a git command immediately:
+
+```sh
+agentcfg sync --here    # or: agentcfg park
+git pull
+```
+
+- A file parked because upstream changed it gets its overlay back on the first sync after you pull or merge that change.
+- A file parked manually with `agentcfg park` gets its overlay back on the first sync after `HEAD` moves.
+- `agentcfg park --undo` re-enables either one immediately.
+- The `post-merge` git hook reapplies overlays right after a merge pull. `git pull --rebase` does not invoke `post-merge`, so overlays return on the next sync.
+- `agentcfg park` preserves hand edits to a flagged file so git shows your changes.
+- Before checking out a branch that modifies a flagged file, run `agentcfg park` first.
+- List every `skip-worktree` file in a worktree with `git ls-files -v | grep '^S'`.
+- Before uninstalling `agentcfg` from a device, run `agentcfg park --all`.
+
+### Automatic release
+
+Sync automatically restores the repo's copy, clears `skip-worktree`, and reports `overlay_released` when no policy agent reads the file any more or when every agent reading it stops trusting the folder. Once you trust the folder again, the next sync reapplies the overlay.
+
+If a checkout leaves `search_roots` and no session has run inside it, sync stops touching it and both `sync` and `status` report `overlay_outside_roots` along with the `agentcfg park` command that removes the edit.
