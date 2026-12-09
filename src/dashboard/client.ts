@@ -138,7 +138,7 @@ async function api<T>(method: "GET" | "POST", path: string, body?: unknown): Pro
     });
   } catch {
     const hub = state.overview?.device ?? "the hub";
-    throw new Error(`Could not reach ${location.host}. Check that agentcfg serve is running on ${hub}.`);
+    throw new Error(`Could not reach ${location.host}. Check that enplace serve is running on ${hub}.`);
   }
   const value = (await r.json().catch(() => ({ error: `HTTP ${r.status}` }))) as T & { error?: string };
   if (r.status === 401) throw new Unauthorized(value.error ?? "Unauthorized");
@@ -158,7 +158,7 @@ const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 
 function signOut(why: string) {
   state.token = "";
   state.authError = why;
-  store.set("agentcfg-token", null);
+  store.set("enplace-token", null);
 }
 
 // ---- data the Sources and Health views read -------------------------------------------------------------------
@@ -327,7 +327,7 @@ function confirmPlan(o: Outcome, changed: boolean): Promise<boolean> {
   return dialog([
     h("h2", {}, "Confirm change"),
     changed ? h("p", { class: "notice attn", role: "status" }, "The plan changed. Review it again.") : null,
-    h("p", { class: "muted" }, h("code", {}, `agentcfg ${o.argv.join(" ")}`), ` makes ${plural(r.effect.length, "change")}.`),
+    h("p", { class: "muted" }, h("code", {}, `enplace ${o.argv.join(" ")}`), ` makes ${plural(r.effect.length, "change")}.`),
     needsList(r, ["confirmation_required"]),
     ...entryDiff(r),
     r.effect.length ? effectTable(r) : null,
@@ -384,7 +384,7 @@ function openPath(input: string) {
     const p: Project = listed ?? { ...g.project, opened: true } as Opened;
     if (!listed) {
       state.opened = [...state.opened.filter((o) => !sameProject(o, p)), p as Opened];
-      store.set("agentcfg-opened", JSON.stringify(state.opened));
+      store.set("enplace-opened", JSON.stringify(state.opened));
     }
     state.project = p;
     state.grid = g;
@@ -694,7 +694,7 @@ function sourcesView(): HTMLElement {
   if (!sources) return failed.sources ? h("p", { class: "empty error" }, failed.sources) : h("p", { class: "empty" }, "Loading…");
   if (!sources.length) {
     return h("section", { class: "panel section narrow" }, h("div", { class: "sectionhead" }, h("div", { class: "title" }, h("h2", {}, "No sources"))),
-      h("p", { class: "muted" }, "Add one on the hub with ", h("code", {}, "agentcfg source add <alias> <repo-url>"), "."));
+      h("p", { class: "muted" }, "Add one on the hub with ", h("code", {}, "enplace source add <alias> <repo-url>"), "."));
   }
   return h("div", { class: "stack narrow" }, ...sources.map(sourceCard));
 }
@@ -1125,13 +1125,13 @@ function loginView(): HTMLElement {
       if (!input.value.trim()) return;
       state.token = input.value.trim();
       state.authError = "";
-      store.set("agentcfg-token", state.token);
+      store.set("enplace-token", state.token);
       boot();
     },
   },
-  h("h1", {}, "agentcfg"),
+  h("h1", {}, "enplace"),
   state.authError ? h("p", { class: "error", role: "alert" }, state.authError) : null,
-  h("p", { class: "muted" }, "Enter the dashboard token. ", h("code", { class: "nowrap" }, "agentcfg ui --print"), " on the hub prints a link with it."),
+  h("p", { class: "muted" }, "Enter the dashboard token. ", h("code", { class: "nowrap" }, "enplace ui --print"), " on the hub prints a link with it."),
   input, h("button", { class: "btn primary" }, "Open dashboard"));
 }
 
@@ -1145,7 +1145,7 @@ function render() {
   const elsewhere = o.hub && o.hub.device !== o.device ? o.hub : null;
   const header = h("header", {},
     h("div", { class: "brand" },
-      h("span", { class: "logo" }, "agentcfg"),
+      h("span", { class: "logo" }, "enplace"),
       h("span", { class: "where" }, o.hub?.device === o.device ? `${o.device} · hub` : o.device),
       elsewhere ? h("a", { class: "pill", href: `${elsewhere.url}/`, title: `Changes made here stay on ${o.device} until it syncs` }, `Hub: ${elsewhere.device}`) : null),
     h("nav", { class: "tabs", "aria-label": "Views" },
@@ -1170,12 +1170,12 @@ function boot() {
 
 const fromHash = /(?:^#|&)token=([^&]+)/.exec(location.hash);
 if (fromHash) {
-  store.set("agentcfg-token", decodeURIComponent(fromHash[1]!));
+  store.set("enplace-token", decodeURIComponent(fromHash[1]!));
   history.replaceState(null, "", location.pathname);
 }
-state.token = store.get("agentcfg-token") ?? "";
+state.token = store.get("enplace-token") ?? "";
 try {
-  state.opened = JSON.parse(store.get("agentcfg-opened") ?? "[]") as Opened[];
+  state.opened = JSON.parse(store.get("enplace-opened") ?? "[]") as Opened[];
 } catch {
   state.opened = [];
 }

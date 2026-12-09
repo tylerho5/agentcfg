@@ -16,7 +16,7 @@ export function preferOurs(oursMs: number, theirsMs: number, oursDevice: string,
 
 // Three-way line merge via git merge-file; returns ok: false on overlapping hunks or git errors.
 export async function merge3(base: string, ours: string, theirs: string): Promise<{ ok: true; text: string } | { ok: false }> {
-  const dir = mkdtempSync(join(tmpdir(), "agentcfg-merge3-"));
+  const dir = mkdtempSync(join(tmpdir(), "enplace-merge3-"));
   const [fOurs, fBase, fTheirs] = [join(dir, "ours"), join(dir, "base"), join(dir, "theirs")];
   try {
     writeFileSync(fOurs, ours, "utf8");
@@ -250,7 +250,7 @@ export async function mergeFetched(
     }
 
     await git(clone, ["add", "-A"]);
-    await git(clone, ["commit", "-q", "--no-verify", "-m", `agentcfg: memory merge from ${ref}`], true);
+    await git(clone, ["commit", "-q", "--no-verify", "-m", `enplace: memory merge from ${ref}`], true);
     return { commit: await head(), resolved, fellBack };
   } catch (err) {
     await runGit(clone, ["merge", "--abort"]).catch(() => undefined);

@@ -34,7 +34,7 @@ afterEach(() => {
 
 const ENV = {};
 const PIN = "a".repeat(40);
-const OWN = "superpowers@agentcfg-superpowers";
+const OWN = "superpowers@enplace-superpowers";
 type Agent = "claude" | "codex" | "pi";
 
 const claudeInstalled = () => join(home, ".claude", "plugins", "installed_plugins.json");
@@ -110,7 +110,7 @@ it.each([
   expect([cap.text, cap.changes]).toEqual([text, []]);
 });
 
-it.each(["claude", "codex", "pi"] as const)("%s: an install agentcfg never made is not captured", (agent) => {
+it.each(["claude", "codex", "pi"] as const)("%s: an install enplace never made is not captured", (agent) => {
   OBSERVE[agent]();
   const text = policyText();
   const state: State = { file: join(home, "owned.json"), links: {}, hashes: {}, keys: {} };
@@ -120,7 +120,7 @@ it.each(["claude", "codex", "pi"] as const)("%s: an install agentcfg never made 
   expect(cap.effects).toEqual([]);
 });
 
-it.each(["claude", "codex", "pi"] as const)("%s: a switch-off agentcfg made itself is not captured", (agent) => {
+it.each(["claude", "codex", "pi"] as const)("%s: a switch-off enplace made itself is not captured", (agent) => {
   if (agent === "claude") OBSERVE.claude();
   const text = policyText();
   const state = owned(agent, false);
@@ -141,7 +141,7 @@ it("a source still switched on in the agent is left alone", () => {
   expect(existsSync(codexConfig())).toBe(false);
 });
 
-it("external skips a source plugin only for the agent agentcfg manages it in", async () => {
+it("external skips a source plugin only for the agent enplace manages it in", async () => {
   putJson(join(home, "installed.json"), {
     plugins: {
       "superpowers@claude-plugins-official": [{ scope: "user" }],
@@ -163,7 +163,7 @@ it("external skips a source plugin only for the agent agentcfg manages it in", a
 });
 
 
-it("sourcePlugins names what agentcfg manages per agent and which plugins copy a source", () => {
+it("sourcePlugins names what enplace manages per agent and which plugins copy a source", () => {
   const text = [
     "[sources.superpowers]",
     'repo = "https://example.com/sp.git"',
@@ -182,7 +182,7 @@ it("sourcePlugins names what agentcfg manages per agent and which plugins copy a
     links: {},
     hashes: {},
     keys: {
-      "native:matt:claude": JSON.stringify({ key: "grilling@agentcfg-matt", pin: PIN, enabled: true }),
+      "native:matt:claude": JSON.stringify({ key: "grilling@enplace-matt", pin: PIN, enabled: true }),
       "native:matt:pi": JSON.stringify({ key: "/p", pin: PIN, enabled: true }),
     },
   };
@@ -258,7 +258,7 @@ it("a flip in the agent of a value the entry already matched is captured, not re
 
 it.each([
   { name: "a plugin no entry manages", text: "", now: false },
-  { name: "a value agentcfg wrote", text: pluginEntry('{ agents = ["claude"] }'), now: true },
+  { name: "a value enplace wrote", text: pluginEntry('{ agents = ["claude"] }'), now: true },
   { name: "a pending entry change", text: pluginEntry("{ agents = [] }"), now: false },
 ])("$name is not captured", ({ text, now }) => {
   USER.claude.write(now);

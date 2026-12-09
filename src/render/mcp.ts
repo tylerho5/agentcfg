@@ -51,11 +51,11 @@ export interface McpFileAction {
   hold?: string[];
   // the agent this file is rendered for, when more than one shares the format
   agent?: string;
-  // servers the agent manages itself: agentcfg drops its ownership and leaves the entries in place
+  // servers the agent manages itself: enplace drops its ownership and leaves the entries in place
   release?: string[];
-  // entries agentcfg did not write that the policy turns off for every agent reading this file
+  // entries enplace did not write that the policy turns off for every agent reading this file
   strip?: string[];
-  // set when the repo tracks the file and agentcfg edits it under skip-worktree
+  // set when the repo tracks the file and enplace edits it under skip-worktree
   overlay?: Overlaid;
   // servers the repo's version of the file defines, turned off in place here
   repoOff?: string[];
@@ -63,7 +63,7 @@ export interface McpFileAction {
   repoOver?: string[];
 }
 
-// The repo-defined servers agentcfg turned off in place in an overlaid file, by location.
+// The repo-defined servers enplace turned off in place in an overlaid file, by location.
 const OFF = "mcpoff:";
 const readOff = (state: State, loc: string): string[] => {
   try {
@@ -240,7 +240,7 @@ function ownedFor(a: Located, state: State): Hashes {
   return owned;
 }
 
-// move: released entries still inside the block agentcfg writes, which a write must carry out of it.
+// move: released entries still inside the block enplace writes, which a write must carry out of it.
 // Strip entries still in the config: present, not wanted here, and not owned.
 const stripOf = (a: Located, current: Hashes, own: Hashes) =>
   (a.strip ?? []).filter((n) => current[n] !== undefined && !(n in a.desired) && own[n] === undefined);
@@ -377,7 +377,7 @@ export async function planMcp(
       shipped.set(key, new Set([...(shipped.get(key) ?? []), ...(await shippedServers(registry[a]!, co))]));
     }
   }
-  // Where the policy picks the repo's own definition, agentcfg neither replaces nor turns off it, and writes none of its own.
+  // Where the policy picks the repo's own definition, enplace neither replaces nor turns off it, and writes none of its own.
   const subscribed = (a: string, repo: string | null, n: string) =>
     repo !== null && repoChoice(policy, `mcp:${n}`, a, repo, shipped.get(`${a}\0${repo}`)?.has(n) ?? false) === "subscribe";
 
@@ -461,7 +461,7 @@ export async function planMcp(
   }
   const wantedHideFiles = new Set([...hideByAgent.values()].flat().map((h) => h.file));
 
-  // A lever file agentcfg only ever hid entries in still needs a pass to clear them once the entry stops hiding them.
+  // A lever file enplace only ever hid entries in still needs a pass to clear them once the entry stops hiding them.
   const ownedLocs = ownedLocations(state);
   const userFiles = new Set(agents.flatMap((x) => (registry[x]!.mcp.user ? [expandHome(registry[x]!.mcp.user!)] : [])));
   for (const loc of [...new Set([...ownedLocs, ...hiddenLocations(state), ...offLocations(state)])]) {
@@ -518,7 +518,7 @@ export async function planMcp(
     return (!!m.user && expandHome(m.user) === a.file) || (base !== null && !!m.project && join(base, m.project) === a.file);
   });
 
-  // An entry agentcfg did not write goes when the policy turns its server off for every agent reading that config.
+  // An entry enplace did not write goes when the policy turns its server off for every agent reading that config.
   const offHere = (agent: string, repo: string | null, n: string) => {
     if (ignored(agent).includes(n)) return false;
     const e = explain(policy, `mcp:${n}`, agent, repo);
@@ -677,11 +677,11 @@ export async function planMcp(
       a.hide = wantHide.filter((n) => !off.includes(n));
       if (off.length) a.repoOff = off;
     } else if (a.kind !== "claude" && t.checkout && t.base && (wantHide.length || hideOwned.length)) {
-      // A definition the checkout makes itself, and agentcfg does not own, wins over a user-scope entry: the
+      // A definition the checkout makes itself, and enplace does not own, wins over a user-scope entry: the
       // per-checkout off switch cannot hide it, so report that instead of writing an "off" entry that does nothing.
       const ownedHere = ownedAt(state, loc);
       const present = await currentAt(a, state).catch(() => ({} as Hashes));
-      // A stub agentcfg wrote is not a definition (currentAt drops it), so this also catches a stub replaced by hand.
+      // A stub enplace wrote is not a definition (currentAt drops it), so this also catches a stub replaced by hand.
       const theirs = wantHide.filter((n) => present[n] !== undefined && ownedHere[n] === undefined && !(a.strip ?? []).includes(n));
       if (theirs.length) {
         a.hide = wantHide.filter((n) => !theirs.includes(n));
@@ -858,7 +858,7 @@ export async function applyMcp(actions: McpAction[], state: State, opts: McpAppl
         for (const n of res.failed) {
           out.needsYou.push({ reason_code: "mcp_failed", scope: a.scope, action: `claude mcp could not update ${n}; sync again, or fix it with claude mcp by hand.` });
         }
-        // An entry agentcfg removed and could not re-add stays owned, but its absence must not read as a
+        // An entry enplace removed and could not re-add stays owned, but its absence must not read as a
         // removal: remember it as pending, retry on the next render, and clear it once the entry is back.
         const pending = new Set([...pendingAddAt(state, loc).filter((n) => current[n] === undefined), ...res.pendingAdd]);
         for (const n of [...pending]) if (res.set.includes(n) || res.collide.includes(n) || !(n in a.desired)) pending.delete(n);

@@ -15,7 +15,7 @@ export function remote(root: string, policy = "# policy\n", files: Record<string
   const seed = join(root, "seed");
   git(root, "clone", "-q", bare, seed);
   git(seed, "checkout", "-q", "-B", "main");
-  writeFileSync(join(seed, "agentcfg.toml"), policy);
+  writeFileSync(join(seed, "enplace.toml"), policy);
   for (const [rel, body] of Object.entries(files)) {
     mkdirSync(dirname(join(seed, rel)), { recursive: true });
     writeFileSync(join(seed, rel), body);
@@ -42,7 +42,7 @@ export function device(root: string, name: string, bare: string, searchRoots: st
   git(root, "clone", "-q", bare, clone);
   git(clone, "config", "user.name", name);
   git(clone, "config", "user.email", `${name}@example.com`);
-  const cfg = join(home, ".config/agentcfg");
+  const cfg = join(home, ".config/enplace");
   mkdirSync(cfg, { recursive: true });
   const roots = searchRoots.map((r) => JSON.stringify(r)).join(", ");
   writeFileSync(join(cfg, "device.toml"), `device = "${name}"\nrepo = ${JSON.stringify(clone)}\nsearch_roots = [${roots}]\n`);

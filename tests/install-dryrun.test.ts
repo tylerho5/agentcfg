@@ -19,17 +19,17 @@ describe("install --dry-run", () => {
     const out = JSON.parse(r.stdout) as { status: string; effect: { item: string; state: string }[] };
     expect(out.status).toBe("planned");
     expect(out.effect.map((e) => e.item)).toEqual(expect.arrayContaining([
-      "library", "device", "git:post-checkout", "service:sync", "service:watch", "skill:managing-agent-config",
+      "library", "device", "git:post-checkout", "service:sync", "service:watch", "skill:managing-enplace-config",
     ]));
     expect(out.effect.every((e) => e.state === "planned")).toBe(true);
 
     expect(existsSync(join(f.home, "skills"))).toBe(false);
-    expect(existsSync(join(f.home, ".config/agentcfg/device.toml"))).toBe(false);
+    expect(existsSync(join(f.home, ".config/enplace/device.toml"))).toBe(false);
     expect(existsSync(join(f.home, ".claude/settings.json"))).toBe(false);
     expect(existsSync(join(f.home, ".codex/hooks.json"))).toBe(false);
-    expect(existsSync(join(f.home, ".pi/agent/extensions/agentcfg.js"))).toBe(false);
+    expect(existsSync(join(f.home, ".pi/agent/extensions/enplace.js"))).toBe(false);
     expect(existsSync(join(f.home, "code/proj/.git/hooks/post-checkout"))).toBe(false);
-    expect(existsSync(join(f.home, "Library/LaunchAgents/com.agentcfg.sync.plist"))).toBe(false);
+    expect(existsSync(join(f.home, "Library/LaunchAgents/com.enplace.sync.plist"))).toBe(false);
     expect(f.calls).toEqual([]);
     expect(git(f.bare, "rev-parse", "main")).toBe(head);
   });

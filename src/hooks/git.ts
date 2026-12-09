@@ -47,7 +47,7 @@ export function postCheckoutBlock(l: Launch, platform: NodeJS.Platform = process
   ].join("\n");
 }
 
-// null: an existing hook agentcfg cannot safely chain into (not sh, exits early, or sources a hook manager's script).
+// null: an existing hook enplace cannot safely chain into (not sh, exits early, or sources a hook manager's script).
 export function chainPostCheckout(current: string | null, block: string, hook: Hook = POST_CHECKOUT): string | null {
   if (current === null || current.trim() === "") return `#!/bin/sh\n${block}\n`;
   const END = end(hook);
@@ -113,7 +113,7 @@ interface HookDirs {
   needsYou: NeedsYou[];
 }
 
-// A relative core.hooksPath belongs to a hook manager that regenerates its folder, so agentcfg never writes there.
+// A relative core.hooksPath belongs to a hook manager that regenerates its folder, so enplace never writes there.
 async function hookDirs(checkouts: string[], l: Launch, platform: NodeJS.Platform): Promise<HookDirs> {
   const dirs = new Set<string>();
   const needsYou: NeedsYou[] = [];
@@ -146,7 +146,7 @@ export async function installGitHooks(checkouts: string[], l: Launch, platform: 
   return step;
 }
 
-// Takes agentcfg's block out of each hook and deletes a hook left with nothing but its shebang.
+// Takes enplace's block out of each hook and deletes a hook left with nothing but its shebang.
 export async function removeGitHooks(checkouts: string[], l: Launch, platform: NodeJS.Platform = process.platform): Promise<Step> {
   const step = emptyStep();
   const found = await hookDirs(checkouts, l, platform);

@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 it("watches the device file, so a [homes] edit starts a sync while the watcher is idle", async () => {
-  const cfg = join(home, ".config/agentcfg");
+  const cfg = join(home, ".config/enplace");
   mkdirSync(cfg, { recursive: true });
   writeFileSync(join(cfg, "device.toml"), `device = "mac"\nrepo = "~/skills"\n`);
   const targets = (await watchTargets({ HOME: home, USERPROFILE: home })).map((t) => t.path);
@@ -27,7 +27,7 @@ it("watches the device file, so a [homes] edit starts a sync while the watcher i
 });
 
 it("keeps watching a device file that fails to parse, so the edit that repairs it starts a sync", async () => {
-  const cfg = join(home, ".config/agentcfg");
+  const cfg = join(home, ".config/enplace");
   mkdirSync(cfg, { recursive: true });
   writeFileSync(join(cfg, "device.toml"), `device = "mac"\nrepo = "~/skills"\n\n[homes]\nclaude = "relative"\n`);
   const targets = (await watchTargets({ HOME: home, USERPROFILE: home })).map((t) => t.path);

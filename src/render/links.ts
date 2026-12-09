@@ -87,7 +87,7 @@ export function realish(p: string): string {
 // The key render uses for a link at p: its parent resolved, the link itself not followed.
 export const linkKey = (p: string) => join(realish(dirname(p)), basename(p));
 
-// Paths agentcfg linked once and then released because git tracks them. Remembered so a later rule that
+// Paths enplace linked once and then released because git tracks them. Remembered so a later rule that
 // excludes the item is reported instead of silently ignored, and dropped once git stops tracking the path.
 const RELEASED = "released:";
 export const releasedAt = (state: State): string[] =>
@@ -162,7 +162,7 @@ function hasMarker(dir: string, m: ManualOnlyMarker): boolean {
   return fm !== null && yamlGet(fm[1]!, m.key) === m.value;
 }
 
-// The skill folders a checkout ships itself in one root: real folders holding SKILL.md, not agentcfg's links.
+// The skill folders a checkout ships itself in one root: real folders holding SKILL.md, not enplace's links.
 export function repoSkillFolders(root: string): string[] {
   try {
     return readdirSync(root).filter((n) => lstatSync(join(root, n)).isDirectory() && existsSync(join(root, n, "SKILL.md"))).sort();
@@ -213,7 +213,7 @@ export async function planLinks(
     }
     return out;
   };
-  // A plugin that is on delivers its own copy of a skill, and agentcfg cannot hide one skill of a plugin, so the link gives way.
+  // A plugin that is on delivers its own copy of a skill, and enplace cannot hide one skill of a plugin, so the link gives way.
   const onAt = new Map<string | null, PluginState>();
   const deliveredAt = new Map<string, Map<string, SkillPlugin[]>>();
   const delivered = (a: string, repo: string | null): Map<string, SkillPlugin[]> => {
@@ -484,7 +484,7 @@ export async function planLinks(
           reason: `${p} is tracked by git; ${NAME} released it and never writes tracked paths`,
         });
       }
-      // A path agentcfg gave up on stays visible to whatever agent reads its folder. While the item's entry
+      // A path enplace gave up on stays visible to whatever agent reads its folder. While the item's entry
       // excludes it there, that is an enforcement gap the user has to settle, not silence.
       for (const p of released) {
         if (!tracked) {

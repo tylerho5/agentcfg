@@ -1,5 +1,5 @@
 {
-  "name": "agentcfg",
+  "name": "enplace",
   "version": "0.14.0",
   "description": "Declarative skills and MCP configuration for coding agents",
   "keywords": [
@@ -14,7 +14,7 @@
   "license": "MIT",
   "type": "module",
   "bin": {
-    "agentcfg": "dist/cli.js"
+    "enplace": "dist/cli.js"
   },
   "files": [
     "dist",

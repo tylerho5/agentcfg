@@ -77,7 +77,7 @@ const TRIGGER_FLAGS: CommandSpec["options"] = [
   ["--watch", "Run the watcher: sync on config and skill edits and soon after a remote push"],
   ["--no-watch", "Stop and remove the watcher"],
   ["--git-hooks", "Add post-checkout and post-merge hooks to checkouts under search_roots"],
-  ["--no-git-hooks", "Remove agentcfg's post-checkout and post-merge hooks"],
+  ["--no-git-hooks", "Remove enplace's post-checkout and post-merge hooks"],
   ["--serve", "Keep the dashboard server running in the background"],
   ["--no-serve", "Stop and remove the background dashboard server"],
 ];
@@ -131,7 +131,7 @@ const COMMANDS: CommandSpec[] = [
   { name: "status", description: "Check rendered config against the policy", handler: (inv) => statusCommand(inv) },
   {
     name: "park", args: "[files...]", options: [["--all", "Every overlay on this device"], ["--undo", "Let parked overlays return at the next sync"]],
-    description: "Take agentcfg's edits out of tracked files so git sees them again",
+    description: "Take enplace's edits out of tracked files so git sees them again",
     handler: (inv, files, o) => parkCommand(inv, files, { all: !!o.all, undo: !!o.undo }),
   },
   {
@@ -329,7 +329,7 @@ const COMMANDS: CommandSpec[] = [
 
 // Never fails and prints nothing: agents and git wait on this.
 async function hook([kind, ...rest]: string[], deps: SyncDeps): Promise<void> {
-  if ((deps.env ?? process.env).AGENTCFG_NO_SYNC === "1") return;
+  if ((deps.env ?? process.env).ENPLACE_NO_SYNC === "1") return;
   const cwd = deps.cwd ?? process.cwd();
   try {
     if (kind === "git") {

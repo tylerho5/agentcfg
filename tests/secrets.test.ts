@@ -27,8 +27,8 @@ const VALUE = "s3cret value";
 
 describe("secrets", () => {
   it.each([
-    ["darwin", "security", ["find-generic-password", "-s", "agentcfg", "-a", "TOKEN", "-w"]],
-    ["linux", "secret-tool", ["lookup", "service", "agentcfg", "account", "TOKEN"]],
+    ["darwin", "security", ["find-generic-password", "-s", "enplace", "-a", "TOKEN", "-w"]],
+    ["linux", "secret-tool", ["lookup", "service", "enplace", "account", "TOKEN"]],
   ] as const)("%s reads through the platform tool", async (platform, cmd, args) => {
     const { run, calls } = fake(() => ({ status: 0, stdout: `${VALUE}\n` }));
     expect(await getSecret("TOKEN", { platform, run, file: join(tempDir(), "s.toml") })).toBe(VALUE);
@@ -40,7 +40,7 @@ describe("secrets", () => {
     expect(await getSecret("TOKEN", { platform: "win32", run, file: join(tempDir(), "s.toml") })).toBe(VALUE);
     expect(calls[0]!.cmd).toBe("powershell");
     expect(calls[0]!.args.join(" ")).not.toContain("TOKEN");
-    expect(calls[0]!.opts.env?.AGENTCFG_SECRET_NAME).toBe("TOKEN");
+    expect(calls[0]!.opts.env?.ENPLACE_SECRET_NAME).toBe("TOKEN");
   });
 
   it.each(["darwin", "linux", "win32"] as const)("%s: not found is null", async (platform) => {
@@ -56,7 +56,7 @@ describe("secrets", () => {
   });
 
   it("falls back to a 0600 file when the platform tool is missing", async () => {
-    const file = join(tempDir(), "agentcfg/secrets.toml");
+    const file = join(tempDir(), "enplace/secrets.toml");
     const { run } = fake(() => "missing");
     expect(await getSecret("TOKEN", { platform: "linux", run, file })).toBeNull();
     await setSecret("TOKEN", VALUE, { platform: "linux", run, file });
@@ -70,7 +70,7 @@ describe("secrets", () => {
     const { run, calls } = fake(() => ({ status: 0 }));
     await setSecret("TOKEN", VALUE, { platform: "darwin", run, file: join(tempDir(), "s.toml") });
     expect(calls[0]!.args).toEqual(["-i"]);
-    expect(calls[0]!.opts.input).toBe(`add-generic-password -U -s agentcfg -a TOKEN -w ${securityQuote(VALUE)}\n`);
+    expect(calls[0]!.opts.input).toBe(`add-generic-password -U -s enplace -a TOKEN -w ${securityQuote(VALUE)}\n`);
   });
 
   it.each(['plain', 'with space', 'q"uote', 'back\\slash\\', `mix " \\ ' x`])("security -i quoting round-trips %s", (v) => {
@@ -88,7 +88,7 @@ describe("secrets", () => {
   });
 
   it("falls back to the file when the secret service is unreachable", async () => {
-    const file = join(tempDir(), "agentcfg/secrets.toml");
+    const file = join(tempDir(), "enplace/secrets.toml");
     const { run } = fake(() => ({ status: 1, stderr: "Cannot autolaunch D-Bus without X11 $DISPLAY" }));
     expect(await setSecret("TOKEN", VALUE, { platform: "linux", run, file })).toEqual({ store: "file", file });
     expect(await getSecret("TOKEN", { platform: "linux", run, file })).toBe(VALUE);

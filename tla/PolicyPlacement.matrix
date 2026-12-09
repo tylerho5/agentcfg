@@ -17,7 +17,7 @@
 # Family, SharedCo, Specific and Solo describe skill folders that several agents
 # read; GrantCo x GrantAgents are the initial repo-scoped grants and Grants lets an
 # edit change them. Runs that leave them empty are the one-folder model.
-# HandEdits lets the user change an entry agentcfg wrote in a checkout's hide
+# HandEdits lets the user change an entry enplace wrote in a checkout's hide
 # file, and UserBlock lets the Solo agents' user settings stop being writable.
 #
 # Properties: Sound, Reported, NoStaleHide, NoPluginWithoutProvider, PartialSafe,
@@ -72,7 +72,7 @@ run solo-none | Agents={a1,a2} Checkouts={c1,c2} Items={i1} Lever={a1} Slot={a1,
 # two edits before one sync: the item given to a1 at user scope and denied in c1, so c1's "on" becomes "off"
 reach ReachFlip | solo-flip
 run solo-flip | Agents={a1,a2} Checkouts={c1,c2} Items={i1} Lever={a1} Slot={a1,a2} NeedsTrust={} TrustHide={} PluginAgents={} PluginItems={} StartVisible={} StartDenied={} StartProvided={} Changes=2 HereSyncs=TRUE Family={a2} SharedCo={c1} Specific={} Solo={a1} GrantCo={c1,c2} GrantAgents={a1} Grants=TRUE HandEdits=FALSE UserBlock=FALSE
-# the user changes an entry agentcfg wrote: it is reported and left as the user set it
+# the user changes an entry enplace wrote: it is reported and left as the user set it
 reach ReachHand | solo-hand
 run solo-hand | Agents={a1,a2} Checkouts={c1,c2} Items={i1} Lever={a1} Slot={a1,a2} NeedsTrust={} TrustHide={} PluginAgents={} PluginItems={} StartVisible={} StartDenied={} StartProvided={} Changes=2 HereSyncs=TRUE Family={a2} SharedCo={c1} Specific={} Solo={a1} GrantCo={c1,c2} GrantAgents={a1} Grants=TRUE HandEdits=TRUE UserBlock=FALSE
 # the user settings stop being writable: the fallback is refused and reported, never left loaded everywhere

@@ -36,9 +36,9 @@ function library(): void {
   const lib = join(home, "skills");
   mkdirSync(join(lib, "pr"), { recursive: true });
   writeFileSync(join(lib, "pr", "SKILL.md"), "---\nname: pr\ndescription: test\n---\n");
-  writeFileSync(join(lib, "agentcfg.toml"), `[skills]\npr = { repos = ["github.com/o/proj"] }\n`);
-  mkdirSync(join(home, ".config", "agentcfg"), { recursive: true });
-  writeFileSync(join(home, ".config", "agentcfg", "device.toml"), `device = "t"\nrepo = ${JSON.stringify(lib)}\nsearch_roots = [${JSON.stringify(join(home, "code"))}]\n`);
+  writeFileSync(join(lib, "enplace.toml"), `[skills]\npr = { repos = ["github.com/o/proj"] }\n`);
+  mkdirSync(join(home, ".config", "enplace"), { recursive: true });
+  writeFileSync(join(home, ".config", "enplace", "device.toml"), `device = "t"\nrepo = ${JSON.stringify(lib)}\nsearch_roots = [${JSON.stringify(join(home, "code"))}]\n`);
 }
 
 function project(): string {
@@ -54,8 +54,8 @@ const launch = (cli = CLI): Launch => ({ node: process.execPath, cli });
 
 // A lock another run holds: fresh enough that withLock reports busy instead of stealing it.
 function holdLock(): void {
-  mkdirSync(join(home, ".config", "agentcfg"), { recursive: true });
-  writeFileSync(join(home, ".config", "agentcfg", "sync.lock"), JSON.stringify({ pid: 999999, host: "x", at: Date.now(), owner: "x" }));
+  mkdirSync(join(home, ".config", "enplace"), { recursive: true });
+  writeFileSync(join(home, ".config", "enplace", "sync.lock"), JSON.stringify({ pid: 999999, host: "x", at: Date.now(), owner: "x" }));
 }
 
 describe("git hook wait bound", () => {

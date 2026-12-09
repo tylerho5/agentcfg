@@ -7,7 +7,7 @@
 # fail-closed refusal to find.
 
 mutation the publish overwrites the destination in place instead of renaming
-# fsedit.ts:185-196 writes the replacement into <path>.agentcfg-<pid> and
+# fsedit.ts:185-196 writes the replacement into <path>.enplace-<pid> and
 # renames it over the destination. Writing the destination directly exposes it
 # to a reader while it is only partly written, which is what the sentinel Torn
 # stands for.
@@ -45,7 +45,7 @@ only unknown
 
 mutation a failed temp write leaves the temp file behind
 # The catch at fsedit.ts:197-200 removes the temp after a writeFile that
-# throws. Dropping the cleanup leaves <path>.agentcfg-<pid> on disk with the
+# throws. Dropping the cleanup leaves <path>.enplace-<pid> on disk with the
 # new content in it, which is the leak NoStrayTempOnFinish rules out.
 detects NoStrayTempOnFinish
 only tempwrite-fails

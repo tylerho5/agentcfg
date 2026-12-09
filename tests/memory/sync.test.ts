@@ -199,7 +199,7 @@ describe("memorySync", { timeout: 30_000 }, () => {
       return proj;
     }
     const memoryBlock = (proj: string) =>
-      /# agentcfg-memory managed begin\n([\s\S]*?)# agentcfg-memory managed end/.exec(read(join(proj, ".git/info/exclude")) ?? "")?.[1] ?? null;
+      /# enplace-memory managed begin\n([\s\S]*?)# enplace-memory managed end/.exec(read(join(proj, ".git/info/exclude")) ?? "")?.[1] ?? null;
 
     it("an untracked project file reaches the other device's checkout and is excluded there, and a tracked one stays with git", async () => {
       const { a, b } = pair();

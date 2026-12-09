@@ -168,7 +168,7 @@ const HEADER = /^\s*\[\[?\s*(plugins|marketplaces)\s*[.\]]/;
 const ANY_HEADER = /^\s*\[/;
 
 // Moves [plugins.*] and [marketplaces.*] tables that `codex plugin add` left inside the region to just above it.
-// Tables in the plugins part whose id is in ownedPlugins are agentcfg's own and stay.
+// Tables in the plugins part whose id is in ownedPlugins are enplace's own and stay.
 export function repairCodexRegion(text: string, ownedPlugins: string[] = []): { text: string; moved: string[] } | null {
   let region: Region | null;
   try {
@@ -348,7 +348,7 @@ export const codexMcpCodec: McpFileCodec = {
   },
 };
 
-// Splits out the [mcp_servers.<name>] tables, and their subtables, that sit outside the agentcfg region.
+// Splits out the [mcp_servers.<name>] tables, and their subtables, that sit outside the enplace region.
 function splitCodexTables(text: string, names: string[]): { kept: string; tables: string } {
   const keys = names.flatMap((n) => [JSON.stringify(n), `'${n}'`, ...(/^[A-Za-z0-9_-]+$/.test(n) ? [n] : [])]).map(reEscape).join("|");
   const header = new RegExp(`^\\s*\\[\\s*mcp_servers\\s*\\.\\s*(?:${keys})\\s*(?:\\.[^\\]]*)?\\]\\s*(#.*)?$`);
@@ -374,7 +374,7 @@ function splitCodexTables(text: string, names: string[]): { kept: string; tables
 // The text of a server's tables outside the region, for putting a repo's definition back.
 export const codexMcpTables = (text: string, name: string): string => splitCodexTables(text, [name]).tables;
 
-// Drops [mcp_servers.<name>] tables, and their subtables, that sit outside the agentcfg region.
+// Drops [mcp_servers.<name>] tables, and their subtables, that sit outside the enplace region.
 export function removeCodexTables(text: string, names: string[]): string {
   const next = splitCodexTables(text, names).kept;
   const left = outsideRegion(next).filter((n) => names.includes(n));

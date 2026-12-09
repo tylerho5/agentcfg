@@ -2,7 +2,7 @@
 (* Copyright (c) 2026 Michael Denyer
    SPDX-License-Identifier: GPL-3.0-only
 
-   What this models: one `<dir>/sync.lock` file shared by up to three agentcfg
+   What this models: one `<dir>/sync.lock` file shared by up to three enplace
    processes. A body is {pid, machine, at, owner}, read as a {pid, at, owner}
    record. A contender creates the file exclusively and enters the protected
    section on success. On EEXIST it reads the body and its age: a lock with no
@@ -189,7 +189,7 @@
      fresh name. process.kill's EPERM arm (455) is not modelled, so a pid this
      user may not signal is treated as dead.
    - Other lock users: a second checkout, a manual `rm`, a foreign tool writing
-     sync.lock, or a lock left by an older agentcfg version with a different
+     sync.lock, or a lock left by an older enplace version with a different
      body shape. Only the modelled processes write the file, so a dead owner's
      body is always reachable by the crash step.
    - The four-contender residual. Because the judgement read and the rename are

@@ -32,7 +32,7 @@ const readText = (file: string) => {
   }
 };
 
-// An in-agent switch-off of an install agentcfg owns takes that agent out of the source's entry, and an in-agent
+// An in-agent switch-off of an install enplace owns takes that agent out of the source's entry, and an in-agent
 // switch of a user-scope plugin an entry manages adds or removes that agent in the entry.
 export function captureNative(
   text: string, policy: Policy, state: State, env: Env = process.env, inventory?: DeviceInventory,
@@ -63,7 +63,7 @@ export function captureNative(
   return { text, changes, effects };
 }
 
-// Only a value agentcfg wrote (a recorded prior) counts as changed; anything else may be an entry not rendered yet.
+// Only a value enplace wrote (a recorded prior) counts as changed; anything else may be an entry not rendered yet.
 function capturePlugins(
   text: string, policy: Policy, state: State, inventory: DeviceInventory, defs: Record<string, AgentDef>,
   changes: Change[], effects: Effect[],
@@ -106,13 +106,13 @@ export function changedInCheckout(state: State, lever: PluginToggleLever["kind"]
 }
 
 export interface SourcePlugins {
-  // per agent, plugin names agentcfg installs there itself
+  // per agent, plugin names enplace installs there itself
   managed: Record<string, string[]>;
   // plugin name -> aliases of the sources that plugin is a copy of
   aliases: Record<string, string[]>;
 }
 
-// Identity is the plugin name, so name@claude-plugins-official and name@agentcfg-<alias> are one plugin.
+// Identity is the plugin name, so name@claude-plugins-official and name@enplace-<alias> are one plugin.
 export function sourcePlugins(policy: Policy, state: State, env: Env = process.env): SourcePlugins {
   const levers = Object.fromEntries(Object.values(builtinAgents(env)).flatMap((d) =>
     d.nativeInstall && d.nativeInstall.kind !== "pi-package" ? [[d.id, d.nativeInstall]] : []));

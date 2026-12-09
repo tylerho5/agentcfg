@@ -30,14 +30,14 @@ it.each(["replay succeeds", "replay rolls back"])("no recovery tag survives when
   const root = tempDir();
   const { a, b } = pair(root);
   for (const [clone, item] of [[a, "plugin:one"], [b, "plugin:two"]] as const) {
-    const file = join(clone, "agentcfg.toml");
+    const file = join(clone, "enplace.toml");
     writeFileSync(file, setReach(readFileSync(file, "utf8"), item, give(undefined, { agents: [`${item.slice(7)}-agent`], repos: null })));
-    git(clone, "commit", "-qam", `agentcfg: deny ${item}`);
+    git(clone, "commit", "-qam", `enplace: deny ${item}`);
   }
   git(a, "push", "-q");
 
   const local = git(b, "rev-parse", "HEAD");
-  const policy = readFileSync(join(b, "agentcfg.toml"), "utf8");
+  const policy = readFileSync(join(b, "enplace.toml"), "utf8");
   if (mode === "replay rolls back") {
     writeFileSync(join(b, ".git/hooks/pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     expect((await pull(b)).state).toBe("diverged");
@@ -48,7 +48,7 @@ it.each(["replay succeeds", "replay rolls back"])("no recovery tag survives when
   expect(backups(b)).toEqual([]);
   if (mode === "replay rolls back") {
     expect(git(b, "rev-parse", "HEAD")).toBe(local);
-    expect(readFileSync(join(b, "agentcfg.toml"), "utf8")).toBe(policy);
+    expect(readFileSync(join(b, "enplace.toml"), "utf8")).toBe(policy);
   } else {
     expect(git(b, "log", "-1", "--format=%s")).toMatch(new RegExp(`^${NAME}: `));
     expect(existsSync(join(b, ".git", "rebase-merge"))).toBe(false);
@@ -60,9 +60,9 @@ it("a successful replay removes a recovery tag left by an interrupted one", asyn
   const root = tempDir();
   const { a, b } = pair(root);
   for (const [clone, item] of [[a, "plugin:one"], [b, "plugin:two"]] as const) {
-    const file = join(clone, "agentcfg.toml");
+    const file = join(clone, "enplace.toml");
     writeFileSync(file, setReach(readFileSync(file, "utf8"), item, give(undefined, { agents: [`${item.slice(7)}-agent`], repos: null })));
-    git(clone, "commit", "-qam", `agentcfg: deny ${item}`);
+    git(clone, "commit", "-qam", `enplace: deny ${item}`);
   }
   git(a, "push", "-q");
   git(b, "tag", `${NAME}-replay-backup-deadbeef0000`, "HEAD");

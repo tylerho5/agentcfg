@@ -1,11 +1,11 @@
 # Documentation
 
-Read the guides in order to set up `agentcfg`, or jump straight to the topic you need.
+Read the guides in order to set up `enplace`, or jump straight to the topic you need.
 
 ## Setup and core concepts
 
 - [Getting started](getting-started.md) covers installation, background triggers, importing existing configs, pinned agent homes, and local builds.
-- [Policy reference](policy.md) documents `agentcfg.toml`, reach expressions, repo groups, parser validation, and device inventory files.
+- [Policy reference](policy.md) documents `enplace.toml`, reach expressions, repo groups, parser validation, and device inventory files.
 - [CLI reference](cli.md) lists every command, flag, exit code, output section, and `--json` field.
 
 ## Managed items
@@ -16,11 +16,11 @@ Read the guides in order to set up `agentcfg`, or jump straight to the topic you
 
 ## Operations and sync
 
-- [The dashboard](dashboard.md) covers `agentcfg ui`, `agentcfg serve`, plan confirmation, hub serving, and device tokens.
+- [The dashboard](dashboard.md) covers `enplace ui`, `enplace serve`, plan confirmation, hub serving, and device tokens.
 - [Sync and triggers](sync-and-triggers.md) explains the sync pipeline, timers, file watcher, git hooks, locking, and settle windows.
 - [Memory and instruction sync](memory-sync.md) covers memory topologies, mirror fallback, conflict resolution, custom stores, and instruction file sync.
-- [Safety and platforms](safety-and-platforms.md) lists what `agentcfg` never touches, how credentials are stored, and OS-specific details.
+- [Safety and platforms](safety-and-platforms.md) lists what `enplace` never touches, how credentials are stored, and OS-specific details.
 
 ## Agent skill
 
-The bundled `managing-agent-config` skill lives in [`skills/managing-agent-config/SKILL.md`](../skills/managing-agent-config/SKILL.md).
+The bundled `managing-enplace-config` skill lives in [`skills/managing-enplace-config/SKILL.md`](../skills/managing-enplace-config/SKILL.md).

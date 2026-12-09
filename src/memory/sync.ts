@@ -304,7 +304,7 @@ async function exchange(
 async function pass(ready: MemoryReady, deps: MemorySyncDeps): Promise<Result> {
   const { device, repo: clone, cfg } = ready;
   const now = deps.now ?? deps.clock ?? (() => new Date());
-  const env: Env = { ...(deps.env ?? process.env), AGENTCFG_MEMORY_REPO: clone };
+  const env: Env = { ...(deps.env ?? process.env), ENPLACE_MEMORY_REPO: clone };
   const run: Runner = deps.run ?? runCommand;
   const self = device.device;
   const state = loadMemoryState();

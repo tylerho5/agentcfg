@@ -68,14 +68,14 @@ it("sync reports tracked ownership and journal stores without modifying them", a
   const root = tempDir();
   const dev = device(root, "a", remote(root));
   dev.use();
-  const dir = join(dev.home, ".config/agentcfg");
+  const dir = join(dev.home, ".config/enplace");
   mkdirSync(dir, { recursive: true });
   const owned = join(dir, "owned.json");
   const journal = join(dir, "journal.jsonl");
   writeFileSync(owned, '{"links":{},"keys":{},"hashes":{}}\n');
   writeFileSync(journal, "");
   git(dev.home, "init", "-q", "-b", "main");
-  git(dev.home, "add", "--", ".config/agentcfg/owned.json", ".config/agentcfg/journal.jsonl");
+  git(dev.home, "add", "--", ".config/enplace/owned.json", ".config/enplace/journal.jsonl");
   git(dev.home, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "stores");
   const before = [readFileSync(owned, "utf8"), readFileSync(journal, "utf8")];
   const result = await sync({ scope: "all", quiet: false }, dev.deps());

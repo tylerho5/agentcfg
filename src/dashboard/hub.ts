@@ -104,7 +104,7 @@ export function listenPlan(policy: Policy, device: string, flags: { host?: strin
 
 export const localUrl = (port: number, token: string) => `http://127.0.0.1:${port}/#token=${token}`;
 
-// True when an agentcfg dashboard answers at origin.
+// True when an enplace dashboard answers at origin.
 export async function answers(origin: string, timeoutMs = 1500): Promise<boolean> {
   try {
     const r = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(timeoutMs) });

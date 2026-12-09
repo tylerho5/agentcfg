@@ -30,7 +30,7 @@ afterEach(() => {
 });
 
 const ENV = {};
-const OWN = "superpowers@agentcfg-superpowers";
+const OWN = "superpowers@enplace-superpowers";
 const ORIGINAL = "superpowers@claude-plugins-official";
 const PI_ORIGINAL = "git:github.com/obra/superpowers";
 type Agent = "claude" | "codex" | "pi";
@@ -102,7 +102,7 @@ function fakeRunner(fail: (args: string[]) => "exit" | "enoent" | null = () => n
     const [, verb, key] = args;
     if ((cmd === "claude" || cmd === "codex") && args[1] === "marketplace") {
       const [, , sub, target] = args;
-      marketSet(cmd, sub === "add" ? `agentcfg-${basename(target!)}` : target!, sub === "add");
+      marketSet(cmd, sub === "add" ? `enplace-${basename(target!)}` : target!, sub === "add");
     }
     if (cmd === "claude" && args[1] !== "marketplace") {
       if (verb === "install") claudeSet(key!, true);
@@ -172,7 +172,7 @@ it.each(["claude", "codex"] as const)("%s: install from the pinned tree", async 
   const manifest = agent === "claude"
     ? readJson(join(sourceRoot("superpowers"), ".claude-plugin", "marketplace.json"))
     : readJson(join(sourceRoot("superpowers"), ".agents", "plugins", "marketplace.json"));
-  expect(manifest.name).toBe("agentcfg-superpowers");
+  expect(manifest.name).toBe("enplace-superpowers");
   expect(manifest.plugins).toHaveLength(1);
   const source = manifest.plugins[0].source;
   expect(typeof source === "string" ? source : source.path).toBe(`./pins/${pin}`);
@@ -295,7 +295,7 @@ it("claude: adopt then remove restores the original", async () => {
   expect(second.plan.actions.map((a) => a.op)).toEqual(["remove", "restore"]);
   expect(remove.calls).toEqual([
     CLI.claude.uninstall,
-    ["claude", "plugin", "marketplace", "remove", "agentcfg-superpowers"],
+    ["claude", "plugin", "marketplace", "remove", "enplace-superpowers"],
     ["claude", "plugin", "install", ORIGINAL],
   ]);
   expect(state.keys).toEqual({});
@@ -306,7 +306,7 @@ it.each(["claude", "codex"] as const)("%s: removing a source whose marketplace i
   const { up, pin } = await upstream();
   const state = newState();
   await sync(parse(policyText(up.url, pin, { [agent]: "native" })), state, fakeRunner().run);
-  marketSet(agent, "agentcfg-superpowers", false);
+  marketSet(agent, "enplace-superpowers", false);
   const remove = fakeRunner();
   const { applied } = await sync(noSource(), state, remove.run);
   expect(remove.calls).toEqual([CLI[agent].uninstall]);

@@ -2,11 +2,11 @@
 (* Copyright (c) 2026 Michael Denyer
    SPDX-License-Identifier: GPL-3.0-only
 
-   What this models: one or more devices share an agentcfg policy repo, each
+   What this models: one or more devices share an enplace policy repo, each
    with its own claude.ai connector inventory from `claude mcp list`. Syncs run
    strictly one at a time. A sync pulls, runs the [external] stage
    (discoverExternal, mergeExternal against the device-local reported set, the
-   reported-set update, writeExternal), then commits and pushes agentcfg.toml.
+   reported-set update, writeExternal), then commits and pushes enplace.toml.
 
    Two questions:
      1. With stable, different inventories do they converge without perpetual
@@ -55,7 +55,7 @@
      src/sync.ts:274         withLock: one sync at a time
      src/sync.ts:322         pull stage, before the policy is read
      src/sync.ts:346-352     the policy is read after the pull
-     src/sync.ts:794-820     commitStage: commits agentcfg.toml when a path is
+     src/sync.ts:794-820     commitStage: commits enplace.toml when a path is
                              dirty or a commit is ahead, then pushes
      src/repo.ts:82-104      pull: fetch, then ff-only merge
      src/external.ts:143-150 parseConnectors: one name per `claude.ai <name>:`
@@ -82,7 +82,7 @@
      ownBefore            ghost: the syncing device's reported set when the sync
                           started, so a failed query can be shown to keep it
      seen                 connector names in each device's working copy of
-                          agentcfg.toml after its pull
+                          enplace.toml after its pull
      inv                  connector names each device's `claude mcp list` reports
      rep                  each device's reported set: state.keys[
                           "external:connectors"] as a name set. Rep is both the
@@ -248,7 +248,7 @@ External ==
   /\ UNCHANGED <<who, justChanged, ownBefore, inv, change, shared, everSeen>>
   /\ (Success \/ Failure)
 
-\* commitStage: commit agentcfg.toml when it differs from the branch, then push
+\* commitStage: commit enplace.toml when it differs from the branch, then push
 \* (src/sync.ts:794-820). A commit is a connector-set change (canonicalExternal).
 \* intro records the keys this commit actually added to the shared branch.
 Commit ==

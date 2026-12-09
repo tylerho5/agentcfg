@@ -26,8 +26,8 @@ describe("A4: a library skill edit does not park the next command", () => {
     expect(git(fx.clone, "status", "--porcelain")).toBe("");
   });
 
-  it("still refuses a hand edit to agentcfg.toml", async () => {
-    writeFileSync(join(fx.clone, "agentcfg.toml"), `${fx.policy()}\n# hand edit\n`);
+  it("still refuses a hand edit to enplace.toml", async () => {
+    writeFileSync(join(fx.clone, "enplace.toml"), `${fx.policy()}\n# hand edit\n`);
     const r = await cmd("give", "skill:to-spec", "--repo", "billing-worker", "--json");
     expect(r.code).toBe(2);
     expect(JSON.parse(r.stdout).needs_you[0].reason_code).toBe("dirty_clone");

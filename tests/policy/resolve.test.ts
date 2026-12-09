@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { parsePolicy } from "../../src/policy/parse.js";
 import { effective, entryText, expandItems, explain, matrix, repoChoice, sourcesOf, visible } from "../../src/policy/resolve.js";
 
-const contract = readFileSync(new URL("../fixtures/agentcfg.toml", import.meta.url), "utf8");
+const contract = readFileSync(new URL("../fixtures/enplace.toml", import.meta.url), "utf8");
 const library = [
   "pr", "grill-with-docs", "code-review-checks", "to-spec", "brand-guidelines",
   "webapp-testing", "theme-factory", "bug-report",

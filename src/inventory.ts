@@ -127,7 +127,7 @@ export function writeInventory(repo: string, inv: DeviceInventory): boolean {
 
 const NATIVE_TREE = new RegExp(`[\\\\/]${NAME}[\\\\/]sources[\\\\/]([^\\\\/]+)[\\\\/]pins[\\\\/]`);
 
-// The source alias of an install agentcfg made for a native-mode source; null for the agent's own plugins.
+// The source alias of an install enplace made for a native-mode source; null for the agent's own plugins.
 export function nativeSourceOf(p: Pick<PluginEntry, "id" | "marketplace">): string | null {
   if (p.marketplace?.startsWith(`${NAME}-`)) return p.marketplace.slice(NAME.length + 1);
   return NATIVE_TREE.exec(p.id)?.[1] ?? null;

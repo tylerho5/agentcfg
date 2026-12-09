@@ -30,7 +30,7 @@ describe("systemd units", () => {
     const run: Runner = async () => ({ status: 0, stdout: "", stderr: "" });
     const launch: Launch = { node: "/opt/$lodge/node", cli: "/opt/a/cli.js" };
     await installServices(launch, { run, platform: "linux", state: loadState(), uid: 501 });
-    const unit = readFileSync(join(home, ".config/systemd/user/agentcfg-sync.service"), "utf8");
+    const unit = readFileSync(join(home, ".config/systemd/user/enplace-sync.service"), "utf8");
     expect(unit).toContain(`ExecStart="/opt/$$lodge/node"`);
     expect(unit).not.toContain(`"/opt/$lodge/node"`);
   });

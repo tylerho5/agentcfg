@@ -36,7 +36,7 @@ export interface DeviceView {
   external: string[];
 }
 
-// A command's --json output, as `agentcfg <command> --json` prints it.
+// A command's --json output, as `enplace <command> --json` prints it.
 export interface CommandJson {
   status: "applied" | "planned" | "no_change" | "refused" | "conflict";
   changed: { operation: string; item: string; summary: string; entry?: { before: string | null; after: string | null } }[];

@@ -66,7 +66,7 @@ export function setupCli(policy = BASE_POLICY, files: Record<string, string> = {
   const seed = join(dir, "seed");
   git(dir, "init", "-q", "-b", "main", seed);
   git(seed, "remote", "add", "origin", bare);
-  writeFileSync(join(seed, "agentcfg.toml"), policy);
+  writeFileSync(join(seed, "enplace.toml"), policy);
   for (const [rel, body] of Object.entries(files)) {
     mkdirSync(dirname(join(seed, rel)), { recursive: true });
     writeFileSync(join(seed, rel), body);
@@ -101,8 +101,8 @@ export function setupCli(policy = BASE_POLICY, files: Record<string, string> = {
   };
   return {
     home, clone, bare, billing, deps,
-    policy: () => readFileSync(join(clone, "agentcfg.toml"), "utf8"),
-    remotePolicy: () => git(bare, "show", "main:agentcfg.toml"),
+    policy: () => readFileSync(join(clone, "enplace.toml"), "utf8"),
+    remotePolicy: () => git(bare, "show", "main:enplace.toml"),
     restore: () => {
       for (const [k, v] of Object.entries(saved)) {
         if (v === undefined) delete process.env[k];

@@ -100,7 +100,7 @@ export function loadRegistry(policy: Policy, env: Env = process.env): Record<str
   return reg;
 }
 
-// A folder the agent will not load project resources from, whatever agentcfg writes there.
+// A folder the agent will not load project resources from, whatever enplace writes there.
 export function projectTrusted(def: AgentDef, dir: string, env: Env = process.env): boolean {
   if (!def.trust) return true;
   return def.trust.kind === "pi-trust" ? piTrust(dir, env) : true;

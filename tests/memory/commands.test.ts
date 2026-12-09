@@ -32,7 +32,7 @@ const fakeRun: Runner = async (cmd, args) => {
 
 const deps = () => ({
   run: fakeRun, env: process.env, platform: "darwin" as const, uid: 501,
-  launch: { node: process.execPath, cli: "/opt/agentcfg/dist/cli.js" },
+  launch: { node: process.execPath, cli: "/opt/enplace/dist/cli.js" },
 });
 
 function bareRepo(name: string, toml?: string): string {

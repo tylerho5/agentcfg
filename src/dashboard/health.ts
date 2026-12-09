@@ -44,7 +44,7 @@ function memoryNeeds(view: Omit<MemoryView, "needs">, codes: string[], hub: stri
   return out;
 }
 
-// Memory commits are titled "agentcfg: memory from <device>"; the subject names a device, never a file.
+// Memory commits are titled "enplace: memory from <device>"; the subject names a device, never a file.
 async function lastMemoryCommit(repo: string, device: string): Promise<string | null> {
   const r = await runGit(repo, ["log", "-1", "--format=%cI", "--fixed-strings", `--grep=${NAME}: memory from ${device}`]).catch(() => null);
   const at = r?.status === 0 ? r.stdout.trim() : "";

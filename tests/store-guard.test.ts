@@ -26,7 +26,7 @@ afterEach(() => {
   }
 });
 
-const cfg = () => join(home, ".config/agentcfg");
+const cfg = () => join(home, ".config/enplace");
 const event = { timestamp: "2026-11-04T00:00:00Z", event: "applied", item: "skill:pr", agent: "pi", scope: "user", layer: "config", before: "absent", after: "linked", reason_code: null };
 
 const missing = async () => {
@@ -126,14 +126,14 @@ describe("device stores resolve a symlinked folder before the tracked check", ()
     Object.assign(process.env, { HOME: userHome, USERPROFILE: userHome });
     const dots = tempDir();
     git(dots, "init", "-q", "-b", "main");
-    mkdirSync(join(dots, "agentcfg"));
-    const real = join(dots, "agentcfg", FILE[which]);
+    mkdirSync(join(dots, "enplace"));
+    const real = join(dots, "enplace", FILE[which]);
     writeFileSync(real, INITIAL[which]);
     git(dots, "add", "-f", "-A");
     git(dots, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "dotfiles");
     mkdirSync(join(userHome, ".config"));
-    symlinkSync(join(dots, "agentcfg"), join(userHome, ".config", "agentcfg"));
-    const file = join(userHome, ".config", "agentcfg", FILE[which]);
+    symlinkSync(join(dots, "enplace"), join(userHome, ".config", "enplace"));
+    const file = join(userHome, ".config", "enplace", FILE[which]);
 
     if (which === "state") {
       const r = saveState({ file, links: {}, keys: { k: "v" }, hashes: {} });
@@ -154,12 +154,12 @@ describe("device stores resolve a symlinked folder before the tracked check", ()
     Object.assign(process.env, { HOME: userHome, USERPROFILE: userHome });
     const dots = tempDir();
     git(dots, "init", "-q", "-b", "main");
-    mkdirSync(join(dots, "agentcfg"));
+    mkdirSync(join(dots, "enplace"));
     mkdirSync(join(userHome, ".config"));
-    symlinkSync(join(dots, "agentcfg"), join(userHome, ".config", "agentcfg"));
-    const file = join(userHome, ".config", "agentcfg", "owned.json");
+    symlinkSync(join(dots, "enplace"), join(userHome, ".config", "enplace"));
+    const file = join(userHome, ".config", "enplace", "owned.json");
     expect(saveState({ file, links: {}, keys: { k: "v" }, hashes: {} })).toBeNull();
-    expect(JSON.parse(readFileSync(join(dots, "agentcfg/owned.json"), "utf8")).keys.k).toBe("v");
+    expect(JSON.parse(readFileSync(join(dots, "enplace/owned.json"), "utf8")).keys.k).toBe("v");
   });
 });
 

@@ -26,7 +26,7 @@ interface Group {
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-// Claude's settings.json and Codex's hooks.json: drops agentcfg's handlers, then any group and event list they leave empty.
+// Claude's settings.json and Codex's hooks.json: drops enplace's handlers, then any group and event list they leave empty.
 export function stripSessionHooks(text: string | null, agent: string, ownedHash?: string): string | undefined {
   if (text === null || text.trim() === "") return undefined;
   const doc = JSON.parse(text) as unknown;
@@ -47,7 +47,7 @@ export function stripSessionHooks(text: string | null, agent: string, ownedHash?
   return others.length ? setPath(text, ["hooks", SESSION_EVENT], undefined) : setPath(text, ["hooks"], undefined);
 }
 
-// Antigravity's hooks.json: agentcfg owned the one member named after it.
+// Antigravity's hooks.json: enplace owned the one member named after it.
 export function stripAntigravityHook(text: string | null): string | undefined {
   if (text === null || text.trim() === "") return undefined;
   const doc = JSON.parse(text) as unknown;
@@ -128,7 +128,7 @@ export async function removeSessionHooks(registry: Record<string, AgentDef>, sta
         await unlink(file);
         step.changed.push({ operation: "hook", item: `${def.id}:session_start`, summary: `Removed the ${NAME} Pi extension ${file}` });
       } else {
-        // Read and strip before editFile, so a tracked or unparseable file with no agentcfg entry is left alone and not reported.
+        // Read and strip before editFile, so a tracked or unparseable file with no enplace entry is left alone and not reported.
         let found: boolean;
         try {
           found = removal.strip(readFileSync(file, "utf8"), state.keys[ownKey(file)]) !== undefined;

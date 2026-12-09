@@ -103,7 +103,7 @@ describe("capture", () => {
     expect(out.policy.reach["mcp:notion"]).toEqual(everywhere());
     for (const a of AGENTS) expect(visible(out.policy, "mcp:notion", a, null)).toBe(true);
     expect(out.changes.map((c) => [c.operation, c.summary])).toEqual([
-      ["capture", "Defined mcp:notion in agentcfg.toml from Pi’s config, reaching every agent everywhere"],
+      ["capture", "Defined mcp:notion in enplace.toml from Pi’s config, reaching every agent everywhere"],
     ]);
     expect(out.effects).toEqual([
       { item: "mcp:notion", agent: "pi", scope: "user", layer: "policy", before: "unselected", after: "given", state: "applied" },
@@ -136,7 +136,7 @@ describe("capture", () => {
     expect(JSON.parse(read(claudeJson())).projects[deck].mcpServers).toEqual({});
   });
 
-  it("a checkout this run does not discover keeps the entries agentcfg wrote there", async () => {
+  it("a checkout this run does not discover keeps the entries enplace wrote there", async () => {
     const deck = repo("side-project", "git@github.com:friend/side-project.git");
     const text = EXA + BASE;
     await render(text);
@@ -302,7 +302,7 @@ describe("capture", () => {
     expect([ownedAt(after, loc), removedAt(after, loc)]).toEqual([{}, []]);
   });
 
-  it("entries agentcfg rendered itself are ignored, formatting-only edits included", async () => {
+  it("entries enplace rendered itself are ignored, formatting-only edits included", async () => {
     const deck = repo("side-project", "git@github.com:friend/side-project.git");
     const text = `${BASE}\n${EXA}`;
     await render(text);
@@ -328,15 +328,15 @@ describe("capture", () => {
   it.each([
     ["outside", `model = "m"\n\n[mcp_servers.notion]\ncommand = "npx"\nargs = ["-y", "notion"]\n`],
     ["inside", null],
-  ])("codex mcp add %s the agentcfg region is adopted in place; render keeps one copy and can still write", async (_label, initial) => {
+  ])("codex mcp add %s the enplace region is adopted in place; render keeps one copy and can still write", async (_label, initial) => {
     const text = BASE;
     if (initial) write(codexUser(), initial);
     else {
       await render(text);
-      write(codexUser(), read(codexUser()).replace(/^# agentcfg managed region end/m, '\n[mcp_servers.notion]\ncommand = "npx"\nargs = ["-y", "notion"]\n# agentcfg managed region end'));
+      write(codexUser(), read(codexUser()).replace(/^# enplace managed region end/m, '\n[mcp_servers.notion]\ncommand = "npx"\nargs = ["-y", "notion"]\n# enplace managed region end'));
     }
     const out = await run(initial ? BASE : text);
-    expect(out.changes.map((c) => c.summary)).toContain("Defined mcp:notion in agentcfg.toml from Codex’s config, reaching every agent everywhere");
+    expect(out.changes.map((c) => c.summary)).toContain("Defined mcp:notion in enplace.toml from Codex’s config, reaching every agent everywhere");
     const more = `${out.text}\n[mcp.extra]\ncommand = "x"\n`;
     expect(await render(more)).toEqual([]);
     const after = read(codexUser());
@@ -350,7 +350,7 @@ describe("capture", () => {
     await render(text);
     const written = read(codexUser()).replace(/\r?\n/g, eol);
     const tables = `[marketplaces.x]\nsource = "a/b"\n\n[plugins."y@x"]\nenabled = true\n`.replace(/\n/g, eol);
-    const end = `# agentcfg managed region end${eol}`;
+    const end = `# enplace managed region end${eol}`;
     write(codexUser(), written.replace(end, `${eol}${tables}${end}`));
     const out = await run(text, { repairCodexRegion: true });
     expect(out.changes.map((c) => c.operation)).toEqual(["codex_region_repaired"]);

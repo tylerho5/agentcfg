@@ -99,7 +99,7 @@ afterEach(() => {
   }
 });
 
-describe("agentcfg memory conflicts", { timeout: 60_000 }, () => {
+describe("enplace memory conflicts", { timeout: 60_000 }, () => {
   it("list parses lossless names, non-.md files, %2F keys, legacy .md-stripped copies and hand-made files", async () => {
     const { mac } = setupPair();
     const c = mac.clone;

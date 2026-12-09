@@ -54,7 +54,7 @@ control  = "none"
     const out = json(r.stdout);
     const n = out.needs_you.find((x) => x.reason_code === "external_read_only");
     expect(n).toBeDefined();
-    expect(n!.action).toContain('agentcfg.toml skills."org-skills:executing-plans" asks to limit skill:org-skills:executing-plans');
+    expect(n!.action).toContain('enplace.toml skills."org-skills:executing-plans" asks to limit skill:org-skills:executing-plans');
     expect(n!.action).toContain('[external."plugin:org-skills"] in devices/macbook.toml');
     expect(out.effect).toContainEqual(expect.objectContaining({ item: "skill:org-skills:executing-plans", layer: "external" }));
   });

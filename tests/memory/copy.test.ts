@@ -53,7 +53,7 @@ describe("copyIn", () => {
     ["an addition", (f: string) => put(join(f, "sub/new.md"), "new"), ["pi/home/a/sub/new.md"], { "sub/new.md": "new", "MEMORY.md": "one" }],
     ["a deletion", (f: string) => rmSync(join(f, "sub/fact.md")), ["pi/home/a/sub/fact.md"], { "sub/fact.md": null, "MEMORY.md": "one" }],
     ["an excluded file", (f: string) => put(join(f, "dreams.jsonl"), "{}"), [], { "dreams.jsonl": null }],
-    ["a temp file", (f: string) => put(join(f, ".MEMORY.md.agentcfg-123.tmp"), "half"), [], { ".MEMORY.md.agentcfg-123.tmp": null }],
+    ["a temp file", (f: string) => put(join(f, ".MEMORY.md.enplace-123.tmp"), "half"), [], { ".MEMORY.md.enplace-123.tmp": null }],
   ])("copy in records agent changes: %s", async (_name, change, changed, clonePaths) => {
     const folder = mapFolder("a");
     put(join(folder, "MEMORY.md"), "one");

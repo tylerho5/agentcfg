@@ -178,7 +178,7 @@ describe("device.toml memory_repo", () => {
     saved = [process.env.HOME, process.env.USERPROFILE];
     home = tempDir();
     process.env.HOME = process.env.USERPROFILE = home;
-    mkdirSync(join(home, ".config/agentcfg"), { recursive: true });
+    mkdirSync(join(home, ".config/enplace"), { recursive: true });
   });
   afterEach(() => {
     for (const [k, v] of [["HOME", saved[0]], ["USERPROFILE", saved[1]]] as const) {
@@ -188,7 +188,7 @@ describe("device.toml memory_repo", () => {
   });
 
   it("is optional and expands ~", () => {
-    const file = join(home, ".config/agentcfg/device.toml");
+    const file = join(home, ".config/enplace/device.toml");
     writeFileSync(file, 'device = "mac"\nrepo = "~/skills"\n');
     expect(loadDevice().memoryRepo).toBeUndefined();
     writeFileSync(file, 'device = "mac"\nrepo = "~/skills"\nmemory_repo = "~/agent-memory"\n');

@@ -114,7 +114,7 @@ describe("a failed Claude update", () => {
     const failed = await run(["-y", "ctx2"], mode);
     expect(failed.needsYou.map((n) => n.reason_code)).toContain("mcp_failed");
     expect(json(claudeJson()).mcpServers!.ctx).toBeUndefined();
-    // Capture must read this absence as agentcfg's own failure, not the user's removal.
+    // Capture must read this absence as enplace's own failure, not the user's removal.
     expect(pendingAddAt(failed.state, LOC)).toEqual(["ctx"]);
     const captured = await capture(device(), policy(["-y", "ctx2"]), { state: loadState(), checkouts: [], getSecret: async () => null });
     expect(captured.needsYou.map((n) => n.reason_code)).not.toContain("removed_locally");

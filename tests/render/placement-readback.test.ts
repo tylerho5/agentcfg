@@ -249,7 +249,7 @@ async function mismatches(policy: Policy, checkouts: Checkout[]) {
 }
 
 // A mismatch is acceptable only when the run said something about that item: a needs-you naming a missing
-// lever, or an unchanged note about a path agentcfg is not allowed to touch.
+// lever, or an unchanged note about a path enplace is not allowed to touch.
 const REPORTED = new Set([
   "tracked_path", "tracked_config", "tracked_check_failed", "tracked_settings", "cannot_enforce", "no_local_lever",
   "pi_untrusted", "codex_untrusted", "skill_missing", "no_agent_root",

@@ -383,15 +383,15 @@ project = [".acmerules", ".acme/local.md"]
     expect(read(join(winRepo, ".git", "info", "exclude"))).toContain("/.acme/local.md");
   });
 
-  it("syncs proprietary instruction files registered on [agents.<id>.instructions] in agentcfg.toml and honors memory.toml disable", async () => {
+  it("syncs proprietary instruction files registered on [agents.<id>.instructions] in enplace.toml and honors memory.toml disable", async () => {
     const { mac, win } = pair();
     const policyToml = `
 [agents.windsurf]
 extends = "generic"
 instructions = { user = { dir = "{home}/.windsurf", files = ["WINDSURF.md"] }, project = [".windsurfrules"] }
 `;
-    put(join(mac.home, "skills", "agentcfg.toml"), policyToml);
-    put(join(win.home, "skills", "agentcfg.toml"), policyToml);
+    put(join(mac.home, "skills", "enplace.toml"), policyToml);
+    put(join(win.home, "skills", "enplace.toml"), policyToml);
     mkdirSync(join(mac.home, ".windsurf"), { recursive: true });
     mkdirSync(join(win.home, ".windsurf"), { recursive: true });
     put(join(mac.home, ".windsurf", "WINDSURF.md"), "windsurf global\n");
@@ -400,7 +400,7 @@ instructions = { user = { dir = "{home}/.windsurf", files = ["WINDSURF.md"] }, p
     expect((await win.sync()).needsYou).toEqual([]);
     expect(read(join(win.home, ".windsurf", "WINDSURF.md"))).toBe("windsurf global\n");
 
-    // Turning windsurf off in memory.toml stops syncing its file even though agentcfg.toml still defines it.
+    // Turning windsurf off in memory.toml stops syncing its file even though enplace.toml still defines it.
     for (const d of [mac, win]) {
       writeFileSync(join(d.clone, "memory.toml"), `${read(join(d.clone, "memory.toml"))}\n[instructions.windsurf]\nenabled = false\n`);
     }

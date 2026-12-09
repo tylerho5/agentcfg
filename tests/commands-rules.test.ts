@@ -106,7 +106,7 @@ describe("plugin items", () => {
     `[[plugins]]\nagent = "${agent}"\nid = "${id}"\nname = "${name}"\n${marketplace ? `marketplace = "${marketplace}"\n` : ""}scope = "user"\nprojects = []\nenabled = true\nskills = []\nmcp = []\n`;
   const claude = (id: string) => entry("claude", id, id.split("@")[0]!, id.split("@")[1]);
   const inventory = {
-    "devices/macbook.toml": claude("foo@m1") + claude("foo@m2") + claude("superpowers@agentcfg-superpowers") + entry("pi", "../pkg", "@scope/pkg"),
+    "devices/macbook.toml": claude("foo@m1") + claude("foo@m2") + claude("superpowers@enplace-superpowers") + entry("pi", "../pkg", "@scope/pkg"),
     "devices/other.toml": claude("bar@m1"),
   };
 
@@ -176,7 +176,7 @@ describe("--repo by path or URL", () => {
     mkdirSync(join(dir, "src"));
     const out = json((await deny(join(dir, "src"))).stdout);
     expect(out.status).toBe("applied");
-    expect(git(fx.bare, "show", out.commit, "--", "agentcfg.toml")).toContain('+  { agents = ["codex"], repos = { except = ["github.com/acme/app"] } },');
+    expect(git(fx.bare, "show", out.commit, "--", "enplace.toml")).toContain('+  { agents = ["codex"], repos = { except = ["github.com/acme/app"] } },');
     expect(out.changed.map((c) => c.operation)).toEqual(["deny"]);
   });
 
@@ -208,7 +208,7 @@ describe("--repo by path or URL", () => {
     const dir = checkout("acme");
     await run(argv.map((a) => (a === "<dir>" ? dir : a)), { ...fx.deps, cwd: dir });
     expect(JSON.parse(readFileSync(join(dir, ".claude/settings.local.json"), "utf8"))).toEqual({ enabledPlugins: { "bar@m1": false } });
-    const state = JSON.parse(readFileSync(join(fx.home, ".config/agentcfg/owned.json"), "utf8")) as { keys: Record<string, string> };
+    const state = JSON.parse(readFileSync(join(fx.home, ".config/enplace/owned.json"), "utf8")) as { keys: Record<string, string> };
     expect(JSON.parse(state.keys["seen:github.com/acme/app"]!)).toEqual({ path: dir, lastSeen: "2026-11-01T12:00:00.000Z" });
     const ws = (await loadWorkspace(fx.deps)) as Workspace;
     expect(ws.repos).toContainEqual({ identity: "github.com/acme/app", names: ["app"] });
@@ -228,7 +228,7 @@ describe("--repo by path or URL", () => {
     }
     await run(argv.map((a) => (a === "<home>" ? dir : a)), { ...fx.deps, cwd: dir });
     expect(existsSync(join(dir, ".claude/settings.local.json"))).toBe(false);
-    const state = JSON.parse(readFileSync(join(fx.home, ".config/agentcfg/owned.json"), "utf8")) as { keys: Record<string, string> };
+    const state = JSON.parse(readFileSync(join(fx.home, ".config/enplace/owned.json"), "utf8")) as { keys: Record<string, string> };
     expect(state.keys["seen:github.com/acme/app"]).toBeUndefined();
   });
 
@@ -250,7 +250,7 @@ describe("--repo by path or URL", () => {
   });
 
   const seenAt = (dir: string) =>
-    writeFileSync(join(fx.home, ".config/agentcfg/owned.json"), JSON.stringify({ keys: { "seen:github.com/acme/app": JSON.stringify({ path: dir, lastSeen: "2026-11-01T12:00:00.000Z" }) } }));
+    writeFileSync(join(fx.home, ".config/enplace/owned.json"), JSON.stringify({ keys: { "seen:github.com/acme/app": JSON.stringify({ path: dir, lastSeen: "2026-11-01T12:00:00.000Z" }) } }));
 
   it("a command's own sync renders a new repo entry into a recorded checkout", async () => {
     const dir = checkout("acme");
@@ -312,7 +312,7 @@ describe("--repo by path or URL", () => {
   it("skips a malformed seen record and keeps the others", async () => {
     const dir = checkout("acme");
     const keys = { "seen:github.com/bad/app": "{", "seen:github.com/acme/app": JSON.stringify({ path: dir, lastSeen: "2026-11-01T12:00:00.000Z" }) };
-    writeFileSync(join(fx.home, ".config/agentcfg/owned.json"), JSON.stringify({ keys }));
+    writeFileSync(join(fx.home, ".config/enplace/owned.json"), JSON.stringify({ keys }));
     const ws = (await loadWorkspace(fx.deps)) as Workspace;
     expect(ws.repos).toContainEqual({ identity: "github.com/acme/app", names: ["app"] });
   });
@@ -324,7 +324,7 @@ describe("--repo by path or URL", () => {
     }
     const dirs = { acme: checkout("acme"), other: checkout("other") };
     const seen = (dir: string) => JSON.stringify({ path: dir, lastSeen: "2026-11-01T12:00:00.000Z" });
-    writeFileSync(join(fx.home, ".config/agentcfg/owned.json"), JSON.stringify({ keys: { "seen:github.com/acme/app": seen(dirs.acme), "seen:github.com/other/app": seen(dirs.other) } }));
+    writeFileSync(join(fx.home, ".config/enplace/owned.json"), JSON.stringify({ keys: { "seen:github.com/acme/app": seen(dirs.acme), "seen:github.com/other/app": seen(dirs.other) } }));
     return dirs;
   };
 
@@ -341,7 +341,7 @@ describe("--repo by path or URL", () => {
       return expect(commits(head)).toBe("0");
     }
     expect(out.status).toBe("applied");
-    expect(git(fx.bare, "show", out.commit, "--", "agentcfg.toml")).toContain(text);
+    expect(git(fx.bare, "show", out.commit, "--", "enplace.toml")).toContain(text);
   });
 
   it("a URL or path picks one of two repos that share a folder name", async () => {

@@ -10,7 +10,7 @@ Every command except `serve`, `ui`, and `watch` accepts `--dry-run`, `--json`, a
 | `only <item>` | Narrow an item's entry to only the named agents and scopes. |
 | `deny <item>` | Take the named agents and scopes out of an item's entry. |
 | `revoke <item>` | Remove an item's entry so it becomes unmanaged. For an MCP server or source, this deletes its definition. |
-| `fmt` | Sort tables and entries in `agentcfg.toml`, and drop empty rectangles and duplicate list members. |
+| `fmt` | Sort tables and entries in `enplace.toml`, and drop empty rectangles and duplicate list members. |
 | `group add\|edit\|remove <name>` | Add, replace (`--repos <list>`), or remove a named repo group. `remove` works once no entry references the group. |
 
 ### Target flags and edit preservation
@@ -24,16 +24,16 @@ Every command except `serve`, `ui`, and `watch` accepts `--dry-run`, `--json`, a
 - A checkout path (absolute, or starting with `./`, `../`, or `~`)
 - A remote URL
 
-`agentcfg` writes either a group name or the canonical repo identity into `agentcfg.toml`. Each edit makes the smallest change that produces the requested reach and prints the entry before and after:
+`enplace` writes either a group name or the canonical repo identity into `enplace.toml`. Each edit makes the smallest change that produces the requested reach and prints the entry before and after:
 
 ```text
-$ agentcfg deny skill:webapp-testing --repo api
+$ enplace deny skill:webapp-testing --repo api
 Changed: Denied skill:webapp-testing for api.
   before: webapp-testing = { agents = { except = ["claude"] } }
   after:  webapp-testing = { agents = { except = ["claude"] }, repos = { except = ["github.com/me/api"] } }
 ```
 
-Edits preserve the entry's existing form. A list such as `["codex", "pi"]` is never rewritten into `{ except = ["claude"] }`. When one rectangle cannot represent the new reach, `agentcfg` adds a rectangle under `on` and reports it. Calling `deny` on a plugin with no entry starts from every agent everywhere so the plugin stays on outside the denied target.
+Edits preserve the entry's existing form. A list such as `["codex", "pi"]` is never rewritten into `{ except = ["claude"] }`. When one rectangle cannot represent the new reach, `enplace` adds a rectangle under `on` and reports it. Calling `deny` on a plugin with no entry starts from every agent everywhere so the plugin stays on outside the denied target.
 
 `sync` accepts any valid policy regardless of formatting. `status` reports when `fmt` would change the file.
 
@@ -54,7 +54,7 @@ Edits preserve the entry's existing form. A list such as `["codex", "pi"]` is ne
 | `unignore <item> --agent <id>` | Remove an MCP server from an agent's ignore list. |
 | `login <server>` | Sign an MCP server in for each agent that has it (`--agent <id>`, `--no-browser`). |
 | `restore <server>` | Bring back an MCP server that was removed inside an agent on this device (`--agent <id>`). |
-| `secret set <name>` | Store a credential named in `agentcfg.toml` into this device's credential store from stdin or a hidden prompt. |
+| `secret set <name>` | Store a credential named in `enplace.toml` into this device's credential store from stdin or a hidden prompt. |
 
 ## Sources
 
@@ -73,11 +73,11 @@ Edits preserve the entry's existing form. A list such as `["codex", "pi"]` is ne
 |---|---|
 | `sync [--here]` | Pull, adopt, capture, render, and push. `--here` limits sync to the current repo. |
 | `status` | Check rendered config against the policy. |
-| `park [<file>...]` | Remove `agentcfg` edits from tracked files in this worktree, named files, or every overlay (`--all`). `--undo` lets them return on the next sync. |
+| `park [<file>...]` | Remove `enplace` edits from tracked files in this worktree, named files, or every overlay (`--all`). `--undo` lets them return on the next sync. |
 | `explain <item>` | Explain why an item resolves the way it does (`--agent`, `--repo`). |
 | `matrix` | Show every item by agent and scope (`--agent` or `--repo`). |
 | `log [--since <date>]` | Show recent events from the local journal. |
-| `import [--yes] [--force]` | Preview a first policy from this machine's current state; pass `--yes` to write `agentcfg.toml` (`--force` replaces an existing one). |
+| `import [--yes] [--force]` | Preview a first policy from this machine's current state; pass `--yes` to write `enplace.toml` (`--force` replaces an existing one). |
 | `install <repo-url>` | Set up this device from your skills repo (alias `install-device`). Takes `--timer`, `--watch`, `--git-hooks`, `--serve`, and their `--no-*` counterparts. |
 | `serve` | Serve the web dashboard (`--host <addr>`, `--port <n>`). |
 | `ui` | Open the dashboard in a browser (`--print`, `--port <n>`). |
@@ -114,7 +114,7 @@ Rerun the exact command with `--yes` to apply the plan.
 Every standard command prints five sections in fixed order:
 
 ```text
-$ agentcfg give skill:sql-review --agent pi --repo web
+$ enplace give skill:sql-review --agent pi --repo web
 Changed: Gave skill:sql-review to Pi in web.
   before: (no entry)
   after:  sql-review = { agents = ["pi"], repos = ["github.com/acme/web"] }
@@ -129,7 +129,7 @@ Next: Nothing.
 | `0` | Done |
 | `1` | Done, but `Needs you` lists items requiring action |
 | `2` | Refused, usage error, plan waiting for `--yes`, or sync skipped because another sync holds the lock (prints `Sync skipped.`) |
-| `3` | Conflict between `agentcfg.toml` and an agent's config file |
+| `3` | Conflict between `enplace.toml` and an agent's config file |
 
 Background git hooks, the watcher, and the timer always exit `0`.
 

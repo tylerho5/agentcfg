@@ -23,10 +23,10 @@ function pair(root: string, seed = SEED) {
   return { bare, a, b };
 }
 
-const file = (clone: string) => join(clone, "agentcfg.toml");
+const file = (clone: string) => join(clone, "enplace.toml");
 const edit = (clone: string, fn: (text: string) => string, message: string) => {
   writeFileSync(file(clone), fn(readFileSync(file(clone), "utf8")));
-  git(clone, "commit", "-qam", `agentcfg: ${message}`);
+  git(clone, "commit", "-qam", `enplace: ${message}`);
 };
 const reach = (clone: string) => parsePolicy(readFileSync(file(clone), "utf8"), []).policy.reach;
 

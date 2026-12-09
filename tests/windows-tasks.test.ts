@@ -54,10 +54,10 @@ describe("windows tasks", () => {
       expect(text).toContain("wscript.exe");
       expect(text).toContain(".vbs");
     }
-    expect(readFileSync(join(home, ".config/agentcfg/sync.task.xml"), "utf16le")).toMatch(/<Interval>PT20M<\/Interval>/);
-    expect(readFileSync(join(home, ".config/agentcfg/watch.task.xml"), "utf16le")).toContain("<LogonTrigger>");
-    expect(readFileSync(join(home, ".config/agentcfg/sync.vbs"), "utf8")).toContain("/opt/a/cli.js");
-    const sync = readFileSync(join(home, ".config/agentcfg/sync.vbs"), "utf8");
+    expect(readFileSync(join(home, ".config/enplace/sync.task.xml"), "utf16le")).toMatch(/<Interval>PT20M<\/Interval>/);
+    expect(readFileSync(join(home, ".config/enplace/watch.task.xml"), "utf16le")).toContain("<LogonTrigger>");
+    expect(readFileSync(join(home, ".config/enplace/sync.vbs"), "utf8")).toContain("/opt/a/cli.js");
+    const sync = readFileSync(join(home, ".config/enplace/sync.vbs"), "utf8");
     expect(sync).toContain(", 0, false");
     expect(sync).not.toContain("Loop");
   });
@@ -65,22 +65,22 @@ describe("windows tasks", () => {
   it("relaunches the watcher after it exits", async () => {
     const { run } = fake();
     await installServices(launch, { run, platform: "win32", state: loadState(), uid: 501 });
-    const vbs = readFileSync(join(home, ".config/agentcfg/watch.vbs"), "utf8");
+    const vbs = readFileSync(join(home, ".config/enplace/watch.vbs"), "utf8");
     expect(vbs).toMatch(/Do[\s\S]*cli\.js[\s\S]*, 0, true[\s\S]*Sleep 30000[\s\S]*Loop/);
   });
 
   it("ends the watcher task before recreating it", async () => {
     const { run, calls } = fake();
     await installServices(launch, { run, platform: "win32", state: loadState(), uid: 501 });
-    const ops = calls.filter((c) => c.includes("agentcfg-watch")).map((c) => c[1]);
+    const ops = calls.filter((c) => c.includes("enplace-watch")).map((c) => c[1]);
     expect(ops).toEqual(["/End", "/Create", "/Run"]);
   });
 
   it("stops the watcher loop when another process holds watch.pid", async () => {
     const { run } = fake();
     await installServices(launch, { run, platform: "win32", state: loadState(), uid: 501 });
-    const vbs = readFileSync(join(home, ".config/agentcfg/watch.vbs"), "utf8");
-    expect(vbs).toContain(join(home, ".config/agentcfg/watch.pid"));
+    const vbs = readFileSync(join(home, ".config/enplace/watch.vbs"), "utf8");
+    expect(vbs).toContain(join(home, ".config/enplace/watch.pid"));
     expect(vbs).toMatch(/Sleep 30000[\s\S]*Win32_Process[\s\S]*Exit Do[\s\S]*Loop/);
     expect(vbs).toContain('Replace(Replace(fso.OpenTextFile("');
     expect(vbs).toContain("ReadAll, vbCr, \"\"), vbLf, \"\")");
@@ -95,17 +95,17 @@ describe("windows tasks", () => {
     const again = await installServices(launch, { run, platform: "win32", state, uid: 501 });
     expect(again.changed).toEqual([]);
     expect(calls).toEqual([
-      ["schtasks", "/Query", "/TN", "agentcfg-sync"],
-      ["schtasks", "/Query", "/TN", "agentcfg-watch"],
+      ["schtasks", "/Query", "/TN", "enplace-sync"],
+      ["schtasks", "/Query", "/TN", "enplace-watch"],
     ]);
   });
 
-  it("recreates a task deleted outside agentcfg", async () => {
+  it("recreates a task deleted outside enplace", async () => {
     const calls: string[][] = [];
     let deleted = false;
     const run: Runner = async (cmd, args) => {
       calls.push([cmd, ...args]);
-      return { status: deleted && args[0] === "/Query" && args[2] === "agentcfg-watch" ? 1 : 0, stdout: "", stderr: "" };
+      return { status: deleted && args[0] === "/Query" && args[2] === "enplace-watch" ? 1 : 0, stdout: "", stderr: "" };
     };
     const state = loadState();
     await installServices(launch, { run, platform: "win32", state, uid: 501 });
@@ -113,36 +113,36 @@ describe("windows tasks", () => {
     calls.length = 0;
     const again = await installServices(launch, { run, platform: "win32", state, uid: 501 });
     expect(again.changed.map((c) => c.item)).toEqual(["service:watch"]);
-    expect(calls.filter((c) => c.includes("/Create")).map((c) => c[4])).toEqual(["agentcfg-watch"]);
+    expect(calls.filter((c) => c.includes("/Create")).map((c) => c[4])).toEqual(["enplace-watch"]);
   });
 
   it("removes the watcher task and its node process when the watch trigger is off", async () => {
     const { run, calls } = fake();
     const state = loadState();
     await installServices(launch, { run, platform: "win32", state, uid: 501 });
-    writeFileSync(join(home, ".config/agentcfg/watch.pid"), "4242\n");
+    writeFileSync(join(home, ".config/enplace/watch.pid"), "4242\n");
     calls.length = 0;
     const off = await installServices(launch, { run, platform: "win32", state, uid: 501, triggers: { timer: true, watch: false, serve: false } });
     expect(off.changed.map((c) => c.item)).toEqual(["service:watch"]);
     expect(calls).toEqual([
-      ["schtasks", "/Query", "/TN", "agentcfg-sync"],
-      ["schtasks", "/End", "/TN", "agentcfg-watch"],
-      ["schtasks", "/Delete", "/F", "/TN", "agentcfg-watch"],
+      ["schtasks", "/Query", "/TN", "enplace-sync"],
+      ["schtasks", "/End", "/TN", "enplace-watch"],
+      ["schtasks", "/Delete", "/F", "/TN", "enplace-watch"],
       ["taskkill", "/F", "/FI", "PID eq 4242", "/FI", "IMAGENAME eq node.exe"],
     ]);
-    for (const f of ["watch.vbs", "watch.task.xml", "watch.pid"]) expect(existsSync(join(home, ".config/agentcfg", f))).toBe(false);
+    for (const f of ["watch.vbs", "watch.task.xml", "watch.pid"]) expect(existsSync(join(home, ".config/enplace", f))).toBe(false);
     expect(state.keys["service:win32:watch"]).toBeUndefined();
 
     calls.length = 0;
     const again = await installServices(launch, { run, platform: "win32", state, uid: 501, triggers: { timer: true, watch: false, serve: false } });
     expect(again.changed).toEqual([]);
-    expect(calls).toEqual([["schtasks", "/Query", "/TN", "agentcfg-sync"]]);
+    expect(calls).toEqual([["schtasks", "/Query", "/TN", "enplace-sync"]]);
   });
 
   it("limits the watcher's logon trigger to the installing user", async () => {
     const { run } = fake();
     await installServices(launch, { run, platform: "win32", state: loadState(), uid: 501, env: { USERDOMAIN: "BOX", USERNAME: "Tyler Ho" } });
-    const text = readFileSync(join(home, ".config/agentcfg/watch.task.xml"), "utf16le");
+    const text = readFileSync(join(home, ".config/enplace/watch.task.xml"), "utf16le");
     expect(text).toMatch(/<LogonTrigger>[\s\S]*<UserId>BOX\\Tyler Ho<\/UserId>[\s\S]*<\/LogonTrigger>/);
   });
 
@@ -169,24 +169,24 @@ describe("dashboard server task", () => {
     const state = loadState();
     const on = await installServices(launch, { run, platform: "win32", state, uid: 501, triggers: { timer: false, watch: false, serve: true } });
     expect(on.changed.map((c) => c.item)).toEqual(["service:serve"]);
-    expect(calls.filter((c) => c.includes("/Create")).map((c) => c[4])).toEqual(["agentcfg-serve"]);
-    const vbs = readFileSync(join(home, ".config/agentcfg/serve.vbs"), "utf8");
+    expect(calls.filter((c) => c.includes("/Create")).map((c) => c[4])).toEqual(["enplace-serve"]);
+    const vbs = readFileSync(join(home, ".config/enplace/serve.vbs"), "utf8");
     expect(vbs).toContain(`""/opt/a/cli.js"" ""serve""`);
     expect(vbs).toContain("serve.pid");
     expect(vbs).toContain("CommandLine like '%cli.js%serve%'");
-    expect(readFileSync(join(home, ".config/agentcfg/serve.task.xml"), "utf16le")).toContain("<Description>agentcfg dashboard server</Description>");
+    expect(readFileSync(join(home, ".config/enplace/serve.task.xml"), "utf16le")).toContain("<Description>enplace dashboard server</Description>");
 
-    writeFileSync(join(home, ".config/agentcfg/serve.pid"), "5151\n");
+    writeFileSync(join(home, ".config/enplace/serve.pid"), "5151\n");
     calls.length = 0;
     const off = await installServices(launch, { run, platform: "win32", state, uid: 501, triggers: { timer: false, watch: false, serve: false } });
-    expect(off.changed.map((c) => c.summary)).toEqual(["Stopped and removed the agentcfg dashboard server"]);
+    expect(off.changed.map((c) => c.summary)).toEqual(["Stopped and removed the enplace dashboard server"]);
     expect(calls).toContainEqual(["taskkill", "/F", "/FI", "PID eq 5151", "/FI", "IMAGENAME eq node.exe"]);
-    for (const f of ["serve.vbs", "serve.task.xml", "serve.pid"]) expect(existsSync(join(home, ".config/agentcfg", f))).toBe(false);
+    for (const f of ["serve.vbs", "serve.task.xml", "serve.pid"]) expect(existsSync(join(home, ".config/enplace", f))).toBe(false);
   });
 
   it("leaves the server out when no triggers are given", async () => {
     const { run, calls } = fake();
     await installServices(launch, { run, platform: "win32", state: loadState(), uid: 501 });
-    expect(calls.filter((c) => c.includes("/Create")).map((c) => c[4])).toEqual(["agentcfg-sync", "agentcfg-watch"]);
+    expect(calls.filter((c) => c.includes("/Create")).map((c) => c[4])).toEqual(["enplace-sync", "enplace-watch"]);
   });
 });

@@ -12,7 +12,7 @@ import { folderFor } from "./strategies.js";
 
 // state.manifest: native file path -> sha256 of the content last copied to or from it, so each native folder is guarded on its own.
 
-const TEMP = /^\..+\.agentcfg-\d+\.tmp$/;
+const TEMP = /^\..+\.enplace-\d+\.tmp$/;
 
 const slashes = (p: string) => p.replace(/\\/g, "/");
 const at = (base: string, rel: string) => join(base, ...rel.split("/"));
@@ -78,7 +78,7 @@ function mappedByKey(state: MemoryState, spec: StoreSpec): Map<string, FolderEnt
 
 function writeAtomic(file: string, data: Buffer, expect?: string | null): boolean {
   mkdirSync(dirname(file), { recursive: true });
-  const tmp = join(dirname(file), `.${basename(file)}.agentcfg-${process.pid}.tmp`);
+  const tmp = join(dirname(file), `.${basename(file)}.enplace-${process.pid}.tmp`);
   try {
     writeFileSync(tmp, data);
     // a write landing between this check and the rename is still lost

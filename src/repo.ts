@@ -127,7 +127,7 @@ export const OWN_COMMIT_PREFIX = `${NAME}: `;
 
 // A pin move a sync made to follow a ref, carried as a commit trailer so replay can tell it from a deliberate pin change.
 export type FollowMove = Pick<PinMove, "alias" | "from" | "to">;
-const FOLLOW_TRAILER = "Agentcfg-Follow";
+const FOLLOW_TRAILER = "Enplace-Follow";
 const FOLLOW_LINE = new RegExp(`^${FOLLOW_TRAILER}: ([a-z0-9][a-z0-9-]*) ([0-9a-f]{40}) ([0-9a-f]{40})$`, "gm");
 
 export const withMoves = (message: string, moves: FollowMove[]): string =>
@@ -159,7 +159,7 @@ async function localCommits(repo: string, ref: string): Promise<LocalCommit[]> {
   });
 }
 
-// Moves the local-only commits onto ref when every one of them is a commit agentcfg made.
+// Moves the local-only commits onto ref when every one of them is a commit enplace made.
 async function rebaseOwnCommits(repo: string, ref: string): Promise<boolean> {
   const commits = await localCommits(repo, ref);
   if (!commits.every((c) => c.subject.startsWith(OWN_COMMIT_PREFIX))) return false;
@@ -196,8 +196,8 @@ async function integrateOwnCommits(repo: string, ref: string): Promise<Integrate
   return { landed: true };
 }
 
-// Every git command in a scratch worktree runs with agentcfg's own hooks disarmed.
-const SCRATCH: GitOptions = { env: { AGENTCFG_NO_SYNC: "1" } };
+// Every git command in a scratch worktree runs with enplace's own hooks disarmed.
+const SCRATCH: GitOptions = { env: { ENPLACE_NO_SYNC: "1" } };
 const SCRATCH_PREFIX = `${NAME}-wt-`;
 
 // A detached worktree of repo at start, removed afterwards. The commit fn returns stays reachable
@@ -246,7 +246,7 @@ async function dropBackupTags(repo: string): Promise<void> {
   if (listed.length) await runGit(repo, ["tag", "-d", ...listed]).catch(() => undefined);
 }
 
-// R41/R45: agentcfg's own commits replay their policy edits on the remote file instead of parking the device.
+// R41/R45: enplace's own commits replay their policy edits on the remote file instead of parking the device.
 type ReplayOp =
   | { kind: "reach"; item: string; was: Reach | null; reach: Reach | null }
   | { kind: "repo_copy"; item: string; was: Reach | null; reach: Reach | null }
@@ -527,7 +527,7 @@ async function push(repo: string): Promise<GitResult> {
   return runGit(repo, args, { timeoutMs: PUSH_TIMEOUT_MS });
 }
 
-// R41: only a clone whose local-only commits are all agentcfg's own may be rebased or replayed.
+// R41: only a clone whose local-only commits are all enplace's own may be rebased or replayed.
 // null means the local-only commits cannot be named (no upstream), so the rebase is left to fail on its own.
 async function localCommitsAreOwn(repo: string): Promise<boolean | null> {
   const ref = await upstreamRef(repo);
@@ -550,7 +550,7 @@ async function pushWithRetry(repo: string): Promise<{ pushed: boolean; reason?: 
     if (!REJECTED.test(r.stderr)) return { pushed: false, reason: r.stderr.trim() || `push exited ${r.status}` };
 
     if ((await localCommitsAreOwn(repo)) === false) {
-      return { pushed: false, reason: `${remoteReasonLine(r.stderr)}; local commits are not agentcfg's own, so they were not rebased` };
+      return { pushed: false, reason: `${remoteReasonLine(r.stderr)}; local commits are not enplace's own, so they were not rebased` };
     }
 
     const fetched = await runGit(repo, ["fetch", "origin"], { timeoutMs: FETCH_TIMEOUT_MS });

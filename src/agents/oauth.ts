@@ -105,7 +105,7 @@ export type CapturedOAuth = { oauth?: OAuthDef; secret?: string } | { why: strin
 export function captureOAuth(spec: OAuthSpec | undefined, n: NativeServer): CapturedOAuth {
   const keys = oauthKeys(spec).filter((k) => n[k] !== undefined);
   if (!spec || !keys.length) return {};
-  const cannot = (what: string) => ({ why: `OAuth settings agentcfg cannot store (${what})` });
+  const cannot = (what: string) => ({ why: `OAuth settings enplace cannot store (${what})` });
   if (spec.marker && n[spec.marker[0]] !== undefined && n[spec.marker[0]] !== spec.marker[1]) return cannot(spec.marker[0]);
   const slots = FIELDS.flatMap((f) => spec.fields[f]);
   for (const k of keys) {

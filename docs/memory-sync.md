@@ -1,10 +1,10 @@
 # Memory and instruction sync
 
-`agentcfg` syncs per-project agent memory and untracked instruction files across devices using a local clone (`memory_repo` in `~/.config/agentcfg/device.toml`) that meets either at a shared git remote or at a hub device hosting the central bare repo over SSH. Claude Code memory and standard instruction files work out of the box.
+`enplace` syncs per-project agent memory and untracked instruction files across devices using a local clone (`memory_repo` in `~/.config/enplace/device.toml`) that meets either at a shared git remote or at a hub device hosting the central bare repo over SSH. Claude Code memory and standard instruction files work out of the box.
 
 ## How project keys work
 
-`agentcfg` copies each store's memory folders into the memory git repo keyed by project, then copies other devices' updates back out.
+`enplace` copies each store's memory folders into the memory git repo keyed by project, then copies other devices' updates back out.
 
 - A git checkout's key is its `origin` remote identity (for example `github.com/you/app`).
 - A folder inside your home directory with no remote uses `home/<path>`.
@@ -63,17 +63,17 @@ With `mirror_fallback = true` (requires `central = "device:<name>"` and a mirror
 
 ### Moving to a different hub or remote
 
-Edit `central` in `memory.toml` on the device holding the current central copy first and push it. If moving to a new hub, run `agentcfg memory install` on the new hub to create its bare repo. Other devices pick up the new `central` on their next poll without restarting the watcher.
+Edit `central` in `memory.toml` on the device holding the current central copy first and push it. If moving to a new hub, run `enplace memory install` on the new hub to create its bare repo. Other devices pick up the new `central` on their next poll without restarting the watcher.
 
 ## Setup and commands
 
-Run `agentcfg install` first, then join this device to your memory repo:
+Run `enplace install` first, then join this device to your memory repo:
 
 ```sh
-agentcfg memory install <repo-url>
+enplace memory install <repo-url>
 ```
 
-`agentcfg watch` runs the memory daemon, syncing on file changes, on the topology's poll interval, and on system wake.
+`enplace watch` runs the memory daemon, syncing on file changes, on the topology's poll interval, and on system wake.
 
 | Command | What it does |
 |---|---|
@@ -98,7 +98,7 @@ folders = ["~/.claude/projects/-private-tmp-*/memory"]
 ```
 
 - Deleting a file from a memory folder deletes it on every device unless another device edited it first; in that case the edit wins and the file returns everywhere with no model call and no conflict copy.
-- If a project's memory folder loses all synced files (two or more) in one pass, `agentcfg` treats it as an accidentally wiped folder, restores the files from the clone, and reports `memory_folder_emptied` once. To delete an entire project's memory intentionally, run `agentcfg memory rm <store>/<key> --yes`.
+- If a project's memory folder loses all synced files (two or more) in one pass, `enplace` treats it as an accidentally wiped folder, restores the files from the clone, and reports `memory_folder_emptied` once. To delete an entire project's memory intentionally, run `enplace memory rm <store>/<key> --yes`.
 
 ## Conflict resolution
 
@@ -107,13 +107,13 @@ folders = ["~/.claude/projects/-private-tmp-*/memory"]
 - When two devices edit the same fact file, the resolver command merges both versions without deleting facts.
 - Index files (`MEMORY.md`) merge line by line with no model call.
 - With no `[resolver]` table, or if the resolver fails, times out, or returns invalid markdown, the newer file stays live and the other is saved under `.conflicts/<store>/<key>/<file>.<device>.<UTC time>.md`.
-- `memory status` lists conflict copies, and sync reports each one under `Needs you` as `memory_conflict_copy`. Inspect with `agentcfg memory conflicts show <path>` and settle with `agentcfg memory conflicts resolve <path> --keep live|copy|--from <file>`.
+- `memory status` lists conflict copies, and sync reports each one under `Needs you` as `memory_conflict_copy`. Inspect with `enplace memory conflicts show <path>` and settle with `enplace memory conflicts resolve <path> --keep live|copy|--from <file>`.
 
 ## Connecting another agent's memory store
 
-To sync memory from another agent, add a `[stores.<id>]` table to `memory.toml`. A custom store stays inactive until you add `enabled = true`. Test the spec with `agentcfg memory check-store <id>` until it exits `0`, then enable it.
+To sync memory from another agent, add a `[stores.<id>]` table to `memory.toml`. A custom store stays inactive until you add `enabled = true`. Test the spec with `enplace memory check-store <id>` until it exits `0`, then enable it.
 
-The bundled [`managing-agent-config`](../skills/managing-agent-config/SKILL.md) skill includes a step-by-step schema guide for connecting a custom memory store that your coding agent can follow directly.
+The bundled [`managing-enplace-config`](../skills/managing-enplace-config/SKILL.md) skill includes a step-by-step schema guide for connecting a custom memory store that your coding agent can follow directly.
 
 ## Instruction files
 
@@ -127,8 +127,8 @@ Memory sync also carries agent instruction files through two built-in stores tha
 ### Git tracking and conflict rules
 
 - Only **untracked** files sync. Tracked files already travel with their git repo and are never read into or overwritten by memory sync. If git cannot answer for a checkout, sync skips it and reports `memory_tracked_check_failed`. Symlinks (such as `CLAUDE.md -> AGENTS.md`) are skipped.
-- If git later starts tracking a previously synced file, the synced copy stays in the memory repo for devices that still keep it untracked. Run `agentcfg memory rm <store>/<key>/<file>` once no device needs it.
-- Before creating a missing project instruction file, `agentcfg` adds its path to a `# agentcfg-memory` block in the repo's `.git/info/exclude` so `git status` stays clean and a later pull bringing a tracked file can replace it. Use `git add -f` to commit such a file. `agentcfg` never removes lines from that block.
+- If git later starts tracking a previously synced file, the synced copy stays in the memory repo for devices that still keep it untracked. Run `enplace memory rm <store>/<key>/<file>` once no device needs it.
+- Before creating a missing project instruction file, `enplace` adds its path to a `# enplace-memory` block in the repo's `.git/info/exclude` so `git status` stays clean and a later pull bringing a tracked file can replace it. Use `git add -f` to commit such a file. `enplace` never removes lines from that block.
 - Conflicting edits to instruction files bypass the LLM resolver. The newer file stays live and the other is saved under `.conflicts/`.
 - Folders that are not git checkouts do not sync. `[exclude].paths` excludes checkouts from instruction sync as well as memory sync.
 
@@ -144,13 +144,13 @@ enabled = false
 Register proprietary instruction files (or override a built-in agent's list) with the CLI:
 
 ```sh
-agentcfg memory instructions add gemini-cli --user-dir '{env:GEMINI_HOME|~/.gemini}' --user-file GEMINI.md --project-file GEMINI.md
-agentcfg memory instructions add cursor --project-file .cursorrules --project-file .cursor/rules/local.mdc
-agentcfg memory instructions list
-agentcfg memory instructions remove cursor
+enplace memory instructions add gemini-cli --user-dir '{env:GEMINI_HOME|~/.gemini}' --user-file GEMINI.md --project-file GEMINI.md
+enplace memory instructions add cursor --project-file .cursorrules --project-file .cursor/rules/local.mdc
+enplace memory instructions list
+enplace memory instructions remove cursor
 ```
 
-You can also declare them in `memory.toml` (`[instructions.<id>]`) or `agentcfg.toml` (`[agents.<id>.instructions]`). Both accept `user = { dir, files }` (`~`, `{home}`, and `{env:NAME|fallback}` expand in `memory.toml`; `{home}` in `agentcfg.toml`) and `project = [...]` (checkout-relative paths). Pass `--disabled` (or `enabled = false` in `memory.toml`) to disable syncing for an agent:
+You can also declare them in `memory.toml` (`[instructions.<id>]`) or `enplace.toml` (`[agents.<id>.instructions]`). Both accept `user = { dir, files }` (`~`, `{home}`, and `{env:NAME|fallback}` expand in `memory.toml`; `{home}` in `enplace.toml`) and `project = [...]` (checkout-relative paths). Pass `--disabled` (or `enabled = false` in `memory.toml`) to disable syncing for an agent:
 
 ```toml
 [instructions.gemini-cli]
@@ -161,4 +161,4 @@ project = ["GEMINI.md"]
 project = [".cursorrules", ".cursor/rules/local.mdc"]
 ```
 
-Verify placements before syncing with `agentcfg memory check-store user-instructions` or `agentcfg memory check-store project-instructions`.
+Verify placements before syncing with `enplace memory check-store user-instructions` or `enplace memory check-store project-instructions`.

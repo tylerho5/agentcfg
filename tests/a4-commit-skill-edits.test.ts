@@ -48,9 +48,9 @@ describe("A4 commitSkillEdits can skip the settle wait for a present user", () =
     await sync({ scope: "all", quiet: false }, a.deps());
     const dev = { device: "a", repo: a.clone, searchRoots: [], linkKind: "symlink" as const };
     expect(await commitSkillEditsNow(dev)).toBe("none");
-    writeFileSync(join(a.clone, "agentcfg.toml"), "# hand edit\n");
+    writeFileSync(join(a.clone, "enplace.toml"), "# hand edit\n");
     expect(await commitSkillEditsNow(dev)).toBe("none");
-    git(a.clone, "checkout", "--", "agentcfg.toml");
+    git(a.clone, "checkout", "--", "enplace.toml");
     writeFileSync(join(a.clone, "pr/notes.md"), "notes\n");
     expect(await commitSkillEditsNow(dev)).toBe("committed");
     expect(git(a.clone, "status", "--porcelain")).toBe("");

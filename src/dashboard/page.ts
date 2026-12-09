@@ -7,7 +7,7 @@ export const PAGE = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f8f8f4">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f1010">
-<title>agentcfg dashboard</title>
+<title>enplace dashboard</title>
 <style>
 :root {
   --bg: #f8f8f4; --sunken: #ecece5; --hover: #e3e3db;

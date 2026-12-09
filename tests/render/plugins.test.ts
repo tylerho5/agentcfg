@@ -92,7 +92,7 @@ interface Lever {
   agent: "claude" | "codex" | "pi";
   id: string;
   checkout: string;
-  // the checkout value agentcfg wrote for id: false, true or undefined when absent
+  // the checkout value enplace wrote for id: false, true or undefined when absent
   inCheckout: (file: string) => boolean | undefined;
   user: string;
   userText: (on: boolean) => string;
@@ -228,12 +228,12 @@ it("a repo deny of a native source turns off the source's own install in that re
   const text = `[sources.superpowers]\nrepo = "https://example.com/superpowers.git"\npin = "${"a".repeat(40)}"\nmodes = { claude = "native" }\n` +
     `agents = ["claude"]\n${NOT_REPO}\n`;
   const inv = inventory([
-    plugin("claude", "superpowers@agentcfg-superpowers"),
-    plugin("claude", "leftover@agentcfg-gone"),
+    plugin("claude", "superpowers@enplace-superpowers"),
+    plugin("claude", "leftover@enplace-gone"),
   ]);
   const r = await render(text, inv);
   for (const wt of [repo, side]) {
-    expect(jsonAt(join(wt, ".claude/settings.local.json"))).toEqual({ enabledPlugins: { "superpowers@agentcfg-superpowers": false } });
+    expect(jsonAt(join(wt, ".claude/settings.local.json"))).toEqual({ enabledPlugins: { "superpowers@enplace-superpowers": false } });
   }
   expect(existsSync(join(home, ".claude/settings.json"))).toBe(false);
   expect(r.needsYou).toEqual([]);

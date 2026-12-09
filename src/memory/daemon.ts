@@ -22,7 +22,7 @@ export interface MemoryDaemonOptions {
 
 const MAX_BACKOFF_MS = 300_000;
 const HEARTBEAT_MS = 10_000;
-const TEMP = /^\..*\.agentcfg-.*\.tmp$/;
+const TEMP = /^\..*\.enplace-.*\.tmp$/;
 
 const isDir = (p: string) => {
   try {

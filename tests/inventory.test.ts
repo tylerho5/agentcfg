@@ -38,11 +38,11 @@ const connectors = (stdout: string): Runner => async (cmd, args) =>
   ({ status: 0, stdout: cmd === "claude" && args[0] === "mcp" && args[1] === "list" ? stdout : "", stderr: "" });
 const GMAIL = "claude.ai Gmail: https://gmail.mcp.claude.com/mcp - ✓ Connected\n";
 
-const policyOf = (d: Dev) => readFileSync(join(d.clone, "agentcfg.toml"), "utf8");
+const policyOf = (d: Dev) => readFileSync(join(d.clone, "enplace.toml"), "utf8");
 const inventoryOf = (d: Dev, name: string) => parseInventory(name, readFileSync(join(d.clone, "devices", `${name}.toml`), "utf8"));
 
 describe("per-device inventory", () => {
-  slow("two devices with different plugins sync in turn without rewriting agentcfg.toml", async () => {
+  slow("two devices with different plugins sync in turn without rewriting enplace.toml", async () => {
     const bare = remote(root);
     const a = device(root, "a", bare);
     const b = device(root, "b", bare);
@@ -71,14 +71,14 @@ describe("per-device inventory", () => {
   });
 
   slow("strips an [external] section an older build wrote, once, without copying it into a device file", async () => {
-    const old = `# 4 · External (written by agentcfg; read-only)\n[external."plugin:old"]\nagents   = ["claude"]\nprovides = ["skill:old:x"]\n`;
+    const old = `# 4 · External (written by enplace; read-only)\n[external."plugin:old"]\nagents   = ["claude"]\nprovides = ["skill:old:x"]\n`;
     const bare = remote(root, `# policy\n\n${old}`);
     const a = device(root, "a", bare);
     install(a, "alpha@m", "s1");
     a.use();
     const first = await sync({ scope: "all", quiet: false }, a.deps());
     expect(first.unchanged.filter((u) => u.reason_code === "external_moved")).toHaveLength(1);
-    expect(git(bare, "show", "main:agentcfg.toml")).not.toContain("external");
+    expect(git(bare, "show", "main:enplace.toml")).not.toContain("external");
     expect(git(bare, "show", "main:devices/a.toml")).not.toContain("plugin:old");
     const second = await sync({ scope: "all", quiet: false }, a.deps());
     expect(second.unchanged.map((u) => u.reason_code)).not.toContain("external_moved");

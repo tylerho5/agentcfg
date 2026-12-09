@@ -26,7 +26,7 @@ export const nativeOf = (folder: string, name: string): string => join(folder, .
 
 type InstructionEntry = { key: string; user?: { dir: string; files: string[] }; project: string[] };
 
-// Read [agents.<id>.instructions] from agentcfg.toml when present, then overlay memory.toml [instructions.<id>].
+// Read [agents.<id>.instructions] from enplace.toml when present, then overlay memory.toml [instructions.<id>].
 export function registeredInstructions(
   fromMemory: Record<string, InstructionSpec> = {},
   policyRepo?: string,
@@ -59,7 +59,7 @@ export function registeredInstructions(
         }
       }
     } catch {
-      // missing or unreadable agentcfg.toml leaves built-ins plus memory.toml [instructions.*]
+      // missing or unreadable enplace.toml leaves built-ins plus memory.toml [instructions.*]
     }
   }
   for (const [id, spec] of Object.entries(fromMemory)) out[id] = spec;

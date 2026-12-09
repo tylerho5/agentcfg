@@ -1,11 +1,11 @@
 /-!
 # Outcome algebra
 
-Model of the finite result algebra the agentcfg CLI relies on: the exit code a
+Model of the finite result algebra the enplace CLI relies on: the exit code a
 `Result` maps to, the per-destination render step, the journal it writes, and
 the command/render result merge.
 
-Sources (agentcfg working tree):
+Sources (enplace working tree):
 - `src/output.ts:1` (`Status`), `:8-18` (`Effect.state`), `:67` (`Result.plannedExit`),
   `:123-134` (`exitCode`).
 - `src/sync.ts:64-74` (`RenderOutcome`), `:507-514` (`unit`: a throwing render is a
