@@ -80,12 +80,20 @@ interface Artifact {
   // What the artifact becomes; "absent" unless it is trimmed.
   after?: (c: Ctx) => Promise<string> | string;
   remove: (c: Ctx) => Promise<Step>;
+  // Drops the ownership records detect counts, for what a removal left only because the user edited it by hand.
+  release?: (c: Ctx) => void;
 }
+
+// A planner reports an owned entry that no longer matches what it wrote with one of these, and leaves it alone.
+const HAND_EDITED = new Set(["managed_field_changed", "hand_edited"]);
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const count = (o: Record<string, unknown>, ...prefixes: string[]) =>
   Object.keys(o).filter((k) => prefixes.some((p) => k.startsWith(p))).length;
 const detail = (n: number, word: string) => (n ? plural(n, word) : null);
+const drop = (o: Record<string, unknown>, ...prefixes: string[]) => {
+  for (const k of Object.keys(o)) if (prefixes.some((p) => k.startsWith(p))) delete o[k];
+};
 
 // A persisted change: the planners' own removal code runs, and the state file keeps what they did.
 function persist(c: Ctx, step: Step): Step {
@@ -184,6 +192,7 @@ const ARTIFACTS: Artifact[] = [
   {
     id: "skill-settings", layer: "config", purge: true,
     detect: (c) => detail(count(c.state.keys, "override:"), "skill visibility setting"),
+    release: (c) => drop(c.state.keys, "override:"),
     remove: async (c) => {
       const step = emptyStep();
       const { device, checkouts } = await c.scoped();
@@ -199,6 +208,7 @@ const ARTIFACTS: Artifact[] = [
   {
     id: "mcp-entries", layer: "config", purge: true,
     detect: (c) => detail(count(c.state.hashes, "mcp:"), "owned MCP entry"),
+    release: (c) => drop(c.state.hashes, "mcp:"),
     remove: async (c) => {
       const step = emptyStep();
       const { device } = await c.scoped();
@@ -215,6 +225,7 @@ const ARTIFACTS: Artifact[] = [
   {
     id: "plugin-settings", layer: "config", purge: true,
     detect: (c) => detail(count(c.state.keys, "pluginwrote:"), "plugin setting"),
+    release: (c) => drop(c.state.keys, "pluginwrote:"),
     remove: async (c) => {
       const step = emptyStep();
       const { checkouts } = await c.scoped();
@@ -460,7 +471,18 @@ async function apply(c: Ctx): Promise<UninstallPrinted> {
       s = { ...emptyStep(), needsYou: [{ reason_code: "uninstall_failed", action: `Could not remove ${artifact.id} (${(e as Error).message}); fix it, then run ${NAME} uninstall again.` }] };
     }
     // A removal is done when detect no longer finds it, whatever the planners reported.
-    const left = await Promise.resolve(artifact.detect(c)).catch(() => null);
+    let left = await Promise.resolve(artifact.detect(c)).catch(() => null);
+    // Only hand edits are in the way: those entries stay as they are and stop being tracked.
+    if (left !== null && artifact.release && s.needsYou.length && s.needsYou.every((n) => HAND_EDITED.has(n.reason_code))) {
+      artifact.release(c);
+      const blocked = saveState(c.state);
+      if (blocked) s.needsYou.push(blocked);
+      else {
+        s.unchanged.push(note("hand_edited_kept", `${artifact.id}: ${left} was edited outside ${NAME}, so it stays and is no longer tracked`));
+        s.needsYou = [];
+        left = await Promise.resolve(artifact.detect(c)).catch(() => null);
+      }
+    }
     if (left !== null && !incomplete(s)) {
       s.needsYou.push({ reason_code: "uninstall_incomplete", action: `${artifact.id} is still on this device after ${NAME} tried to remove it (${left}). Fix what the other items under Needs you say, then run ${NAME} uninstall${c.purge ? " --purge" : ""} --yes again.` });
     }

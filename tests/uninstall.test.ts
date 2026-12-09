@@ -175,6 +175,20 @@ describe("uninstall", () => {
     expect(existsSync(w.at(".config/enplace"))).toBe(false);
   }, 90_000);
 
+  it("--purge lets go of an owned server edited by hand and finishes", async () => {
+    const w = await installed();
+    write(w.at(".codex/config.toml"), codex(w).replace("demo-mcp", "demo-mcp-edited"));
+    expect(codex(w)).toContain("demo-mcp-edited");
+
+    const out = parse((await uninstall(w, "--purge", "--yes")).stdout);
+    expect(out.status).toBe("applied");
+    expect(out.needs_you.map((n) => n.reason_code)).not.toContain("uninstall_incomplete");
+    expect(out.unchanged.map((u) => u.reason_code)).toContain("hand_edited_kept");
+    expect(codex(w)).toContain("demo-mcp-edited");
+    expect(codex(w)).toContain("[mcp_servers.mine]");
+    expect(existsSync(w.at(".config/enplace"))).toBe(false);
+  }, 90_000);
+
   it("is a no-op when run again", async () => {
     const w = await installed();
     await uninstall(w, "--purge", "--yes");
