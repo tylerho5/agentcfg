@@ -83,6 +83,7 @@ When a new agent is added to `enplace`, it is automatically included in every `"
 
 The parser rejects `enplace.toml` if it contains any of these:
 
+- A key the table does not accept. The check covers the top level, `[skills]` entries, `[mcp.<name>]` (including `oauth` and `repo_copy`), `[plugins]` entries, `[sources.<alias>]`, `[agents.<name>]` and its `mcp` table, `[dashboard]`, and the rectangles under `on`. The error names the key and lists the allowed keys, and adds `did you mean ...?` when an allowed key is within two edits. A top-level `agent = ["pi"]`, a typo for `agents`, is an error instead of a policy for every agent.
 - A legacy `[[rule]]`, `[targets]`, or `[bundles]` table.
 - Reach keys on a retired skill.
 - A plugin listed both plain (`superpowers`) and qualified (`superpowers@marketplace`).

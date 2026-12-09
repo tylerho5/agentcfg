@@ -260,7 +260,7 @@ describe("oauth in the policy", () => {
 
   it.each([
     ["a secret value", `url = "${URL_}"\noauth = { client_secret = "xoxb-123-abc" }`, /client_secret must be the name/],
-    ["an unknown field", `url = "${URL_}"\noauth = { client_id = "x", redirect_uri = "y" }`, /unknown field redirect_uri/],
+    ["an unknown field", `url = "${URL_}"\noauth = { client_id = "x", redirect_uri = "y" }`, /unknown key redirect_uri/],
     ["a bad port", `url = "${URL_}"\noauth = { callback_port = "3118" }`, /callback_port must be a port number/],
     ["a command server", `command = "npx"\noauth = {}`, /oauth applies only to url servers/],
   ])("refuses %s", (_label, body, message) => {

@@ -146,6 +146,42 @@ const tomlError = (e: unknown): string => {
   return `invalid TOML${typeof line === "number" ? ` (line ${line})` : ""}`;
 };
 
+// The keys each table accepts, one constant per table. checkKeys rejects every other key.
+const REACH_AND_COPY = [...REACH_KEYS, REPO_COPY];
+const POLICY_KEYS = ["groups", "skills", "mcp", "plugins", "agents", "exports", "dashboard", "sources"];
+// Accepted but not listed: [external] is what an older build wrote and sync removes; the others have their own error.
+const POLICY_HIDDEN_KEYS = ["external", "rule", "targets", "bundles"];
+const SKILL_KEYS = ["invocation", "lifecycle", "since", ...REACH_AND_COPY];
+const MCP_KEYS = ["command", "args", "url", "env", "sensitive", "skills", "oauth", "native", ...REACH_AND_COPY];
+const PLUGIN_KEYS = REACH_AND_COPY;
+const SOURCE_KEYS = ["repo", "ref", "follow", "pin", "skills_path", "pick", "exclude", "modes", "native", "adopt", ...REACH_AND_COPY];
+const RECT_KEYS = ["agents", "repos"];
+const OAUTH_KEYS = ["client_id", "callback_port", "scopes", "client_secret"];
+const DASHBOARD_KEYS = ["hub", "url"];
+const AGENT_KEYS = ["extends", "connectors", "mcp", "instructions"];
+const AGENT_MCP_KEYS = ["file", "format", "ignore"];
+
+function editDistance(a: string, b: string): number {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) row.push(Math.min(prev[j]! + 1, row[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1)));
+    prev = row;
+  }
+  return prev[b.length]!;
+}
+
+const MAX_TYPO_DISTANCE = 2;
+
+// One error per key the table does not accept, at the key's location. loc is the table's own location, "" for the top level.
+function checkKeys(t: Table, allowed: readonly string[], loc: string, err: (l: string, m: string) => void, hidden: readonly string[] = []): void {
+  for (const key of Object.keys(t)) {
+    if (allowed.includes(key) || hidden.includes(key)) continue;
+    const near = allowed.map((k) => [k, editDistance(key, k)] as const).filter(([, d]) => d <= MAX_TYPO_DISTANCE).sort((x, y) => x[1] - y[1])[0];
+    err(loc ? `${loc}.${key}` : key, `unknown key ${key} in ${loc || "the top level"}; allowed keys: ${allowed.join(", ")}${near ? `; did you mean ${near[0]}?` : ""}`);
+  }
+}
+
 const SOURCE_ALIAS = /^[a-z0-9][a-z0-9-]*$/;
 const FULL_SHA = /^[0-9a-f]{40}$/;
 const NATIVE_TEXT = NATIVE_AGENTS.join(", ");
@@ -159,6 +195,7 @@ function readSource(
   if (!isTable(v)) { report(loc, "expected a table"); return undefined; }
   let bad = false;
   const err = (l: string, m: string) => { bad = true; report(l, m); };
+  checkKeys(v, SOURCE_KEYS, loc, err);
 
   const repo = field(v, "repo", "string", loc, err);
   if (v.repo === undefined) err(loc, "repo is required");
@@ -232,12 +269,14 @@ export function parsePolicy(
     return { policy, errors };
   }
 
+  checkKeys(doc, POLICY_KEYS, "", err, POLICY_HIDDEN_KEYS);
   checkPaths(doc, "", err);
   const library = new Set(libraryNames);
   const repoCopy = (v: Table, loc: string, item: string, why: string | null) => {
     if (v[REPO_COPY] === undefined) return;
     if (why) { err(loc, `${REPO_COPY} does not apply to ${why}: there is no copy of yours to choose between`); return; }
     if (!isTable(v[REPO_COPY])) { err(`${loc}.${REPO_COPY}`, "expected an inline table with agents and repos, or on"); return; }
+    checkKeys(v[REPO_COPY] as Table, REACH_KEYS, `${loc}.${REPO_COPY}`, err);
     const r = readReach(v[REPO_COPY] as Table, `${loc}.${REPO_COPY}`, policy.groups, err);
     if (r) (policy.repoCopy ??= {})[item] = r;
   };
@@ -268,6 +307,7 @@ export function parsePolicy(
   for (const [name, v] of Object.entries(tableOf("skills"))) {
     const loc = `skills.${name}`;
     if (!isTable(v)) { err(loc, "expected an inline table"); continue; }
+    checkKeys(v, SKILL_KEYS, loc, err);
     const s: SkillSettings = {};
     for (const k of ["invocation", "lifecycle", "since"] as const) {
       const x = field(v, k, "string", loc, err);
@@ -289,6 +329,7 @@ export function parsePolicy(
   for (const [name, v] of Object.entries(tableOf("mcp"))) {
     const loc = `mcp.${name}`;
     if (!isTable(v)) { err(loc, "expected a table"); continue; }
+    checkKeys(v, MCP_KEYS, loc, err);
     const d: McpDef = {};
     const command = field(v, "command", "string", loc, err);
     const url = field(v, "url", "string", loc, err);
@@ -331,6 +372,7 @@ export function parsePolicy(
   for (const [name, v] of Object.entries(plugins)) {
     const loc = `plugins.${name}`;
     if (!isTable(v)) { err(loc, "expected an inline table"); continue; }
+    checkKeys(v, PLUGIN_KEYS, loc, err);
     const at = name.lastIndexOf("@");
     if (at > 0 && name.slice(0, at) in plugins) {
       err(loc, `plugin ${name.slice(0, at)} is named both plain and with its marketplace; keep one entry`);
@@ -343,14 +385,16 @@ export function parsePolicy(
   for (const [name, v] of Object.entries(tableOf("agents"))) {
     const loc = `agents.${name}`;
     if (!isTable(v)) { err(loc, "expected a table"); continue; }
-    const { extends: _e, connectors: _c, mcp, instructions, ...extra } = v;
-    const a: AgentDef = { extra };
+    checkKeys(v, AGENT_KEYS, loc, err);
+    const { mcp, instructions } = v;
+    const a: AgentDef = { extra: {} };
     const ext = field(v, "extends", "string", loc, err);
     const connectors = field(v, "connectors", "string", loc, err);
     if (ext !== undefined) a.extends = ext;
     if (connectors !== undefined) a.connectors = connectors;
     if (mcp !== undefined) {
       if (isTable(mcp)) {
+        checkKeys(mcp, AGENT_MCP_KEYS, `${loc}.mcp`, err);
         a.mcp = {};
         const file = field(mcp, "file", "string", `${loc}.mcp`, err);
         const format = field(mcp, "format", "string", `${loc}.mcp`, err);
@@ -444,8 +488,7 @@ const wideRepos = (a: Axis, groups: Record<string, string[]>) => {
 // The device that serves the dashboard and the address other devices open it at.
 function readDashboard(v: unknown, err: (l: string, m: string) => void): Policy["dashboard"] {
   if (!isTable(v)) { err("dashboard", "[dashboard] must be a table"); return undefined; }
-  const extra = Object.keys(v).find((k) => k !== "hub" && k !== "url");
-  if (extra !== undefined) { err("dashboard", `unknown key ${extra}; [dashboard] takes hub and url`); return undefined; }
+  checkKeys(v, DASHBOARD_KEYS, "dashboard", err);
   const hub = field(v, "hub", "string", "dashboard", err);
   const url = field(v, "url", "string", "dashboard", err);
   if (hub === undefined || url === undefined) { err("dashboard", "[dashboard] needs hub, a device name, and url, where other devices open it"); return undefined; }
@@ -502,8 +545,7 @@ export function readReach(v: Table, loc: string, groups: Record<string, string[]
   if (!Array.isArray(v.on) || !v.on.every(isTable)) { err(loc, "on must be an array of tables with agents and repos"); return undefined; }
   const rects: Rect[] = [];
   for (const [i, t] of (v.on as Table[]).entries()) {
-    const extra = Object.keys(t).find((k) => k !== "agents" && k !== "repos");
-    if (extra !== undefined) { err(`${loc}.on[${i}]`, `unknown key ${extra}; a rectangle has agents and repos`); return undefined; }
+    checkKeys(t, RECT_KEYS, `${loc}.on[${i}]`, err);
     const r = readRect(t, `${loc}.on[${i}]`, groups, err);
     if (!r) return undefined;
     rects.push(r);
@@ -528,12 +570,10 @@ function readNative(v: unknown, loc: string, err: (l: string, m: string) => void
   return ok ? (v as McpDef["native"]) : undefined;
 }
 
-const OAUTH_KEYS = ["client_id", "callback_port", "scopes", "client_secret"];
-
 function readOAuth(v: unknown, loc: string, err: (l: string, m: string) => void): OAuthDef | undefined {
   if (!isTable(v)) { err(loc, "oauth must be a table"); return undefined; }
   const o: OAuthDef = {};
-  for (const k of Object.keys(v).filter((k) => !OAUTH_KEYS.includes(k)).sort()) err(loc, `unknown field ${k}; use ${OAUTH_KEYS.join(", ")}`);
+  checkKeys(v, OAUTH_KEYS, loc, err);
   const id = field(v, "client_id", "string", loc, err);
   const scopes = field(v, "scopes", "strings", loc, err);
   if (id !== undefined) o.client_id = id;
