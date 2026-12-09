@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { NAME } from "../name.js";
 import type { Effect, Result } from "../output.js";
 import { defineItem, setMcpFields, type Value } from "../policy/edit.js";
@@ -25,7 +26,9 @@ export interface McpSetFlags {
 const SERVER_NAME = /^[A-Za-z0-9_-]+$/;
 const DEFINITION_KEYS = ["command", "args", "url", "env", "oauth", "sensitive"] as const;
 const unique = (xs: string[] = []) => [...new Set(xs)];
-const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+// false and [] write nothing, so they equal an absent key; key order does not count, since the parser and the flags build oauth in different orders.
+const absent = (v: unknown) => v === undefined || v === false || (Array.isArray(v) && v.length === 0);
+const same = (a: unknown, b: unknown) => (absent(a) && absent(b)) || isDeepStrictEqual(a, b);
 
 const alreadyDefined = (item: string): Result =>
   refused("mcp_reach_flags", {

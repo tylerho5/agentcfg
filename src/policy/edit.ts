@@ -364,6 +364,8 @@ export function setMcpFields(text: string, name: string, fields: Record<string, 
     const inline = !!table && scanEntries(doc.lines, table).some((e) => e.key === name);
     throw new Error(inline ? `mcp.${bareKey(name)} is written inline under [mcp]; change it by hand` : `mcp:${name} is not defined`);
   }
+  const dotted = scanEntries(doc.lines, find()).find((e) => Object.keys(fields).some((k) => e.key.startsWith(`${k}.`)));
+  if (dotted) throw new Error(`mcp.${bareKey(name)} sets ${dotted.key} as a dotted key; change it by hand`);
   // A hand-written [mcp.<name>.oauth] would clash with the inline value.
   if ("oauth" in fields) {
     for (const b of doc.blocks().filter((x) => !x.array && x.family === "mcp" && x.sub === `${name}.oauth`).reverse()) doc.removeLines(b.header, b.contentEnd);

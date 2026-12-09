@@ -127,6 +127,27 @@ directTools = "search"
     expect(head()).toBe(before);
   });
 
+  it("is no change for an oauth table whose keys are written in another order, and keeps that table", async () => {
+    const policy = `[mcp.srv]
+url    = "https://mcp.example.com/srv"
+agents = ["pi"]
+repos  = ["billing"]
+
+[mcp.srv.oauth]
+# registered in the vendor console
+client_id     = "abc"
+callback_port = 3118
+scopes        = ["read"]
+
+${BASE_POLICY}`;
+    fx = setupCli(policy);
+    const before = head();
+    const r = await cmd("mcp", "set", "srv", "--client-id", "abc", "--json");
+    expect(json(r.stdout).status).toBe("no_change");
+    expect(head()).toBe(before);
+    expect(fx.remotePolicy()).toContain("# registered in the vendor console");
+  });
+
   it("switches between command and url form and clears the other form's fields", async () => {
     fx = setupCli(POLICY);
     expect((await cmd("mcp", "set", "srv", "--url", "https://mcp.example.com/srv", "--client-id", "abc")).code).toBeLessThan(2);
