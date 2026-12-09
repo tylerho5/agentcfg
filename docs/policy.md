@@ -83,6 +83,8 @@ When a new agent is added to `enplace`, it is automatically included in every `"
 
 The parser rejects `enplace.toml` if it contains any of these:
 
+- A `min_version` newer than the running `enplace`, or one that is not a `X.Y.Z` string. This is checked first, and when it fails the parser reports no other error.
+- A key the table does not accept. The check covers the top level, `[skills]` entries, `[mcp.<name>]` (including `oauth` and `repo_copy`), `[plugins]` entries, `[sources.<alias>]`, `[agents.<name>]` and its `mcp` table, `[dashboard]`, and the rectangles under `on`. The error names the key and lists the allowed keys, and adds `did you mean ...?` when an allowed key is within two edits. A top-level `agent = ["pi"]`, a typo for `agents`, is an error instead of a policy for every agent.
 - A legacy `[[rule]]`, `[targets]`, or `[bundles]` table.
 - Reach keys on a retired skill.
 - A plugin listed both plain (`superpowers`) and qualified (`superpowers@marketplace`).
@@ -90,6 +92,16 @@ The parser rejects `enplace.toml` if it contains any of these:
 - A bare repo name that is not defined in `[groups]`.
 - A glob with `*` anywhere other than a single trailing `*` or bare `*`.
 - `repo_copy` on a plugin, a source, a retired skill, or an item that only repos ship.
+
+## Requiring a minimum version
+
+The policy syncs between devices through git, and each device runs its own `enplace` version. A policy that uses a newer key would otherwise fail on an older device with an error for every new key. Set `min_version` to the oldest version the policy works with:
+
+```toml
+min_version = "0.14.0"
+```
+
+Write it above the first table, since a key after a `[table]` header belongs to that table. A device that runs an older version refuses the policy with one error, "the policy needs enplace 0.14.0 or later, this device runs 0.13.2; update enplace on this device", and `sync` and `status` report it as `policy_invalid`. `fmt` and the commands that edit the policy keep the key.
 
 ## Device inventory files
 

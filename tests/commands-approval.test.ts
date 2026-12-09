@@ -25,9 +25,9 @@ it("binds every agent table, including an agent no plan row names, in any key or
   const row = { item: "mcp:search", agent: "helper", scope: "user", layer: "mcp", before: "off", after: "on", state: "planned" as const };
   const withAgents = (helper: AgentDef, bystander: AgentDef): Policy => ({ ...policy({ command: "search-server" }), agents: { helper, bystander } });
   const run = (p: Policy) => planDigest(["give", "mcp:search"], [row], p, ["mcp:search"]);
-  const base = run(withAgents({ extends: "generic", mcp: { file: "~/.helper/mcp.json", format: "json" }, extra: {} }, { extends: "generic", extra: {} }));
+  const base = run(withAgents({ extends: "generic", mcp: { file: "~/.helper/mcp.json", format: "json" } }, { extends: "generic" }));
 
-  expect(run(withAgents({ extends: "generic", mcp: { file: "~/.helper/servers.json", format: "json" }, extra: {} }, { extends: "generic", extra: {} }))).not.toBe(base);
-  expect(run(withAgents({ extends: "generic", mcp: { file: "~/.helper/mcp.json", format: "json" }, extra: {} }, { extends: "pi", extra: {} }))).not.toBe(base);
-  expect(run(withAgents({ extra: {}, mcp: { format: "json", file: "~/.helper/mcp.json" }, extends: "generic" }, { extra: {}, extends: "generic" }))).toBe(base);
+  expect(run(withAgents({ extends: "generic", mcp: { file: "~/.helper/servers.json", format: "json" } }, { extends: "generic" }))).not.toBe(base);
+  expect(run(withAgents({ extends: "generic", mcp: { file: "~/.helper/mcp.json", format: "json" } }, { extends: "pi" }))).not.toBe(base);
+  expect(run(withAgents({ mcp: { format: "json", file: "~/.helper/mcp.json" }, extends: "generic" }, { extends: "generic" }))).toBe(base);
 });

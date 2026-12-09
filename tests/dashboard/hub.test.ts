@@ -18,7 +18,7 @@ it.each([
   ["a url with no port", `[dashboard]\nhub = "desk"\nurl = "http://desk"\n`, "dashboard.url: url must be http://<host>:<port>, with no path, user or token"],
   ["https, which the server does not speak", `[dashboard]\nhub = "desk"\nurl = "https://desk:47811"\n`, "dashboard.url: url must be http://<host>:<port>, with no path, user or token"],
   ["no hub", `[dashboard]\nurl = "http://desk:47811"\n`, "dashboard: [dashboard] needs hub, a device name, and url, where other devices open it"],
-  ["an unknown key", `[dashboard]\nhub = "desk"\nurl = "http://desk:47811"\ntoken = "x"\n`, "dashboard: unknown key token; [dashboard] takes hub and url"],
+  ["an unknown key", `[dashboard]\nhub = "desk"\nurl = "http://desk:47811"\ntoken = "x"\n`, "dashboard.token: unknown key token in dashboard; allowed keys: hub, url"],
 ])("refuses %s", (_name, text, error) => {
   expect(policy(text).errors).toEqual([error]);
 });
