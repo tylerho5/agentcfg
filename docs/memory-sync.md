@@ -1,6 +1,6 @@
 # Memory and instruction sync
 
-`agentcfg` syncs per-project agent memory and untracked instruction files across devices through a separate git repo (`memory_repo` in `~/.config/agentcfg/device.toml`). Claude Code memory and standard instruction files work out of the box.
+`agentcfg` syncs per-project agent memory and untracked instruction files across devices using a local clone (`memory_repo` in `~/.config/agentcfg/device.toml`) that meets either at a shared git remote or at an always-on hub device hosting the central bare repo over SSH. Claude Code memory and standard instruction files work out of the box.
 
 ## How project keys work
 

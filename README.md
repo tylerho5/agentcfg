@@ -1,12 +1,19 @@
 # agentcfg
 
-`agentcfg` treats your own skills git repository as the source of truth for your coding agents' skills, MCP servers, plugins, memory, and instruction files. That repository holds your skill folders and one policy file, `agentcfg.toml`, at its root. From it, `agentcfg` writes native config for Claude Code, Codex, Pi, and the Antigravity CLI (`agy`), plus any agent that reads `.agents/skills` and `.mcp.json`. Changes an agent makes locally are captured back into the repo, and git carries them across macOS, Linux, and Windows.
+`agentcfg` manages skills, MCP servers, plugins, memory, and instruction files across coding agents (Claude Code, Codex, Pi, the Antigravity CLI `agy`, and any agent that reads `.agents/skills` and `.mcp.json`) on macOS, Linux, and Windows.
+
+It splits state across two stores you own:
+
+- **Config (skills, MCP servers, plugins, upstream sources).** Your own skills git repo holds your skill folders and one policy file, `agentcfg.toml`, at its root. Rendered skill links, MCP entries, and plugin settings derive from that repo, local agent additions are captured back into it, and git carries it between devices.
+- **Memory and instruction files (optional).** A separate memory store carries per-project agent memory and untracked `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md` files across devices. Devices meet either at a shared git remote or at an always-on hub device hosting the central bare repo over SSH, with an optional git mirror for backup and fallback.
 
 ## How it works
 
+Config sync renders each agent from your skills repo and captures local agent changes back into it:
+
 ```mermaid
 flowchart LR
-  subgraph Repo["Skills git repo"]
+  subgraph Repo["Your skills git repo"]
     Policy["agentcfg.toml"]
     Library["Skill folders"]
   end
@@ -22,9 +29,9 @@ flowchart LR
   Sync --> UI["Web dashboard (agentcfg ui)"]
 ```
 
-- **One source-of-truth repo.** Every rendered skill link, MCP entry, and plugin setting derives from `agentcfg.toml` and the skill folders in your skills git repo.
-- **Declarative reach.** Each managed item has one entry that says which agents and scopes (`user` or repos) receive it. Outside its entry it is off; an item with no entry is left alone.
-- **Two-way sync.** New skills and native MCP additions are captured back into the repo and pushed to your other devices.
+- **Declarative reach.** Each managed item in `agentcfg.toml` has one entry that says which agents and scopes (`user` or repos) receive it. Outside its entry it is off; an item with no entry is left alone.
+- **Two-way capture.** New skill folders and native MCP additions made inside an agent are captured back into your skills repo and pushed to your other devices.
+- **Hub or remote sync.** Config travels through your skills git remote, with an optional hub device serving the web dashboard. Memory and instruction sync can meet at a git remote or at an always-on hub device, where the hub holds the central copy and any git remote acts as a backup or fallback.
 - **Safe boundaries.** `agentcfg` never touches permissions, model choices, auth tokens, or raw secret values. Broad or destructive changes print a plan and wait for `--yes`.
 
 ## Quick start
@@ -125,7 +132,7 @@ See [CLI reference](docs/cli.md) for every command, flag, exit code, and `--json
 - **Upstream sources and plugins.** Pin external skill repos in `flat` (linked skills) or `native` (agent plugin or package) mode, inspect upstream diffs, follow branches automatically, and manage Claude, Codex, and Pi plugins per repo. See [Sources and plugins](docs/sources-and-plugins.md).
 - **Repo-shipped items and tracked overlays.** Choose per repo whether an agent uses the repo's copy, your copy, or neither. Edits to tracked project files use `git update-index --skip-worktree` and can be removed at any time with `agentcfg park`. See [Repo items and tracked overlays](docs/repo-items-and-overlays.md).
 - **Web dashboard.** Toggle reach per project, inspect and update upstream sources, and monitor hub and device sync health from one browser view served from a hub device over a trusted network. See [The dashboard](docs/dashboard.md).
-- **Memory and instruction file sync.** Sync per-project agent memory and untracked `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md` files across devices through a separate git repo, via a shared remote or a hub device with mirror fallback. See [Memory and instruction sync](docs/memory-sync.md).
+- **Memory and instruction file sync.** Sync per-project agent memory and untracked `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md` files across devices, meeting either at a shared git remote or at a central hub device over SSH with optional mirror fallback. See [Memory and instruction sync](docs/memory-sync.md).
 - **Bundled agent skill.** Installing `agentcfg` adds the `managing-agent-config` skill (`skills/managing-agent-config/`) to your library so your coding agents know how to manage their own config through the CLI.
 
 ## Documentation
