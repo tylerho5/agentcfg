@@ -1,10 +1,18 @@
 # MCP servers
 
-Each MCP server is defined in its own `[mcp.<name>]` table in `enplace.toml`. A server is either a local command (`command`, `args`, `env`) or a remote HTTP endpoint (`url`, optional `oauth`).
+Each MCP server is defined in its own `[mcp.<name>]` table in `enplace.toml`, which `enplace mcp set` writes. A server is either a local command (`command`, `args`, `env`) or a remote HTTP endpoint (`url`, optional `oauth`).
 
 ## Defining a server
 
+`enplace mcp set` creates or updates a server's definition. Everything after `--` is the command and its arguments.
+
 Local command server:
+
+```sh
+enplace mcp set context7 --agent pi --repo side-project --env CONTEXT7_API_KEY -- npx -y @upstash/context7-mcp
+```
+
+This writes:
 
 ```toml
 [mcp.context7]
@@ -17,6 +25,13 @@ repos   = ["github.com/friend/side-project"]
 
 Remote server with OAuth:
 
+```sh
+enplace mcp set slack --url https://mcp.slack.com/mcp --client-id 1601185624273.8899143856786 --callback-port 3118 --scope search:read --client-secret SLACK_CLIENT_SECRET
+enplace mcp set notion --url https://mcp.notion.com/mcp --oauth
+```
+
+These write:
+
 ```toml
 [mcp.slack]
 url   = "https://mcp.slack.com/mcp"
@@ -27,7 +42,13 @@ url   = "https://mcp.notion.com/mcp"
 oauth = {}   # uses OAuth with no pre-registered client
 ```
 
-Every field in `oauth` is optional. Both `env` entries and `oauth.client_secret` hold credential names, never literal values.
+Every field in `oauth` is optional, and any `--oauth` option writes the `oauth` table. Both `env` entries and `oauth.client_secret` hold credential names, never literal values. A command argument or URL that carries a credential is refused, as it is in a hand edit.
+
+On a new server, `--agent` and `--repo` set its reach as `give` does. With neither, the server reaches every agent and scope, and the command prints a plan that needs `--yes`. A `--sensitive` server needs `--repo`.
+
+On an existing server, only the fields you name change. Its reach, `native.<agent>` tables, `skills`, and `repo_copy` stay as written, and `--agent` and `--repo` are refused: use `give`, `only`, or `deny`. Giving a command to a url server, or `--url` to a command server, removes the other form's fields. `--env` and `--scope` replace the whole list.
+
+You can still write the table by hand. `enplace mcp set` does not write `native.<agent>` tables or `skills`, so add those by hand.
 
 ## OAuth rendering per agent
 
@@ -67,7 +88,7 @@ When capture reads an unfamiliar native key, it places that key in `native.<agen
 
 When you add an MCP server inside one agent and run `enplace sync`, capture adds `[mcp.<name>]` to `enplace.toml` and moves literal secrets into this device's credential store.
 
-- Capture skips servers whose command is an absolute path outside your home folder, starts with `./` or `../`, or requires a native `cwd`. Those depend on one machine or agent and must be defined by hand.
+- Capture skips servers whose command is an absolute path outside your home folder, starts with `./` or `../`, or requires a native `cwd`. Those depend on one machine or agent. Define one with `enplace mcp set` if you want it in the policy on every device.
 - A server switched off inside an agent (`enabled = false` in Codex, `"disabled": true` in Pi) is captured with reach limited to that agent only.
 - An unowned server entry in an untracked user or project config of a discovered checkout is removed when the policy turns that server off for every agent reading that file. A Codex table outside the `enplace` region is removed with its subtables, as is an adopted table that no entry gives any more.
 - `enplace` never removes an off stub (`"disabled": true` or Codex `enabled = false`), a tracked file, an entry it cannot parse as a definition, or an entry holding a literal credential. The last two are reported under `Needs you`.

@@ -1,4 +1,5 @@
 import { parse as parseToml, stringify } from "smol-toml";
+import { NAME } from "../name.js";
 import { readReach } from "./parse.js";
 import { deny, give, only, reachFields, sameReach, tidyReach, type Target } from "./reach.js";
 import { REACH_KEYS, REPO_COPY, parseItemId, type McpDef, type Policy, type Reach, type SkillSettings, type SourceFields, type Verb } from "./types.js";
@@ -27,7 +28,7 @@ interface Entry {
   end: number;
 }
 
-type Value = string | boolean | number | Value[] | { [k: string]: Value | undefined };
+export type Value = string | boolean | number | Value[] | { [k: string]: Value | undefined };
 
 function lex(line: string): { code: string; delta: number } {
   let quote = "";
@@ -187,7 +188,8 @@ class Doc {
   }
 
   // inOrder: a new key goes before the first greater key when the entries are already sorted, so a sorted table stays sorted.
-  setKey(block: Block, entries: Entry[], key: string, value: string, inOrder = false) {
+  // before: a new key goes above this entry instead of at the end.
+  setKey(block: Block, entries: Entry[], key: string, value: string, inOrder = false, before?: Entry) {
     const existing = entries.find((e) => e.key === key);
     if (existing) {
       const first = this.lines[existing.start]!;
@@ -203,7 +205,7 @@ class Doc {
     const k = bareKey(key);
     const sorted = entries.every((e, i) => i === 0 || entries[i - 1]!.key <= e.key);
     const next = inOrder && sorted ? entries.find((e) => e.key > key) : undefined;
-    const at = next ? commentRunStart(this.lines, next.start) : block.contentEnd + 1;
+    const at = before ? commentRunStart(this.lines, before.start) : next ? commentRunStart(this.lines, next.start) : block.contentEnd + 1;
     this.splice(at, 0, `${k.length < col ? k.padEnd(col) : `${k} `}= ${value}`);
   }
 
@@ -263,7 +265,8 @@ export function setReach(text: string, item: string, reach: Reach | null): strin
     if (entry) doc.removeLines(entry.start, entry.end);
     return doc.text;
   }
-  if (!entry && (parsed.kind === "mcp" || parsed.kind === "source")) throw new Error(`${item} is not defined; add [${family}.${bareKey(parsed.name)}] first`);
+  if (!entry && parsed.kind === "mcp") throw new Error(`${item} is not defined; run ${NAME} mcp set ${parsed.name} to define it`);
+  if (!entry && parsed.kind === "source") throw new Error(`${item} is not defined; add [${family}.${bareKey(parsed.name)}] first`);
   const current = entry ? doc.inlineValue(entry) ?? {} : {};
   const rest = Object.fromEntries(Object.entries(current).filter(([k]) => !(REACH_KEYS as readonly string[]).includes(k)));
   doc.upsertEntry(family, parsed.name, renderInline({ ...rest, ...fields }));
@@ -349,6 +352,31 @@ function defineMcp(doc: Doc, name: string, def: McpDef) {
   const fresh = () => doc.blocks().find((b) => !b.array && b.family === "mcp" && b.sub === name)!;
   for (const [k, v] of want) doc.setKey(fresh(), scanEntries(doc.lines, fresh()), k, render(v));
   if (subtables.length) doc.splice(fresh().contentEnd + 1, 0, ...subtables);
+}
+
+// Writes the named definition keys of an existing [mcp.<name>] table, and removes a key whose value is undefined.
+// Every other key, the reach keys and the native sub-tables stay as written.
+export function setMcpFields(text: string, name: string, fields: Record<string, Value | undefined>): string {
+  const doc = new Doc(text);
+  const find = () => doc.tableBlock("mcp", name)!;
+  if (!doc.tableBlock("mcp", name)) {
+    const table = doc.tableBlock("mcp");
+    const inline = !!table && scanEntries(doc.lines, table).some((e) => e.key === name);
+    throw new Error(inline ? `mcp.${bareKey(name)} is written inline under [mcp]; change it by hand` : `mcp:${name} is not defined`);
+  }
+  // A hand-written [mcp.<name>.oauth] would clash with the inline value.
+  if ("oauth" in fields) {
+    for (const b of doc.blocks().filter((x) => !x.array && x.family === "mcp" && x.sub === `${name}.oauth`).reverse()) doc.removeLines(b.header, b.contentEnd);
+  }
+  for (const [k, v] of Object.entries(fields)) {
+    if (v === undefined) {
+      doc.removeKey(find(), k);
+      continue;
+    }
+    const entries = scanEntries(doc.lines, find());
+    doc.setKey(find(), entries, k, render(v), false, entries.find((e) => keepKey(e.key)));
+  }
+  return doc.text;
 }
 
 export function removeMcp(text: string, name: string): string {
@@ -528,13 +556,18 @@ export function editReach(text: string, policy: Policy, item: string, verb: Verb
 }
 
 // The entry as written: an inline entry's own lines, or a table's header and its reach keys. null when there is none.
-export function entrySource(text: string, item: string): string | null {
+// whole: a server's table in full, with its sub-tables, instead of only its reach keys.
+export function entrySource(text: string, item: string, whole = false): string | null {
   const parsed = parseItemId(item);
   if (!parsed) return null;
   const family = TABLE_OF[parsed.kind];
   const doc = new Doc(text);
   const clean = (ls: string[]) => ls.map((l) => l.replace(/\r$/, "")).join("\n").trim();
   const block = doc.tableBlock(family, parsed.name);
+  if (block && whole) {
+    const own = doc.blocks().filter((b) => !b.array && b.family === family && (b.sub === parsed.name || b.sub?.startsWith(`${parsed.name}.`)));
+    return own.map((b) => clean(doc.lines.slice(b.header, b.contentEnd + 1).filter((l) => l.trim() !== ""))).join("\n");
+  }
   if (block) {
     const keys = scanEntries(doc.lines, block).filter((e) => keepKey(e.key));
     return [clean([doc.lines[block.header]!]), ...keys.map((e) => clean(doc.lines.slice(e.start, e.end + 1)))].join(" ");

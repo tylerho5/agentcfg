@@ -20,7 +20,7 @@ import { loadState, saveState } from "../state.js";
 import { commitPendingEdits, commitSkillEditsNow, countRange, git, readDevice, recordOwnEdits, syncLocked, uncommitted } from "../sync.js";
 import {
   EVERYWHERE, commandLine, entryChange, entryLocation, explainAt, expandItems, externalOf, invalid, isWide, listText, loadWorkspace, mentionsItem,
-  needs, note, plural, policyPath, refused, reloadOf, repoName, resolvedState, result, scopesFor,
+  needs, note, plural, policyPath, refused, reloadOf, repoName, resolvedState, result, scopesFor, withFlag, withoutFlag,
   type Invocation, type Scope, type Workspace,
 } from "./common.js";
 import { findSecret, secretRefusal } from "./secret.js";
@@ -37,6 +37,8 @@ export interface Proposal {
   ask?: Ask;
   // the item whose entry the Changed lines show before and after
   entry?: string;
+  // show the entry as its whole table, not only its reach keys
+  entryTable?: boolean;
   edit: (text: string) => string;
   extraEffect?: (state: Effect["state"]) => Effect[];
   alreadyText?: () => string;
@@ -283,8 +285,8 @@ function otherAgents(ws: Workspace, p: Proposal, effect: Effect[]) {
 function planned(inv: Invocation, effect: Effect[], needsYes: boolean, hint?: string): Result {
   const hints = hint ? [hint] : [];
   if (inv.flags.dryRun) {
-    const argv = inv.argv.filter((a) => a !== "--dry-run");
-    if (needsYes && !argv.includes("--yes")) argv.push("--yes");
+    const dry = withoutFlag(inv.argv, "--dry-run");
+    const argv = needsYes ? withFlag(dry, "--yes") : dry;
     return result("planned", {
       changedText: "Nothing. This is a dry run.", effect,
       unchanged: [note("dry_run", `${POLICY_FILE} and harness files. --dry-run writes nothing`)], next: [...hints, commandLine(argv)],
@@ -296,7 +298,7 @@ function planned(inv: Invocation, effect: Effect[], needsYes: boolean, hint?: st
     changedText: "Nothing. This is a plan.", effect,
     unchanged: [note("confirmation_required", `${POLICY_FILE} and harness files. This change needs --yes`)],
     needsYou: [needs("confirmation_required", n === 1 ? "Review this effect" : `Review these ${n} effects`)],
-    next: [...hints, commandLine([...inv.argv, "--yes"])],
+    next: [...hints, commandLine(withFlag(inv.argv, "--yes"))],
   });
 }
 
@@ -351,7 +353,7 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
   if (inv.flags.dryRun || (wide && !inv.flags.yes)) return planned(inv, rows("planned"), wide, p.hint);
   // The plan after the pull is not the one confirmed: hand it back to confirm instead of writing.
   if (inv.approval?.expect !== undefined && inv.approval.expect !== digest) {
-    return planned({ ...inv, argv: inv.argv.filter((a) => a !== "--yes"), flags: { ...inv.flags, yes: false } }, rows("planned"), true, p.hint);
+    return planned({ ...inv, argv: withoutFlag(inv.argv, "--yes"), flags: { ...inv.flags, yes: false } }, rows("planned"), true, p.hint);
   }
 
   try {
@@ -363,7 +365,7 @@ async function apply(inv: Invocation, ws: Workspace, p: Proposal): Promise<Resul
   }
   const effect = rows("applied");
   let base = result("applied", {
-    changed: [{ operation: p.op, item: p.items.join(", "), summary: p.summary, ...(p.entry ? { entry: entryChange(ws.text, next, p.entry) } : {}) }], effect,
+    changed: [{ operation: p.op, item: p.items.join(", "), summary: p.summary, ...(p.entry ? { entry: entryChange(ws.text, next, p.entry, p.entryTable) } : {}) }], effect,
     unchanged: otherAgents(ws, p, effect),
     ...(effect.length ? {} : { effectNote: "None. No agent or scope resolves differently." }),
   });

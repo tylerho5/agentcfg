@@ -50,11 +50,36 @@ Edits preserve the entry's existing form. A list such as `["codex", "pi"]` is ne
 
 | Command | What it does |
 |---|---|
+| `mcp set <name> -- <command> [args...]` | Create or update a local command server. Takes `--env <name>` (repeat), `--sensitive` or `--no-sensitive`, and for a new server `--agent` and `--repo`. |
+| `mcp set <name> --url <url>` | Create or update a remote server. Takes `--oauth`, `--client-id <id>`, `--callback-port <n>`, `--scope <scope>` (repeat), and `--client-secret <name>`. |
 | `ignore <item> --agent <id>` | Add an MCP server to an agent's ignore list so capture skips it and render releases ownership. |
 | `unignore <item> --agent <id>` | Remove an MCP server from an agent's ignore list. |
 | `login <server>` | Sign an MCP server in for each agent that has it (`--agent <id>`, `--no-browser`). |
 | `restore <server>` | Bring back an MCP server that was removed inside an agent on this device (`--agent <id>`). |
 | `secret set <name>` | Store a credential named in `enplace.toml` into this device's credential store from stdin or a hidden prompt. |
+
+### `mcp set`
+
+`mcp set` writes a server's `[mcp.<name>]` table. Everything after a bare `--` is the server's command and arguments, so put `--yes`, `--json`, and `--dry-run` before it:
+
+```text
+$ enplace mcp set context7 --agent pi --repo web --env CONTEXT7_API_KEY -- npx -y @upstash/context7-mcp
+Changed: Defined mcp:context7 and gave it to Pi in web.
+  before: (no entry)
+  after:  [mcp.context7]
+          command = "npx"
+          args = ["-y", "@upstash/context7-mcp"]
+          env = ["CONTEXT7_API_KEY"]
+          agents = ["pi"]
+          repos = ["github.com/acme/web"]
+```
+
+- **New server.** `--agent` and `--repo` set its reach the way `give` would. With neither, the server reaches every agent and scope, which is a plan that needs `--yes`. A `--sensitive` server needs named repos.
+- **Existing server.** Only the fields you name change. Its reach, `native.<agent>` tables, `skills`, and `repo_copy` stay as written. `--agent` and `--repo` are refused; use `give`, `only`, or `deny`. A command replaces the command and its arguments, `--env` and `--scope` replace the whole list, and giving a command to a url server (or `--url` to a command server) removes the other form's fields.
+- **Credentials.** The edited policy goes through the same check as a hand edit, so a value in an argument or the URL is refused. `--env` and `--client-secret` take names only; store the value with `secret set`.
+- Any OAuth option implies an `oauth` table, and `--oauth` alone writes `oauth = {}`.
+
+`native.<agent>` tables and `skills` are still edited by hand.
 
 ## Sources
 

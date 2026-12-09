@@ -10,6 +10,7 @@ import { importCommand } from "./commands/import.js";
 import { ignoreCommand } from "./commands/ignore.js";
 import { fmtCommand } from "./commands/fmt.js";
 import { groupCommand, reachCommand, revoke } from "./commands/items.js";
+import { mcpSet } from "./commands/mcp.js";
 import { explainCommand, exportPatchCommand, formatEvents, logCommand, matrixCommand, statusCommand, syncCommand } from "./commands/query.js";
 import { loginCommand, restoreCommand } from "./commands/login.js";
 import { parkCommand } from "./commands/park.js";
@@ -103,6 +104,33 @@ const COMMANDS: CommandSpec[] = [
     description: mode === "ignore" ? "Leave an MCP server to the agent: capture skips it and render stops owning it" : "Take an MCP server off an agent's ignore list",
     handler: (inv, [item], o) => ignoreCommand(inv, mode, item!, o.agent as string[]),
   })),
+  {
+    name: "mcp",
+    description: "Define MCP servers",
+    subcommands: [
+      {
+        name: "set", args: "<name> [command...]",
+        description: "Create or update an MCP server: a command after --, or --url for a remote server",
+        options: [
+          ...TARGET!,
+          ["--env <name>", "A credential name the server reads; repeat for more", "list"],
+          ["--sensitive", "Mark the server sensitive, so it needs named repos"],
+          ["--no-sensitive", "Take the sensitive mark off"],
+          ["--url <url>", "The server's URL, for a remote server"],
+          ["--oauth", "Sign the remote server in with OAuth"],
+          ["--client-id <id>", "The OAuth client id"],
+          ["--callback-port <n>", "The OAuth callback port"],
+          ["--scope <scope>", "An OAuth scope; repeat for more", "list"],
+          ["--client-secret <name>", "The credential name that holds the OAuth client secret"],
+        ],
+        handler: (inv, [name, ...command], o) => mcpSet(inv, name!, {
+          command, url: o.url as string | undefined, oauth: !!o.oauth, clientId: o.clientId as string | undefined,
+          callbackPort: o.callbackPort as string | undefined, scope: o.scope as string[], clientSecret: o.clientSecret as string | undefined,
+          env: o.env as string[], sensitive: o.sensitive as boolean | undefined, agent: o.agent as string[], repo: o.repo as string[],
+        }),
+      },
+    ],
+  },
   { name: "new", args: "<skill>", options: TARGET, description: "Create a skill in the library", handler: (inv, [name], o) => newSkill(inv, name!, targets(o)) },
   { name: "adopt", args: "<path>", description: "Adopt a skill folder into the library", handler: (inv, [path]) => adoptPath(inv, path!) },
   { name: "retire", args: "<skill>", description: "Retire a skill and remove its managed links", handler: (inv, [name]) => retire(inv, name!) },

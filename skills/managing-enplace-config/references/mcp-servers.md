@@ -8,12 +8,18 @@ Pick one of two paths:
 
 1. **Capture from an agent.** Add the server in one agent at user scope (for Claude Code, `claude mcp add --scope user <name> ...`), then run `enplace sync`. Capture writes `[mcp.<name>]` reaching every agent everywhere and moves `env` and client-secret values into this device's credential store. Narrow reach afterward with `only` or `deny`.
    - Capture refuses credentials embedded inside the URL, args, or headers (`capture_secret_inline`, pass them via an env var instead).
-   - Capture skips commands with an absolute path outside the home folder, starting with `./` or `../`, or requiring a native `cwd`. Define those by hand via path 2.
-2. **Define by hand.** Write `[mcp.<name>]` in `enplace.toml` with `agents` and `repos` keys (omitting them means everywhere, which a `sensitive = true` server cannot have). Sync does not commit hand edits to `enplace.toml`, so commit and push in the skills repo, then run `enplace sync`.
+   - Capture skips commands with an absolute path outside the home folder, starting with `./` or `../`, or requiring a native `cwd`. Define those with path 2.
+2. **Define with `mcp set`.** Everything after a bare `--` is the command and its arguments, so put `--yes`, `--json`, and `--dry-run` before it.
+   - Local command: `enplace mcp set <name> [--agent <id>]... [--repo <repo>]... [--env <NAME>]... [--sensitive] -- <command> [args...]`
+   - Remote server: `enplace mcp set <name> --url <url> [--oauth] [--client-id <id>] [--callback-port <n>] [--scope <scope>]... [--client-secret <NAME>]`. Any OAuth option writes the `oauth` table, and `--oauth` alone writes `oauth = {}`.
+   - On a new server, `--agent` and `--repo` set its reach as `give` does. With neither it reaches every agent and scope, which prints a plan, and a `--sensitive` server needs `--repo`.
+   - `--env` and `--client-secret` take credential names only. A value in an argument or the URL is refused with `policy_invalid`. Never put a secret value in the command; ask the user to run `enplace secret set <NAME>`.
 
 ## Editing an existing server
 
-To change a server's `command`, `args`, `url`, `env` names, `oauth`, or `native.<agent>`, edit its `[mcp.<name>]` table in `enplace.toml`, commit and push in the skills repo, then run `enplace sync`.
+Run `enplace mcp set <name>` with only the fields to change: a command after `--`, `--url`, `--env`, `--sensitive` or `--no-sensitive`, or an OAuth option. Other definition fields, the reach, `skills`, and `native.<agent>` tables stay as written. `--env` and `--scope` replace the whole list, and giving a command to a url server (or `--url` to a command server) removes the other form's fields. `--agent` and `--repo` are refused on an existing server; use `give`, `only`, or `deny` to change its reach.
+
+Edit a server's `native.<agent>` tables and `skills` by hand in its `[mcp.<name>]` table in `enplace.toml`, commit and push in the skills repo, then run `enplace sync`.
 
 ## Secrets, sign-in, restore, and ignore
 
