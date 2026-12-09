@@ -7,7 +7,7 @@ export type Span = { text: string } | { time: string } | { code: string; copy: b
 export const COMMANDS: Readonly<Record<string, string>> = {
   give: "<item>", only: "<item>", deny: "<item>", revoke: "<item>", fmt: "", ignore: "<item>", unignore: "<item>", new: "<skill>", adopt: "<path>",
   retire: "<skill>", install: "<repo-url>", "group add": "<name>", "group edit": "<name>", "group remove": "<name>", sync: "", "export-patch": "<skill>",
-  status: "", park: "[files...]", login: "<server>", restore: "<server>", explain: "<item>", matrix: "", log: "", import: "", "install-device": "<repo-url>",
+  status: "", park: "[files...]", login: "<server>", restore: "<server>", explain: "<item>", matrix: "", log: "", import: "", "install-device": "<repo-url>", "mcp set": "<name> [command...]",
   "source add": "<alias> <repo>", "source remove": "<alias>", "source on": "<alias>", "source off": "<alias>", "source mode": "<alias>",
   "source update": "<alias>", "source diff": "<alias>", "secret set": "<name>", "memory install": "<repo-url>", "memory sync": "", "memory status": "",
   "memory check-store": "<id>", "memory conflicts list": "", "memory conflicts show": "<conflict>", "memory conflicts resolve": "<conflict>",

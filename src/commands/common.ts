@@ -217,7 +217,8 @@ export function entryLocation(ws: Pick<Workspace, "text" | "policy">, ref: Entry
 }
 
 // Before and after text of the entry an edit changed, for the Changed lines.
-export const entryChange = (before: string, after: string, item: string) => ({ before: entrySource(before, item), after: entrySource(after, item) });
+export const entryChange = (before: string, after: string, item: string, whole = false) =>
+  ({ before: entrySource(before, item, whole), after: entrySource(after, item, whole) });
 
 export const externalOf = (ws: Pick<Workspace, "inventory">): Record<string, Readonly<External>> => externalUnion(ws.inventory);
 
@@ -312,7 +313,8 @@ export function checkItem(ws: Workspace, item: string): Result | null {
   const bare = known.map((k) => k.replace(/^[a-z]+:/, ""));
   const bareHit = closest(item.replace(/^[a-z]+:/, ""), bare);
   const hit = closest(item, known) ?? (bareHit ? known[bare.indexOf(bareHit)]! : null);
-  return unknown("item", item, hit, `the item definitions in ${POLICY_FILE}`);
+  const where = `the item definitions in ${POLICY_FILE}`;
+  return unknown("item", item, hit, parsed?.kind === "mcp" ? `${where}, or run ${NAME} mcp set ${parsed.name} to define the server` : where);
 }
 
 export function knownAgents(ws: Workspace): string[] {
@@ -426,3 +428,16 @@ export function quoteArg(a: string): string {
 }
 
 export const commandLine = (argv: string[]) => [NAME, ...argv.map(quoteArg)].join(" ");
+
+// A bare -- ends the flags and what follows is a server command, so a flag added or dropped sits before it.
+const flagEnd = (argv: string[]) => (argv.includes("--") ? argv.indexOf("--") : argv.length);
+
+export const withFlag = (argv: string[], flag: string) => {
+  const end = flagEnd(argv);
+  return argv.slice(0, end).includes(flag) ? argv : [...argv.slice(0, end), flag, ...argv.slice(end)];
+};
+
+export const withoutFlag = (argv: string[], flag: string) => {
+  const end = flagEnd(argv);
+  return [...argv.slice(0, end).filter((a) => a !== flag), ...argv.slice(end)];
+};

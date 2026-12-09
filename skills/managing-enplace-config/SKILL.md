@@ -11,7 +11,7 @@ description: Use for any request about coding agents' (Claude Code, Codex, Pi, A
 
 - Never edit an agent's own config (`~/.claude.json`, `.claude/settings*.json`, `.mcp.json`, `~/.codex/config.toml`, `.codex/config.toml`, Pi's `mcp-adapter.json` and `settings.json`, `~/.gemini/config/`), an agent's skills folder (`.claude/skills`, `.agents/skills`, `~/.gemini/config/skills`), or files inside the memory repo clone.
 - Never remove, disable, or edit a server inside an agent (`claude mcp remove`, settings toggles). Local removal disables the server on this device only, and editing a managed server causes a conflict. The sole allowed native step is adding a server not yet in policy (see [references/mcp-servers.md](references/mcp-servers.md)).
-- Edit by hand only `[mcp.<name>]` definitions in `enplace.toml`, skill files in the library, and `memory.toml` settings no CLI command covers. Always change where an item is on through CLI commands.
+- Define or change a server with `enplace mcp set`. Edit by hand only `native.<agent>` and `skills` keys in an `[mcp.<name>]` table, skill files in the library, and `memory.toml` settings no CLI command covers. Always change where an item is on through CLI commands.
 - Use only commands documented in this skill or `enplace <command> --help`. Never invent subcommands or flags.
 
 ## Command contract
@@ -36,6 +36,7 @@ Target commands with repeatable `--agent <id>` (`claude`, `codex`, `pi`, `antigr
 | Keep an item on only there, off elsewhere | `enplace only <item> [--agent <id>] [--repo <repo>]` |
 | Turn an item off for agents or repos, on elsewhere | `enplace deny <item> [--agent <id>] [--repo <repo>]` **(plan when no `--agent` limits it)** |
 | Turn an item off for every agent everywhere | `enplace deny <item>` **(plan)** |
+| Define or change an MCP server | `enplace mcp set <name> [--agent <id>] [--repo <repo>] -- <command> [args...]` or `enplace mcp set <name> --url <url>` **(plan when a new server reaches more than one repo or every scope, or is sensitive)** |
 | Stop managing an item (deletes definition for `mcp:` and `source:`) | `enplace revoke <item>` |
 | Explain why an agent has or lacks an item | `enplace explain <item> [--agent <id>] [--repo <repo>]` |
 | Show every item by agent and scope | `enplace matrix [--agent <id>]` or `enplace matrix [--repo <repo>]` |
