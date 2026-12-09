@@ -37,14 +37,14 @@ const policy = (repo: string, pin: string, layout: "adjacent" | "apart" | "unfol
 // device() writes the clone path raw into TOML, which a Windows path's backslashes break.
 const dev = (name: string, bare: string) => {
   const d = device(root, name, bare);
-  writeFileSync(join(d.home, ".config/agentcfg/device.toml"), `device = "${name}"\nrepo = ${JSON.stringify(d.clone)}\nsearch_roots = []\n`);
+  writeFileSync(join(d.home, ".config/enplace/device.toml"), `device = "${name}"\nrepo = ${JSON.stringify(d.clone)}\nsearch_roots = []\n`);
   return d;
 };
 const syncOn = (d: Dev) => (d.use(), sync({ scope: "all", quiet: false }, d.deps()));
 const sh = (d: Dev, ...argv: string[]) => (d.use(), run([...argv, "--yes"], d.deps()));
 const DEAD = "http://127.0.0.1:9/x.git";
-const policyOf = (d: Dev) => readFileSync(join(d.clone, "agentcfg.toml"), "utf8");
-const sharedSource = (bare: string) => parsePolicy(git(bare, "show", "main:agentcfg.toml"), ["beta"]).policy.sources["matt"];
+const policyOf = (d: Dev) => readFileSync(join(d.clone, "enplace.toml"), "utf8");
+const sharedSource = (bare: string) => parsePolicy(git(bare, "show", "main:enplace.toml"), ["beta"]).policy.sources["matt"];
 const servedPin = (d: Dev) => realpathSync(join(d.home, ".claude", "skills", "grilling"));
 
 // Two synced devices on a source pinned one commit behind its head; b is offline when the race starts.
@@ -87,7 +87,7 @@ describe("a followed source when two devices race", { timeout: 60_000 }, () => {
     expect(r.needsYou.map((n) => n.reason_code)).not.toContain("diverged_clone");
     const wantPin = want.pin === "head" ? head : rolledBack;
     expect(sharedSource(bare)).toMatchObject({ pin: wantPin, follow: want.follow });
-    const shared = parsePolicy(git(bare, "show", "main:agentcfg.toml"), ["beta"]).policy;
+    const shared = parsePolicy(git(bare, "show", "main:enplace.toml"), ["beta"]).policy;
     expect("skill:beta" in shared.reach).toBe(want.beta);
     expect(servedPin(b)).toContain(join("pins", wantPin));
   });
@@ -113,12 +113,12 @@ describe("a followed source when two devices race", { timeout: 60_000 }, () => {
     const a = dev("a", bare);
     const b = dev("b", bare);
     b.use();
-    writeFileSync(join(a.clone, "agentcfg.toml"), followed.replace("follow = true\n", ""));
-    git(a.clone, "commit", "-qam", "agentcfg: source:matt stopped following main");
+    writeFileSync(join(a.clone, "enplace.toml"), followed.replace("follow = true\n", ""));
+    git(a.clone, "commit", "-qam", "enplace: source:matt stopped following main");
     git(a.clone, "push", "-q");
 
-    writeFileSync(join(b.clone, "agentcfg.toml"), followed.replace(p1, p2));
-    const res = await commitAndPush(b.clone, `agentcfg: sync from b: source_follow source:matt\n\nAgentcfg-Follow: matt ${p1} ${p2}`, ["agentcfg.toml"]);
+    writeFileSync(join(b.clone, "enplace.toml"), followed.replace(p1, p2));
+    const res = await commitAndPush(b.clone, `enplace: sync from b: source_follow source:matt\n\nEnplace-Follow: matt ${p1} ${p2}`, ["enplace.toml"]);
     expect(res.pushed).toBe(true);
     expect(sharedSource(bare)).toMatchObject({ pin: p1, follow: false });
   });
@@ -134,8 +134,8 @@ describe("a followed source when two devices race", { timeout: 60_000 }, () => {
       } else {
         const text = policyOf(b);
         const { skills: _s, ...fields } = parsePolicy(text, []).policy.sources["matt"]!;
-        writeFileSync(join(b.clone, "agentcfg.toml"), writeSource(text, "matt", { ...fields, pin: head, native: { codex: "matt@x" } }));
-        git(b.clone, "commit", "-qam", `agentcfg: sync from b: source_follow source:matt\n\nAgentcfg-Follow: matt ${pinned} ${head}`);
+        writeFileSync(join(b.clone, "enplace.toml"), writeSource(text, "matt", { ...fields, pin: head, native: { codex: "matt@x" } }));
+        git(b.clone, "commit", "-qam", `enplace: sync from b: source_follow source:matt\n\nEnplace-Follow: matt ${pinned} ${head}`);
       }
       expect(policyOf(b)).toContain("matt@x");
 
@@ -156,7 +156,7 @@ describe("a followed source when two devices race", { timeout: 60_000 }, () => {
       git(b.clone, "config", "--unset", "user.name");
       git(b.clone, "config", "--unset", "user.email");
       await sh(b, "source", "update", "matt");
-      expect(git(b.clone, "status", "--porcelain")).toContain("agentcfg.toml");
+      expect(git(b.clone, "status", "--porcelain")).toContain("enplace.toml");
       expect(policyOf(b)).toContain(head);
 
       git(b.clone, "config", "user.name", "b");
@@ -172,8 +172,8 @@ describe("a followed source when two devices race", { timeout: 60_000 }, () => {
     reconnect();
     const text = policyOf(a);
     const { skills: _s, ...fields } = parsePolicy(text, []).policy.sources["matt"]!;
-    writeFileSync(join(a.clone, "agentcfg.toml"), writeSource(text, "matt", { ...fields, follow: false, native: { codex: "matt@x" } }));
-    git(a.clone, "commit", "-qam", "agentcfg: Updated source:matt's native settings");
+    writeFileSync(join(a.clone, "enplace.toml"), writeSource(text, "matt", { ...fields, follow: false, native: { codex: "matt@x" } }));
+    git(a.clone, "commit", "-qam", "enplace: Updated source:matt's native settings");
     git(a.clone, "push", "-q");
 
     const r = await syncOn(b);

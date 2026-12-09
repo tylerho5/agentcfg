@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { inlineCredential, parsePolicy } from "../../src/policy/parse.js";
 
-const contract = readFileSync(new URL("../fixtures/agentcfg.toml", import.meta.url), "utf8");
+const contract = readFileSync(new URL("../fixtures/enplace.toml", import.meta.url), "utf8");
 const library = [
   "pr", "grill-with-docs", "code-review-checks", "to-spec", "brand-guidelines",
   "webapp-testing", "theme-factory", "bug-report",

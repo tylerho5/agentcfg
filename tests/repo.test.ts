@@ -18,7 +18,7 @@ function setup() {
     return dir;
   };
   const a = clone("a");
-  writeFileSync(join(a, "agentcfg.toml"), "# seed\n");
+  writeFileSync(join(a, "enplace.toml"), "# seed\n");
   git(a, "add", "-A");
   git(a, "commit", "-q", "-m", "seed");
   git(a, "push", "-q", "-u", "origin", "main");
@@ -59,7 +59,7 @@ describe("pull", () => {
     const { a, b } = setup();
     write(a, "x.txt", "x");
     await commitAndPush(a, "add x");
-    write(b, "agentcfg.toml", "# edited\n");
+    write(b, "enplace.toml", "# edited\n");
     expect((await pull(b)).state).toBe("dirty");
     expect(existsSync(join(b, "x.txt"))).toBe(false);
   });
@@ -68,7 +68,7 @@ describe("pull", () => {
     const { a, b } = setup();
     write(a, "x.txt", "x");
     await commitAndPush(a, "add x");
-    write(b, "agentcfg.toml", "# edited\n");
+    write(b, "enplace.toml", "# edited\n");
     expect(await remoteMoved(b)).toBe(true);
     expect((await pull(b)).state).toBe("dirty");
     expect(await remoteMoved(b)).toBe(false);
@@ -159,15 +159,15 @@ describe("commitAndPush", () => {
 
   it("aborts the rebase and reports when the retry conflicts", async () => {
     const { a, b, remote } = setup();
-    write(a, "agentcfg.toml", "a\n");
+    write(a, "enplace.toml", "a\n");
     await commitAndPush(a, `${NAME}: a edit`);
-    write(b, "agentcfg.toml", "b\n");
+    write(b, "enplace.toml", "b\n");
     const r = await commitAndPush(b, `${NAME}: b edit`);
     expect(r.pushed).toBe(false);
     expect(r.reason).toMatch(/conflict/i);
     expect(existsSync(join(b, ".git", "rebase-merge"))).toBe(false);
     expect(git(b, "rev-parse", "HEAD")).toBe(r.commit);
-    expect(git(remote, "show", "main:agentcfg.toml")).toBe("a");
+    expect(git(remote, "show", "main:enplace.toml")).toBe("a");
   });
 
   it("returns pushed false when offline", async () => {

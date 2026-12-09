@@ -7,8 +7,8 @@
    (hold), it captures the native surface, plans a reconcile and runs the
    claude CLI (remove, add-json), whose calls may fail for a bounded number of
    calls. Two environment events change the surface between runs: the user
-   removes an entry they no longer want, and claude puts an entry agentcfg
-   owns back on the surface. The question is whether an absence agentcfg
+   removes an entry they no longer want, and claude puts an entry enplace
+   owns back on the surface. The question is whether an absence enplace
    caused (a remove whose add failed) is ever captured as the user's removal,
    and whether a genuine user removal is captured rather than swallowed.
 
@@ -46,7 +46,7 @@
                                   names (560), then setOwned (562)
      src/agents/claude.ts:37-46   claudeCurrent: an unreadable file, or ENOENT
                                   with nothing owned, falls back to what
-                                  agentcfg owns, so an absent file reads as an
+                                  enplace owns, so an absent file reads as an
                                   absent entry
      src/agents/claude.ts:71-79   the remove loop for names the policy drops
      src/agents/claude.ts:80-107  for each r.set name: the present-check remove
@@ -57,10 +57,10 @@
      src/exec.ts:83               commandMissing: a thrown ENOENT is the same
                                   absent-entry outcome as a non-zero exit
 
-   Hash classes: "v1" is the definition agentcfg owns, "v2" the definition
-   agentcfg.toml asks for, "none" no entry. The model stores classes, not
+   Hash classes: "v1" is the definition enplace owns, "v2" the definition
+   enplace.toml asks for, "none" no entry. The model stores classes, not
    hashes, because every comparison in the code is equality. A present entry
-   is always the one agentcfg owns: a foreign definition (a hand edit) is a
+   is always the one enplace owns: a foreign definition (a hand edit) is a
    reconcile conflict, not a state this protocol reaches.
 
    Variables:
@@ -110,12 +110,12 @@
      residual gap listed below. A removal of a name the policy no longer gives
      needs no deny rule and is not modelled as a user removal.
    - A user removal is permanent: the model has no hand re-add of an unowned
-     absence. Reappear covers claude putting back the entry agentcfg owns.
+     absence. Reappear covers claude putting back the entry enplace owns.
    - Init starts each name either owned and present as v1 (n in OwnedAtStart)
      or absent and unowned, the two states a device can be in before a sync.
    - A native entry returns on its own (Reappear): claude rewrites
      ~/.claude.json while sessions run, so a hand or session add can put back
-     the definition agentcfg owns. It only happens between runs, and only for
+     the definition enplace owns. It only happens between runs, and only for
      an owned absence that carries a marker.
    - Drop (the user deletes the definition or the rule that gives it) is an
      environment step between runs and is permanent. It is modelled only for a
@@ -132,7 +132,7 @@
      and the retry installs v2 over the absence. Shipped reachable (a stranded
      entry, claude puts it back, the user deletes it again, and the next sync
      is the first to read the surface). No variant of the protocol can tell it
-     from agentcfg's own pending add, so it is a gap, not a property violation.
+     from enplace's own pending add, so it is a gap, not a property violation.
    - capture's give/adopt and conflict paths (capture.ts:213-287), so a foreign
      entry never reaches render and reconcile's collide, hand and stuck
      branches stay unreachable. A present entry is always the owned one.
@@ -193,7 +193,7 @@ Init ==
 Desired(n) == policy[n] = "given"
 Absent(n) == native[n] = "none"
 OwnedAbsent(n) == owned[n] # "none" /\ Absent(n)
-\* an owned absence agentcfg caused: its remove succeeded and its add failed
+\* an owned absence enplace caused: its remove succeeded and its add failed
 MarkedAbsence(n) == OwnedAbsent(n) /\ pending[n]
 \* an owned absence nothing marks: the user removed the entry
 UnmarkedAbsence(n) == OwnedAbsent(n) /\ pending[n] = FALSE
@@ -460,7 +460,7 @@ NoMarkedHold ==
     \A n \in Names : n \in heldNames => pending[n] = FALSE
 
 \* A genuine user removal is recorded, not re-added: once the user has removed
-\* an entry, agentcfg never installs the wanted definition over it.
+\* an entry, enplace never installs the wanted definition over it.
 NoReAddUserRemoval ==
   \A n \in Names : userRemoved[n] => native[n] # "v2"
 

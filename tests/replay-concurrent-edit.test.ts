@@ -28,7 +28,7 @@ function pair() {
 
 // Both clones add a [plugins] entry, so a rebase conflicts and the semantic replay runs.
 function ownPolicyCommit(clone: string, item: string) {
-  const file = join(clone, "agentcfg.toml");
+  const file = join(clone, "enplace.toml");
   writeFileSync(file, setReach(readFileSync(file, "utf8"), item, nowhere()));
   git(clone, "commit", "-qam", `${NAME}: deny ${item}`);
 }
@@ -53,7 +53,7 @@ it("keeps an edit made during the fetch when replay lands the local commits", as
   expect((await pull(b)).state).toBe("ahead");
   expect(readFileSync(join(b, "pr", "SKILL.md"), "utf8")).toBe(`skill\n${EDIT}`);
   expect(git(b, "status", "--porcelain")).toBe("M pr/SKILL.md");
-  const policy = readFileSync(join(b, "agentcfg.toml"), "utf8");
+  const policy = readFileSync(join(b, "enplace.toml"), "utf8");
   expect(policy).toContain("one = { agents = [] }");
   expect(policy).toContain("two = { agents = [] }");
 }, 30_000);
@@ -77,14 +77,14 @@ it("keeps an edit made during a rejected push when the retry replays the commit"
   const { bare, a, b } = pair();
   ownPolicyCommit(a, "plugin:one");
   git(a, "push", "-q");
-  const file = join(b, "agentcfg.toml");
+  const file = join(b, "enplace.toml");
   writeFileSync(file, setReach(readFileSync(file, "utf8"), "plugin:two", nowhere()));
   during(b, "receivepack", appendTo(join(b, "pr", "SKILL.md")));
 
-  const r = await commitAndPush(b, `${NAME}: deny plugin:two`, ["agentcfg.toml"]);
+  const r = await commitAndPush(b, `${NAME}: deny plugin:two`, ["enplace.toml"]);
   expect(r.pushed).toBe(true);
   expect(readFileSync(join(b, "pr", "SKILL.md"), "utf8")).toBe(`skill\n${EDIT}`);
-  const pushed = git(bare, "show", "main:agentcfg.toml");
+  const pushed = git(bare, "show", "main:enplace.toml");
   expect(pushed).toContain("one = { agents = [] }");
   expect(pushed).toContain("two = { agents = [] }");
 }, 30_000);

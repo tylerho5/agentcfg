@@ -34,7 +34,7 @@ describe("A3: a failed destination is unchanged, not an applied config effect", 
     expect(claude).toMatchObject({ state: "unchanged", after: claude?.before });
     expect(rows.some((e) => e.state === "applied" && e.after === "enabled")).toBe(false);
     expect(out.needs_you.map((n) => n.reason_code)).toContain("mcp_failed");
-    const journal = (() => { try { return readFileSync(join(fx.home, ".config", "agentcfg", "journal.jsonl"), "utf8"); } catch { return ""; } })();
+    const journal = (() => { try { return readFileSync(join(fx.home, ".config", "enplace", "journal.jsonl"), "utf8"); } catch { return ""; } })();
     const events = journal.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
     expect(events.filter((e) => e.event === "applied" && e.item === "mcp:exa")).toEqual([]);
   });
@@ -48,7 +48,7 @@ it("reports pending config writes rendered during an explicit adoption", async (
 
   const r = await cmd("adopt", skill, "--json");
   const out = json(r.stdout);
-  const journal = readFileSync(join(fx.home, ".config", "agentcfg", "journal.jsonl"), "utf8")
+  const journal = readFileSync(join(fx.home, ".config", "enplace", "journal.jsonl"), "utf8")
     .trim().split("\n").map((line) => JSON.parse(line));
   expect(journal).toContainEqual(expect.objectContaining({ event: "applied", item: "mcp:datadog", layer: "config" }));
   expect(out.effect).toContainEqual(expect.objectContaining({ item: "mcp:datadog", layer: "config", state: "applied" }));
@@ -61,7 +61,7 @@ it("journals the source row an explicit adoption reports", async () => {
   writeFileSync(join(skill, "SKILL.md"), "---\nname: incoming-skill\ndescription: Test\n---\nTest\n");
 
   const out = json((await cmd("adopt", skill, "--json")).stdout);
-  const journal = readFileSync(join(fx.home, ".config", "agentcfg", "journal.jsonl"), "utf8")
+  const journal = readFileSync(join(fx.home, ".config", "enplace", "journal.jsonl"), "utf8")
     .trim().split("\n").map((line) => JSON.parse(line));
   const rows = (rs: { item: string; agent: string; layer: string; state: string }[]) =>
     rs.filter((e) => e.item === "skill:incoming-skill" && e.state !== "unchanged").map((e) => `${e.layer}|${e.agent}`).sort();

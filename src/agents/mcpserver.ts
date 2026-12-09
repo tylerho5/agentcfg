@@ -47,7 +47,7 @@ export interface McpView {
   owned: Hashes;
   fixed?: string[];
   edited?: boolean;
-  // names inside the block agentcfg writes
+  // names inside the block enplace writes
   region?: string[];
 }
 
@@ -58,14 +58,14 @@ export interface McpWrite {
   own: Hashes;
   // per-checkout "off" stubs for servers defined at user scope
   hide?: { set: string[]; remove: string[] };
-  // entries inside the block that agentcfg no longer owns: kept in the file, outside the block
+  // entries inside the block that enplace no longer owns: kept in the file, outside the block
   release?: string[];
-  // entries agentcfg did not write that the policy turns off here: removed wherever they sit in the file
+  // entries enplace did not write that the policy turns off here: removed wherever they sit in the file
   strip?: string[];
 }
 
 // One native file format. view() reads what is there; write() returns the new text (undefined keeps, null deletes).
-// A codec with stamp() owns a block: edited = the block differs from the stamp of what agentcfg last wrote.
+// A codec with stamp() owns a block: edited = the block differs from the stamp of what enplace last wrote.
 // fixed: names present outside that block, which write() cannot set or remove.
 export interface McpFileCodec {
   view(text: string | null, owned: Hashes, stamp?: string, hidden?: string[]): McpView;

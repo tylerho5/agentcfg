@@ -1,6 +1,6 @@
 # Policy reference
 
-`agentcfg.toml` sits at the root of your skills git repo. Skill folders live in the same repo.
+`enplace.toml` sits at the root of your skills git repo. Skill folders live in the same repo.
 
 ## Example policy
 
@@ -31,10 +31,10 @@ superpowers = { agents = ["claude"] }
 
 ## Managed vs unmanaged items
 
-Every item `agentcfg` manages has one entry in `[skills]`, `[mcp.<name>]`, `[sources.<alias>]`, or `[plugins]`.
+Every item `enplace` manages has one entry in `[skills]`, `[mcp.<name>]`, `[sources.<alias>]`, or `[plugins]`.
 
 - An item with an entry is **managed**. It is on where its entry reaches and off everywhere else.
-- An item with no entry is **unmanaged**. `agentcfg` leaves it as the agent has it.
+- An item with no entry is **unmanaged**. `enplace` leaves it as the agent has it.
 
 CLI commands address items with a type prefix: `skill:<name>`, `mcp:<name>`, `plugin:<name>`, or `source:<alias>`.
 
@@ -73,15 +73,15 @@ requesting-code-review = { on = [
 
 ### Adding a new agent
 
-When a new agent is added to `agentcfg`, it is automatically included in every `"all"` and `except` entry and excluded from every explicit list entry.
+When a new agent is added to `enplace`, it is automatically included in every `"all"` and `except` entry and excluded from every explicit list entry.
 
 ## Retired skills
 
-`agentcfg retire <skill>` marks a skill entry with `lifecycle = "retired"` and a `since` date, and removes its managed links. A retired skill cannot carry reach keys (`agents`, `repos`, `on`, or `repo_copy`).
+`enplace retire <skill>` marks a skill entry with `lifecycle = "retired"` and a `since` date, and removes its managed links. A retired skill cannot carry reach keys (`agents`, `repos`, `on`, or `repo_copy`).
 
 ## Parser validation rules
 
-The parser rejects `agentcfg.toml` if it contains any of these:
+The parser rejects `enplace.toml` if it contains any of these:
 
 - A legacy `[[rule]]`, `[targets]`, or `[bundles]` table.
 - Reach keys on a retired skill.

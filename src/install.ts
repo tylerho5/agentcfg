@@ -24,8 +24,8 @@ import { sync, type SyncDeps } from "./sync.js";
 import { parsePolicyAt } from "./sources/catalog.js";
 import { packageVersion } from "./version.js";
 
-export const BUNDLED_SKILL = "managing-agent-config";
-export const BUNDLED_STAMP = ".agentcfg.json";
+export const BUNDLED_SKILL = "managing-enplace-config";
+export const BUNDLED_STAMP = ".enplace.json";
 
 export interface InstallDeps extends SyncDeps {
   platform?: NodeJS.Platform;

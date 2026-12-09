@@ -39,7 +39,7 @@ export interface JsonOverride {
   agent: string;
   // map entries written "on" instead of "off"
   on?: string[];
-  // set when the file is tracked and agentcfg edits it under skip-worktree
+  // set when the file is tracked and enplace edits it under skip-worktree
   overlay?: Overlaid;
   // the kind of item each entry names; skill when absent
   item?: "mcp";
@@ -66,7 +66,7 @@ export interface PluginWant {
   on: boolean;
 }
 
-// One plugin settings file of one agent. In a checkout, entries agentcfg owns that `want` drops are removed, except `keep`,
+// One plugin settings file of one agent. In a checkout, entries enplace owns that `want` drops are removed, except `keep`,
 // which stay owned and as the file has them; at user scope, `restore` puts back the recorded prior value and `drop` forgets
 // the prior of a plugin gone from this device.
 export interface PluginAction {
@@ -107,7 +107,7 @@ export const readOwned = (state: State, file: string, key: string): string[] => 
     return [];
   }
 };
-// The owned map entries agentcfg wrote "on"; it wrote the others "off".
+// The owned map entries enplace wrote "on"; it wrote the others "off".
 export const onKey = (key: string) => `${key}:on`;
 const writeOwned = (state: State, file: string, key: string, owned: string[], on = readOwned(state, file, onKey(key))) => {
   const put = (k: string, v: string[]) => {
@@ -240,7 +240,7 @@ export async function planOverrides(
     if (!wants.has(id)) wants.set(id, { file, key, shape, entries: new Set(), hide: new Set(), on: new Set(), tracked, agent, wt, ...(item ? { item } : {}) });
     return wants.get(id)!;
   };
-  // Servers the checkout's own .mcp.json defines that the policy turns off for the agent here; agentcfg's own entries excluded.
+  // Servers the checkout's own .mcp.json defines that the policy turns off for the agent here; enplace's own entries excluded.
   const repoMcpOff = (a: string, wt: string, source: string): string[] => {
     const file = join(wt, source);
     let names: string[];
@@ -371,7 +371,7 @@ export interface AdoptOverridesResult {
   needsYou: NeedsYou[];
 }
 
-// Map entries count when they hold the given value, or either value agentcfg writes.
+// Map entries count when they hold the given value, or either value enplace writes.
 function jsonEntries(text: string, key: string, value?: (e: string) => string): string[] {
   const doc: unknown = JSON.parse(text);
   const v = typeof doc === "object" && doc !== null ? (doc as Record<string, unknown>)[key] : undefined;
@@ -457,7 +457,7 @@ function editJson(a: JsonOverride, owned: string[], ownedOn: string[]): JsonEdit
       if (had !== undefined && (typeof had !== "object" || had === null || Array.isArray(had))) throw new Error(`${a.key} is not an object`);
       const m = (had as Record<string, unknown> | undefined) ?? {};
       const val = (e: string) => (a.on?.includes(e) ? "on" : "off");
-      // An owned entry that still holds the value agentcfg wrote may switch between "off" (a repo hide) and "on" (a fallback shown).
+      // An owned entry that still holds the value enplace wrote may switch between "off" (a repo hide) and "on" (a fallback shown).
       const ours = (e: string) => owned.includes(e) && m[e] === (ownedOn.includes(e) ? "on" : "off");
       const hand = a.entries.filter((e) => owned.includes(e) && !ours(e));
       const out = { ...m };
@@ -648,7 +648,7 @@ export function readPrior(state: State, agent: string, id: string): Prior | null
 }
 
 const wroteKey = (file: string) => `pluginwrote:${file}`;
-// The value agentcfg last wrote for each plugin entry it owns in a checkout file.
+// The value enplace last wrote for each plugin entry it owns in a checkout file.
 export function readWrote(state: State, file: string): Record<string, boolean> {
   try {
     const v = JSON.parse(state.keys[wroteKey(file)] ?? "{}") as unknown;
@@ -678,7 +678,7 @@ function objectDoc(cur: string | null): { base: string; doc: Record<string, unkn
   return { base, doc };
 }
 
-// The file text with `key` set to `next`, or null when that leaves an empty object in a file agentcfg may remove.
+// The file text with `key` set to `next`, or null when that leaves an empty object in a file enplace may remove.
 function withMember(cur: string | null, base: string, doc: Record<string, unknown>, key: string, next: unknown, mayRemove: boolean): string | null | undefined {
   if (next === undefined && Object.keys(doc).every((k) => k === key)) return cur === null ? undefined : mayRemove ? null : setMember(base, key, undefined);
   return setMember(base, key, next);
@@ -706,12 +706,12 @@ async function applyPluginCheckout(a: PluginAction, state: State, out: OverrideR
   let hand: PluginWant[] = [];
   let handEdited = false;
   const hashKey = `codex:${a.file}:${PLUGINS_PART}`;
-  // Under an overlay an entry the repo's version has is the repo's: agentcfg may change it, and undo copies it back.
+  // Under an overlay an entry the repo's version has is the repo's: enplace may change it, and undo copies it back.
   const baseText = a.overlay ? await blobText(a.overlay.worktree, a.overlay.base) : null;
   if (a.overlay && baseText === null) throw new Error(`could not read the repo's version of ${a.file}`);
-  // codex entries agentcfg sets in place, outside its region
+  // codex entries enplace sets in place, outside its region
   let placed: PluginWant[] = [];
-  // An entry the file already had, and agentcfg did not write, stays the user's.
+  // An entry the file already had, and enplace did not write, stays the user's.
   const claim = (present: boolean, w: PluginWant, equal: boolean, repos = false) => {
     if (owned.includes(w.id) || !present || repos) mine.push(w);
     else if (!equal) hand.push(w);

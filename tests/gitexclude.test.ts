@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mergeExclude } from "../src/gitexclude.js";
 
-const M = "agentcfg";
+const M = "enplace";
 const BEGIN = `# ${M} managed begin\n`;
 const END = `# ${M} managed end\n`;
 
@@ -32,9 +32,9 @@ describe("mergeExclude", () => {
   });
 
   it("replaces a CRLF block in place without adding a second one", () => {
-    const crlf = "# mine\r\n# agentcfg managed begin\r\n/a\r\n# agentcfg managed end\r\n/after\r\n";
+    const crlf = "# mine\r\n# enplace managed begin\r\n/a\r\n# enplace managed end\r\n/after\r\n";
     expect(mergeExclude(crlf, ["/b"], M)).toBe(
-      "# mine\r\n# agentcfg managed begin\r\n/b\r\n# agentcfg managed end\r\n/after\r\n",
+      "# mine\r\n# enplace managed begin\r\n/b\r\n# enplace managed end\r\n/after\r\n",
     );
     expect(mergeExclude(crlf, [], M)).toBe("# mine\r\n/after\r\n");
   });

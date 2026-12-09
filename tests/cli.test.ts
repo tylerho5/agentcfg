@@ -73,7 +73,7 @@ function setup() {
   const seed = join(dir, "seed");
   git(dir, "init", "-q", "-b", "main", seed);
   git(seed, "remote", "add", "origin", bare);
-  writeFileSync(join(seed, "agentcfg.toml"), POLICY);
+  writeFileSync(join(seed, "enplace.toml"), POLICY);
   mkdirSync(join(seed, "devices"));
   writeFileSync(join(seed, "devices/macbook.toml"), INVENTORY);
   for (const s of ["pr", "to-spec", "grill-with-docs"]) skill(seed, s);
@@ -121,8 +121,8 @@ afterEach(() => {
 });
 
 const cmd = (...argv: string[]) => run(argv, fx.deps);
-const policyText = () => readFileSync(join(fx.clone, "agentcfg.toml"), "utf8");
-const remotePolicy = () => git(fx.bare, "show", "main:agentcfg.toml");
+const policyText = () => readFileSync(join(fx.clone, "enplace.toml"), "utf8");
+const remotePolicy = () => git(fx.bare, "show", "main:enplace.toml");
 
 describe("item commands", () => {
   it("deny Datadog on Claude is no change and names the entry that already decides it", async () => {
@@ -338,7 +338,7 @@ const EFFECT = String.raw`Effect: \S+ \| \S+ x \S+ \| [a-z]+(, planned)? \| .+ -
 const UNKNOWN = (kind: string) => [
   L(String.raw`Changed: Nothing\.`),
   L(String.raw`Effect: The request has an unknown ${kind}\. No target was resolved\.`),
-  L(String.raw`Unchanged: agentcfg\.toml and harness files\. Unknown ${kind}: \S+\. Closest match: \S+\.`),
+  L(String.raw`Unchanged: enplace\.toml and harness files\. Unknown ${kind}: \S+\. Closest match: \S+\.`),
   L(String.raw`Needs you: Confirm the intended ${kind}\.`),
   L(String.raw`Next: Use \S+ and retry\.`),
 ];
@@ -352,7 +352,7 @@ const TEMPLATES: Record<string, Shape> = {
   noChange: [L(String.raw`Changed: Nothing\.`), many(EFFECT), L(String.raw`Unchanged: .+\.`), L(String.raw`Needs you: Nothing\.`), L(String.raw`Next: Nothing\.`)],
   plan: [
     L(String.raw`Changed: Nothing\. This is a plan\.`), many(String.raw`Effect: \S+ \| \S+ x \S+ \| [a-z]+, planned \| .+ -> .+\.`),
-    L(String.raw`Unchanged: agentcfg\.toml and harness files\. This change needs --yes\.`),
+    L(String.raw`Unchanged: enplace\.toml and harness files\. This change needs --yes\.`),
     L(String.raw`Needs you: Review (these \d+ effects|this effect)\.`), L(`Next: ${NAME} .+ --yes`),
   ],
   refusedExternal: [
@@ -456,7 +456,7 @@ const codexConfig = () => join(fx.home, ".codex/config.toml");
 
 describe("ignore", () => {
   it("plans to release a captured server and drop its unused entry, then keeps Codex's own", async () => {
-    writeFileSync(join(fx.clone, "agentcfg.toml"), CAPTURED_CU);
+    writeFileSync(join(fx.clone, "enplace.toml"), CAPTURED_CU);
     git(fx.clone, "commit", "-qam", "captured");
     git(fx.clone, "push", "-q");
     mkdirSync(join(fx.home, ".codex"), { recursive: true });
@@ -494,10 +494,10 @@ describe("ignore", () => {
       "Effect: mcp:computer-use | all x everywhere | policy, planned | defined -> removed.",
     ]],
     ["an entry Pi still uses", withCU(`{ except = ["claude", "antigravity"] }`), 0, [
-      "[mcp.computer-use] in agentcfg.toml. Pi still uses mcp:computer-use",
+      "[mcp.computer-use] in enplace.toml. Pi still uses mcp:computer-use",
     ]],
   ] as const)("checks leftovers for a name already on the ignore list: %s", async (_name, policy, code, lines) => {
-    writeFileSync(join(fx.clone, "agentcfg.toml"), policy + CODEX_IGNORES_CU);
+    writeFileSync(join(fx.clone, "enplace.toml"), policy + CODEX_IGNORES_CU);
     git(fx.clone, "commit", "-qam", "ignored by hand");
     git(fx.clone, "push", "-q");
     const before = policyText();

@@ -151,7 +151,7 @@ describe("sources in sync and status", { timeout: 30_000 }, () => {
       return { status: 0, stdout: "", stderr: "" };
     };
     const r = await sync({ scope: "all", quiet: false }, { ...fx.deps, run });
-    expect(calls).toContain("claude plugin install superpowers@agentcfg-superpowers");
+    expect(calls).toContain("claude plugin install superpowers@enplace-superpowers");
     expect(r.render).toContainEqual(expect.objectContaining({ destination: "native:claude:superpowers", state: "applied" }));
     const applied = readJournal().filter((e) => e.event === "applied" && e.item === "source:superpowers");
     expect(applied.length).toBeGreaterThan(0);

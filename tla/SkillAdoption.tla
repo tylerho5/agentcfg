@@ -29,7 +29,7 @@
                                 candidate and no row), library collision (170-176),
                                 nested repo (177-180), then kind adopt (181)
      src/intake.ts:220-243      copyVerified: cp recursive with errorOnExist and
-                                force:false into <to>.agentcfg-copy-<pid>.tmp, then a
+                                force:false into <to>.enplace-copy-<pid>.tmp, then a
                                 name:size listing comparison against that copy, then
                                 rename(tmp, to): the destination is only ever touched
                                 by the rename, and a throw removes only the copy
@@ -59,7 +59,7 @@
      src/state.ts:26-46          saveState: storeBlock refuses a tracked store, then a
                                 tmp write and rename
      src/fsedit.ts:127          storeBlock
-     src/commands/skills.ts:105-119  `agentcfg adopt` repeats the tracked check and
+     src/commands/skills.ts:105-119  `enplace adopt` repeats the tracked check and
                                 passes settle:false
      src/commands/change.ts:102-104  mutate takes withLock, so that command is
                                 serialized too
@@ -90,7 +90,7 @@
      (isSkillDir, the name:size listing, the rename), so a folder is complete,
      partial or absent and nothing here counts files.
    - One run. sync holds withLock across the intake stage (src/sync.ts:274), and
-     `agentcfg adopt` takes the same lock (src/commands/change.ts:102-104), so two runs
+     `enplace adopt` takes the same lock (src/commands/change.ts:102-104), so two runs
      never interleave. A run's steps are atomic and the process may die between any
      two of them (CrashAt).
    - The ownership store is a set of skill ids with an atomic read-modify-write, which
@@ -99,7 +99,7 @@
      so their claims add up. The destination each entry points at is not modelled
      because nothing in this run reads it back.
    - Trackedness is settled at scan time: scanIntake drops a tracked folder (162) and
-     the `agentcfg adopt` CLI refuses one (111-119), while adopt's own re-check
+     the `enplace adopt` CLI refuses one (111-119), while adopt's own re-check
      (311-317) asks only isSkillDir and settled, so a folder that becomes tracked
      inside the run is not modelled.
    - Races names the environment events a run may see: the source replaced by a
@@ -132,7 +132,7 @@
      owns; the next scan skips the path because realSkillDirs' lstat sees a symlink,
      and render then reports a collision. The crash windows are reach witnesses here,
      not a recovery protocol.
-   - install.ts's ensureBundledSkill and the `agentcfg adopt` caller, which pass
+   - install.ts's ensureBundledSkill and the `enplace adopt` caller, which pass
      settle:false and a different destination.
 *)
 EXTENDS Naturals, FiniteSets
@@ -285,7 +285,7 @@ MoveRename ==
         /\ UNCHANGED <<probe, foreign, policy, linkAt, changed, needs, owner>>
 
 \* moveDir's EXDEV branch (250-262): copyVerified(from, to) copies into
-\* <to>.agentcfg-copy-<pid>.tmp, compares the copy's listing with the source, and only
+\* <to>.enplace-copy-<pid>.tmp, compares the copy's listing with the source, and only
 \* then renames the copy into place (220-243), after which the source removal runs. The
 \* destination is therefore touched by that one atomic rename and nothing else: a folder
 \* standing there when the rename runs makes it fail (ENOTEMPTY, or ENOTDIR for a file)

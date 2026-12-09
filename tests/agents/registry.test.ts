@@ -25,7 +25,7 @@ describe("agent registry", () => {
   });
 
   it("extends copies a built-in, then applies the user entry", () => {
-    const text = readFileSync(new URL("../fixtures/agentcfg.toml", import.meta.url), "utf8");
+    const text = readFileSync(new URL("../fixtures/enplace.toml", import.meta.url), "utf8");
     const { policy } = parsePolicy(text, []);
     const reg = loadRegistry(policy, {});
     const generic = builtinAgents({}).generic!;

@@ -165,7 +165,7 @@ describe("MCP rendering", () => {
     expect(existsSync(join(home, "code/a/.pi/mcp-adapter.json"))).toBe(false);
   });
 
-  it("taking a server off removes only what agentcfg added", async () => {
+  it("taking a server off removes only what enplace added", async () => {
     write(piUser(), `{\n  "mcpServers": {\n    "mine": { "command": "x" }\n  }\n}\n`);
     write(claudeJson(), JSON.stringify({ mcpServers: { mine: { type: "stdio", command: "x" } } }));
     await run(defs({ ctx: ALL }));
@@ -377,10 +377,10 @@ repo_copy = { ${CODEX}, ${ACME} }` }));
     }
   });
 
-  it("secret values go only to native local files, never agentcfg.toml or state", async () => {
+  it("secret values go only to native local files, never enplace.toml or state", async () => {
     const deck = repo("side-project", "git@github.com:friend/side-project.git");
     const text = defs({ datadog: SIDE });
-    const policyFile = join(home, "lib/agentcfg.toml");
+    const policyFile = join(home, "lib/enplace.toml");
     write(policyFile, text);
     await run(read(policyFile));
     const value = secrets.DATADOG_TOKEN!;
@@ -416,10 +416,10 @@ repo_copy = { ${CODEX}, ${ACME} }` }));
     expect(json(settings).disableClaudeAiConnectors).toBe(false);
   });
 
-  it("a server added by hand inside the agentcfg Codex region survives and is reported", async () => {
+  it("a server added by hand inside the enplace Codex region survives and is reported", async () => {
     const text = defs({ ctx: ALL });
     await run(text);
-    const edited = read(codexUser()).replace(/^# agentcfg managed region end/m, '[mcp_servers.foo]\ncommand = "f"\n# agentcfg managed region end');
+    const edited = read(codexUser()).replace(/^# enplace managed region end/m, '[mcp_servers.foo]\ncommand = "f"\n# enplace managed region end');
     write(codexUser(), edited);
     const { needsYou } = await run(text.replace('"-y", "ctx"', '"-y", "ctx@2"'));
     expect(needsYou.map((n) => n.reason_code)).toEqual(["hand_edited"]);
@@ -560,9 +560,9 @@ describe("a server the agent ignores", () => {
   const codexEntry = () => (parse(read(codexUser())) as { mcp_servers: Record<string, unknown> }).mcp_servers.ctx;
 
   it.each([
-    ["Codex entry agentcfg wrote into its region", "codex", () => run(given), "codex", codexUser, codexEntry],
+    ["Codex entry enplace wrote into its region", "codex", () => run(given), "codex", codexUser, codexEntry],
     ["Codex entry adopted outside the region", "codex", adopted, "codex", codexUser, codexEntry],
-    ["Pi entry agentcfg wrote", "pi", () => run(given), "json", piUser, () => json(piUser()).mcpServers.ctx],
+    ["Pi entry enplace wrote", "pi", () => run(given), "json", piUser, () => json(piUser()).mcpServers.ctx],
   ] as const)("%s is released and kept through a later write", async (_label, agent, seed, kind, file, entry) => {
     await seed();
     const { needsYou } = await run(`${defs({ datadog: ALL })}[agents.${agent}.mcp]\nignore = ["ctx"]\n`);
@@ -590,7 +590,7 @@ describe("a repo-scoped plan started inside a checkout", () => {
   });
 });
 
-describe("entries agentcfg did not write", () => {
+describe("entries enplace did not write", () => {
   it("removes the ones the entries turn off, leaves undecided entries and off stubs, and turns a tracked file's own definition off in place", async () => {
     const app = repo("app", "https://github.com/acme/app");
     const team = repo("team", "https://github.com/acme/team");

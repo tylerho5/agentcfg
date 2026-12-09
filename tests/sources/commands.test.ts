@@ -75,7 +75,7 @@ describe("source commands", { timeout: 30_000 }, () => {
 
   it("on clears an agent exclusion captured from an in-agent switch-off", async () => {
     await added();
-    writeRemote(fx, "agentcfg.toml", fx.policy().replace("[sources.matt]\n", '[sources.matt]\nagents = { except = ["claude"] }\n'));
+    writeRemote(fx, "enplace.toml", fx.policy().replace("[sources.matt]\n", '[sources.matt]\nagents = { except = ["claude"] }\n'));
     expect((await sh("sync", "--yes")).code).toBe(0);
     expect(existsSync(link())).toBe(false);
 
@@ -213,7 +213,7 @@ describe("source commands", { timeout: 30_000 }, () => {
     const pick = await json("source", "add", "other", up.url, "--pick", "nope", "--yes");
     expect(pick.code).toBe(2);
     expect(JSON.stringify(pick.out)).toContain("source_pick_missing");
-    expect(readFileSync(join(fx.clone, "agentcfg.toml"), "utf8")).not.toContain("[sources.other]");
+    expect(readFileSync(join(fx.clone, "enplace.toml"), "utf8")).not.toContain("[sources.other]");
   });
 });
 
@@ -223,7 +223,7 @@ describe("a source with a narrow reach and its skills", { timeout: 120_000 }, ()
   const withSource = async (keys: string) => {
     fx = setupCli(BASE_POLICY);
     await applied("source", "add", "matt", makeUpstream(FILES).url);
-    if (keys) writeRemote(fx, "agentcfg.toml", fx.policy().replace("[sources.matt]\n", `[sources.matt]\n${keys}`));
+    if (keys) writeRemote(fx, "enplace.toml", fx.policy().replace("[sources.matt]\n", `[sources.matt]\n${keys}`));
   };
 
   it("give writes the skill's own entry where the source does not reach", async () => {
@@ -260,7 +260,7 @@ describe("a source with a narrow reach and its skills", { timeout: 120_000 }, ()
     await withSource('agents = ["codex"]\n');
     const up = makeUpstream(FILES);
     await applied("source", "add", "team", up.url);
-    writeRemote(fx, "agentcfg.toml", fx.policy().replace("[sources.team]\n", '[sources.team]\nagents = []\nexclude = ["grilling"]\n'));
+    writeRemote(fx, "enplace.toml", fx.policy().replace("[sources.team]\n", '[sources.team]\nagents = []\nexclude = ["grilling"]\n'));
     await applied("give", "skill:grilling", "--agent", "claude");
     const remote = fx.remotePolicy();
     expect(remote).toMatch(/\[sources\.team\]\r?\nagents = \[\]\r?\nexclude = \["grilling"\]/);
@@ -269,7 +269,7 @@ describe("a source with a narrow reach and its skills", { timeout: 120_000 }, ()
 
   it("source off on a narrow source points to deny, and source on says it reaches everywhere", async () => {
     await withSource('agents = ["claude"]\n');
-    const deny = "agentcfg deny source:matt --agent <id> --repo <repo>";
+    const deny = "enplace deny source:matt --agent <id> --repo <repo>";
     expect((await json("source", "off", "matt")).out.next.join(" ")).toContain(deny);
     expect((await json("source", "off", "matt", "--yes")).out.next.join(" ")).toContain(deny);
     const plan = await json("source", "on", "matt");

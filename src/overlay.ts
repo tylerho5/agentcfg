@@ -8,8 +8,8 @@ import { NAME } from "./name.js";
 import type { NeedsYou, Unchanged } from "./output.js";
 import { saveState, type State } from "./state.js";
 
-// An overlay is an edit agentcfg made to a tracked file, hidden from git with `update-index --skip-worktree`.
-// `base` is the index blob the edit was made on; `wrote` the sha256 of the bytes agentcfg last wrote.
+// An overlay is an edit enplace made to a tracked file, hidden from git with `update-index --skip-worktree`.
+// `base` is the index blob the edit was made on; `wrote` the sha256 of the bytes enplace last wrote.
 export interface Overlay {
   worktree: string;
   rel: string;
@@ -50,7 +50,7 @@ const putOverlay = (state: State, file: string, o: Overlay | null) => {
 export const overlayFiles = (state: State): string[] =>
   Object.keys(state.keys).filter((k) => k.startsWith(PREFIX)).map((k) => k.slice(PREFIX.length)).sort();
 
-// Every per-entry record agentcfg keeps for one file; the overlay lasts while any of them does.
+// Every per-entry record enplace keeps for one file; the overlay lasts while any of them does.
 const MCP_KINDS = ["json", "codex"];
 const entryKeys = (state: State, file: string) => ({
   keys: Object.keys(state.keys).filter((k) => k.startsWith(`override:${file}:`) || k === `pluginwrote:${file}` || MCP_KINDS.some((m) => k === `mcphide:${m}:${file}` || k === `mcpoff:${m}:${file}`)),
@@ -62,7 +62,7 @@ export function ownedIn(state: State, file: string): boolean {
   return keys.length > 0 || hashes.length > 0;
 }
 
-// What agentcfg owns in a file, as items, for status and park.
+// What enplace owns in a file, as items, for status and park.
 export function ownedItems(state: State, file: string): string[] {
   const items = new Set<string>();
   for (const k of entryKeys(state, file).keys) {
@@ -215,7 +215,7 @@ export function overlayWriter(state: State, file: string, g: { worktree: string;
   };
 }
 
-// Takes agentcfg's edit out of a file: the repo's version comes back when the content is what agentcfg wrote
+// Takes enplace's edit out of a file: the repo's version comes back when the content is what enplace wrote
 // or already the repo's; otherwise the content stays and git sees it. Returns false when it kept the content.
 async function takeOut(state: State, file: string, rec: Overlay): Promise<boolean> {
   const mine = rawHash(file) === rec.wrote || (await contentBlob(rec.worktree, rec.rel)) === (await indexEntry(rec.worktree, rec.rel))?.blob;
@@ -353,7 +353,7 @@ const releasedNote = (file: string, rec: Overlay, items: string[], u: Unread): U
     : `${u.agents.join(", ")} does not trust ${rec.worktree}, so ${NAME} took its edits out of ${file} and git sees the repo's version; trust the project and sync again to bring them back`,
 });
 
-// After render: a file with no entry agentcfg owns, or one no planner reaches, goes back to the repo's version and loses its flag.
+// After render: a file with no entry enplace owns, or one no planner reaches, goes back to the repo's version and loses its flag.
 export async function settleOverlays(state: State, inScope: (wt: string) => boolean, opts: SettleOptions = {}): Promise<OverlayReport> {
   const report: OverlayReport = { needsYou: [], unchanged: [] };
   for (const file of overlayFiles(state)) {

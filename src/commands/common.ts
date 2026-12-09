@@ -210,7 +210,7 @@ export function entryLine(text: string, ref: EntryRef): number | null {
   return null;
 }
 
-// "agentcfg.toml:12 (skills.x reaches every agent except claude everywhere)".
+// "enplace.toml:12 (skills.x reaches every agent except claude everywhere)".
 export function entryLocation(ws: Pick<Workspace, "text" | "policy">, ref: EntryRef): string {
   const line = entryLine(ws.text, ref);
   return `${POLICY_FILE}${line ? `:${line}` : ""} (${entryText(ws.policy, ref)})`;

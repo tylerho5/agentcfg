@@ -213,7 +213,7 @@ describe("adopt", () => {
     expect(readlinkSync(dir)).toBe(join(lib, "release"));
     expect(loadState().links[dir]).toBe(join(lib, "release"));
     expect(out.text).toContain("release = {}");
-    expect(readFileSync(join(lib, "agentcfg.toml"), "utf8")).toBe(out.text);
+    expect(readFileSync(join(lib, "enplace.toml"), "utf8")).toBe(out.text);
     expect(parsePolicy(out.text, ["release"]).errors).toEqual([]);
     expect(out.changed.map((x) => x.operation)).toEqual(["adopt", "give"]);
   });
@@ -271,7 +271,7 @@ describe("adopt", () => {
 
   it("moves the folder back when the policy cannot be written", async () => {
     const dir = skill(userRoot(), "back");
-    mkdirSync(join(lib, "agentcfg.toml"));
+    mkdirSync(join(lib, "enplace.toml"));
     const out = await run(candidateOf(await scan(), "back"));
     expect(lstatSync(dir).isDirectory()).toBe(true);
     expect(existsSync(join(lib, "back"))).toBe(false);
@@ -280,7 +280,7 @@ describe("adopt", () => {
 
   it("replaces a copy temp left by a killed run instead of refusing", async () => {
     const dir = skill(userRoot(), "stale");
-    const stale = join(lib, `stale.agentcfg-copy-${process.pid}.tmp`);
+    const stale = join(lib, `stale.enplace-copy-${process.pid}.tmp`);
     mkdirSync(stale);
     writeFileSync(join(stale, "SKILL.md"), "---\nname: stale\n---\n");
     const exdev = async () => {
@@ -289,7 +289,7 @@ describe("adopt", () => {
     const out = await run(candidateOf(await scan(), "stale"), POLICY, { rename: exdev });
     expect(out.changed.map((x) => x.operation)).toEqual(["adopt", "give"]);
     expect(readFileSync(join(lib, "stale/SKILL.md"), "utf8")).toContain("name: stale");
-    expect(readdirSync(lib).filter((n) => n.includes("agentcfg-copy"))).toEqual([]);
+    expect(readdirSync(lib).filter((n) => n.includes("enplace-copy"))).toEqual([]);
   });
 
   it("keeps a library folder that another writer creates while the copy runs", async () => {
@@ -319,7 +319,7 @@ describe("adopt", () => {
     const dir = skill(userRoot(), "xdev");
     write(join(dir, "sub/a.txt"), "hello");
     for (const d of [join(dir, "sub"), dir]) utimesSync(d, ago(60), ago(60));
-    mkdirSync(join(lib, "agentcfg.toml"));
+    mkdirSync(join(lib, "enplace.toml"));
     const exdev = async () => {
       throw Object.assign(new Error("x"), { code: "EXDEV" });
     };
@@ -341,7 +341,7 @@ describe("adopt", () => {
 
   it("names dest when the rollback move also fails", async () => {
     const dir = skill(userRoot(), "stuck");
-    mkdirSync(join(lib, "agentcfg.toml"));
+    mkdirSync(join(lib, "enplace.toml"));
     let n = 0;
     const flaky = async (a: string, b: string) => {
       if (++n === 2) throw new Error("EBUSY");
@@ -368,7 +368,7 @@ describe("adopt", () => {
     expect(out.needsYou[0]).toMatchObject({ reason_code: "adopt_failed" });
     expect(lstatSync(dir).isDirectory()).toBe(true);
     expect(existsSync(join(lib, "half"))).toBe(false);
-    expect(readdirSync(lib).filter((n) => n.includes("agentcfg-copy"))).toEqual([]);
+    expect(readdirSync(lib).filter((n) => n.includes("enplace-copy"))).toEqual([]);
   });
 
   it("leaves a library folder that appeared after the guard alone", async () => {

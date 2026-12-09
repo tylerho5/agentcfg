@@ -95,8 +95,8 @@ function fieldOf(file: string, field: string, first: boolean): string | null {
 }
 
 async function loadAdapter(spec: FolderStoreSpec, env: Env): Promise<Adapter> {
-  const repo = env.AGENTCFG_MEMORY_REPO;
-  if (!repo && !isAbsolute(spec.adapter!)) throw new Error("AGENTCFG_MEMORY_REPO is not set");
+  const repo = env.ENPLACE_MEMORY_REPO;
+  if (!repo && !isAbsolute(spec.adapter!)) throw new Error("ENPLACE_MEMORY_REPO is not set");
   const file = isAbsolute(spec.adapter!) ? spec.adapter! : join(repo!, spec.adapter!);
   return (await import(`${pathToFileURL(file).href}?v=${statSync(file).mtimeMs}`)) as Adapter;
 }

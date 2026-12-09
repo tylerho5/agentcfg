@@ -1,5 +1,5 @@
 /-
-Model of agentcfg's entry membership and of its two skill-placement strategies.
+Model of enplace's entry membership and of its two skill-placement strategies.
 
 Source files and line ranges followed:
 
@@ -737,7 +737,7 @@ theorem fallback_keeps_user_visible (p : Policy) (a : Agent) (linked proj : Item
 
 /-! ## 9. Differential test vectors
 
-Each `VECTOR` line is one JSON object: a policy in `agentcfg.toml` syntax, a cell, and the model's
+Each `VECTOR` line is one JSON object: a policy in `enplace.toml` syntax, a cell, and the model's
 state for the item there (`on`, `off`, or `observed` for a plugin with no entry).
 `tests/policy/resolution-vectors.json` holds these lines, and `tests/policy/resolution-vectors.test.ts`
 runs each through `parsePolicy`, `explain` and `effective`. -/

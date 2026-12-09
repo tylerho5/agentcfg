@@ -12,11 +12,11 @@ flowchart LR
   Push --> Render["5. Render links, MCPs, plugins, overlays"]
 ```
 
-Sync runs whenever you invoke `agentcfg sync`, whenever a CLI command edits `agentcfg.toml`, and from any background trigger you enabled with `agentcfg install`.
+Sync runs whenever you invoke `enplace sync`, whenever a CLI command edits `enplace.toml`, and from any background trigger you enabled with `enplace install`.
 
 ## Background triggers
 
-Each trigger is optional and stored under `[triggers]` in `~/.config/agentcfg/device.toml`:
+Each trigger is optional and stored under `[triggers]` in `~/.config/enplace/device.toml`:
 
 - **`--git-hooks`** installs a `post-checkout` hook in checkouts under `search_roots` (so new worktrees get their skill links immediately) and a `post-merge` hook (so tracked-file overlays return after a merge pull). Git hooks print nothing and always exit `0`, so a broken sync never blocks a git workflow.
 - **`--timer`** schedules a sync every 20 minutes using launchd on macOS, a systemd user timer on Linux, or Task Scheduler on Windows.
@@ -26,13 +26,13 @@ Each trigger is optional and stored under `[triggers]` in `~/.config/agentcfg/de
 
 A lock prevents overlapping syncs on the same device. If another sync already holds the lock, the new run prints `Sync skipped.` and exits `2` (`status: "refused"` with lock holder `pid` under `--json`).
 
-If the pull cannot proceed because the local skills clone is dirty, ahead, diverged, or offline, `agentcfg` preserves the last known good rendered state and `agentcfg status` reports the reason.
+If the pull cannot proceed because the local skills clone is dirty, ahead, diverged, or offline, `enplace` preserves the last known good rendered state and `enplace status` reports the reason.
 
 ## Checkout discovery
 
-Sync renders every checkout found under `search_roots` plus every checkout previously recorded on this device. Running `agentcfg sync` or `agentcfg sync --here` inside a checkout outside `search_roots` records that checkout so future syncs continue to render it.
+Sync renders every checkout found under `search_roots` plus every checkout previously recorded on this device. Running `enplace sync` or `enplace sync --here` inside a checkout outside `search_roots` records that checkout so future syncs continue to render it.
 
-Earlier builds triggered sync from every agent session using hooks inside agent settings and a Pi extension. The first `sync` or `install` on a current build removes `agentcfg`'s entries from those files while leaving all other hooks intact.
+Earlier builds triggered sync from every agent session using hooks inside agent settings and a Pi extension. The first `sync` or `install` on a current build removes `enplace`'s entries from those files while leaving all other hooks intact.
 
 ## Settle windows
 

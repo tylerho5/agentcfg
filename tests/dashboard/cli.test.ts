@@ -37,7 +37,7 @@ it("ui --print on another device prints the hub's url with this device's token, 
   vi.spyOn(process.stdout, "write").mockImplementation((s) => (out.push(String(s)), true));
   expect((await run(["ui", "--print"], fx.deps)).code).toBe(0);
   const link = `http://desk.example.ts.net:47811/#token=${readOrCreateToken()}\n`;
-  expect(out).toEqual([expect.stringContaining("run agentcfg sync here"), link]);
+  expect(out).toEqual([expect.stringContaining("run enplace sync here"), link]);
 
   vi.restoreAllMocks();
   expect((await run(["sync"], fx.deps)).code).toBe(0);

@@ -26,7 +26,7 @@ function fixture() {
   const seed = join(root, "seed");
   git(root, "clone", "-q", bare, seed);
   git(seed, "checkout", "-q", "-B", "main");
-  writeFileSync(join(seed, "agentcfg.toml"), "[skills]\npr = {}\n");
+  writeFileSync(join(seed, "enplace.toml"), "[skills]\npr = {}\n");
   mkdirSync(join(seed, "pr"));
   writeFileSync(join(seed, "pr", "SKILL.md"), "---\nname: pr\ndescription: test\n---\n");
   git(seed, "add", "-A");
@@ -50,7 +50,7 @@ function fixture() {
   const deps: InstallDeps = {
     run, env: process.env, cwd: home, getSecret: async () => null, setSecret: async () => undefined,
     managedSettingsFile: join(home, "managed-settings.json"), platform: "darwin", hostname: "testbox", uid: 501,
-    launch: { node: process.execPath, cli: "/opt/agentcfg/dist/cli.js" },
+    launch: { node: process.execPath, cli: "/opt/enplace/dist/cli.js" },
   };
   return { bare, home, deps, calls };
 }
@@ -63,20 +63,20 @@ describe("installDevice", () => {
     expect(first.status).toBe("applied");
 
     const clone = join(home, "skills");
-    expect(readFileSync(join(home, ".config/agentcfg/device.toml"), "utf8")).toBe(
+    expect(readFileSync(join(home, ".config/enplace/device.toml"), "utf8")).toBe(
       `device       = "testbox"\nrepo         = ${JSON.stringify(clone)}\nsearch_roots = ["~/code"]\nlink_kind    = "symlink"\n\n[triggers]\ntimer     = true\nwatch     = true\ngit_hooks = true\nserve     = false\n`,
     );
     expect(existsSync(join(home, "code/proj/.git/hooks/post-checkout"))).toBe(true);
     for (const f of [".claude/settings.json", ".codex/hooks.json"]) {
       expect(existsSync(join(home, f)) ? readFileSync(join(home, f), "utf8") : "").not.toContain("SessionStart");
     }
-    expect(existsSync(join(home, ".pi/agent/extensions/agentcfg.js"))).toBe(false);
-    expect(existsSync(join(home, "Library/LaunchAgents/com.agentcfg.sync.plist"))).toBe(true);
+    expect(existsSync(join(home, ".pi/agent/extensions/enplace.js"))).toBe(false);
+    expect(existsSync(join(home, "Library/LaunchAgents/com.enplace.sync.plist"))).toBe(true);
     expect(calls.some((c) => c[0] === "launchctl" && c[1] === "bootstrap")).toBe(true);
-    expect(existsSync(join(clone, "managing-agent-config/SKILL.md"))).toBe(true);
-    expect(git(bare, "show", "main:agentcfg.toml")).toContain("skill:managing-agent-config");
+    expect(existsSync(join(clone, "managing-enplace-config/SKILL.md"))).toBe(true);
+    expect(git(bare, "show", "main:enplace.toml")).toContain("skill:managing-enplace-config");
     for (const root of [".claude/skills", ".agents/skills"]) {
-      expect(lstatSync(join(home, root, "managing-agent-config")).isSymbolicLink()).toBe(true);
+      expect(lstatSync(join(home, root, "managing-enplace-config")).isSymbolicLink()).toBe(true);
       expect(lstatSync(join(home, root, "pr")).isSymbolicLink()).toBe(true);
     }
 

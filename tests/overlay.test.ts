@@ -94,11 +94,11 @@ async function render(text = POLICY, at = repo, inventory?: DeviceInventory) {
 }
 
 const writeDevice = () => {
-  write(join(home, ".config/agentcfg/device.toml"), `device = "t"
+  write(join(home, ".config/enplace/device.toml"), `device = "t"
 repo = ${JSON.stringify(lib)}
 search_roots = [${JSON.stringify(join(home, "code"))}]
 `);
-  write(join(lib, "agentcfg.toml"), POLICY);
+  write(join(lib, "enplace.toml"), POLICY);
 };
 
 const codes = (xs: { reason_code: string }[]) => xs.map((x) => x.reason_code);
@@ -278,7 +278,7 @@ describe("overlay on a tracked file", () => {
   describe("preflight when the flag is gone and the repo has not moved", () => {
     const unflag = () => git(repo, "update-index", "--no-skip-worktree", "--", ".pi/settings.json");
 
-    it("sets the flag again when the file is still what agentcfg wrote", async () => {
+    it("sets the flag again when the file is still what enplace wrote", async () => {
       const { state } = await render();
       unflag();
       const mine = read(piFile());
@@ -417,7 +417,7 @@ describe("overlay on a tracked file", () => {
 [plugins]
 foo = { on = [{ agents = { except = ["pi"] } }, { agents = ["pi"], repos = { except = ["github.com/o/app"] } }] }
 `;
-    write(join(lib, "agentcfg.toml"), off);
+    write(join(lib, "enplace.toml"), off);
     writeInventory(lib, inv);
     await render(off, repo, inv);
     up.commit({ ".pi/settings.json": `{
@@ -462,7 +462,7 @@ repos = ["github.com/o/app"]
     };
     const parkUpstream = async () => {
       writeDevice();
-      write(join(lib, "agentcfg.toml"), MCP_POLICY);
+      write(join(lib, "enplace.toml"), MCP_POLICY);
       up.commit({ ".pi/mcp-adapter.json": TEAM });
       git(repo, "pull", "-q");
       await renderMcp();
@@ -560,8 +560,8 @@ repos = ["github.com/o/app"]
   });
 
   it("keeps one record per worktree, drops a removed one, and a new worktree gets its own", async () => {
-    write(join(home, ".config/agentcfg/device.toml"), `device = "t"\nrepo = ${JSON.stringify(lib)}\nsearch_roots = [${JSON.stringify(join(home, "code"))}]\n`);
-    write(join(lib, "agentcfg.toml"), POLICY);
+    write(join(home, ".config/enplace/device.toml"), `device = "t"\nrepo = ${JSON.stringify(lib)}\nsearch_roots = [${JSON.stringify(join(home, "code"))}]\n`);
+    write(join(lib, "enplace.toml"), POLICY);
     await render();
     const wt = join(home, "code/app-wt");
     git(repo, "worktree", "add", "-q", "-b", "side", wt);

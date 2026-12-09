@@ -169,17 +169,17 @@ describe("importMachine", () => {
 
   it("round trip: import --yes, then status reports no change", async () => {
     fixture();
-    write(join(home, ".config/agentcfg/device.toml"), `device = "mac"\nrepo = ${JSON.stringify(lib())}\nsearch_roots = [${JSON.stringify(join(home, "code"))}]\n`);
+    write(join(home, ".config/enplace/device.toml"), `device = "mac"\nrepo = ${JSON.stringify(lib())}\nsearch_roots = [${JSON.stringify(join(home, "code"))}]\n`);
     const stored: Record<string, string> = {};
     const dry = await run(["import"], deps(stored));
     expect(dry.code).toBe(2);
-    expect(existsSync(join(lib(), "agentcfg.toml"))).toBe(false);
+    expect(existsSync(join(lib(), "enplace.toml"))).toBe(false);
 
     const done = await run(["import", "--yes"], deps(stored));
     expect(done.code).toBeLessThan(2);
     expect(stored).toEqual({ EXA_API_KEY: "secret-value" });
     expect((await run(["import", "--yes"], deps(stored))).code).toBe(2);
-    git(lib(), "add", "agentcfg.toml");
+    git(lib(), "add", "enplace.toml");
     git(lib(), "commit", "-q", "-m", "import");
     git(lib(), "push", "-q");
 

@@ -114,7 +114,7 @@ describe("mergeFetched", () => {
     expect(input.oursTime).toMatch(/^\d{4}-\d\d-\d\dT/);
     expect(readFileSync(join(a, dir, "fact.md"), "utf8")).toBe("both\n");
     expect(r.resolved).toEqual([`${dir}/fact.md`]);
-    expect(g(a, "log", "-1", "--format=%s")).toBe("agentcfg: memory merge from origin/main");
+    expect(g(a, "log", "-1", "--format=%s")).toBe("enplace: memory merge from origin/main");
     expect(g(a, "status", "--porcelain")).toBe("");
     expect(g(a, "rev-parse", "HEAD")).toBe(r.commit);
   });
@@ -226,7 +226,7 @@ describe("mergeFetched", () => {
     expect(never).not.toHaveBeenCalled();
     expect(r).toMatchObject({ resolved: [], fellBack: [] });
     expect(existsSync(join(a, "claude/github.com/o/y/two.md"))).toBe(true);
-    expect(g(a, "log", "-1", "--format=%s")).toBe("agentcfg: memory merge from origin/main");
+    expect(g(a, "log", "-1", "--format=%s")).toBe("enplace: memory merge from origin/main");
   });
 
   it("fast-forwards when local has no new commits", async () => {

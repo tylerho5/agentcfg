@@ -5,7 +5,7 @@ import { commitAndPush } from "../src/repo.js";
 import { git, tempDir } from "./helpers/git.js";
 import { remote } from "./helpers/two-clone.js";
 
-// R41: only a clone whose local-only commits are all agentcfg's own is rebased or replayed.
+// R41: only a clone whose local-only commits are all enplace's own is rebased or replayed.
 // A user-authored commit keeps the refusal and is never rewritten or pushed.
 const SEED = "[plugins]\n";
 
@@ -30,31 +30,31 @@ it("a rejected push does not rebase or push a user-authored commit", async () =>
   git(b, "commit", "-qam", "my own skill edit");
   const userCommit = git(b, "rev-parse", "HEAD");
 
-  writeFileSync(join(a, "agentcfg.toml"), give("zz"));
+  writeFileSync(join(a, "enplace.toml"), give("zz"));
   git(a, "commit", "-qam", "other device work");
   git(a, "push", "-q");
 
-  writeFileSync(join(b, "agentcfg.toml"), give("yy"));
-  const res = await commitAndPush(b, "agentcfg: sync from b", ["agentcfg.toml"]);
+  writeFileSync(join(b, "enplace.toml"), give("yy"));
+  const res = await commitAndPush(b, "enplace: sync from b", ["enplace.toml"]);
   expect(res.pushed).toBe(false);
   expect(git(b, "rev-list", "HEAD").split("\n")).toContain(userCommit);
   expect(git(bare, "rev-list", "main").split("\n")).not.toContain(userCommit);
   expect(readFileSync(join(b, "pr/SKILL.md"), "utf8")).toBe("user edit\n");
 }, 30_000);
 
-it("a rejected push still replays agentcfg's own conflicting commits", async () => {
+it("a rejected push still replays enplace's own conflicting commits", async () => {
   const root = tempDir();
   const { bare, a, b } = pair(root);
-  writeFileSync(join(b, "agentcfg.toml"), give("yy"));
-  git(b, "commit", "-qam", "agentcfg: give plugin:yy");
-  writeFileSync(join(a, "agentcfg.toml"), give("zz"));
-  git(a, "commit", "-qam", "agentcfg: give plugin:zz");
+  writeFileSync(join(b, "enplace.toml"), give("yy"));
+  git(b, "commit", "-qam", "enplace: give plugin:yy");
+  writeFileSync(join(a, "enplace.toml"), give("zz"));
+  git(a, "commit", "-qam", "enplace: give plugin:zz");
   git(a, "push", "-q");
 
-  writeFileSync(join(b, "agentcfg.toml"), give("yy", "xx"));
-  const res = await commitAndPush(b, "agentcfg: give plugin:xx", ["agentcfg.toml"]);
+  writeFileSync(join(b, "enplace.toml"), give("yy", "xx"));
+  const res = await commitAndPush(b, "enplace: give plugin:xx", ["enplace.toml"]);
   expect(res.pushed).toBe(true);
-  const remoteText = git(bare, "show", "main:agentcfg.toml");
+  const remoteText = git(bare, "show", "main:enplace.toml");
   expect(remoteText).toContain("yy = {}");
   expect(remoteText).toContain("xx = {}");
 }, 30_000);
@@ -62,17 +62,17 @@ it("a rejected push still replays agentcfg's own conflicting commits", async () 
 it("a replay parses a remote policy entry for a repo skill only the remote's devices file records", async () => {
   const root = tempDir();
   const { bare, a, b } = pair(root);
-  writeFileSync(join(b, "agentcfg.toml"), give("yy"));
-  git(b, "commit", "-qam", "agentcfg: give plugin:yy");
+  writeFileSync(join(b, "enplace.toml"), give("yy"));
+  git(b, "commit", "-qam", "enplace: give plugin:yy");
   mkdirSync(join(a, "devices"), { recursive: true });
   writeFileSync(join(a, "devices/other.toml"), `device = "other"\n\n[external."repo-skills:github.com/acme/app"]\nagents = ["claude"]\nprovides = ["skill:executing-plans"]\n`);
-  writeFileSync(join(a, "agentcfg.toml"), `${SEED}\n[skills]\nexecuting-plans = {}\n`);
+  writeFileSync(join(a, "enplace.toml"), `${SEED}\n[skills]\nexecuting-plans = {}\n`);
   git(a, "add", "-A");
   git(a, "commit", "-qm", "other device ships executing-plans");
   git(a, "push", "-q");
 
-  writeFileSync(join(b, "agentcfg.toml"), give("yy", "xx"));
-  const res = await commitAndPush(b, "agentcfg: give plugin:xx", ["agentcfg.toml"]);
+  writeFileSync(join(b, "enplace.toml"), give("yy", "xx"));
+  const res = await commitAndPush(b, "enplace: give plugin:xx", ["enplace.toml"]);
   expect(res.pushed).toBe(true);
-  expect(git(bare, "show", "main:agentcfg.toml")).toContain("executing-plans = {}");
+  expect(git(bare, "show", "main:enplace.toml")).toContain("executing-plans = {}");
 }, 30_000);

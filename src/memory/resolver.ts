@@ -37,11 +37,11 @@ export async function resolveConflict(input: ConflictInput, cfg: MemoryConfig["r
   let out: string;
   let cwd: string | undefined;
   try {
-    cwd = mkdtempSync(join(tmpdir(), "agentcfg-resolver-"));
+    cwd = mkdtempSync(join(tmpdir(), "enplace-resolver-"));
     const r = await run(cmd!, args, {
       cwd,
       input: stdin,
-      env: { ...process.env, AGENTCFG_NO_SYNC: "1" },
+      env: { ...process.env, ENPLACE_NO_SYNC: "1" },
       timeoutMs: cfg.timeoutS * 1000,
     });
     if (r.status !== 0) return { kind: "fallback", reason: `resolver exited ${r.status}` };

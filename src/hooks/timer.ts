@@ -45,7 +45,7 @@ interface Service {
   unload: { cmd: string; args: string[] }[];
   files: { path: string; text: string; encoding?: BufferEncoding }[];
   load: { cmd: string; args: string[]; optional?: boolean; tries?: number }[];
-  // Exits 0 while the OS still has the service registered, so one removed outside agentcfg is loaded again.
+  // Exits 0 while the OS still has the service registered, so one removed outside enplace is loaded again.
   loaded: { cmd: string; args: string[] };
 }
 

@@ -29,7 +29,7 @@
 # account to at most two of them, QueryBudget to 0-2 failed `claude mcp list`
 # calls and Changes to 0-2 inventory changes. Has is the account universe as one
 # two-element set per {device, connector} pair. CommittedAtStart is the connector
-# set already in agentcfg.toml when the model starts ({} is a fresh policy).
+# set already in enplace.toml when the model starts ({} is a fresh policy).
 
 # ---- stable inventories: every asserted property holds ---------------------
 spec ConnectorConvergence.tla

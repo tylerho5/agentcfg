@@ -161,7 +161,7 @@ it("a source pin another device pushed after the preview is caught after the app
   const first = up.commit({ "skills/grilling/SKILL.md": SKILL("ask harder") });
   const other = join(dirname(fx.home), "other");
   git(dirname(fx.home), "clone", "-q", fx.bare, other);
-  const policyFile = join(other, "agentcfg.toml");
+  const policyFile = join(other, "enplace.toml");
   writeFileSync(policyFile, readFileSync(policyFile, "utf8").replace(pinned, first));
   git(other, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "other device moves matt");
   git(other, "push", "-q", "origin", "HEAD:main");
@@ -195,7 +195,7 @@ it("a delivery mode another device pushed after the preview is caught after the 
 
   const other = join(dirname(fx.home), "other");
   git(dirname(fx.home), "clone", "-q", fx.bare, other);
-  const policyFile = join(other, "agentcfg.toml");
+  const policyFile = join(other, "enplace.toml");
   const edited = readFileSync(policyFile, "utf8").replace(/(\[sources\.matt\][^[]*modes\s*=\s*\{[^}]*claude\s*=\s*)"flat"/, `$1"native"`);
   expect(edited).toContain(`claude = "native"`);
   writeFileSync(policyFile, edited);
@@ -227,7 +227,7 @@ it("an agent table another device pushed after the preview is caught after the a
 
   const other = join(dirname(fx.home), "other");
   git(dirname(fx.home), "clone", "-q", fx.bare, other);
-  const policyFile = join(other, "agentcfg.toml");
+  const policyFile = join(other, "enplace.toml");
   writeFileSync(policyFile, readFileSync(policyFile, "utf8") + `
 [agents.claude]
 mcp = { ignore = ["team-server"] }
@@ -365,7 +365,7 @@ async function withMemory() {
     put(`claude/github.com/acme/billing-worker/${FACT}.md`, `---\nname: x\n---\n${BODY}\n`);
     put(`.conflicts/claude/github.com/acme/billing-worker/${FACT}.md.laptop.20261101T110000Z.md`, `${BODY} from laptop\n`);
     put(".conflicts/user-instructions/claude/CLAUDE.md.laptop.20261101T110500Z.md", `${BODY} instructions\n`);
-    git(clone, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "agentcfg: memory from laptop");
+    git(clone, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "enplace: memory from laptop");
   });
 }
 

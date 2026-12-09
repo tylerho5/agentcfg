@@ -85,7 +85,7 @@ export async function checkStore(id: string, deps: SyncDeps = {}, configPath?: s
     return refused("memory_store_unknown", { unchanged: `Memory folders. Store ${id} was not checked`, needs: `Fix ${id}: ${why}`, next: `Edit ${repo}/memory.toml, then run ${NAME} memory check-store ${id}` });
   }
 
-  const env: Env = { ...(deps.env ?? process.env), AGENTCFG_MEMORY_REPO: repo };
+  const env: Env = { ...(deps.env ?? process.env), ENPLACE_MEMORY_REPO: repo };
   if (spec.kind === "files") return checkFiles(spec, cfg, env);
   const home = env.HOME ?? env.USERPROFILE ?? "";
   const roots = new Map<string, Promise<string>>();

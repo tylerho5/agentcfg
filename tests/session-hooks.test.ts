@@ -27,7 +27,7 @@ describe("removing the session hooks an earlier build wrote", () => {
   it.each([
     ["claude", ".claude/settings.json"],
     ["codex", ".codex/hooks.json"],
-  ])("takes agentcfg's SessionStart group out of %s and keeps the rest", async (agent, rel) => {
+  ])("takes enplace's SessionStart group out of %s and keeps the rest", async (agent, rel) => {
     const file = join(home, rel);
     const theirs = { matcher: "startup", hooks: [{ type: "command", command: "echo hi" }] };
     const pre = [{ matcher: "Bash", hooks: [{ type: "command", command: "guard" }] }];
@@ -39,7 +39,7 @@ describe("removing the session hooks an earlier build wrote", () => {
     expect((await removeSessionHooks(builtinAgents(process.env), loadState())).changed).toEqual([]);
   });
 
-  it("drops the hooks table it leaves empty, and only agentcfg's handler from a group it shares", async () => {
+  it("drops the hooks table it leaves empty, and only enplace's handler from a group it shares", async () => {
     const claude = join(home, ".claude/settings.json");
     write(claude, `${JSON.stringify({ model: "opus", hooks: { SessionStart: [ourGroup("claude")] } }, null, 2)}\n`);
     const codex = join(home, ".codex/hooks.json");
@@ -51,17 +51,17 @@ describe("removing the session hooks an earlier build wrote", () => {
     expect(JSON.parse(readFileSync(codex, "utf8")).hooks.SessionStart).toEqual([{ matcher: "startup", hooks: [{ type: "command", command: "echo mine" }] }]);
   });
 
-  it("removes Antigravity's agentcfg entry and keeps the user's hooks", async () => {
+  it("removes Antigravity's enplace entry and keeps the user's hooks", async () => {
     const file = join(home, ".gemini/config/hooks.json");
     const theirs = { PreToolUse: [{ matcher: "run_command", hooks: [{ command: "./guard.sh" }] }] };
-    write(file, `${JSON.stringify({ "safety-gate": theirs, agentcfg: { SessionStart: [{ type: "command", command: oldCommand("antigravity") }] } }, null, 2)}\n`);
+    write(file, `${JSON.stringify({ "safety-gate": theirs, enplace: { SessionStart: [{ type: "command", command: oldCommand("antigravity") }] } }, null, 2)}\n`);
     const r = await removeSessionHooks(builtinAgents(process.env), loadState());
     expect(r.changed.map((c) => c.item)).toEqual(["antigravity:SessionStart"]);
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ "safety-gate": theirs });
   });
 
   it("deletes an unedited Pi extension and keeps an edited one, reporting it only when asked", async () => {
-    const file = join(home, ".pi/agent/extensions/agentcfg.js");
+    const file = join(home, ".pi/agent/extensions/enplace.js");
     write(file, legacyPiExtension({ node: "/usr/bin/node", cli: "/opt/a/cli.js" }));
     expect((await removeSessionHooks(builtinAgents(process.env), loadState())).changed.map((c) => c.item)).toEqual(["pi:session_start"]);
     expect(existsSync(file)).toBe(false);
@@ -80,7 +80,7 @@ describe("removing the session hooks an earlier build wrote", () => {
     git(dir, "commit", "-q", "-m", "track");
   };
 
-  it("leaves a tracked file with no agentcfg hook alone and reports nothing", async () => {
+  it("leaves a tracked file with no enplace hook alone and reports nothing", async () => {
     const file = join(home, ".claude/settings.json");
     write(file, `${JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "echo hi" }] }] } }, null, 2)}\n`);
     trackFile(file);
@@ -94,7 +94,7 @@ describe("removing the session hooks an earlier build wrote", () => {
     expect(asked.needsYou.map((n) => n.reason_code)).toEqual(["agent_hook_failed"]);
   });
 
-  it("reports a tracked file that holds an agentcfg hook", async () => {
+  it("reports a tracked file that holds an enplace hook", async () => {
     const file = join(home, ".claude/settings.json");
     write(file, `${JSON.stringify({ hooks: { SessionStart: [ourGroup("claude")] } }, null, 2)}\n`);
     trackFile(file);
@@ -113,11 +113,11 @@ describe("removing the session hooks an earlier build wrote", () => {
   it("install removes the old hooks and writes none", async () => {
     const f = installFixture();
     write(join(f.home, ".claude/settings.json"), `${JSON.stringify({ hooks: { SessionStart: [ourGroup("claude")] } }, null, 2)}\n`);
-    write(join(f.home, ".pi/agent/extensions/agentcfg.js"), legacyPiExtension({ node: "/usr/bin/node", cli: "/opt/a/cli.js" }));
+    write(join(f.home, ".pi/agent/extensions/enplace.js"), legacyPiExtension({ node: "/usr/bin/node", cli: "/opt/a/cli.js" }));
     const r = await installDevice({ repoUrl: f.bare }, f.deps);
     expect(r.changed.map((c) => c.item)).toEqual(expect.arrayContaining(["claude:SessionStart", "pi:session_start"]));
     expect(readFileSync(join(f.home, ".claude/settings.json"), "utf8")).not.toContain("SessionStart");
-    expect(existsSync(join(f.home, ".pi/agent/extensions/agentcfg.js"))).toBe(false);
+    expect(existsSync(join(f.home, ".pi/agent/extensions/enplace.js"))).toBe(false);
     expect(existsSync(join(f.home, ".codex/hooks.json"))).toBe(false);
     expect(existsSync(join(f.home, ".gemini/config/hooks.json"))).toBe(false);
   }, 30_000);

@@ -20,7 +20,7 @@ const EVERYWHERE = BASE_POLICY.replace('agents  = ["pi"]\nrepos   = ["side-proje
 const PENDING = `${EVERYWHERE}\n[mcp.alpha]\ncommand = "alpha"\nagents  = []\n\n[mcp.beta]\ncommand = "beta"\n`;
 
 const journal = () => {
-  const file = join(fx.home, ".config", "agentcfg", "journal.jsonl");
+  const file = join(fx.home, ".config", "enplace", "journal.jsonl");
   if (!existsSync(file)) return [];
   return readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as { event: string; item: string; agent: string; scope: string });
 };
@@ -131,6 +131,6 @@ describe("A14: a dry run mutates nothing", () => {
     expect(fx.policy()).toBe(before);
     expect(existsSync(join(fx.home, ".claude.json"))).toBe(false);
     expect(existsSync(join(fx.home, ".pi/agent/mcp-adapter.json"))).toBe(false);
-    expect(existsSync(join(fx.home, ".config/agentcfg/journal.jsonl"))).toBe(false);
+    expect(existsSync(join(fx.home, ".config/enplace/journal.jsonl"))).toBe(false);
   }, 30_000);
 });

@@ -37,7 +37,7 @@ it("commits what the sync wrote and leaves a skill edit made during the sync unc
 
   const r = await sync({ scope: "all", quiet: true }, a.deps());
   expect(r.pushed).toBe(true);
-  expect(git(bare, "show", "main:agentcfg.toml")).toContain("fresh");
+  expect(git(bare, "show", "main:enplace.toml")).toContain("fresh");
   expect(git(bare, "show", "main:pr/SKILL.md")).not.toContain("half-written");
   expect(readFileSync(skill, "utf8")).toContain("half-written");
   expect(git(a.clone, "status", "--porcelain")).toBe("M pr/SKILL.md");

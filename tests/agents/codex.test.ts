@@ -60,9 +60,9 @@ describe("codex managed part stamp", () => {
 });
 
 describe("codex region repair", () => {
-  it("keeps the plugin tables agentcfg owns and moves the rest", () => {
+  it("keeps the plugin tables enplace owns and moves the rest", () => {
     const own = replaceCodexPart("", "plugins", `[plugins."a@m"]\nenabled = false`);
-    const added = own.replace(/^# agentcfg managed region end/m, `\n[marketplaces.m]\nsource = "o/r"\n\n[plugins."b@m"]\nenabled = true\n# agentcfg managed region end`);
+    const added = own.replace(/^# enplace managed region end/m, `\n[marketplaces.m]\nsource = "o/r"\n\n[plugins."b@m"]\nenabled = true\n# enplace managed region end`);
     const fixed = repairCodexRegion(added, ["a@m"])!;
     expect(fixed.moved).toEqual(["[marketplaces.m]", '[plugins."b@m"]']);
     expect(fixed.text).toBe(`[marketplaces.m]\nsource = "o/r"\n\n[plugins."b@m"]\nenabled = true\n${own}`);
@@ -90,7 +90,7 @@ describe("codexMcpCodec strip", () => {
     '[mcp_servers.sentry]', 'url = "https://sentry.example.com/mcp"', '',
     '[mcp_servers.sentry.env]', 'TOKEN = "x"', '',
     '[mcp_servers.keep]', 'command = "keep"', '',
-    '# agentcfg managed region begin', '# agentcfg part: mcp', '[mcp_servers.vercel]', 'url = "https://vercel.example.com/mcp"', '# agentcfg managed region end', '',
+    '# enplace managed region begin', '# enplace part: mcp', '[mcp_servers.vercel]', 'url = "https://vercel.example.com/mcp"', '# enplace managed region end', '',
   ].join("\n");
 
   it("removes a table outside the region with its subtables and keeps everything else", () => {

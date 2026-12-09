@@ -328,7 +328,7 @@ describe("personal copy wins", () => {
     library(["pr"]);
     repoCopy("pr");
     commitAll();
-    write(codexFile, `# agentcfg managed region begin\nstray = 1\n# agentcfg managed region end\n`);
+    write(codexFile, `# enplace managed region begin\nstray = 1\n# enplace managed region end\n`);
     const { needsYou } = await run(everywhere(["pr"]));
     expect(needsYou.map((n) => n.reason_code)).toEqual(["hand_edited"]);
     expect(readFileSync(codexFile, "utf8")).toContain("stray = 1");

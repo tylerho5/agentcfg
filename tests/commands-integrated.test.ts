@@ -26,7 +26,7 @@ it("here previews and applies without removing user-scope placements", async () 
   await sync({ scope: "all", quiet: false }, fx.deps);
   const userLink = join(fx.home, ".agents/skills/pr");
   expect(existsSync(userLink)).toBe(true);
-  writeFileSync(join(fx.clone, "agentcfg.toml"), policy('repos = { except = ["billing"] }'));
+  writeFileSync(join(fx.clone, "enplace.toml"), policy('repos = { except = ["billing"] }'));
   git(fx.clone, "commit", "-qam", "deny");
   git(fx.clone, "push", "-q");
   const deps = { ...fx.deps, cwd: fx.billing };

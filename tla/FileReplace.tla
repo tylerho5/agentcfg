@@ -56,7 +56,7 @@
      src/fsedit.ts:179-184        the null transform: the hook runs, the
                                   destination is re-read, then rm, with continue
                                   on a mismatch
-     src/fsedit.ts:185-196        mkdir, the temp name <path>.agentcfg-<pid>,
+     src/fsedit.ts:185-196        mkdir, the temp name <path>.enplace-<pid>,
                                   stat's mode, writeFile to the temp, chmod,
                                   beforeReplace, the re-read comparison, rename
      src/fsedit.ts:175,192-195,204
@@ -119,7 +119,7 @@
      is what Return models.
    - The destination's content is one atom, and the concurrent writer replaces
      it with a complete version. A user editing config.toml in an editor, a
-     script rewriting it, or a later agentcfg run with its own pid writes a
+     script rewriting it, or a later enplace run with its own pid writes a
      whole file, not a prefix.
    - Shape selects the writer under test: "edit" is editFile, "store" is
      saveState and writeAtomic. GuardVerdict is the answer the guard gets for
@@ -143,7 +143,7 @@
      try at fsedit.ts:188, whose catch removes the temp before rethrowing
      (198-200), and saveState does the same in its nested try (state.ts:36-43).
      writeAtomic's catch removes it too (intake.ts:270-272). The three mutations
-     that leave <path>.agentcfg-<pid> or <file>.<pid>.tmp behind are planted
+     that leave <path>.enplace-<pid> or <file>.<pid>.tmp behind are planted
      regressions of that cleanup, which NoStrayTempOnFinish must catch. A kill
      is still exempt: nothing sweeps what a dead process left, because the temp
      name carries that process's pid (fsedit.ts:186, state.ts:32) and no code
@@ -537,7 +537,7 @@ Return ==
 
 \* ---- between the writer's steps -------------------------------------------
 \* The concurrent external writer: the user in an editor, another process, or a
-\* later agentcfg run with its own pid. It writes a complete version, never a
+\* later enplace run with its own pid. It writes a complete version, never a
 \* mix, and it may write between any two writer steps except between the re-read
 \* and the rename (see Not modelled). It does not touch the snapshot the writer
 \* read, so Confirmed falls when it lands inside the read window.
@@ -627,7 +627,7 @@ TrackedNeverWritten == (verdict = "tracked" /\ ~Overlay) => wrote = FALSE
 \* 8. OverlayOnlyFlagged: with an overlay, a tracked path is replaced only
 \* after its skip-worktree flag is set. The delete path never sets the flag, so a
 \* delete of a tracked file breaks it too; a later delete by the outside writer is
-\* not agentcfg's write.
+\* not enplace's write.
 OverlayOnlyFlagged == (verdict = "tracked" /\ wrote) => flag
 
 \* 4. UnknownNeverWritten: an unknown verdict never results in a write either.
@@ -639,7 +639,7 @@ UnknownNeverWritten == verdict = "unknown" => wrote = FALSE
 
 \* 5. NoStrayTempOnFinish: a run that publishes, returns "no change", is
 \* refused, deletes, reports a failure or reports a conflict has no temp file
-\* left. The temp names are <path>.agentcfg-<pid> (fsedit.ts:186) and
+\* left. The temp names are <path>.enplace-<pid> (fsedit.ts:186) and
 \* <file>.<pid>.tmp (state.ts:32). Every shipped failure path removes its temp:
 \* fsedit.ts:188-201 covers a throw from writeFile, chmod, the hook, the re-read
 \* or the rename, and state.ts:36-43 covers a failed writeFileSync or

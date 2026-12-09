@@ -37,7 +37,7 @@ function remote(policy = "# policy\n", files: Record<string, string> = {}, ignor
   const seed = join(root, "seed");
   git(root, "clone", "-q", bare, seed);
   git(seed, "checkout", "-q", "-B", "main");
-  writeFileSync(join(seed, "agentcfg.toml"), policy);
+  writeFileSync(join(seed, "enplace.toml"), policy);
   for (const [rel, body] of Object.entries(files)) {
     mkdirSync(dirname(join(seed, rel)), { recursive: true });
     writeFileSync(join(seed, rel), body);
@@ -64,7 +64,7 @@ function device(name: string, bare: string, searchRoots: string[] = []): Dev {
   git(root, "clone", "-q", bare, clone);
   git(clone, "config", "user.name", name);
   git(clone, "config", "user.email", `${name}@example.com`);
-  const cfg = join(home, ".config/agentcfg");
+  const cfg = join(home, ".config/enplace");
   mkdirSync(cfg, { recursive: true });
   const roots = searchRoots.map((r) => JSON.stringify(r)).join(", ");
   writeFileSync(join(cfg, "device.toml"), `device = "${name}"\nrepo = ${JSON.stringify(clone)}\nsearch_roots = [${roots}]\n`);
@@ -173,7 +173,7 @@ describe("sync", () => {
     const a = device("a", bare);
     a.use();
     const extra: Partial<SyncDeps> = {};
-    const cfg = join(a.home, ".config/agentcfg");
+    const cfg = join(a.home, ".config/enplace");
     if (situation === "not a repo") {
       extra.cwd = join(root, "plain");
       mkdirSync(extra.cwd);
@@ -190,14 +190,14 @@ describe("sync", () => {
     const a = device("a", remote());
     a.use();
     const pid = process.ppid;
-    writeFileSync(join(a.home, ".config/agentcfg/device.toml"), `device = "a"
+    writeFileSync(join(a.home, ".config/enplace/device.toml"), `device = "a"
 repo = ${JSON.stringify(a.clone)}
 search_roots = []
 `);
-    writeFileSync(join(a.home, ".config/agentcfg/sync.lock"), JSON.stringify({ pid, machine: machineId(), at: Date.now(), owner: "other" }));
+    writeFileSync(join(a.home, ".config/enplace/sync.lock"), JSON.stringify({ pid, machine: machineId(), at: Date.now(), owner: "other" }));
 
     const r = await sync({ scope: "all", quiet: false }, a.deps({ lockWaitMs: 300 }));
-    expect(renderText(r)).toBe(`Sync skipped. Another agentcfg sync (pid ${pid}) holds the lock, so nothing was checked or changed.
+    expect(renderText(r)).toBe(`Sync skipped. Another enplace sync (pid ${pid}) holds the lock, so nothing was checked or changed.
 `);
     expect(JSON.parse(renderJson(r)).skipped).toEqual({ reason_code: "sync_busy", reason: expect.stringContaining(`pid ${pid}`), pid });
     expect(r.status).toBe("refused");
@@ -212,7 +212,7 @@ search_roots = []
     const a = device("a", bare);
     a.use();
     if (ahead) {
-      writeFileSync(join(a.clone, "agentcfg.toml"), "# edited\n");
+      writeFileSync(join(a.clone, "enplace.toml"), "# edited\n");
       git(a.clone, "commit", "-qam", "edit");
     }
     denyPublickey(root, a.clone);
@@ -241,9 +241,9 @@ search_roots = []
     expect(JSON.parse(readFileSync(join(a.home, ".pi/agent/mcp-adapter.json"), "utf8")).mcpServers.demo.command).toBe("demo");
     expect(readFileSync(join(a.home, ".codex/config.toml"), "utf8")).toContain("[mcp_servers.demo]");
     expect(existsSync(join(a.home, ".claude.json"))).toBe(false);
-    const state = JSON.parse(readFileSync(join(a.home, ".config/agentcfg/owned.json"), "utf8"));
+    const state = JSON.parse(readFileSync(join(a.home, ".config/enplace/owned.json"), "utf8"));
     expect(JSON.stringify(state)).not.toContain("claude:user");
-    const events = readFileSync(join(a.home, ".config/agentcfg/journal.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { event: string; reason_code: string | null });
+    const events = readFileSync(join(a.home, ".config/enplace/journal.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { event: string; reason_code: string | null });
     expect(events.filter((e) => e.event === "sync").map((e) => e.reason_code)).toEqual(["render_failed"]);
   });
 
@@ -304,7 +304,7 @@ search_roots = []
     ["a settled edit inside a library skill", "pr/notes.md", later, true, [] as string[], [] as string[]],
     ["a fresh edit inside a library skill", "pr/notes.md", () => new Date(), false, [] as string[], ["skill_edits_settling"]],
     ["a symlink inside a library skill", "pr/link", later, false, ["dirty_clone"], [] as string[]],
-    ["a hand edit to agentcfg.toml", "agentcfg.toml", later, false, ["dirty_clone"], [] as string[]],
+    ["a hand edit to enplace.toml", "enplace.toml", later, false, ["dirty_clone"], [] as string[]],
   ])("auto-commits %s only when R40 allows it", async (_n, rel, clock, committed, needsCodes, unchangedCodes) => {
     const bare = remote("# policy\n", { "pr/SKILL.md": "---\nname: pr\ndescription: test\n---\n" });
     const a = device("a", bare);
@@ -348,11 +348,11 @@ search_roots = []
     await sync({ scope: "all", quiet: false }, a.deps());
     const piFile = join(a.home, ".pi/agent/mcp-adapter.json");
     writeFileSync(piFile, JSON.stringify({ mcpServers: {} }));
-    writeFileSync(join(a.clone, "agentcfg.toml"), `${DEMO_EVERYWHERE}# mine\n`);
+    writeFileSync(join(a.clone, "enplace.toml"), `${DEMO_EVERYWHERE}# mine\n`);
     if (kind === "diverged") {
       git(a.clone, "commit", "-qam", "hand edit");
       const other = device("b", bare);
-      writeFileSync(join(other.clone, "agentcfg.toml"), `${DEMO_EVERYWHERE}# theirs\n`);
+      writeFileSync(join(other.clone, "enplace.toml"), `${DEMO_EVERYWHERE}# theirs\n`);
       git(other.clone, "commit", "-qam", "other edit");
       git(other.clone, "push", "-q");
       a.use();
@@ -364,7 +364,7 @@ search_roots = []
 
     git(a.clone, "reset", "-q", "--hard", kind === "diverged" ? "origin/main" : "HEAD");
     await sync({ scope: "all", quiet: false }, a.deps());
-    expect(readFileSync(join(a.clone, "agentcfg.toml"), "utf8")).not.toMatch(/deny =/);
+    expect(readFileSync(join(a.clone, "enplace.toml"), "utf8")).not.toMatch(/deny =/);
     expect(JSON.parse(readFileSync(piFile, "utf8")).mcpServers).toEqual({});
   });
 
@@ -389,8 +389,8 @@ search_roots = []
     const a = device("a", bare);
     a.use();
     await sync({ scope: "all", quiet: false }, a.deps());
-    rmSync(join(a.clone, "agentcfg.toml"));
-    mkdirSync(join(a.clone, "agentcfg.toml"));
+    rmSync(join(a.clone, "enplace.toml"));
+    mkdirSync(join(a.clone, "enplace.toml"));
     const r = await sync({ scope: "all", quiet: false }, a.deps());
     expect(r.stages.render).not.toBe("done");
     const actions = r.needsYou.filter((n) => n.reason_code === "dirty_clone").map((n) => n.action);
@@ -408,8 +408,8 @@ search_roots = []
     const cfg = join(a.home, ".codex/config.toml");
     writeFileSync(cfg, readFileSync(cfg, "utf8").replace(/\[mcp_servers\.exa\]\ncommand = "exa-mcp"\n\n?/, ""));
     await sync({ scope: "all", quiet: false }, a.deps());
-    const next = readFileSync(join(a.clone, "agentcfg.toml"), "utf8") + '\n[mcp.ctx]\ncommand = "ctx-mcp"\n';
-    writeFileSync(join(a.clone, "agentcfg.toml"), next);
+    const next = readFileSync(join(a.clone, "enplace.toml"), "utf8") + '\n[mcp.ctx]\ncommand = "ctx-mcp"\n';
+    writeFileSync(join(a.clone, "enplace.toml"), next);
     git(a.clone, "commit", "-qam", "ctx");
     const r = await sync({ scope: "all", quiet: false }, a.deps());
     expect(r.needsYou.map((n) => n.reason_code)).not.toContain("hand_edited");
@@ -447,7 +447,7 @@ search_roots = []
     const native = JSON.stringify({ mcpServers: { fresh: { command: "~/bin/srv", args: ["--root=~/data"] } } });
     writeFileSync(piFile, native);
     await sync({ scope: "all", quiet: false }, a.deps());
-    expect(readFileSync(join(a.clone, "agentcfg.toml"), "utf8")).toContain('command = "{home}/bin/srv"');
+    expect(readFileSync(join(a.clone, "enplace.toml"), "utf8")).toContain('command = "{home}/bin/srv"');
     expect(readFileSync(piFile, "utf8")).toBe(native);
   });
 
@@ -481,12 +481,12 @@ search_roots = []
     expect(r.status).toBe("conflict");
     expect(exitCode(r)).toBe(3);
     expect(JSON.parse(renderJson(r)).needs_you.find((n: { reason_code: string }) => n.reason_code === "definition_conflict").conflict).toEqual({
-      item: "mcp:demo", agent: "pi", scope: "user", field: "command", policy_source: "agentcfg.toml",
+      item: "mcp:demo", agent: "pi", scope: "user", field: "command", policy_source: "enplace.toml",
       harness_source: `${piFile}:mcpServers`, policy_value: "demo", harness_value: "other",
     });
     expect(r.effect).toContainEqual({ item: "mcp:demo", agent: "pi", scope: "user", layer: "config", before: "command=other", after: "command=other", state: "unchanged" });
-    expect(r.next).toEqual(["Resolve the command difference, then run agentcfg sync."]);
-    expect(renderText(r)).toContain("agentcfg.toml defines command=demo. The Pi config defines command=other. agentcfg kept both files.");
+    expect(r.next).toEqual(["Resolve the command difference, then run enplace sync."]);
+    expect(renderText(r)).toContain("enplace.toml defines command=demo. The Pi config defines command=other. enplace kept both files.");
     expect(JSON.parse(readFileSync(piFile, "utf8")).mcpServers.demo.command).toBe("other");
   });
 
@@ -515,10 +515,10 @@ describe("git hooks", () => {
     const late = join(code, "late");
     mkdirSync(late, { recursive: true });
     git(late, "init", "-q", "-b", "main");
-    const deps = a.deps({ launch: { node: process.execPath, cli: "/opt/agentcfg/dist/cli.js" } });
+    const deps = a.deps({ launch: { node: process.execPath, cli: "/opt/enplace/dist/cli.js" } });
     const first = await sync({ scope: "all", quiet: true }, deps);
     const hook = join(late, ".git/hooks/post-checkout");
-    expect(readFileSync(hook, "utf8")).toContain("agentcfg post-checkout");
+    expect(readFileSync(hook, "utf8")).toContain("enplace post-checkout");
     expect(first.needsYou.filter((n) => n.reason_code.startsWith("git_hook"))).toEqual([]);
     const before = readFileSync(hook, "utf8");
     await sync({ scope: "all", quiet: true }, deps);
@@ -592,7 +592,7 @@ describe("status and log", () => {
     expect(lines.some((l) => l.event === "applied" && l.item === "skill:mcp-builder")).toBe(true);
     const times = lines.map((l) => l.timestamp);
     expect([...times].sort().reverse()).toEqual(times);
-    const journal = readFileSync(join(a.home, ".config/agentcfg/journal.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const journal = readFileSync(join(a.home, ".config/enplace/journal.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     expect(Object.keys(journal[0]).sort()).toEqual(["after", "agent", "before", "event", "item", "layer", "reason_code", "scope", "timestamp"]);
   });
 });

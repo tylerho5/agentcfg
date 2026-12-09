@@ -30,7 +30,7 @@ const slow = (name: string, fn: () => unknown) => it(name, fn, 60_000);
 
 const dev = (name: string, bare: string): Dev => {
   const d = device(root, name, bare);
-  writeFileSync(join(d.home, ".config/agentcfg/device.toml"), `device = "${name}"\nrepo = ${JSON.stringify(d.clone)}\nsearch_roots = []\n`);
+  writeFileSync(join(d.home, ".config/enplace/device.toml"), `device = "${name}"\nrepo = ${JSON.stringify(d.clone)}\nsearch_roots = []\n`);
   return d;
 };
 
@@ -59,10 +59,10 @@ describe("sync run pipeline invariants", () => {
           pushedRemote = true;
           // Meanwhile Device B denies skill:pr and adds mcp:remote_srv on origin.
           writeFileSync(
-            join(b.clone, "agentcfg.toml"),
+            join(b.clone, "enplace.toml"),
             '[skills]\npr = { agents = [] }\n\n[mcp.remote_srv]\ncommand = "remote-srv"\n',
           );
-          git(b.clone, "commit", "-qam", "agentcfg: deny pr and add remote_srv");
+          git(b.clone, "commit", "-qam", "enplace: deny pr and add remote_srv");
           git(b.clone, "push", "-q");
         }
         return secrets.get(name) ?? null;
@@ -103,10 +103,10 @@ describe("sync run pipeline invariants", () => {
       if (!rolledRemote && cmd === "claude" && args[0] === "mcp" && args[1] === "list") {
         rolledRemote = true;
         writeFileSync(
-          join(b.clone, "agentcfg.toml"),
+          join(b.clone, "enplace.toml"),
           `[sources.matt]\nrepo = ${JSON.stringify(up.url)}\npin = "${rolledBack}"\npick = ["grilling"]\nmodes = { claude = "flat", codex = "flat", pi = "flat" }\n`,
         );
-        git(b.clone, "commit", "-qam", "agentcfg: rollback matt");
+        git(b.clone, "commit", "-qam", "enplace: rollback matt");
         git(b.clone, "push", "-q");
       }
       return { status: 0, stdout: "", stderr: "" };
@@ -138,7 +138,7 @@ describe("sync run pipeline invariants", () => {
     expect(r1.counts.pulled_commits).toBe(0);
     expect(r1.counts.pushed_commits).toBe(1);
 
-    // Case 2: One local agentcfg commit + one remote commit -> rebaseOwnCommits counts only the 1 remote commit.
+    // Case 2: One local enplace commit + one remote commit -> rebaseOwnCommits counts only the 1 remote commit.
     git(b.clone, "pull", "-q");
     writeFileSync(join(b.clone, "README.md"), "from b\n");
     git(b.clone, "add", "README.md");
@@ -166,7 +166,7 @@ describe("sync run pipeline invariants", () => {
     const r = await sync({ scope: "all", quiet: false }, a.deps({ clock: later }));
     expect(r.needsYou.map((n) => n.reason_code)).toEqual(["uncommitted_sync_edits"]);
     expect(r.needsYou[0]!.action).toMatch(/Could not commit your edits to skill:pr/);
-    expect(r.needsYou[0]!.action).not.toMatch(/agentcfg wrote/);
+    expect(r.needsYou[0]!.action).not.toMatch(/enplace wrote/);
   });
 
   slow("treats an unsettled library skill edit as a settling note in sync and status, not Needs you", async () => {
@@ -200,7 +200,7 @@ describe("sync run pipeline invariants", () => {
     writeFileSync(piFile, JSON.stringify({ mcpServers: { fresh: { command: "fresh", env: { FRESH_TOK: "tok" } } } }));
 
     // Block writeAtomic's temp path with a directory right when capture checks the secret so writeAtomic throws EISDIR on every OS.
-    const tmpBlocker = join(a.clone, `agentcfg.toml.${process.pid}.tmp`);
+    const tmpBlocker = join(a.clone, `enplace.toml.${process.pid}.tmp`);
     try {
       const r = await sync({ scope: "all", quiet: false }, a.deps({
         getSecret: async (name) => {
@@ -209,7 +209,7 @@ describe("sync run pipeline invariants", () => {
         },
       }));
       expect(r.stages.capture).toBe("failed");
-      expect(readFileSync(join(a.clone, "agentcfg.toml"), "utf8")).not.toContain("fresh");
+      expect(readFileSync(join(a.clone, "enplace.toml"), "utf8")).not.toContain("fresh");
       // Pi keeps its native server (hold = !captured), and Codex must NOT receive the unpersisted server.
       expect(JSON.parse(readFileSync(piFile, "utf8")).mcpServers.fresh.command).toBe("fresh");
       const codexFile = join(a.home, ".codex/config.toml");
@@ -238,7 +238,7 @@ describe("sync run pipeline invariants", () => {
     const a = dev("a", bare);
     a.use();
     await sync({ scope: "all", quiet: false }, a.deps());
-    git(a.clone, "rm", "-q", "agentcfg.toml");
+    git(a.clone, "rm", "-q", "enplace.toml");
     git(a.clone, "commit", "-qm", "drop policy");
     git(a.clone, "remote", "set-url", "origin", "http://127.0.0.1:9/x.git");
     const r = await sync({ scope: "all", quiet: false }, a.deps());

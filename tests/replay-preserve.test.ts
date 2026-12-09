@@ -17,17 +17,17 @@ it("semantic replay rolls back when its commit fails", async () => {
     git(root, "clone", "-q", bare, clone);
     git(clone, "config", "user.name", "test");
     git(clone, "config", "user.email", "test@example.com");
-    const file = join(clone, "agentcfg.toml");
+    const file = join(clone, "enplace.toml");
     writeFileSync(file, setReach(readFileSync(file, "utf8"), item, nowhere()));
-    git(clone, "commit", "-qam", "agentcfg: deny");
+    git(clone, "commit", "-qam", "enplace: deny");
   }
   git(a, "push", "-q");
   const head = git(b, "rev-parse", "HEAD");
-  const before = readFileSync(join(b, "agentcfg.toml"), "utf8");
+  const before = readFileSync(join(b, "enplace.toml"), "utf8");
   writeFileSync(join(b, ".git/hooks/pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   expect((await pull(b)).state).toBe("diverged");
   expect(git(b, "rev-parse", "HEAD")).toBe(head);
-  expect(readFileSync(join(b, "agentcfg.toml"), "utf8")).toBe(before);
+  expect(readFileSync(join(b, "enplace.toml"), "utf8")).toBe(before);
   expect(git(b, "status", "--porcelain")).toBe("");
 }, 30_000);
 
@@ -42,16 +42,16 @@ it("semantic replay preserves a committed deletion alongside both policy edits",
     git(clone, "config", "user.email", "test@example.com");
   }
   for (const [clone, item] of [[a, "plugin:one"], [b, "skill:pr"]] as const) {
-    const file = join(clone, "agentcfg.toml");
+    const file = join(clone, "enplace.toml");
     writeFileSync(file, setReach(readFileSync(file, "utf8"), item, nowhere()));
     if (clone === b) rmSync(join(b, "pr/obsolete.txt"));
     git(clone, "add", "-A");
-    git(clone, "commit", "-qm", `agentcfg: deny ${item}`);
+    git(clone, "commit", "-qm", `enplace: deny ${item}`);
   }
   git(a, "push", "-q");
   expect((await pull(b)).state).not.toBe("diverged");
   expect(existsSync(join(b, "pr/obsolete.txt"))).toBe(false);
-  const text = readFileSync(join(b, "agentcfg.toml"), "utf8");
+  const text = readFileSync(join(b, "enplace.toml"), "utf8");
   expect(text).toContain("one = { agents = [] }");
   expect(text).toContain("pr = { agents = [] }");
   expect(git(b, "status", "--porcelain")).toBe("");
@@ -70,13 +70,13 @@ it("replays a local pin move onto a diverged remote", async () => {
     git(clone, "config", "user.name", "test");
     git(clone, "config", "user.email", "test@example.com");
   }
-  const fileA = join(a, "agentcfg.toml");
+  const fileA = join(a, "enplace.toml");
   writeFileSync(fileA, setReach(readFileSync(fileA, "utf8"), "plugin:one", nowhere()));
-  git(a, "commit", "-qam", "agentcfg: deny");
+  git(a, "commit", "-qam", "enplace: deny");
   git(a, "push", "-q");
-  const fileB = join(b, "agentcfg.toml");
+  const fileB = join(b, "enplace.toml");
   writeFileSync(fileB, readFileSync(fileB, "utf8").replace(pinA, pinB));
-  git(b, "commit", "-qam", "agentcfg: update pin");
+  git(b, "commit", "-qam", "enplace: update pin");
   expect((await pull(b)).state).not.toBe("diverged");
   const text = readFileSync(fileB, "utf8");
   expect(text).toContain(pinB);

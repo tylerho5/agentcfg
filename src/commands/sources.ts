@@ -57,7 +57,7 @@ function fetchRefusal(alias: string, repo: string, out: Exclude<FetchOutcome, { 
 }
 
 function unknownSource(ws: Workspace, alias: string): Result {
-  return unknown("source", alias, closest(alias, Object.keys(ws.policy.sources)), "the [sources] tables in agentcfg.toml");
+  return unknown("source", alias, closest(alias, Object.keys(ws.policy.sources)), "the [sources] tables in enplace.toml");
 }
 
 function assignments(flag: string, values: string[]): Record<string, string> | Result {
@@ -120,7 +120,7 @@ export function sourceAdd(inv: Invocation, alias: string, repo: string, f: Sourc
     if ("status" in req) return req;
     if (ws.policy.sources[alias]) {
       return refused("source_exists", {
-        effectNote: "None. The source already exists.", unchanged: `${itemOf(alias)} is already defined in agentcfg.toml`,
+        effectNote: "None. The source already exists.", unchanged: `${itemOf(alias)} is already defined in enplace.toml`,
         needs: `Use ${NAME} source update to move its pin`, next: `Run ${NAME} source update ${alias}`,
       });
     }
@@ -244,7 +244,7 @@ export async function sourceUpdate(inv: Invocation, alias: string, f: { to?: str
       if (!found) {
         return refused("unknown_ref", {
           effectNote: "None. The branch was not found.", unchanged: `${redactUrl(def.repo)} has no branch ${def.ref}`,
-          needs: "Fix ref in agentcfg.toml", next: "Fix the file, then retry",
+          needs: "Fix ref in enplace.toml", next: "Fix the file, then retry",
         });
       }
       if (!(await ensurePinTree(alias, found))) {

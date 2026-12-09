@@ -148,7 +148,7 @@ function liveSafe(clone: string, entry: ConflictEntry): Result | null {
 
 function writeAtomic(file: string, data: Buffer): void {
   mkdirSync(dirname(file), { recursive: true });
-  const tmp = join(dirname(file), `.${basename(file)}.agentcfg-${process.pid}.tmp`);
+  const tmp = join(dirname(file), `.${basename(file)}.enplace-${process.pid}.tmp`);
   try {
     writeFileSync(tmp, data);
     renameSync(tmp, file);

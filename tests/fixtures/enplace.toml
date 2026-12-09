@@ -47,7 +47,7 @@ mcp     = { file = "opencode.json", format = "opencode" }
 [exports]
 side-project = { pr = "mirror", grill-with-docs = "mirror", code-review-checks = "mirror" }
 
-# 4 · External (written by agentcfg; read-only)
+# 4 · External (written by enplace; read-only)
 [external."plugin:org-skills"]
 owner    = "Acme org, managed settings"
 agents   = ["claude"]

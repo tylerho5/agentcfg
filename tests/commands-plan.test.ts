@@ -88,7 +88,7 @@ describe("A13: export-patch produces the patch status points at", () => {
     const r = await cmd("status", "--json");
     const out = JSON.parse(r.stdout) as { needs_you: { reason_code: string; action: string }[] };
     const n = out.needs_you.find((x) => x.reason_code === "export_library_ahead");
-    expect(n?.action).toContain("agentcfg export-patch pr --repo billing-worker");
+    expect(n?.action).toContain("enplace export-patch pr --repo billing-worker");
   });
 });
 
@@ -100,7 +100,7 @@ describe("sync --dry-run previews MCP removals", () => {
 
   it("lists a server the sync would remove", async () => {
     expect((await cmd("sync", "--yes")).code).toBe(0);
-    writeFileSync(join(fx.clone, "agentcfg.toml"), fx.policy().replace(grant, "agents = []\n"));
+    writeFileSync(join(fx.clone, "enplace.toml"), fx.policy().replace(grant, "agents = []\n"));
     const out = JSON.parse((await cmd("sync", "--dry-run", "--json")).stdout) as { effect: { item: string; agent: string; layer: string; before: string; after: string }[] };
     expect(out.effect).toContainEqual(expect.objectContaining({ item: "mcp:ctx", agent: "pi", layer: "config", before: "enabled", after: "absent" }));
   });

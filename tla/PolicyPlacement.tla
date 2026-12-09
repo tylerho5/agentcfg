@@ -2,7 +2,7 @@
 (* Copyright (c) 2026 Michael Denyer
    SPDX-License-Identifier: GPL-3.0-only
 
-   What this models: agentcfg's policy -> native placement renderer, as a state
+   What this models: enplace's policy -> native placement renderer, as a state
    machine over repeated syncs. One sync runs at a time. A sync is three steps in
    the order src/sync.ts runs them: user-scope placement, per-checkout placement,
    then the per-checkout hide/override layer. Between syncs the environment (the
@@ -33,7 +33,7 @@
    Plus NoTrackedWrite (a tracked path keeps its presence and is never owned),
    NoStaleOverride (a user-scope "off" or a checkout "on" entry of the
    user-scope fallback survives only for a current reason), NoFalseHand (a
-   hand_edited report names only an entry that no longer holds what agentcfg
+   hand_edited report names only an entry that no longer holds what enplace
    wrote), KeepHand (such an entry is left as it is) and FallbackNoLeak (a
    fallback link is never loaded in a checkout whose rules exclude the item).
 
@@ -99,7 +99,7 @@
                                     each of those items the checkout resolves
      src/render/overrides.ts:371-410  editJson writes each entry's value. An
                                     owned entry that still holds the value
-                                    agentcfg wrote (the "on" ones are recorded
+                                    enplace wrote (the "on" ones are recorded
                                     by onKey) is rewritten, including from "off"
                                     to "on" and back; any other owned entry is a
                                     hand edit, left and reported (hand_edited).
@@ -142,7 +142,7 @@
    - "Native visibility" is a set abstraction over a symlink and a config key,
      not file bytes. A path is present or absent, and present paths are ours
      unless released.
-   - Only agentcfg's own paths are modelled: a path is present because agentcfg
+   - Only enplace's own paths are modelled: a path is present because enplace
      wrote it. Foreign files, collisions and unowned links (links.ts:157-163,
      431-448) are omitted, as are library misses, credential reads, definition
      conflicts, exclude-file writes, Claude CLI writes and connector syncs.
@@ -157,8 +157,8 @@
      written (overrides.ts:201-217, mcp.ts:376-394).
    - The stale set of a tracked hide file is computed from the file's contents
      (HideDiff), as the renderer does. wOff and wOn are the stored record of
-     the entries agentcfg wrote "off" and "on" (state.json). A hand edit
-     (HandEdits) changes an owned entry's value in the file; agentcfg's
+     the entries enplace wrote "off" and "on" (state.json). A hand edit
+     (HandEdits) changes an owned entry's value in the file; enplace's
      guarantees then exclude that name in that checkout (HandAt), because the
      value is the user's. A hand edit of a tracked file followed by a stale
      record in state, the defect that kept reporting an entry already gone,
@@ -208,7 +208,7 @@ EXTENDS Naturals, FiniteSets
 \* Solo: agents that fall back to a user-scope folder only they read (subset of Lever)
 \* GrantCo, GrantAgents: the initial repo-scoped grants, GrantCo x GrantAgents x Items
 \* Grants: whether a policy edit may add or remove a repo-scoped grant
-\* HandEdits: whether the user may change an entry agentcfg wrote in a checkout's hide file
+\* HandEdits: whether the user may change an entry enplace wrote in a checkout's hide file
 \* UserBlock: whether the Solo agents' user settings file may stop being writable
 CONSTANTS Agents, Checkouts, Items, Lever, Slot, NeedsTrust, TrustHide,
           PluginAgents, PluginItems, StartVisible, StartDenied,
@@ -339,7 +339,7 @@ Cur(x) == ValOf(x, hide, on)
 Wrote(x) == ValOf(x, wOff, wOn)
 WantOf(x) == IF x[3] \in (IF CanHide(x[1], x[2]) THEN HideSets(x[1], x[2]) ELSE {}) THEN "off"
              ELSE IF x[3] \in OnSets(x[1], x[2]) THEN "on" ELSE "none"
-\* An owned entry that still holds the value agentcfg wrote is agentcfg's to rewrite.
+\* An owned entry that still holds the value enplace wrote is enplace's to rewrite.
 Ours(x) == Wrote(x) # "none" /\ Cur(x) = Wrote(x)
 Hand(x) == Wrote(x) # "none" /\ ~Ours(x) /\ WantOf(x) # "none"
 NewCur(x) ==
@@ -350,7 +350,7 @@ NewWrote(x) ==
   IF WantOf(x) = "none" THEN "none"
   ELSE IF Hand(x) THEN Wrote(x)
   ELSE IF Ours(x) \/ Cur(x) = "none" THEN WantOf(x) ELSE "none"
-\* Names whose file value is the user's, not agentcfg's: changed or removed by hand.
+\* Names whose file value is the user's, not enplace's: changed or removed by hand.
 HandAt(co, a) == At(co, a, handed)
 \* The same at the start of the running sync.
 CurN(x) == ValOf(x, nb.hide, nb.on)
@@ -367,7 +367,7 @@ Off(co, a) == At(co, a, hide) \cup (UAt(a, uOff) \ At(co, a, on))
 Loaded(co, a) ==
   LET seen == (UAt(a, uLink) \cup At(co, a, cLink)) \ Off(co, a) IN
   IF LoadRisk(co, a) THEN seen \ At(co, a, cLink) ELSE seen
-\* Loaded and resolved differ on a name agentcfg still manages.
+\* Loaded and resolved differ on a name enplace still manages.
 Mismatch(co, a) == (Loaded(co, a) \ HandAt(co, a)) # (RepoVisible(co, a) \ HandAt(co, a))
 
 Q == pc = "idle" /\ mode = "full" /\ dirty = FALSE
@@ -461,7 +461,7 @@ Hide ==
   /\ ov' = {x \in Paths :
                 IF Rewrites(x[1]) THEN x[3] \in OvWant(x[1], x[2]) ELSE x \in ov}
   /\ repH' = {x \in Paths : Rewrites(x[1]) /\ Hand(x)}
-  \* a name stays the user's until agentcfg owns it again with the value in the file
+  \* a name stays the user's until enplace owns it again with the value in the file
   /\ handed' = {x \in handed : ~Rewrites(x[1]) \/ NewCur(x) # NewWrote(x)}
   /\ repC' = repC
        \cup {<<x[2], x[1]>> : x \in {y \in Paths : Rewrites(y[1]) /\ Hand(y)}}
@@ -562,7 +562,7 @@ EditUserBlocked ==
   /\ uBlocked' = ~uBlocked
   /\ UNCHANGED <<granted, visUser, hiddenHere, provided, tracked, untrusted, blocked>>
 
-\* The user changes or removes an entry agentcfg wrote in a checkout's hide file. Only a Solo agent's
+\* The user changes or removes an entry enplace wrote in a checkout's hide file. Only a Solo agent's
 \* file holds "on"; a list-shaped lever (Pi) can only lose an entry.
 EditHand ==
   /\ HandEdits
@@ -650,7 +650,7 @@ NoStaleOverride == Q =>
        <<co, a, i>> \in on => (a \in Solo /\ i \in OnSets(co, a)) \/ co \in blocked \/ i \in HandAt(co, a)
 
 \* 3c. A hand_edited report names only an entry that, when the sync started, no longer held the value
-\* agentcfg wrote. An owned "off" the rules now want "on", or the reverse, is agentcfg's to switch.
+\* enplace wrote. An owned "off" the rules now want "on", or the reverse, is enplace's to switch.
 NoFalseHand == \A x \in repH : CurN(x) # WroteN(x)
 
 \* 3d. An entry the user changed by hand is left as the user set it by the sync that just ended.
@@ -681,7 +681,7 @@ PartialSafe ==
     /\ Others(ov) = Others(nb.ov)
     /\ Others(on) = Others(nb.on)
 
-\* A tracked path keeps its presence and is never owned: agentcfg never rewrites
+\* A tracked path keeps its presence and is never owned: enplace never rewrites
 \* or removes it, and drops ownership instead (links.ts:236-250, 350-352).
 NoTrackedWrite == Q => \A co \in Checkouts, a \in Agents, i \in Items :
   <<co, a, i>> \in tracked =>

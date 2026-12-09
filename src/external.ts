@@ -25,7 +25,7 @@ export interface ExternalOptions {
   checkouts?: Checkout[];
   previous?: Record<string, Readonly<External>>;
   previousPlugins?: readonly PluginEntry[];
-  // per agent, plugin names agentcfg installs there itself
+  // per agent, plugin names enplace installs there itself
   managedPlugins?: Readonly<Record<string, readonly string[]>>;
   // plugin name -> aliases of the sources that plugin is a copy of
   sourceAliases?: Readonly<Record<string, readonly string[]>>;
@@ -51,7 +51,7 @@ export const CONTROLS = {
     state: "org-enabled", next: `Change the org policy, then run ${NAME} sync`,
   },
   userPlugin: {
-    text: "none", allows: [], sourceKind: "plugin installed outside agentcfg", ownerAction: "Turn the plugin off where it is installed",
+    text: "none", allows: [], sourceKind: "plugin installed outside enplace", ownerAction: "Turn the plugin off where it is installed",
     state: "installed", next: `Turn it off, then run ${NAME} sync and retry`,
   },
   connector: {
@@ -465,7 +465,7 @@ async function repos(env: Env, checkouts: Checkout[], previous: Record<string, R
     for (const file of mcpFiles) {
       if (!(await tracked(c.path, file)).includes(file)) continue;
       const s = slot(servers, c.identity);
-      // A file agentcfg edits under skip-worktree is read as the index has it, so its edits never read as the team's.
+      // A file enplace edits under skip-worktree is read as the index has it, so its edits never read as the team's.
       const committed = (await skipWorktree(c.path, file)) ? await committedText(c.path, file) : undefined;
       const doc = committed === undefined ? readJson(join(c.path, file)) : committed === null ? null : parseOrNull(committed);
       for (const n of mcpServerNames(doc)) s.provides.add(`mcp:${n}`);

@@ -193,7 +193,7 @@ describe("project instructions", () => {
   });
 
   describe("info/exclude", () => {
-    const RENDER_BLOCK = "# agentcfg managed begin\n/.claude/skills/x\n# agentcfg managed end\n";
+    const RENDER_BLOCK = "# enplace managed begin\n/.claude/skills/x\n# enplace managed end\n";
     let app: string;
     beforeEach(() => {
       app = repo(join(dir, "app"), `https://${APP}.git`);
@@ -207,7 +207,7 @@ describe("project instructions", () => {
       const exclude = join(app, ".git/info/exclude");
       put(exclude, RENDER_BLOCK);
       await out();
-      const want = `${RENDER_BLOCK}# agentcfg-memory managed begin\n/.claude/CLAUDE.md\n/CLAUDE.local.md\n# agentcfg-memory managed end\n`;
+      const want = `${RENDER_BLOCK}# enplace-memory managed begin\n/.claude/CLAUDE.md\n/CLAUDE.local.md\n# enplace-memory managed end\n`;
       expect(read(exclude)).toBe(want);
       expect(git(app, "status", "--porcelain")).toBe("");
 

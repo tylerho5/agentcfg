@@ -61,7 +61,7 @@ describe("C2 a skill folder that is its own git clone", () => {
     mkdirSync(dir, { recursive: true });
     cloneSkill(dir, "cloned");
     const deviceDef = loadDevice();
-    const text = readFileSync(join(a.clone, "agentcfg.toml"), "utf8");
+    const text = readFileSync(join(a.clone, "enplace.toml"), "utf8");
     const r = await adopt({ kind: "adopt", name: "cloned", path: join(dir, "cloned"), agents: ["claude"] }, deviceDef.repo, text, {
       now: later(), state: loadState(),
     });
@@ -79,7 +79,7 @@ describe("C2 a skill folder that is its own git clone", () => {
     mkdirSync(dir, { recursive: true });
     cloneSkill(dir, "cloned");
     const deviceDef = loadDevice();
-    const { policy } = parsePolicy(readFileSync(join(a.clone, "agentcfg.toml"), "utf8"), []);
+    const { policy } = parsePolicy(readFileSync(join(a.clone, "enplace.toml"), "utf8"), []);
     const found = await scanIntake(deviceDef, loadRegistry(policy, process.env), later(), { state: loadState() });
     expect(found.map((c) => c.kind)).toEqual(["nested_repo"]);
     expect(found[0]!.needsYou!.reason_code).toBe("intake_nested_repo");
@@ -93,7 +93,7 @@ describe("C2 a skill folder that is its own git clone", () => {
     git(root, "clone", "-q", bare, seed);
     git(seed, "checkout", "-q", "-B", "main");
     const policy = "[skills]\ncloned = {}\npr = {}\n";
-    writeFileSync(join(seed, "agentcfg.toml"), policy);
+    writeFileSync(join(seed, "enplace.toml"), policy);
     skillFolder(seed, "pr");
     skillFolder(seed, "cloned");
     git(join(seed, "cloned"), "init", "-q");

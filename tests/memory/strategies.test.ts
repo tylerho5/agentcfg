@@ -88,7 +88,7 @@ describe("project strategies", () => {
   it("adapter module overrides both", async () => {
     writeFileSync(join(dir, "ad.mjs"), "export const projectOf = (f) => '/proj/' + f; export const folderFor = async (p) => '/folder' + p;");
     const s = spec({ strategy: "command", run: ["false"] }, { adapter: "ad.mjs" });
-    const e = { ...env, AGENTCFG_MEMORY_REPO: dir };
+    const e = { ...env, ENPLACE_MEMORY_REPO: dir };
     expect(await projectOf(s, "x", e)).toBe("/proj/x");
     expect(await folderFor(s, "/p", e)).toBe("/folder/p");
   });

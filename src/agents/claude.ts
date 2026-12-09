@@ -55,7 +55,7 @@ export function readClaudeMcp(text: string, project: string | null, platform: No
   return key === undefined ? null : ((doc.projects![key]!.mcpServers ?? {}) as Servers);
 }
 
-// Unknown current state falls back to what agentcfg owns, so an unreadable file never turns owned servers into conflicts.
+// Unknown current state falls back to what enplace owns, so an unreadable file never turns owned servers into conflicts.
 export async function claudeCurrent(config: string, project: string | null, owned: Hashes, platform?: NodeJS.Platform): Promise<Hashes> {
   try {
     const servers = readClaudeMcp(await readFile(config, "utf8"), project, platform);
@@ -82,7 +82,7 @@ export interface ClaudeOutcome {
   collide: string[];
   failed: string[];
   missing: boolean;
-  // removed here and not put back: the native entry is gone but agentcfg still owns it
+  // removed here and not put back: the native entry is gone but enplace still owns it
   pendingAdd: string[];
 }
 

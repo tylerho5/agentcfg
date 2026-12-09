@@ -1,5 +1,5 @@
 /-
-Sequential delta algebra of agentcfg's semantic commit replay.
+Sequential delta algebra of enplace's semantic commit replay.
 
 A rule is `{ verb, items, to }` with an optional explicit `id`. A rule with no explicit `id` is
 addressed by `ruleId` = "r-" plus 8 hex digits of sha1 over (verb, sorted items, canonical target),

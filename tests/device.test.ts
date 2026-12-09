@@ -20,8 +20,8 @@ afterEach(() => {
 
 describe("device", () => {
   it("loads device.toml from the config dir, expanding ~ and {home}", () => {
-    mkdirSync(join(home, ".config/agentcfg"), { recursive: true });
-    writeFileSync(join(home, ".config/agentcfg/device.toml"),
+    mkdirSync(join(home, ".config/enplace"), { recursive: true });
+    writeFileSync(join(home, ".config/enplace/device.toml"),
       `device = "mac"\nrepo = "{home}/skills"\nsearch_roots = ["~/code", "/srv/dev"]\n`);
     expect(loadDevice()).toEqual({
       device: "mac", repo: join(home, "skills"), searchRoots: [join(home, "code"), resolve("/srv/dev")], linkKind: "symlink",
@@ -30,8 +30,8 @@ describe("device", () => {
   });
 
   it("pins each agent home to [homes], and drops an inherited one the device leaves out", () => {
-    mkdirSync(join(home, ".config/agentcfg"), { recursive: true });
-    const file = join(home, ".config/agentcfg/device.toml");
+    mkdirSync(join(home, ".config/enplace"), { recursive: true });
+    const file = join(home, ".config/enplace/device.toml");
     const withHomes = (line: string) => writeFileSync(file, `device = "mac"\nrepo = "~/skills"\n\n[homes]\n${line}\n`);
     withHomes(`codex = "~/work/.codex"`);
     const env: NodeJS.ProcessEnv = { CLAUDE_CONFIG_DIR: "/other/.claude", CODEX_HOME: "/other/.codex", PATH: "/bin" };
@@ -47,8 +47,8 @@ describe("device", () => {
   });
 
   it("re-reads [homes] on each pin, so a running watcher follows an edit to the device file", () => {
-    mkdirSync(join(home, ".config/agentcfg"), { recursive: true });
-    const file = join(home, ".config/agentcfg/device.toml");
+    mkdirSync(join(home, ".config/enplace"), { recursive: true });
+    const file = join(home, ".config/enplace/device.toml");
     const env: NodeJS.ProcessEnv = {};
     writeFileSync(file, `device = "mac"\nrepo = "~/skills"\n\n[homes]\nclaude = "~/.claude-work"\n`);
     pinDeviceHomes(env);
@@ -59,8 +59,8 @@ describe("device", () => {
   });
 
   it("reads [triggers], with a key left out as off and a file without the table as all on", () => {
-    mkdirSync(join(home, ".config/agentcfg"), { recursive: true });
-    const file = join(home, ".config/agentcfg/device.toml");
+    mkdirSync(join(home, ".config/enplace"), { recursive: true });
+    const file = join(home, ".config/enplace/device.toml");
     writeFileSync(file, `device = "mac"\nrepo = "~/skills"\n\n[triggers]\nwatch = true\n`);
     expect(loadDevice().triggers).toEqual({ timer: false, watch: true, gitHooks: false, serve: false });
     writeFileSync(file, `device = "mac"\nrepo = "~/skills"\n\n[triggers]\nwatch = "yes"\n`);
@@ -71,8 +71,8 @@ describe("device", () => {
     const text = withTriggers(`device = "mac"\nrepo = "~/skills"\n\n[triggers]\ntimer = true\n`, { timer: false, watch: true, gitHooks: false, serve: false });
     expect(text).toBe(`device = "mac"\nrepo = "~/skills"\n\n[triggers]\ntimer     = false\nwatch     = true\ngit_hooks = false\nserve     = false\n`);
     const withMemory = withTopLevel(text, `memory_repo = "~/agent-memory"`);
-    mkdirSync(join(home, ".config/agentcfg"), { recursive: true });
-    writeFileSync(join(home, ".config/agentcfg/device.toml"), withMemory);
+    mkdirSync(join(home, ".config/enplace"), { recursive: true });
+    writeFileSync(join(home, ".config/enplace/device.toml"), withMemory);
     expect(loadDevice()).toMatchObject({ memoryRepo: join(home, "agent-memory"), triggers: { timer: false, watch: true, gitHooks: false, serve: false } });
   });
 

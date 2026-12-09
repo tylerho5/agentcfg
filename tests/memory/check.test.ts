@@ -119,6 +119,6 @@ describe("memory check-store", () => {
     writeFileSync(join(home, ".config", NAME, "device.toml"), `device = "macbook"\nrepo = ${JSON.stringify(join(home, "skills"))}\n`);
     const r = await check("pi");
     expect(r.code).toBe(2);
-    expect(JSON.parse(r.stdout).needs_you[0].action).toContain("agentcfg memory install");
+    expect(JSON.parse(r.stdout).needs_you[0].action).toContain("enplace memory install");
   });
 });

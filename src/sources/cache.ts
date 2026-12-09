@@ -57,7 +57,7 @@ export async function fetchSource(alias: string, repo: string): Promise<FetchOut
 }
 
 // A killed git leaves its .lock files behind, and on Windows it gets no chance to remove them. No git that
-// agentcfg runs outlives the fetch timeout, so a lock older than that belongs to a dead process.
+// enplace runs outlives the fetch timeout, so a lock older than that belongs to a dead process.
 function clearLeftoverLocks(bare: string, now = Date.now()): boolean {
   let cleared = false;
   const walk = (dir: string) => {

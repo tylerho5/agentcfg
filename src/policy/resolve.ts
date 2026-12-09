@@ -14,7 +14,7 @@ export interface Explanation {
   // the entry that decides this cell; null when the item has none, which leaves it unmanaged
   entry: EntryRef | null;
   retired?: boolean;
-  // an unmanaged plugin: agentcfg leaves the agent's own state alone
+  // an unmanaged plugin: enplace leaves the agent's own state alone
   observed?: boolean;
   // a source skill its source's exclude list leaves out
   excluded?: boolean;

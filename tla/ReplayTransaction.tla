@@ -3,9 +3,9 @@
    SPDX-License-Identifier: GPL-3.0-only
 
    What this models: how a diverged clone's own commits are moved onto the
-   remote. The clone has local-only commits agentcfg wrote, the remote moved
+   remote. The clone has local-only commits enplace wrote, the remote moved
    on, and the user (or an agent) keeps working in the clone while the sync
-   runs. agentcfg builds the result in a scratch worktree, by rebase or by
+   runs. enplace builds the result in a scratch worktree, by rebase or by
    semantic replay, and lands it in the clone with `git reset --keep`. The
    question is whether any ordering of the sync's steps, the user's edits and
    commits, a failure or a crash can lose an uncommitted edit, move the branch
@@ -55,7 +55,7 @@
      that refuses is the constant PlanRefuses, a replay commit that fails is
      ReplayFails. Lean's PolicyReplay covers the op algebra.
    - The push itself, and the remote moving again after the fetch.
-   - The sync lock and a second agentcfg process; sweeping a live scratch
+   - The sync lock and a second enplace process; sweeping a live scratch
      worktree of another process is excluded by the age check and the lock.
 *)
 EXTENDS Naturals

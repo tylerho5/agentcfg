@@ -139,7 +139,7 @@ describe("OAuth render ↔ capture", () => {
     ["codex", { url: URL_, oauth: { callback_port: 3118, callback_url: "http://localhost:9999/callback" } }, /oauth\.callback_url/],
     ["codex", { url: URL_, oauth: { callback_url: "http://localhost:3118/callback" } }, /oauth\.callback_url/],
     ["claude", { command: "npx", oauth: { clientId: "x" } }, /command server/],
-  ] as const)("a %s entry with OAuth settings agentcfg cannot store is refused", (agent, native, why) => {
+  ] as const)("a %s entry with OAuth settings enplace cannot store is refused", (agent, native, why) => {
     const mapped = toDef(native as NativeServer, home, { format: FORMAT[agent], agent, server: "x" });
     expect(mapped).toMatchObject({ code: "capture_unsupported", why: expect.stringMatching(why) });
   });

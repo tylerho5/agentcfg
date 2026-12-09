@@ -54,7 +54,7 @@ const skills = (entries: string) => `[skills]\n${entries}\n`;
 const plugins = (entries: string) => `[plugins]\n${entries}\n`;
 
 it("lists user scope first, then groups and seen checkouts by name", () => {
-  write(join(home, ".config/agentcfg/owned.json"), JSON.stringify({ keys: {
+  write(join(home, ".config/enplace/owned.json"), JSON.stringify({ keys: {
     "seen:github.com/o/app": JSON.stringify({ path: "/code/app", lastSeen: "2026-11-01T00:00:00.000Z" }),
     "seen:github.com/o/website": JSON.stringify({ path: "/code/site", lastSeen: "2026-11-01T00:00:00.000Z" }),
   } }));

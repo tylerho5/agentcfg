@@ -69,7 +69,7 @@ function remote(policy = `${BASE}`): string {
   const seed = join(root, "seed");
   git(root, "clone", "-q", bare, seed);
   git(seed, "checkout", "-q", "-B", "main");
-  writeFileSync(join(seed, "agentcfg.toml"), policy);
+  writeFileSync(join(seed, "enplace.toml"), policy);
   git(seed, "add", "-A");
   git(seed, "-c", "user.name=s", "-c", "user.email=s@example.com", "commit", "-q", "-m", "seed");
   git(seed, "push", "-q", "-u", "origin", "main");
@@ -83,7 +83,7 @@ function device(bare: string) {
   git(home, "clone", "-q", bare, clone);
   git(clone, "config", "user.name", "t");
   git(clone, "config", "user.email", "t@example.com");
-  write(join(home, ".config/agentcfg/device.toml"), `device = "probe"\nrepo = ${JSON.stringify(clone)}\nsearch_roots = []\n`);
+  write(join(home, ".config/enplace/device.toml"), `device = "probe"\nrepo = ${JSON.stringify(clone)}\nsearch_roots = []\n`);
   delete process.env.CLAUDE_CONFIG_DIR;
   Object.assign(process.env, {
     HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex"), PI_CODING_AGENT_DIR: join(home, ".pi/agent"),
@@ -113,8 +113,8 @@ describe("a native credential never reaches a synced or printed sink", () => {
 
     const printed = renderText(r) + renderJson(r) + JSON.stringify(r);
     expect(printed).not.toContain(SECRET);
-    expect(git(d.bare, "show", "main:agentcfg.toml")).not.toContain(SECRET);
-    expect(readFileSync(join(d.clone, "agentcfg.toml"), "utf8")).not.toContain(SECRET);
+    expect(git(d.bare, "show", "main:enplace.toml")).not.toContain(SECRET);
+    expect(readFileSync(join(d.clone, "enplace.toml"), "utf8")).not.toContain(SECRET);
     expect(readFileSync(journalFile(), "utf8")).not.toContain(SECRET);
   });
 
@@ -125,7 +125,7 @@ describe("a native credential never reaches a synced or printed sink", () => {
 
     const r = await sync({ scope: "all", quiet: false }, { ...d.deps, setSecret: async (k, v) => void stored.push([k, v]) });
     expect(stored).toEqual([["API_KEY", SECRET]]);
-    const policy = readFileSync(join(d.clone, "agentcfg.toml"), "utf8");
+    const policy = readFileSync(join(d.clone, "enplace.toml"), "utf8");
     expect(policy).toContain("env = [\"API_KEY\"]");
     expect(policy).not.toContain(SECRET);
     expect(renderText(r) + renderJson(r) + readFileSync(journalFile(), "utf8")).not.toContain(SECRET);
@@ -135,13 +135,13 @@ describe("a native credential never reaches a synced or printed sink", () => {
     const d = device(remote());
     d.piServers({ remote: { command: "npx", args: ["-y", "mcp-remote", "https://mcp.example.com/mcp"] } });
     await sync({ scope: "all", quiet: false }, d.deps);
-    expect(readFileSync(join(d.clone, "agentcfg.toml"), "utf8")).toContain("mcp:remote");
+    expect(readFileSync(join(d.clone, "enplace.toml"), "utf8")).toContain("mcp:remote");
 
     d.piServers({ remote: { command: "npx", args: ["-y", "mcp-remote", `https://mcp.example.com/mcp#access_token=${SECRET}`] } });
     const r = await sync({ scope: "all", quiet: false }, d.deps);
     expect(renderText(r) + renderJson(r) + JSON.stringify(r)).not.toContain(SECRET);
-    expect(git(d.bare, "show", "main:agentcfg.toml")).not.toContain(SECRET);
-    expect(git(d.bare, "show", "main:agentcfg.toml")).toContain("https://mcp.example.com/mcp");
+    expect(git(d.bare, "show", "main:enplace.toml")).not.toContain(SECRET);
+    expect(git(d.bare, "show", "main:enplace.toml")).toContain("https://mcp.example.com/mcp");
   });
 });
 

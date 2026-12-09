@@ -164,7 +164,7 @@ only solo-none
 +       \cup {}
 
 mutation an owned entry the rules switch between "off" and "on" counts as a hand edit
-# editJson (overrides.ts:394-405) rewrites an owned entry that still holds the value agentcfg wrote. Treating
+# editJson (overrides.ts:394-405) rewrites an owned entry that still holds the value enplace wrote. Treating
 # a value that differs from the wanted one as a hand edit leaves "on" where a repo deny wants "off" and
 # reports hand_edited on every sync.
 detects NoFalseHand
@@ -173,7 +173,7 @@ only solo-flip
 + Ours(x) == Wrote(x) # "none" /\ Cur(x) = Wrote(x) /\ (WantOf(x) = "none" \/ Cur(x) = WantOf(x))
 
 mutation an owned entry is rewritten whatever its value
-# editJson compares the file value with the one agentcfg wrote (onKey records the "on" ones). Owning the name
+# editJson compares the file value with the one enplace wrote (onKey records the "on" ones). Owning the name
 # alone overwrites a value the user set by hand.
 detects KeepHand
 only solo-hand

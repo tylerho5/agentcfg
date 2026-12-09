@@ -77,7 +77,7 @@ export function setHidden(state: State, loc: string, names: string[]): void {
   else delete state.keys[hideKey(loc)];
 }
 
-// A native entry agentcfg removed and could not put back. Capture must not read the absence as the user's
+// A native entry enplace removed and could not put back. Capture must not read the absence as the user's
 // removal, and the next render retries the write.
 const pendingPrefix = (loc: string) => `mcppending:${loc}:`;
 

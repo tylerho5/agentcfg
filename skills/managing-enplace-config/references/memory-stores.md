@@ -46,10 +46,10 @@ exclude    = [".consolidate-lock", "dreams.jsonl"]
 ## Validate and enable
 
 1. Add `[stores.<id>]` without `enabled = true`.
-2. Run `agentcfg memory check-store <id>` (pass `--config <path-to-memory.toml>` before `memory install`) and refine the spec until it exits `0`.
+2. Run `enplace memory check-store <id>` (pass `--config <path-to-memory.toml>` before `memory install`) and refine the spec until it exits `0`.
 3. Add `enabled = true`.
 
 ### Troubleshooting
 
 - `memory_roundtrip_mismatch`: `folder_for` applied to the resolved project path did not return the original folder. This usually happens in a store keyed by working directory when a folder was created inside a subdirectory. Delete or exclude those folders, or key the store by project root.
-- Unresolved folders appear in `agentcfg memory status`. Delete them or add a glob to `[exclude].folders` in `memory.toml`.
+- Unresolved folders appear in `enplace memory status`. Delete them or add a glob to `[exclude].folders` in `memory.toml`.

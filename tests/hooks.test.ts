@@ -49,8 +49,8 @@ function library(): string {
   const lib = join(home, "skills");
   mkdirSync(join(lib, "pr"), { recursive: true });
   writeFileSync(join(lib, "pr", "SKILL.md"), "---\nname: pr\ndescription: test\n---\n");
-  writeFileSync(join(lib, "agentcfg.toml"), `[skills]\npr = { repos = ["github.com/o/proj"] }\n`);
-  const cfg = join(home, ".config", "agentcfg");
+  writeFileSync(join(lib, "enplace.toml"), `[skills]\npr = { repos = ["github.com/o/proj"] }\n`);
+  const cfg = join(home, ".config", "enplace");
   mkdirSync(cfg, { recursive: true });
   writeFileSync(join(cfg, "device.toml"), `device = "t"\nrepo = ${JSON.stringify(lib)}\nsearch_roots = [${JSON.stringify(join(home, "code"))}]\n`);
   return lib;
@@ -72,12 +72,12 @@ describe("git post-checkout", () => {
 
   it.each([
     ["the recorded cli is gone", (dir: string) => join(dir, "missing.js")],
-    ["agentcfg exits 1", (dir: string) => {
+    ["enplace exits 1", (dir: string) => {
       const p = join(dir, "fail.js");
       writeFileSync(p, "process.stderr.write('boom\\n'); process.exit(1);\n");
       return p;
     }],
-  ])("post-checkout exits 0 when agentcfg fails: %s", async (_label, cli) => {
+  ])("post-checkout exits 0 when enplace fails: %s", async (_label, cli) => {
     library();
     const repo = project();
     await installGitHooks([repo], launch(cli(tempDir())));
@@ -136,7 +136,7 @@ describe("git post-checkout", () => {
     git(repo, "worktree", "add", "-q", "-b", "feat", wt);
     await gitHook(["0".repeat(40), "x", "1"], wt, process.env, 0);
     expect(lstatSync(join(wt, ".claude/skills/pr")).isSymbolicLink()).toBe(true);
-    expect(existsSync(join(home, ".config/agentcfg/sync.lock"))).toBe(false);
+    expect(existsSync(join(home, ".config/enplace/sync.lock"))).toBe(false);
   });
 });
 
@@ -175,9 +175,9 @@ describe("timer and watcher", () => {
   });
 
   it.each([
-    ["darwin", ["Library/LaunchAgents/com.agentcfg.sync.plist", "Library/LaunchAgents/com.agentcfg.watch.plist"], "launchctl"],
-    ["linux", [".config/systemd/user/agentcfg-sync.timer", ".config/systemd/user/agentcfg-sync.service", ".config/systemd/user/agentcfg-watch.service"], "systemctl"],
-    ["win32", [".config/agentcfg/sync.vbs", ".config/agentcfg/watch.vbs"], "schtasks"],
+    ["darwin", ["Library/LaunchAgents/com.enplace.sync.plist", "Library/LaunchAgents/com.enplace.watch.plist"], "launchctl"],
+    ["linux", [".config/systemd/user/enplace-sync.timer", ".config/systemd/user/enplace-sync.service", ".config/systemd/user/enplace-watch.service"], "systemctl"],
+    ["win32", [".config/enplace/sync.vbs", ".config/enplace/watch.vbs"], "schtasks"],
   ] as const)("registers the 20-minute sync and the watcher once on %s", async (platform, files, tool) => {
     const calls: string[][] = [];
     const run: Runner = async (cmd, args) => {
@@ -191,7 +191,7 @@ describe("timer and watcher", () => {
     expect(all).toContain("/opt/a/cli.js");
     if (platform !== "win32") expect(all).toMatch(/1200|20min/);
     expect(calls.some((c) => c[0] === tool)).toBe(true);
-    if (platform === "win32") expect(readFileSync(join(home, ".config/agentcfg/sync.task.xml"), "utf16le")).toContain("<Interval>PT20M</Interval>");
+    if (platform === "win32") expect(readFileSync(join(home, ".config/enplace/sync.task.xml"), "utf16le")).toContain("<Interval>PT20M</Interval>");
 
     calls.length = 0;
     const again = await installServices(launch("/opt/a/cli.js"), { run, platform, state, uid: 501 });
@@ -216,7 +216,7 @@ describe("timer and watcher", () => {
 
   const overflow = async (change: boolean) => {
     const dir = tempDir();
-    const file = join(dir, "agentcfg.toml");
+    const file = join(dir, "enplace.toml");
     writeFileSync(file, "a = 1\n");
     let fire: (event: string, name: string | null) => void = () => undefined;
     const watch = ((_dir: string, _opts: unknown, cb: typeof fire) => {

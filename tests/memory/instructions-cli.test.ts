@@ -88,7 +88,7 @@ describe("editMemoryInstructions", () => {
   });
 });
 
-describe("agentcfg memory instructions CLI", { timeout: 30_000 }, () => {
+describe("enplace memory instructions CLI", { timeout: 30_000 }, () => {
   it("supports list, add (--dry-run, apply, idempotent re-add, push to second machine), disable, and remove via CLI", async () => {
     const { mac, win } = setupPair();
 

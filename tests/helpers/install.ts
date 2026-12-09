@@ -33,7 +33,7 @@ export function installFixture(policy = DEFAULT_POLICY, skills: Record<string, s
   const seed = join(root, "seed");
   git(root, "clone", "-q", bare, seed);
   git(seed, "checkout", "-q", "-B", "main");
-  writeFileSync(join(seed, "agentcfg.toml"), policy);
+  writeFileSync(join(seed, "enplace.toml"), policy);
   for (const [name, body] of Object.entries(skills)) {
     mkdirSync(join(seed, name), { recursive: true });
     writeFileSync(join(seed, name, "SKILL.md"), body);
@@ -60,7 +60,7 @@ export function installFixture(policy = DEFAULT_POLICY, skills: Record<string, s
   const deps: InstallDeps = {
     run, env: process.env, cwd: home, getSecret: async () => null, setSecret: async () => undefined,
     managedSettingsFile: join(home, "managed-settings.json"), platform: "darwin", hostname: "testbox", uid: 501,
-    launch: { node: process.execPath, cli: "/opt/agentcfg/dist/cli.js" },
+    launch: { node: process.execPath, cli: "/opt/enplace/dist/cli.js" },
   };
   return { root, bare, home, deps, calls };
 }

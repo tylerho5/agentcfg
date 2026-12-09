@@ -212,7 +212,7 @@ export function dashboardServer(o: ServerOptions): Server {
   const withPlan = (argv: string[], r: { out: Outcome; digest?: string }): Outcome =>
     r.out.confirm && r.digest ? { ...r.out, plan: issue(argv, r.digest) } : r.out;
   // Runs inside the write queue. The CLI's own --dry-run writes nothing to the policy, the skills repo or agent config and skips the
-  // pull guard; a source preview may still fetch into agentcfg's source cache to resolve the target it shows.
+  // pull guard; a source preview may still fetch into enplace's source cache to resolve the target it shows.
   const change = async (argv: string[], plan?: string): Promise<Outcome> => {
     if (plan !== undefined) {
       const issued = plans.get(plan);

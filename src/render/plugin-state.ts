@@ -100,7 +100,7 @@ export async function pluginsAt(args: PluginStateArgs): Promise<PluginState> {
         return t === null ? [] : [[f, t] as const];
       }) : []);
       const tracked = texts.size ? await trackedPaths(wt, [...texts.keys()]) ?? new Set<string>() : new Set<string>();
-      // A tracked file agentcfg can edit under skip-worktree is not read-only: the plan's values apply there.
+      // A tracked file enplace can edit under skip-worktree is not read-only: the plan's values apply there.
       if (tracked.has(own) && (await overlayGate(wt, own, plan?.state ?? loadState(), trusted)).kind === "overlay") tracked.delete(own);
       for (const file of files) {
         const text = texts.get(file);

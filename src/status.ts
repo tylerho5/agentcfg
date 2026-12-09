@@ -62,7 +62,7 @@ function pendingOverride(a: OverrideAction, state: State): boolean {
   const mine = a.kind === "json" ? owned : owned.filter((p) => a.scope.some((w) => inside(w, p)));
   if (JSON.stringify([...mine].sort()) !== JSON.stringify([...new Set(a.entries)].sort())) return true;
   if (a.kind !== "json" || a.shape !== "map") return false;
-  // An entry that still holds the value agentcfg wrote, "off" or "on", but should now hold the other one.
+  // An entry that still holds the value enplace wrote, "off" or "on", but should now hold the other one.
   const wroteOn = readOwned(state, a.file, onKey(a.key));
   let m: Record<string, unknown>;
   try {

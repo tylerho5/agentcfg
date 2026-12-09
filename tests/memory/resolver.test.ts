@@ -46,7 +46,7 @@ describe("resolveConflict", () => {
     expect(runner).not.toHaveBeenCalled();
   });
 
-  it("runs with AGENTCFG_NO_SYNC=1, the timeout and the conflict on stdin, in an empty temp dir it removes after", async () => {
+  it("runs with ENPLACE_NO_SYNC=1, the timeout and the conflict on stdin, in an empty temp dir it removes after", async () => {
     let seen: RunOptions | undefined;
     let cmd: string[] = [];
     let cwdEntries: string[] | null = null;
@@ -59,7 +59,7 @@ describe("resolveConflict", () => {
     expect(cmd).toEqual(["pi", "-p", "--no-tools"]);
     expect(cwdEntries).toEqual([]);
     expect(existsSync(seen!.cwd!)).toBe(false);
-    expect(seen?.env?.AGENTCFG_NO_SYNC).toBe("1");
+    expect(seen?.env?.ENPLACE_NO_SYNC).toBe("1");
     expect(seen?.timeoutMs).toBe(7000);
     expect(seen?.input).toMatch(/^Two devices changed the same memory file\./);
     const json = seen!.input!.split("```json\n")[1]!.replace(/\n```\n?$/, "");
@@ -116,18 +116,18 @@ describe("applyFallback", () => {
   });
 });
 
-describe("hook under AGENTCFG_NO_SYNC", () => {
+describe("hook under ENPLACE_NO_SYNC", () => {
   beforeEach(() => syncSpy.mockClear());
 
   it("does nothing", async () => {
-    const out = await run(["hook", "sync"], { env: { ...process.env, AGENTCFG_NO_SYNC: "1" }, cwd: tempDir() });
+    const out = await run(["hook", "sync"], { env: { ...process.env, ENPLACE_NO_SYNC: "1" }, cwd: tempDir() });
     expect(out).toMatchObject({ code: 0, stdout: "", stderr: "" });
     expect(syncSpy).not.toHaveBeenCalled();
   });
 
   it("still syncs without it", async () => {
     const env = { ...process.env };
-    delete env.AGENTCFG_NO_SYNC;
+    delete env.ENPLACE_NO_SYNC;
     await run(["hook", "sync"], { env, cwd: tempDir() });
     expect(syncSpy).toHaveBeenCalled();
   });

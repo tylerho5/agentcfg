@@ -82,7 +82,7 @@ describe("memory daemon triggers", () => {
 
   it.each([
     ["transcripts under the Claude root", "p1/abc.jsonl"],
-    ["copy-out temp files", "p1/memory/.a.md.agentcfg-123.tmp"],
+    ["copy-out temp files", "p1/memory/.a.md.enplace-123.tmp"],
   ])("%s start no sync", async (_n, file) => {
     const h = harness();
     let n = 0;
@@ -255,7 +255,7 @@ describe("memory daemon watchers", () => {
     expect(w!.recursive).toBe(false);
 
     w!.emit("settings.json");
-    w!.emit(".CLAUDE.md.agentcfg-123.tmp");
+    w!.emit(".CLAUDE.md.enplace-123.tmp");
     await h.advance(2500);
     expect(n).toBe(0);
 

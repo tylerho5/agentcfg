@@ -112,7 +112,7 @@ const readJson = (file: string): unknown => {
 };
 
 // The saved decision for the closest ancestor wins; otherwise defaultProjectTrust decides, and "ask" means no
-// in print, JSON and RPC modes, which is how agentcfg's hooks run.
+// in print, JSON and RPC modes, which is how enplace's hooks run.
 export function piTrust(dir: string, env: Env = process.env): boolean {
   const agentDir = expandHome(envDir(env, "PI_CODING_AGENT_DIR", "~/.pi/agent"));
   const store = readJson(join(agentDir, "trust.json"));

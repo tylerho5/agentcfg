@@ -296,7 +296,7 @@ c  = { agents = ["codex"], repos = ["github.com/o/beta"] }
 
     const second = await sync(text);
     expect(second.result.changed).toEqual([]);
-    expect(existsSync(join(home, ".config/agentcfg/owned.json"))).toBe(true);
+    expect(existsSync(join(home, ".config/enplace/owned.json"))).toBe(true);
   });
 });
 
@@ -338,7 +338,7 @@ describe("a skill an enabled plugin delivers", () => {
     const z = checkout("code/z", "git@github.com:o/z.git");
     inventory(
       plugin("claude", "superpowers@claude-plugins-official", ["brainstorming"], `scope = "project"\nprojects = [${JSON.stringify(x)}, ${JSON.stringify(z)}]\n`).replace("enabled = true", "enabled = false"),
-      plugin("claude", "superpowers@agentcfg-superpowers", ["brainstorming"]),
+      plugin("claude", "superpowers@enplace-superpowers", ["brainstorming"]),
       plugin("codex", "sp@mk", ["brainstorming"], `scope = "project"\nprojects = [${JSON.stringify(x)}, ${JSON.stringify(z)}]\n`),
     );
     const { needsYou, unchanged } = await sync(everywhere(["brainstorming"]));
