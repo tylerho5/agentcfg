@@ -273,6 +273,16 @@ describe("{library} in a hook's command", () => {
     );
   });
 
+  // Codex hands hook commands to `pwsh -Command` on Windows, which treats a leading quoted path as a string.
+  it("starts Codex's Windows line with PowerShell's call operator, and only there", () => {
+    const def = { event: "after_tool" as const, command: "node", args: [], timeout: 10 };
+    const r = { name: "x", def, command: "C:\\nodejs\\node.exe", args: [] };
+    const win = { node: "C:\\Users\\Pat Doe\\node.exe", cli: "C:\\app\\dist\\cli.js" };
+    expect(hookCommand("codex", r, win, "win32")).toMatch(/^& "C:\/Users\/Pat Doe\/node\.exe" /);
+    expect(hookCommand("claude", r, win, "win32")).toMatch(/^"C:/);
+    expect(hookCommand("codex", { ...r, command: "/usr/bin/node" }, launch, "darwin")).toMatch(/^"\/usr\/bin\/node" /);
+  });
+
   it("is a dialect row per agent: Pi has no command protocol", () => {
     expect(DIALECTS.pi!.layout).toBe("extension");
   });

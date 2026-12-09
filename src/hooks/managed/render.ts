@@ -59,7 +59,9 @@ export const runnerPath = (launch: Launch) => launch.cli.replace(/[^\\/]+$/, "ho
 export function hookCommand(agent: string, r: Resolved, launch: Launch, platform: NodeJS.Platform = process.platform): string {
   const flags = ["--timeout", String(r.def.timeout), ...(r.def.tools ? ["--tools", r.def.tools.join(",")] : [])];
   const own = [quoteArg(r.command, platform), ...r.args.map((a) => quoteArg(a, platform))];
-  return [quotePath(launch.node, platform), quotePath(runnerPath(launch), platform), agent, r.name, ...flags, "--", ...own].join(" ");
+  const line = [quotePath(launch.node, platform), quotePath(runnerPath(launch), platform), agent, r.name, ...flags, "--", ...own].join(" ");
+  // PowerShell reads a line that starts with a quoted path as a string, so it needs the call operator to run it.
+  return platform === "win32" && DIALECTS[agent]?.windowsShell === "powershell" ? `& ${line}` : line;
 }
 
 // undefined: no matcher, so every tool. null: none of the hook's tools exist for this agent.

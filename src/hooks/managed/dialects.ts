@@ -35,6 +35,8 @@ export interface Dialect {
   reply?: (text: string, stdin: Record<string, unknown>) => string;
   // stdout when there is nothing to show
   silent?: string;
+  // The shell the agent hands a hook's command to on Windows, when it is PowerShell rather than cmd or sh.
+  windowsShell?: "powershell";
 }
 
 type Obj = Record<string, unknown>;
@@ -97,6 +99,7 @@ const codex: Dialect = {
   parse: (stdin, agent) => toolStdin(codex, agent, stdin, { failed: null, output: claudeOutput(stdin.tool_response) }),
   reply: additionalContext,
   silent: "",
+  windowsShell: "powershell",
 };
 
 const EXIT = /^Command exited with code (\d+)/m;
