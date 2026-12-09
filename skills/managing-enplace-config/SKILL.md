@@ -13,6 +13,7 @@ description: Use for any request about coding agents' (Claude Code, Codex, Pi, A
 - Never remove, disable, or edit a server inside an agent (`claude mcp remove`, settings toggles). Local removal disables the server on this device only, and editing a managed server causes a conflict. The sole allowed native step is adding a server not yet in policy (see [references/mcp-servers.md](references/mcp-servers.md)).
 - Edit by hand only `[mcp.<name>]` definitions in `enplace.toml`, skill files in the library, and `memory.toml` settings no CLI command covers. Always change where an item is on through CLI commands.
 - Use only commands documented in this skill or `enplace <command> --help`. Never invent subcommands or flags.
+- `enplace.toml` refuses keys it does not know: every command reports `policy_invalid` with the allowed keys, plus a `did you mean` suggestion when one is close. Fix the key it names in the skills repo. A top-level `min_version = "X.Y.Z"` makes an older `enplace` refuse the whole policy; when that error appears, tell the user to update `enplace` on this device instead of editing the policy.
 
 ## Command contract
 
