@@ -60,7 +60,7 @@ Lists every `[sources.<alias>]` entry with how far its pin trails the last fetch
 
 ## Serving to other devices
 
-Designate one always-on device as the hub in `agentcfg.toml`:
+Designate one device as the hub in `agentcfg.toml` (a hub setup fits an always-on machine well, though one is not required):
 
 ```toml
 [dashboard]

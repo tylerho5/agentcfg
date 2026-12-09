@@ -2,10 +2,11 @@
 
 `agentcfg` manages skills, MCP servers, plugins, memory, and instruction files across coding agents (Claude Code, Codex, Pi, the Antigravity CLI `agy`, and any agent that reads `.agents/skills` and `.mcp.json`) on macOS, Linux, and Windows.
 
-It splits state across two stores you own:
+It brings together up to three pieces:
 
-- **Config (skills, MCP servers, plugins, upstream sources).** Your own skills git repo holds your skill folders and one policy file, `agentcfg.toml`, at its root. Rendered skill links, MCP entries, and plugin settings derive from that repo, local agent additions are captured back into it, and git carries it between devices.
-- **Memory and instruction files (optional).** A separate memory store carries per-project agent memory and untracked `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md` files across devices. Devices meet either at a shared git remote or at an always-on hub device hosting the central bare repo over SSH, with an optional git mirror for backup and fallback.
+- **Skills git repo.** Holds your skill folders and one policy file, `agentcfg.toml`, at its root. Rendered skill links, MCP entries, and plugin settings derive from this repo, local agent additions are captured back into it, and git carries it between devices.
+- **Memory store (optional).** A separate repo for per-project agent memory and untracked `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md` files.
+- **Hub device (optional).** One designated device can serve the web dashboard to your other devices and host the central bare repo for memory sync over SSH, with an optional git mirror for backup and fallback. A hub setup fits an always-on machine well, though an always-on machine is not required.
 
 ## How it works
 
@@ -31,7 +32,7 @@ flowchart LR
 
 - **Declarative reach.** Each managed item in `agentcfg.toml` has one entry that says which agents and scopes (`user` or repos) receive it. Outside its entry it is off; an item with no entry is left alone.
 - **Two-way capture.** New skill folders and native MCP additions made inside an agent are captured back into your skills repo and pushed to your other devices.
-- **Hub or remote sync.** Config travels through your skills git remote, with an optional hub device serving the web dashboard. Memory and instruction sync can meet at a git remote or at an always-on hub device, where the hub holds the central copy and any git remote acts as a backup or fallback.
+- **Remote or hub sync.** Config travels through your skills git remote. Memory and instruction sync can meet at a shared git remote or at a hub device over SSH, where the hub holds the central copy and a git mirror can serve as a backup or fallback when the hub is offline.
 - **Safe boundaries.** `agentcfg` never touches permissions, model choices, auth tokens, or raw secret values. Broad or destructive changes print a plan and wait for `--yes`.
 
 ## Quick start

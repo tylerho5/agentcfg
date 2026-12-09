@@ -1,6 +1,6 @@
 # Memory and instruction sync
 
-`agentcfg` syncs per-project agent memory and untracked instruction files across devices using a local clone (`memory_repo` in `~/.config/agentcfg/device.toml`) that meets either at a shared git remote or at an always-on hub device hosting the central bare repo over SSH. Claude Code memory and standard instruction files work out of the box.
+`agentcfg` syncs per-project agent memory and untracked instruction files across devices using a local clone (`memory_repo` in `~/.config/agentcfg/device.toml`) that meets either at a shared git remote or at a hub device hosting the central bare repo over SSH. Claude Code memory and standard instruction files work out of the box.
 
 ## How project keys work
 
@@ -30,7 +30,7 @@ flowchart TB
 ```
 
 - **Shared git remote (`central = "remote:<url>"`).** Every device fetches from and pushes to the same git URL. No machine needs to stay online. The watcher polls every 15 seconds.
-- **Hub device (`central = "device:<name>"`).** One always-on device hosts a bare repo reached over SSH and backs it up to `mirror`. The watcher polls every 5 seconds. Setting `mirror_fallback = true` lets clients fall back to the mirror while the hub is down.
+- **Hub device (`central = "device:<name>"`).** One designated device hosts a bare repo reached over SSH and backs it up to `mirror`. A hub setup fits an always-on machine well, though one is not required. The watcher polls every 5 seconds, and setting `mirror_fallback = true` lets clients fall back to the mirror while the hub is offline.
 
 ### Example `memory.toml`
 
