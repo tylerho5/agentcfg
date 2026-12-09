@@ -1,8 +1,24 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { expect, test } from "vitest";
 
 const ALLOWED = ["dist/", "skills/", "README.md", "LICENSE", "package.json"];
+
+const relativeLinks = (file: string): string[] => {
+  const out: string[] = [];
+  let inFence = false;
+  for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
+    if (line.startsWith("```")) { inFence = !inFence; continue; }
+    if (inFence) continue;
+    for (const match of line.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {
+      const target = match[1]!;
+      if (/^[a-z]+:/i.test(target) || target.startsWith("#")) continue;
+      out.push(target.split("#")[0]!);
+    }
+  }
+  return out;
+};
 
 test("npm pack contains only the published files", () => {
   const out = execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], { encoding: "utf8", cwd: process.cwd(), shell: process.platform === "win32" });
@@ -12,7 +28,31 @@ test("npm pack contains only the published files", () => {
   expect(paths.filter((p) => !ALLOWED.some((a) => p.startsWith(a)))).toEqual([]);
   expect(paths).toContain("dist/cli.js");
   expect(paths).toContain("skills/managing-agent-config/SKILL.md");
+  for (const ref of readdirSync("skills/managing-agent-config/references")) {
+    expect(paths).toContain(`skills/managing-agent-config/references/${ref}`);
+  }
   if (process.platform !== "win32") expect(files.find((f) => f.path === "dist/cli.js")!.mode & 0o111).not.toBe(0);
+});
+
+test("bundled skill links resolve with no orphan reference files", () => {
+  const skillRefs = readdirSync("skills/managing-agent-config/references")
+    .filter((f) => f.endsWith(".md"))
+    .map((f) => join("skills/managing-agent-config/references", f));
+  const skillEntry = "skills/managing-agent-config/SKILL.md";
+  const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(skillEntry, "utf8"))?.[1] ?? "";
+  expect(fm).toMatch(/^name:\s*managing-agent-config$/m);
+  expect(fm).toMatch(/^description:\s*\S+/m);
+
+  for (const file of [skillEntry, ...skillRefs]) {
+    for (const rel of relativeLinks(file)) {
+      expect(existsSync(resolve(dirname(file), rel)), `${file} -> ${rel}`).toBe(true);
+    }
+  }
+
+  const skillTargets = new Set(relativeLinks(skillEntry).map((rel) => resolve(dirname(skillEntry), rel)));
+  for (const ref of skillRefs) {
+    expect(skillTargets.has(resolve(ref)), `${skillEntry} links to ${ref}`).toBe(true);
+  }
 });
 
 test("npm run package stamps a build version into the tarball and restores package.json", () => {

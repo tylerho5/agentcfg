@@ -11,9 +11,14 @@ beforeEach(() => {
 });
 afterEach(() => restoreEnv(saved));
 
-const bundled = (body: string): string => {
+const bundled = (body: string, extra: Record<string, string> = {}): string => {
   const dir = tempDir();
   writeFileSync(join(dir, "SKILL.md"), body);
+  for (const [rel, content] of Object.entries(extra)) {
+    const abs = join(dir, rel);
+    mkdirSync(join(abs, ".."), { recursive: true });
+    writeFileSync(abs, content);
+  }
   return dir;
 };
 
@@ -79,5 +84,28 @@ describe("bundled skill version", () => {
     expect(edited.needsYou.map((n) => n.reason_code)).toContain("bundled_skill_outdated");
     expect(readFileSync(join(copy, "SKILL.md"), "utf8")).toContain("mine");
     expect(JSON.parse(readFileSync(join(copy, ".agentcfg.json"), "utf8"))).toMatchObject({ version: "2.0.0" });
+  }, 30_000);
+
+  it("refreshes nested reference files added and removed across versions", async () => {
+    const f = installFixture();
+    const v1 = bundled("---\nname: managing-agent-config\ndescription: flat\n---\n");
+    await installDevice({ repoUrl: f.bare }, { ...f.deps, bundledSkill: v1, version: "1.0.0" });
+    const copy = join(f.home, "skills/managing-agent-config");
+
+    const v2 = bundled("---\nname: managing-agent-config\ndescription: split\n---\n", {
+      "references/a.md": "ref a\n",
+      "references/b.md": "ref b\n",
+    });
+    const upgraded = await installDevice({ repoUrl: f.bare }, { ...f.deps, bundledSkill: v2, version: "2.0.0" });
+    expect(upgraded.needsYou).toEqual([]);
+    expect(readFileSync(join(copy, "references/a.md"), "utf8")).toBe("ref a\n");
+    expect(readFileSync(join(copy, "references/b.md"), "utf8")).toBe("ref b\n");
+
+    const v3 = bundled("---\nname: managing-agent-config\ndescription: trimmed\n---\n", {
+      "references/a.md": "ref a v3\n",
+    });
+    await installDevice({ repoUrl: f.bare }, { ...f.deps, bundledSkill: v3, version: "3.0.0" });
+    expect(readFileSync(join(copy, "references/a.md"), "utf8")).toBe("ref a v3\n");
+    expect(existsSync(join(copy, "references/b.md"))).toBe(false);
   }, 30_000);
 });
