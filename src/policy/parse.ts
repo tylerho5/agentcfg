@@ -1,7 +1,8 @@
 import { parse as parseToml } from "smol-toml";
 import { builtinAgents } from "../agents/registry.js";
 import { parseInstructionSpec } from "../memory/spec.js";
-import { POLICY_FILE } from "../name.js";
+import { NAME, POLICY_FILE } from "../name.js";
+import { packageVersion } from "../version.js";
 import { everyScope, everywhere, reachesAgent } from "./reach.js";
 import {
   BUILTIN_AGENT_IDS, MCP_COMMON_KEYS, NATIVE_AGENTS, PolicyError, REACH_KEYS, REPO_COPY, USER_SCOPE, emptyPolicy,
@@ -148,7 +149,7 @@ const tomlError = (e: unknown): string => {
 
 // The keys each table accepts, one constant per table. checkKeys rejects every other key.
 const REACH_AND_COPY = [...REACH_KEYS, REPO_COPY];
-const POLICY_KEYS = ["groups", "skills", "mcp", "plugins", "agents", "exports", "dashboard", "sources"];
+const POLICY_KEYS = ["min_version", "groups", "skills", "mcp", "plugins", "agents", "exports", "dashboard", "sources"];
 // Accepted but not listed: [external] is what an older build wrote and sync removes; the others have their own error.
 const POLICY_HIDDEN_KEYS = ["external", "rule", "targets", "bundles"];
 const SKILL_KEYS = ["invocation", "lifecycle", "since", ...REACH_AND_COPY];
@@ -180,6 +181,20 @@ function checkKeys(t: Table, allowed: readonly string[], loc: string, err: (l: s
     const near = allowed.map((k) => [k, editDistance(key, k)] as const).filter(([, d]) => d <= MAX_TYPO_DISTANCE).sort((x, y) => x[1] - y[1])[0];
     err(loc ? `${loc}.${key}` : key, `unknown key ${key} in ${loc || "the top level"}; allowed keys: ${allowed.join(", ")}${near ? `; did you mean ${near[0]}?` : ""}`);
   }
+}
+
+const VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
+const versionParts = (v: string) => (VERSION.exec(v) ?? /^(\d+)\.(\d+)\.(\d+)/.exec(v))?.slice(1).map(Number);
+
+// min_version is read before anything else, so a policy written for a newer build reports one error instead of a pile of unknown keys.
+function checkMinVersion(v: unknown): string | undefined {
+  if (v === undefined) return undefined;
+  const need = typeof v === "string" && VERSION.test(v) ? versionParts(v) : undefined;
+  if (!need) return `min_version must be a version string such as "1.2.3"`;
+  const running = packageVersion();
+  const have = versionParts(running) ?? [0, 0, 0];
+  const lower = [0, 1, 2].map((i) => Math.sign(have[i]! - need[i]!)).find((d) => d !== 0) === -1;
+  return lower ? `the policy needs ${NAME} ${v as string} or later, this device runs ${running}; update ${NAME} on this device` : undefined;
 }
 
 const SOURCE_ALIAS = /^[a-z0-9][a-z0-9-]*$/;
@@ -266,6 +281,12 @@ export function parsePolicy(
     doc = parseToml(text) as Table;
   } catch (e) {
     err(POLICY_FILE, tomlError(e));
+    return { policy, errors };
+  }
+
+  const tooOld = checkMinVersion(doc.min_version);
+  if (tooOld) {
+    err("min_version", tooOld);
     return { policy, errors };
   }
 

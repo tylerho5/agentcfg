@@ -259,6 +259,21 @@ search_roots = []
     expect(t.totals).toMatchObject({ syncRuns: 1, syncFailed: 1, lastOkSync: null });
   }, 60_000);
 
+  it.each([
+    ["needs a newer version", `min_version = "999.0.0"\nnew_key = 1\n`, /the policy needs enplace 999\.0\.0 or later, this device runs [\d.]+; update enplace on this device/],
+    ["has an unknown key", `agent = ["pi"]\n`, /unknown key agent in the top level; allowed keys: .*did you mean agents/],
+  ])("refuses a pulled policy that %s, with the reason, and changes nothing", async (_n, policy, reason) => {
+    const bare = remote(policy);
+    const a = device("a", bare);
+    a.use();
+    const r = await sync({ scope: "all", quiet: true }, a.deps());
+    expect(r.needsYou).toEqual([expect.objectContaining({ reason_code: "policy_invalid", action: expect.stringMatching(reason) })]);
+    expect(r.changed).toEqual([]);
+    expect(r.pushed).toBeFalsy();
+    const s = await status(a.deps());
+    expect(s.needsYou).toEqual([expect.objectContaining({ reason_code: "policy_invalid", action: expect.stringMatching(reason) })]);
+  }, 60_000);
+
   it("journals the commit stage as failed when the run's own push is refused, and Health counts that run failed", async () => {
     const bare = remote();
     writeFileSync(join(bare, "hooks", "pre-receive"), "#!/bin/sh\nexit 1\n");
