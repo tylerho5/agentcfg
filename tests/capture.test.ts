@@ -5,6 +5,7 @@ import { capture, toDef, type CaptureOptions } from "../src/capture.js";
 import type { Device } from "../src/device.js";
 import type { Runner } from "../src/exec.js";
 import { parsePolicy } from "../src/policy/parse.js";
+import { SecretLocked, UNLOCK_ADVICE } from "../src/secrets.js";
 import { everywhere } from "../src/policy/reach.js";
 import { visible } from "../src/policy/resolve.js";
 import { applyMcp, planMcp } from "../src/render/mcp.js";
@@ -202,6 +203,15 @@ describe("capture", () => {
     expect(secrets).toEqual({ LINEAR_API_KEY: "lin_secret_123" });
     expect(out.text).not.toContain("lin_secret_123");
     expect(read(stateFile())).not.toContain("lin_secret_123");
+  });
+
+  it("a literal secret whose name a locked keychain holds is not captured, and the advice is to unlock", async () => {
+    write(piUser(), JSON.stringify({ mcpServers: { linear: { command: "npx", args: ["-y", "linear-mcp"], env: { LINEAR_API_KEY: "lin_secret_123" } } } }));
+    const out = await run(BASE, { getSecret: async (n) => { throw new SecretLocked(n, "the macOS keychain"); } });
+    expect(out.policy.mcp.linear).toBeUndefined();
+    expect(secrets).toEqual({});
+    expect(out.needsYou.map((n) => n.reason_code)).toEqual(["credential_unreadable"]);
+    expect(out.needsYou[0]!.action).toContain(UNLOCK_ADVICE);
   });
 
   it.each([

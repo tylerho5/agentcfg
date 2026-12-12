@@ -20,7 +20,7 @@ import { blobText } from "../gitindex.js";
 import { OverlayBusyError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
 import { effective, explain, repoChoice } from "../policy/resolve.js";
 import type { McpDef, Policy } from "../policy/types.js";
-import { getSecret, SecretLocked } from "../secrets.js";
+import { getSecret, SecretLocked, UNLOCK_ADVICE } from "../secrets.js";
 import { saveState, type State } from "../state.js";
 import {
   claudeConfigFile, hiddenAt, hiddenLocations, MCP_FORMATS, mcpLocation, ownedAt, ownedLocations, pendingAddAt, removedAt,
@@ -316,7 +316,7 @@ export async function planMcp(
       need(`secret\0${server}\0${n}`, v instanceof SecretLocked
         ? {
           reason_code: "credential_unreadable",
-          action: `mcp:${server} is configured. Its local credential ${n} is in ${v.store}, which this session cannot unlock (as over SSH), so each agent keeps the entry it has. Sync from a desktop session, or run security unlock-keychain first.`,
+          action: `mcp:${server} is configured. Its local credential ${n} is in ${v.store}, which this session cannot unlock (as over SSH), so each agent keeps the entry it has. ${UNLOCK_ADVICE}`,
         }
         : {
           reason_code: "credential_missing",
@@ -635,7 +635,7 @@ export async function planMcp(
           delete a.desired[n];
           plan.unchanged.push({
             items: [`mcp:${n}`], reason_code: heldCode(n),
-            reason: `${where(a)} leaves out ${n} until its client secret is stored; Claude takes the secret only when it adds the server`,
+            reason: `${where(a)} leaves out ${n} until its client secret ${heldCode(n) === "credential_unreadable" ? "can be read" : "is stored"}; Claude takes the secret only when it adds the server`,
           });
         }
       }

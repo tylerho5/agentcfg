@@ -28,6 +28,8 @@ const ps = (script: string, name: string, input?: string): Call => [
   { env: { ...process.env, [ENV_NAME]: name, [ENV_SERVICE]: NAME }, input },
 ];
 
+export const UNLOCK_ADVICE = "Sync from a desktop session, or run security unlock-keychain first.";
+
 // The store holds the name, but this session cannot read the value: the macOS keychain is locked, as over SSH.
 export class SecretLocked extends Error {
   constructor(readonly secret: string, readonly store: string) {

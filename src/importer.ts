@@ -17,7 +17,7 @@ import { planLinks, yamlGet } from "./render/links.js";
 import { trackedPaths } from "./worktrees.js";
 import { adoptOverrides, planOverrides } from "./render/overrides.js";
 import { pluginStates } from "./render/plugin-state.js";
-import { getSecret as readSecret, setSecret as storeSecret } from "./secrets.js";
+import { getSecret as readSecret, SecretLocked, setSecret as storeSecret, UNLOCK_ADVICE } from "./secrets.js";
 import { loadState, saveState, type State } from "./state.js";
 import { ownedAt, setOwned, stampKey, surfaces, type McpFormat, type Surface } from "./surfaces.js";
 import { parsePolicyAt } from "./sources/catalog.js";
@@ -341,7 +341,9 @@ export async function applyImport(device: Device, r: ImportResult, deps: ApplyIm
       if (have === null) await set(k, v);
       else if (have !== v) out.push({ reason_code: "secret_conflict", action: `A native file sets ${k} to a value that differs from the stored ${k}; ${NAME} kept the stored value. Store the one you want under ${k}, then sync.` });
     } catch (e) {
-      out.push({ reason_code: "secret_store_failed", action: `Could not store ${k} (${safeMessage(e)}); fix the credential store and run ${NAME} secret set ${k}, then sync.` });
+      out.push(e instanceof SecretLocked
+        ? { reason_code: "credential_unreadable", action: `A native file sets ${k}, which ${e.store} holds but this session cannot unlock (as over SSH), so ${NAME} did not store it. ${UNLOCK_ADVICE}` }
+        : { reason_code: "secret_store_failed", action: `Could not store ${k} (${safeMessage(e)}); fix the credential store and run ${NAME} secret set ${k}, then sync.` });
     }
   }
   const file = join(device.repo, POLICY_FILE);

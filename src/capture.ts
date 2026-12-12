@@ -17,7 +17,7 @@ import { isAbsolutePath, inlineCredential, nativeCredential, parsePolicy, urlCre
 import { entryRef, entryText, visible } from "./policy/resolve.js";
 import { MCP_COMMON_KEYS, type McpDef, type Policy } from "./policy/types.js";
 import { trackedPaths } from "./worktrees.js";
-import { getSecret as readSecret, setSecret as storeSecret } from "./secrets.js";
+import { getSecret as readSecret, SecretLocked, setSecret as storeSecret, UNLOCK_ADVICE } from "./secrets.js";
 import type { State } from "./state.js";
 import { hiddenAt, ownedAt, pendingAddAt, removedAt, setOwned, setPendingAdd, setRemoved, stampKey, surfaces, type McpFormat, type Surface } from "./surfaces.js";
 import { sourceSkillNames } from "./sources/catalog.js";
@@ -331,7 +331,9 @@ export async function capture(device: Device, policyText: string, opts: CaptureO
           }
         }
       } catch (err) {
-        out.needsYou.push({ reason_code: "secret_store_failed", agent: s.agent, scope: s.scope, action: `Could not store the credentials of ${item} (${safeMessage(err)}); ${NAME} did not capture it. Sync again.` });
+        out.needsYou.push(err instanceof SecretLocked
+          ? { reason_code: "credential_unreadable", agent: s.agent, scope: s.scope, action: `${item} sets ${err.secret}, which ${err.store} holds but this session cannot unlock (as over SSH), so ${NAME} did not capture it. ${UNLOCK_ADVICE}` }
+          : { reason_code: "secret_store_failed", agent: s.agent, scope: s.scope, action: `Could not store the credentials of ${item} (${safeMessage(err)}); ${NAME} did not capture it. Sync again.` });
         continue;
       }
       text = next;
