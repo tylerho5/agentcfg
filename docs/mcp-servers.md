@@ -58,7 +58,7 @@ Access tokens stay in each agent's own store. `enplace` renders each agent's OAu
 |---|---|
 | Claude Code | `"oauth": { "clientId", "callbackPort", "scopes": "a b" }`. The client secret passes through `claude mcp add-json --client-secret` and never appears in `~/.claude.json`. `oauth = {}` writes no `oauth` key. |
 | Pi | `"auth": "oauth"` and `"oauth": { "clientId", "clientSecret", "redirectUri": "http://localhost:<port>/callback", "scope": "a b" }`. |
-| Antigravity | `"oauth": { "clientId", "clientSecret" }`. Antigravity has no setting for callback port or scopes. |
+| Antigravity | `"oauth": { "clientId", "clientSecret" }`. Antigravity has no setting for callback port or scopes. It picks its own loopback callback port, so a provider that accepts only a registered redirect URI, such as Slack or Asana, refuses its sign-in. |
 | Codex | `scopes = [...]` and `oauth = { client_id, client_secret, callback_port, callback_url = "http://localhost:<port>/callback" }` on the server table. |
 
 Antigravity, Codex, and Pi read client secrets only from their own config files (and Codex re-reads the secret on every token refresh), so `enplace` writes the value into those files and sets mode `0600` on macOS and Linux.
