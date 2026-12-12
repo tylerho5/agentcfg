@@ -2,7 +2,7 @@ import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { RunOptions, Runner } from "../src/exec.js";
-import { getSecret, SecretLocked, securityQuote, setSecret } from "../src/secrets.js";
+import { getSecret, SecretLocked, secretsInBothStores, securityQuote, setSecret } from "../src/secrets.js";
 import { tempDir } from "./helpers/git.js";
 
 interface Call {
@@ -54,6 +54,18 @@ describe("secrets", () => {
     await expect(getSecret("TOKEN", { platform: "darwin", run, file })).rejects.toBeInstanceOf(SecretLocked);
     writeFileSync(file, `TOKEN = "${VALUE}"\n`);
     expect(await getSecret("TOKEN", { platform: "darwin", run, file })).toBe(VALUE);
+  });
+
+  it("lists names the fallback file holds that the keychain also holds, asking only whether each exists", async () => {
+    const file = join(tempDir(), "secrets.toml");
+    writeFileSync(file, `BOTH = "a"\nFILE_ONLY = "b"\n`);
+    const { run, calls } = fake((c) => ({ status: c.args[4] === "BOTH" ? 0 : 44 }));
+    const both = await secretsInBothStores(["BOTH", "FILE_ONLY", "STORE_ONLY"], { platform: "darwin", run, file });
+    expect(both).toEqual([{ name: "BOTH", store: "the macOS keychain", file }]);
+    expect(calls.map((c) => c.args)).toEqual([
+      ["find-generic-password", "-s", "enplace", "-a", "BOTH"],
+      ["find-generic-password", "-s", "enplace", "-a", "FILE_ONLY"],
+    ]);
   });
 
   it.each(["linux", "win32"] as const)("%s stores the value through stdin, never argv", async (platform) => {

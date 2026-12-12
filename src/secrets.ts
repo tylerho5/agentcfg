@@ -38,28 +38,37 @@ export class SecretLocked extends Error {
 }
 
 interface Tool {
+  store: string;
   get: (n: string) => Call;
   set: (n: string, v: string) => Call;
+  // Exits 0 when the store holds the name, without reading its value, even while the store is locked.
+  has?: (n: string) => Call;
   // the exit status of a read that found the name in a store this session cannot unlock
-  locked?: { status: number; store: string };
+  locked?: number;
 }
 
 const TOOLS: Partial<Record<NodeJS.Platform, Tool>> = {
   darwin: {
+    store: "the macOS keychain",
     // errSecInteractionNotAllowed; a name that is absent exits 44 instead
-    locked: { status: 36, store: "the macOS keychain" },
+    locked: 36,
     get: (n) => ["security", ["find-generic-password", "-s", NAME, "-a", n, "-w"]],
+    has: (n) => ["security", ["find-generic-password", "-s", NAME, "-a", n]],
     set: (n, v) => {
       if (/[\r\n]/.test(v)) throw new Error(`${n} contains a line break; the macOS keychain tool cannot take it`);
       return ["security", ["-i"], { input: `add-generic-password -U -s ${NAME} -a ${n} -w ${securityQuote(v)}\n` }];
     },
   },
   linux: {
+    store: "the Secret Service",
     get: (n) => ["secret-tool", ["lookup", "service", NAME, "account", n]],
     set: (n, v) => ["secret-tool", ["store", `--label=${NAME} ${n}`, "service", NAME, "account", n], { input: v }],
   },
   win32: {
+    store: "Windows Credential Manager",
     get: (n) => ps(`try{$c=$v.Retrieve($env:${ENV_SERVICE},$env:${ENV_NAME})}catch{exit 44};$c.RetrievePassword();[Console]::Out.Write($c.Password)`, n),
+    // FindAllByResource returns credentials with their passwords left empty.
+    has: (n) => ps(`try{$c=@($v.FindAllByResource($env:${ENV_SERVICE})|Where-Object{$_.UserName -eq $env:${ENV_NAME}})}catch{exit 44};if($c.Count){exit 0};exit 44`, n),
     set: (n, v) => ps(`$v.Add((New-Object Windows.Security.Credentials.PasswordCredential($env:${ENV_SERVICE},$env:${ENV_NAME},[Console]::In.ReadToEnd())))`, n, v),
   },
 };
@@ -86,22 +95,48 @@ async function readFallback(file: string): Promise<Record<string, string>> {
 // null: the name is stored nowhere on this device. Throws SecretLocked when only a locked store holds it.
 export async function getSecret(name: string, opts: SecretOptions = {}): Promise<string | null> {
   const tool = TOOLS[opts.platform ?? process.platform];
-  let locked: string | undefined;
+  let locked = false;
   if (tool) {
     try {
       const [cmd, args, o] = tool.get(name);
       const r = await (opts.run ?? runCommand)(cmd, args, o);
       const v = r.stdout.replace(/\r?\n$/, "");
       if (r.status === 0 && v !== "") return v;
-      if (r.status === tool.locked?.status) locked = tool.locked.store;
+      locked = r.status === tool.locked;
     } catch (e) {
       if (!commandMissing(e)) throw e;
     }
   }
   const v = (await readFallback(fallbackFile(opts)))[name];
   if (v !== undefined) return v;
-  if (locked) throw new SecretLocked(name, locked);
+  if (locked) throw new SecretLocked(name, tool!.store);
   return null;
+}
+
+export interface DoubleStored {
+  name: string;
+  store: string;
+  file: string;
+}
+
+// Names held both in the fallback file and in the platform store. A session that cannot reach the platform store
+// reads the file copy, so the two can hand agents different values. Never reads a value from either store; a
+// platform with no existence-only lookup (the Secret Service) is not checked.
+export async function secretsInBothStores(names: string[], opts: SecretOptions = {}): Promise<DoubleStored[]> {
+  const tool = TOOLS[opts.platform ?? process.platform];
+  if (!tool?.has) return [];
+  const file = fallbackFile(opts);
+  const inFile = new Set(Object.keys(await readFallback(file)));
+  const out: DoubleStored[] = [];
+  for (const name of names.filter((n) => inFile.has(n))) {
+    try {
+      const [cmd, args, o] = tool.has(name);
+      if ((await (opts.run ?? runCommand)(cmd, args, o)).status === 0) out.push({ name, store: tool.store, file });
+    } catch (e) {
+      if (!commandMissing(e)) throw e;
+    }
+  }
+  return out;
 }
 
 export interface Stored {

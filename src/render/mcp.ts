@@ -20,7 +20,7 @@ import { blobText } from "../gitindex.js";
 import { OverlayBusyError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
 import { effective, explain, repoChoice } from "../policy/resolve.js";
 import type { McpDef, Policy } from "../policy/types.js";
-import { getSecret, SecretLocked, UNLOCK_ADVICE } from "../secrets.js";
+import { getSecret, secretsInBothStores, SecretLocked, UNLOCK_ADVICE, type DoubleStored } from "../secrets.js";
 import { saveState, type State } from "../state.js";
 import {
   claudeConfigFile, hiddenAt, hiddenLocations, MCP_FORMATS, mcpLocation, ownedAt, ownedLocations, pendingAddAt, removedAt,
@@ -134,6 +134,7 @@ export interface McpResult {
 export interface McpPlanOptions {
   env?: Env;
   getSecret?: (name: string) => Promise<string | null>;
+  inBothStores?: (names: string[]) => Promise<DoubleStored[]>;
   hold?: boolean;
 }
 
@@ -773,6 +774,12 @@ export async function planMcp(
 
   for (const { co, paths } of excludes.values()) {
     plan.actions.push({ kind: "exclude", file: await gitPath(co.path, "info/exclude"), worktrees: co.worktrees, paths });
+  }
+  for (const d of await (opts.inBothStores ?? secretsInBothStores)([...secretCache.keys()])) {
+    need(`two-stores\0${d.name}`, {
+      reason_code: "secret_in_two_stores",
+      action: `${d.name} is in both ${d.store} and ${d.file}. A session that cannot reach ${d.store}, such as one over SSH, uses the file copy, so agents can get a different value depending on where sync runs. Delete ${d.name} from ${d.file}.`,
+    });
   }
   return plan;
 }

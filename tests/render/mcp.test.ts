@@ -21,6 +21,7 @@ let home: string;
 let claudeCalls: { args: string[]; cwd?: string }[];
 let secrets: Record<string, string>;
 let locked: string[];
+let doubled: string[];
 
 beforeEach(() => {
   saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
@@ -33,6 +34,7 @@ beforeEach(() => {
   claudeCalls = [];
   secrets = { DATADOG_TOKEN: "tok-1234-secret" };
   locked = [];
+  doubled = [];
   // Pi loads project resources only in trusted folders; the fixtures live under a trusted home.
   write(join(home, ".pi/agent/trust.json"), JSON.stringify({ [home]: true }));
 });
@@ -111,7 +113,7 @@ async function run(text: string, opts: McpApplyOptions = {}) {
     if (locked.includes(n)) throw new SecretLocked(n, "the macOS keychain");
     return secrets[n] ?? null;
   };
-  const plan = await planMcp(policy, device(), "all", state, { getSecret });
+  const plan = await planMcp(policy, device(), "all", state, { getSecret, inBothStores: async (names) => names.filter((n) => doubled.includes(n)).map((name) => ({ name, store: "the macOS keychain", file: "/cfg/secrets.toml" })) });
   const result = await applyMcp(plan.actions, state, { run: fakeClaude, ...opts });
   const settled = await settleOverlays(state, () => true);
   saveState(state);
@@ -511,6 +513,14 @@ repo_copy = { ${CODEX}, ${ACME} }` }));
     expect(plan.unchanged.filter((u) => u.items.includes("mcp:datadog")).map((u) => u.reason_code)).toEqual(["credential_unreadable"]);
     expect(needsYou[0]!.action).not.toContain("secret set");
     expect(read(piUser())).toBe(before);
+  });
+
+  it("a credential held in both the platform store and the fallback file is reported once, with the file copy to delete", async () => {
+    doubled = ["DATADOG_TOKEN"];
+    const { needsYou } = await run(defs({ datadog: ALL }));
+    expect(needsYou.filter((n) => n.reason_code === "secret_in_two_stores").map((n) => n.action)).toEqual([
+      "DATADOG_TOKEN is in both the macOS keychain and /cfg/secrets.toml. A session that cannot reach the macOS keychain, such as one over SSH, uses the file copy, so agents can get a different value depending on where sync runs. Delete DATADOG_TOKEN from /cfg/secrets.toml.",
+    ]);
   });
 
   it("drops a Claude local location whose checkout is gone instead of reporting a missing command", async () => {
