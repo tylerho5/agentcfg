@@ -20,7 +20,7 @@ import { blobText } from "../gitindex.js";
 import { OverlayBusyError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
 import { effective, explain, repoChoice } from "../policy/resolve.js";
 import type { McpDef, Policy } from "../policy/types.js";
-import { getSecret } from "../secrets.js";
+import { getSecret, SecretLocked } from "../secrets.js";
 import { saveState, type State } from "../state.js";
 import {
   claudeConfigFile, hiddenAt, hiddenLocations, MCP_FORMATS, mcpLocation, ownedAt, ownedLocations, pendingAddAt, removedAt,
@@ -291,23 +291,33 @@ export async function planMcp(
     if (!said.has(key)) plan.needsYou.push(n), said.add(key);
   };
 
-  const secretCache = new Map<string, string | null>();
+  const secretCache = new Map<string, string | SecretLocked | null>();
+  const read = (n: string) => (opts.getSecret ?? getSecret)(n).catch((e) => {
+    if (e instanceof SecretLocked) return e;
+    throw e;
+  });
   const missingCred = new Set<string>();
   const missingClientSecret = new Set<string>();
   const secretsFor = async (server: string, def: McpDef) => {
     const out: Record<string, string> = {};
     for (const n of [...(def.env ?? []), ...(def.oauth?.client_secret ? [def.oauth.client_secret] : [])]) {
-      if (!secretCache.has(n)) secretCache.set(n, await (opts.getSecret ?? getSecret)(n));
+      if (!secretCache.has(n)) secretCache.set(n, await read(n));
       const v = secretCache.get(n);
-      if (v != null) out[n] = v;
-      else {
-        missingCred.add(server);
-        if (n === def.oauth?.client_secret) missingClientSecret.add(server);
-        need(`secret\0${server}\0${n}`, {
+      if (typeof v === "string") {
+        out[n] = v;
+        continue;
+      }
+      missingCred.add(server);
+      if (n === def.oauth?.client_secret) missingClientSecret.add(server);
+      need(`secret\0${server}\0${n}`, v instanceof SecretLocked
+        ? {
+          reason_code: "credential_unreadable",
+          action: `mcp:${server} is configured. Its local credential ${n} is in ${v.store}, which this session cannot unlock (as over SSH), so each agent keeps the entry it has. Sync from a desktop session, or run security unlock-keychain first.`,
+        }
+        : {
           reason_code: "credential_missing",
           action: `mcp:${server} is configured. Its local credential ${n} is missing; run ${NAME} secret set ${n} on this device, then sync again.`,
         });
-      }
     }
     return out;
   };
@@ -610,7 +620,7 @@ export async function planMcp(
         for (const n of kept) {
           plan.unchanged.push({
             items: [`mcp:${n}`], reason_code: "credential_missing",
-            reason: `${where(a)} keeps the ${n} entry it has; its local credential is missing, so the rest of the definition was not rewritten`,
+            reason: `${where(a)} keeps the ${n} entry it has; its local credential could not be read, so the rest of the definition was not rewritten`,
           });
         }
       }

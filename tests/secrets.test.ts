@@ -1,8 +1,8 @@
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { RunOptions, Runner } from "../src/exec.js";
-import { getSecret, securityQuote, setSecret } from "../src/secrets.js";
+import { getSecret, SecretLocked, securityQuote, setSecret } from "../src/secrets.js";
 import { tempDir } from "./helpers/git.js";
 
 interface Call {
@@ -46,6 +46,14 @@ describe("secrets", () => {
   it.each(["darwin", "linux", "win32"] as const)("%s: not found is null", async (platform) => {
     const { run } = fake(() => ({ status: 44 }));
     expect(await getSecret("TOKEN", { platform, run, file: join(tempDir(), "s.toml") })).toBeNull();
+  });
+
+  it("macOS: a keychain this session cannot unlock is reported, unless the fallback file holds the name", async () => {
+    const file = join(tempDir(), "secrets.toml");
+    const { run } = fake(() => ({ status: 36 }));
+    await expect(getSecret("TOKEN", { platform: "darwin", run, file })).rejects.toBeInstanceOf(SecretLocked);
+    writeFileSync(file, `TOKEN = "${VALUE}"\n`);
+    expect(await getSecret("TOKEN", { platform: "darwin", run, file })).toBe(VALUE);
   });
 
   it.each(["linux", "win32"] as const)("%s stores the value through stdin, never argv", async (platform) => {

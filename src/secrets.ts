@@ -28,8 +28,24 @@ const ps = (script: string, name: string, input?: string): Call => [
   { env: { ...process.env, [ENV_NAME]: name, [ENV_SERVICE]: NAME }, input },
 ];
 
-const TOOLS: Partial<Record<NodeJS.Platform, { get: (n: string) => Call; set: (n: string, v: string) => Call }>> = {
+// The store holds the name, but this session cannot read the value: the macOS keychain is locked, as over SSH.
+export class SecretLocked extends Error {
+  constructor(readonly secret: string, readonly store: string) {
+    super(`${store} holds ${secret}, but this session cannot read it`);
+  }
+}
+
+interface Tool {
+  get: (n: string) => Call;
+  set: (n: string, v: string) => Call;
+  // the exit status of a read that found the name in a store this session cannot unlock
+  locked?: { status: number; store: string };
+}
+
+const TOOLS: Partial<Record<NodeJS.Platform, Tool>> = {
   darwin: {
+    // errSecInteractionNotAllowed; a name that is absent exits 44 instead
+    locked: { status: 36, store: "the macOS keychain" },
     get: (n) => ["security", ["find-generic-password", "-s", NAME, "-a", n, "-w"]],
     set: (n, v) => {
       if (/[\r\n]/.test(v)) throw new Error(`${n} contains a line break; the macOS keychain tool cannot take it`);
@@ -65,19 +81,25 @@ async function readFallback(file: string): Promise<Record<string, string>> {
   }
 }
 
+// null: the name is stored nowhere on this device. Throws SecretLocked when only a locked store holds it.
 export async function getSecret(name: string, opts: SecretOptions = {}): Promise<string | null> {
   const tool = TOOLS[opts.platform ?? process.platform];
+  let locked: string | undefined;
   if (tool) {
     try {
       const [cmd, args, o] = tool.get(name);
       const r = await (opts.run ?? runCommand)(cmd, args, o);
       const v = r.stdout.replace(/\r?\n$/, "");
       if (r.status === 0 && v !== "") return v;
+      if (r.status === tool.locked?.status) locked = tool.locked.store;
     } catch (e) {
       if (!commandMissing(e)) throw e;
     }
   }
-  return (await readFallback(fallbackFile(opts)))[name] ?? null;
+  const v = (await readFallback(fallbackFile(opts)))[name];
+  if (v !== undefined) return v;
+  if (locked) throw new SecretLocked(name, locked);
+  return null;
 }
 
 export interface Stored {

@@ -10,6 +10,7 @@ import { parsePolicy } from "../../src/policy/parse.js";
 import { inspectOverlays, settleOverlays } from "../../src/overlay.js";
 import { applyMcp, planMcp, type McpApplyOptions } from "../../src/render/mcp.js";
 import { serverHash } from "../../src/agents/mcpserver.js";
+import { SecretLocked } from "../../src/secrets.js";
 import { loadState, saveState, stateFile } from "../../src/state.js";
 import { mcpLocation, ownedAt, setOwned } from "../../src/surfaces.js";
 import { git, tempDir } from "../helpers/git.js";
@@ -19,6 +20,7 @@ let saved: Record<string, string | undefined>;
 let home: string;
 let claudeCalls: { args: string[]; cwd?: string }[];
 let secrets: Record<string, string>;
+let locked: string[];
 
 beforeEach(() => {
   saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
@@ -30,6 +32,7 @@ beforeEach(() => {
   });
   claudeCalls = [];
   secrets = { DATADOG_TOKEN: "tok-1234-secret" };
+  locked = [];
   // Pi loads project resources only in trusted folders; the fixtures live under a trusted home.
   write(join(home, ".pi/agent/trust.json"), JSON.stringify({ [home]: true }));
 });
@@ -104,7 +107,11 @@ async function run(text: string, opts: McpApplyOptions = {}) {
   const { policy, errors } = parsePolicy(text, []);
   expect(errors).toEqual([]);
   const state = loadState();
-  const plan = await planMcp(policy, device(), "all", state, { getSecret: async (n) => secrets[n] ?? null });
+  const getSecret = async (n: string) => {
+    if (locked.includes(n)) throw new SecretLocked(n, "the macOS keychain");
+    return secrets[n] ?? null;
+  };
+  const plan = await planMcp(policy, device(), "all", state, { getSecret });
   const result = await applyMcp(plan.actions, state, { run: fakeClaude, ...opts });
   const settled = await settleOverlays(state, () => true);
   saveState(state);
@@ -490,6 +497,19 @@ repo_copy = { ${CODEX}, ${ACME} }` }));
     expect(read(fileOf())).toBe(before);
     // Rewriting a project-scope Pi or Codex server would also change its approval hash.
     expect(claudeCalls).toEqual([]);
+  });
+
+  it("a credential in a store this session cannot unlock keeps the entry and does not ask to store it again", async () => {
+    const sole = { datadog: `agents = ["pi"]` };
+    await run(defs(sole));
+    const before = read(piUser());
+    expect(before).toContain("tok-1234-secret");
+
+    locked = ["DATADOG_TOKEN"];
+    const { needsYou } = await run(defs(sole).replace('args    = ["{home}/code/datadog-mcp/index.js"]', 'args    = ["two"]'));
+    expect(needsYou.map((n) => n.reason_code)).toEqual(["credential_unreadable"]);
+    expect(needsYou[0]!.action).not.toContain("secret set");
+    expect(read(piUser())).toBe(before);
   });
 
   it("drops a Claude local location whose checkout is gone instead of reporting a missing command", async () => {
