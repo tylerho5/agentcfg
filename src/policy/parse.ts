@@ -5,8 +5,8 @@ import { NAME, POLICY_FILE } from "../name.js";
 import { packageVersion } from "../version.js";
 import { everyScope, everywhere, reachesAgent } from "./reach.js";
 import {
-  BUILTIN_AGENT_IDS, MCP_COMMON_KEYS, NATIVE_AGENTS, PolicyError, REACH_KEYS, REPO_COPY, USER_SCOPE, emptyPolicy,
-  type AgentDef, type Axis, type McpDef, type OAuthDef, type Policy, type Reach, type Rect, type SkillSettings, type SourceDef,
+  BUILTIN_AGENT_IDS, HOOK_DEFAULT_TIMEOUT, HOOK_EVENTS, MCP_COMMON_KEYS, NATIVE_AGENTS, PolicyError, REACH_KEYS, REPO_COPY, USER_SCOPE, emptyPolicy,
+  type AgentDef, type Axis, type HookDef, type HookEvent, type McpDef, type OAuthDef, type Policy, type Reach, type Rect, type SkillSettings, type SourceDef,
   type SourceMode,
 } from "./types.js";
 
@@ -149,9 +149,9 @@ const tomlError = (e: unknown): string => {
 
 // The keys each table accepts, one constant per table. checkKeys rejects every other key.
 const REACH_AND_COPY = [...REACH_KEYS, REPO_COPY];
-const POLICY_KEYS = ["min_version", "groups", "skills", "mcp", "plugins", "agents", "exports", "dashboard", "sources"];
-// Accepted but not listed: [external] is what an older build wrote and sync removes, [hook] is read by a newer build; the others have their own error.
-const POLICY_HIDDEN_KEYS = ["external", "hook", "rule", "targets", "bundles"];
+const POLICY_KEYS = ["min_version", "groups", "skills", "mcp", "hook", "plugins", "agents", "exports", "dashboard", "sources"];
+// Accepted but not listed: [external] is what an older build wrote and sync removes; the others have their own error.
+const POLICY_HIDDEN_KEYS = ["external", "rule", "targets", "bundles"];
 const SKILL_KEYS = ["invocation", "lifecycle", "since", ...REACH_AND_COPY];
 const MCP_KEYS = ["command", "args", "url", "env", "sensitive", "skills", "oauth", "native", ...REACH_AND_COPY];
 const PLUGIN_KEYS = REACH_AND_COPY;
@@ -389,6 +389,20 @@ export function parsePolicy(
     policy.reach[`mcp:${name}`] = reach;
   }
 
+  for (const [name, v] of Object.entries(tableOf("hook"))) {
+    const loc = `hook.${name}`;
+    const def = readHook(name, v, loc, err);
+    if (!def) continue;
+    const reach = readReach(v as Table, loc, policy.groups, err);
+    if (!reach) continue;
+    if (reach.rects.some((r) => userOnlyViolation(r.repos))) {
+      err(loc, "hook_repo_scope: a hook reaches user scope only; drop repos, or write repos = [\"user\"]");
+      continue;
+    }
+    policy.hook[name] = def;
+    policy.reach[`hook:${name}`] = reach;
+  }
+
   const plugins = tableOf("plugins");
   for (const [name, v] of Object.entries(plugins)) {
     const loc = `plugins.${name}`;
@@ -491,6 +505,38 @@ export function parsePolicy(
   }
 
   return { policy, errors };
+}
+
+const HOOK_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+const HOOK_KEYS = ["event", "tools", "command", "args", "timeout", ...REACH_KEYS];
+
+// A repos axis that names anything but user scope.
+const userOnlyViolation = (a: Axis): boolean =>
+  a.kind === "list" ? a.items.some((t) => t !== USER_SCOPE) : a.kind === "except" ? [...(a.in ?? []), ...a.except].some((t) => t !== USER_SCOPE) : false;
+
+function readHook(name: string, v: unknown, loc: string, err: (l: string, m: string) => void): HookDef | undefined {
+  if (!HOOK_NAME.test(name)) { err(loc, "name must be letters, digits, hyphens and underscores"); return undefined; }
+  if (!isTable(v)) { err(loc, "expected a table"); return undefined; }
+  let bad = false;
+  const fail = (l: string, m: string) => { bad = true; err(l, m); };
+  for (const k of Object.keys(v).filter((k) => !HOOK_KEYS.includes(k))) fail(loc, `unknown key ${k}; a hook takes event, tools, command, args, timeout and reach keys`);
+  const event = field(v, "event", "string", loc, fail);
+  if (v.event === undefined) fail(loc, `event is required; use ${HOOK_EVENTS.join(" or ")}`);
+  else if (event !== undefined && !(HOOK_EVENTS as readonly string[]).includes(event)) fail(loc, `unknown event "${event}"; use ${HOOK_EVENTS.join(" or ")}`);
+  const command = field(v, "command", "string", loc, fail);
+  if (v.command === undefined) fail(loc, "command is required");
+  else if (command === "") fail(loc, "command must not be empty");
+  const args = field(v, "args", "strings", loc, fail) ?? [];
+  const tools = field(v, "tools", "strings", loc, fail);
+  if (tools?.some((t) => t === "")) fail(loc, "tools must not hold an empty name");
+  let timeout = HOOK_DEFAULT_TIMEOUT;
+  if (v.timeout !== undefined) {
+    if (Number.isInteger(v.timeout) && (v.timeout as number) > 0) timeout = v.timeout as number;
+    else fail(loc, "timeout must be a whole number of seconds above zero");
+  }
+  if (command !== undefined && inlineCredential({ args })) fail(loc, "contains a credential value; reference it through an env var name instead");
+  if (bad) return undefined;
+  return { event: event as HookEvent, ...(tools ? { tools } : {}), command: command!, args, timeout };
 }
 
 const bareName = (t: string) => t !== USER_SCOPE && !t.includes("/") && !t.includes("*");

@@ -25,7 +25,9 @@ description: Use for any request about coding agents' (Claude Code, Codex, Pi, A
 
 ## Items and scopes
 
-Items use a prefix: `skill:<name>`, `mcp:<name>`, `plugin:<name>`, or `source:<alias>`. A managed item has one entry (`agents` crossed with `repos`, or rectangles under `on`) and is off outside it. An unmanaged item stays as the agent has it.
+Items use a prefix: `skill:<name>`, `mcp:<name>`, `hook:<name>`, `plugin:<name>`, or `source:<alias>`. A managed item has one entry (`agents` crossed with `repos`, or rectangles under `on`) and is off outside it. An unmanaged item stays as the agent has it.
+
+A hook is a script in `hooks/<name>/` in the skills repo that runs after a tool call for every agent its `[hook.<name>]` entry reaches. No command defines one: add the table by hand, then use `give`, `deny`, `only`, and `revoke`. A hook reaches user scope only, so `--repo` is refused (`hook_repo_scope`). Codex treats a hook as untrusted until it is trusted in `/hooks`; `enplace` records that trust itself and reports `codex_hook_untrusted` only when it cannot.
 
 Target commands with repeatable `--agent <id>` (`claude`, `codex`, `pi`, `antigravity`) and `--repo <repo>` flags. Omitting a flag targets every agent or every scope. `--repo` accepts a folder name (`billing-api`), a checkout path, a remote URL, a trailing-`*` glob (`github.com/acme/*`), a `[groups]` name, or `user` (user scope only).
 
@@ -38,7 +40,7 @@ Target commands with repeatable `--agent <id>` (`claude`, `codex`, `pi`, `antigr
 | Turn an item off for agents or repos, on elsewhere | `enplace deny <item> [--agent <id>] [--repo <repo>]` **(plan when no `--agent` limits it)** |
 | Turn an item off for every agent everywhere | `enplace deny <item>` **(plan)** |
 | Define or change an MCP server | `enplace mcp set <name> [--agent <id>] [--repo <repo>] -- <command> [args...]` or `enplace mcp set <name> --url <url>` **(plan when a new server reaches more than one repo or every scope, or is sensitive)** |
-| Stop managing an item (deletes definition for `mcp:` and `source:`) | `enplace revoke <item>` |
+| Stop managing an item (deletes definition for `mcp:`, `hook:`, and `source:`) | `enplace revoke <item>` |
 | Explain why an agent has or lacks an item | `enplace explain <item> [--agent <id>] [--repo <repo>]` |
 | Show every item by agent and scope | `enplace matrix [--agent <id>]` or `enplace matrix [--repo <repo>]` |
 | Check rendered config or recent events | `enplace status`; `enplace log [--since <date>]` |

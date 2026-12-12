@@ -13,6 +13,7 @@ export const antigravity = (): AgentDef => ({
   reload: "session",
   loadsSkillsBeforeSessionHook: true,
   requiresProjectTrust: false,
+  managedHooks: { dialect: "antigravity", path: `${DIR}/hooks.json` },
   hook: { kind: "antigravity-hook", file: `${DIR}/hooks.json` },
   instructions: {
     user: { dir: "~/.gemini", files: ["GEMINI.md", "AGENTS.md"] },

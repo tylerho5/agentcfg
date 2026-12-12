@@ -146,7 +146,7 @@ const configState = (item: string, state: string) => {
   if (state === "given") return "enabled";
   if (state === "observed") return state;
   if (state === "unselected" || state === "retired") return "absent";
-  return ["mcp", "plugin"].includes(parseItemId(item)?.kind ?? "") ? "disabled" : "absent";
+  return ["mcp", "plugin", "hook"].includes(parseItemId(item)?.kind ?? "") ? "disabled" : "absent";
 };
 
 function compact(effects: Effect[]): Effect[] {

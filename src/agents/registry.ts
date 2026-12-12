@@ -43,6 +43,15 @@ export type PluginToggleLever =
   | { kind: "codex-plugins"; user: string; checkout: string }
   | { kind: "pi-packages"; user: string; checkout: string };
 
+// Where the agent reads managed hooks (src/hooks/managed). dialect keys the agent's table in dialects.ts and is the agent's own id.
+// path is the hooks file, or the extensions folder for an agent that loads hooks as extensions.
+// trust: how the agent records that the user trusts a hook, for an agent that refuses to run one it has not seen.
+export interface ManagedHooksLever {
+  dialect: string;
+  path: string;
+  trust?: { kind: "codex-hook-state"; config: string };
+}
+
 export interface AgentDef {
   id: string;
   skillRoots: { user: SkillRoot[]; project: SkillRoot[] };
@@ -59,6 +68,7 @@ export interface AgentDef {
   requiresProjectTrust: boolean;
   // how the agent records its own trust decision for a folder (data: dispatch key, not a closure)
   trust?: { kind: "pi-trust" };
+  managedHooks?: ManagedHooksLever;
   // Where an earlier build wrote this agent's session hook, so a sync can take it back out (src/hooks/session.ts).
   hook?: { kind: string; file?: string };
   connectors?: string;

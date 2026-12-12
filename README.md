@@ -90,7 +90,7 @@ See [Policy reference](docs/policy.md) for globs, multi-rectangle `on` rules, re
 
 ## Everyday workflow
 
-Policy commands target items by prefix (`skill:<name>`, `mcp:<name>`, `plugin:<name>`, `source:<alias>`) with repeatable `--agent` and `--repo` flags:
+Policy commands target items by prefix (`skill:<name>`, `mcp:<name>`, `hook:<name>`, `plugin:<name>`, `source:<alias>`) with repeatable `--agent` and `--repo` flags:
 
 ```sh
 # Widen, narrow, exclude, or stop managing an item
@@ -145,6 +145,7 @@ Add optional features as you need them:
 | [Policy reference](docs/policy.md) | `enplace.toml` format, reach expressions, groups, validation, `devices/` inventory |
 | [CLI reference](docs/cli.md) | Full command table, flags, plan rules, output format, exit codes, JSON schema |
 | [MCP servers](docs/mcp-servers.md) | Local commands, OAuth, `native.<agent>`, capture rules, local removal, `ignore`, secrets |
+| [Hooks](docs/hooks.md) | `[hook.<name>]` entries, the script's input, per-agent files, ownership, Codex trust |
 | [Sources and plugins](docs/sources-and-plugins.md) | Upstream skill repos, `flat` vs `native`, `--follow` replay, plugins, marketplaces |
 | [Repo items and tracked overlays](docs/repo-items-and-overlays.md) | Subscribe, override, disable, `repo_copy`, `skip-worktree` overlays, `park` |
 | [The dashboard](docs/dashboard.md) | Health, Reach, and Sources views, plan confirmation, hub serving, device tokens |

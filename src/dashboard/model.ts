@@ -12,7 +12,7 @@ import { cellAt, pluginsAt, pluginSkills, type PluginState } from "../render/plu
 export type CellState = "on" | "off" | "repo" | "unset" | "plugin" | "observed" | "n/a";
 // ships: the project's repo ships the item for this agent, so a toggle cycles on (yours), repo (the repo's copy), off.
 export interface Cell { state: CellState; readOnly: null | { reason: string }; tracked: boolean; ships?: true }
-export interface Row { item: string; group: "plugin" | "mcp" | "skill"; cells: Record<string, Cell> }
+export interface Row { item: string; group: "plugin" | "mcp" | "hook" | "skill"; cells: Record<string, Cell> }
 // identity null is user scope
 export interface Project { name: string; identity: string | null; path: string | null }
 
@@ -141,8 +141,8 @@ function cell(ctx: Context, item: string, agent: string): Cell {
   return { state: e.visible ? "on" : e.entry ? "off" : "unset", readOnly: ro(e.retired ? "retired" : null), tracked: false };
 }
 
-const GROUP = { plugin: "plugin", source: "plugin", mcp: "mcp", skill: "skill" } as const;
-const ORDER = ["plugin", "mcp", "skill"];
+const GROUP = { plugin: "plugin", source: "plugin", mcp: "mcp", hook: "hook", skill: "skill" } as const;
+const ORDER = ["plugin", "mcp", "hook", "skill"];
 
 export async function grid(ws: Workspace, project: Project, device: string): Promise<Row[]> {
   const ctx = await context(ws, project, device);

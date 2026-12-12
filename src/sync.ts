@@ -5,7 +5,7 @@ import { dirname, join, normalize, relative, sep } from "node:path";
 import { safeMessage } from "./agents/mcpserver.js";
 import { activeAgents, loadRegistry, type AgentDef, type Env } from "./agents/registry.js";
 import { capture } from "./capture.js";
-import { checkoutAt, configDir, discoverCheckouts, expandHome, listLibrary, loadDevice, triggersOf, type Checkout, type Device } from "./device.js";
+import { checkoutAt, configDir, discoverCheckouts, expandHome, listHooks, listLibrary, loadDevice, triggersOf, type Checkout, type Device } from "./device.js";
 import type { Runner } from "./exec.js";
 import { runCommand } from "./exec.js";
 import { deviceTokenFile, readOrCreateToken, recordDeviceToken } from "./dashboard/hub.js";
@@ -14,6 +14,7 @@ import { DEVICES_DIR, inventoryFile, readInventories, writeInventory } from "./i
 import { ensureGitHooks } from "./hooks/git.js";
 import { removeSessionHooks } from "./hooks/session.js";
 import { installedLaunch, type Launch } from "./hooks/launch.js";
+import { renderManagedHooks, type HookChange } from "./hooks/managed/render.js";
 import { runGit } from "./git.js";
 import { clearIndexViews, warmIndexViews } from "./gitindex.js";
 import { adopt, EDIT_SETTLE_MS, scanIntake, settled } from "./intake.js";
@@ -833,6 +834,33 @@ async function runSync(ctx: Ctx, device: Device): Promise<SyncResult> {
     }
   });
 
+  // user-scope files, like the user-scope settings above, change only in a full sync
+  if (ctx.opts.scope === "all") {
+    await unit("all", async () => {
+      const res = await renderManagedHooks({ policy, registry, agents, state, launch: ctx.launch, library: repo, platform: ctx.deps.platform });
+      storeNote(out, saveState(state));
+      renderNeeds.push(...res.needsYou);
+      notes.push(...res.unchanged);
+      out.changed.push(...res.changed);
+      const labels: Record<HookChange | "unchanged", [string, string]> = { added: ["absent", "on"], updated: ["on", "on"], removed: ["on", "absent"], unchanged: ["on", "on"] };
+      for (const o of res.outcomes) {
+        const item = `hook:${o.name}`;
+        if (o.kind === "failed") {
+          out.render.push({ destination: o.file, agent: o.agent, scope: "user", item, layer: "config", before: "unchanged", after: "unchanged", state: "failed", reason_code: "agent_hook_failed" });
+          continue;
+        }
+        const [before, after] = labels[o.kind];
+        if (o.kind === "unchanged") {
+          out.render.push({ destination: o.file, agent: o.agent, scope: "user", item, layer: "config", before, after, state: "unchanged" });
+          continue;
+        }
+        touched.add(o.file);
+        out.effect.push({ item, agent: o.agent, scope: "user", layer: "config", before, after, state: "applied" });
+        out.render.push({ destination: o.file, agent: o.agent, scope: "user", item, layer: "config", before, after, state: "applied" });
+      }
+    }, "hooks");
+  }
+
   await unit("all", async () => {
     for (const checkout of [null, ...checkouts]) {
       const plan = await planPlugins({ policy, inventory: plugins.inventory, registry, agents, state, checkout, env: ctx.env });
@@ -1058,7 +1086,11 @@ export const nestedNeedsYou = (rel: string): NeedsYou => ({
 });
 
 export async function inspectSkillEdits(repo: string, now: Date, settle = true): Promise<SkillEditsInspection> {
-  const folders = [...listLibrary(repo)].map(([name, dir]) => [name, relative(repo, dir).split(sep).join("/")] as const);
+  const rel = (dir: string) => relative(repo, dir).split(sep).join("/");
+  const folders = [
+    ...[...listLibrary(repo)].map(([name, dir]) => [`skill:${name}`, rel(dir)] as const),
+    ...[...listHooks(repo)].map(([name, dir]) => [`hook:${name}`, rel(dir)] as const),
+  ];
   const nested = nestedLibraryFolders(repo);
   const paths = await dirtyPaths(repo).catch(() => []);
   const inNested = (p: string) => nested.some((rel) => p === rel || p === `${rel}/` || p.startsWith(`${rel}/`));
@@ -1076,7 +1108,7 @@ export async function inspectSkillEdits(repo: string, now: Date, settle = true):
     hit.set(f[0], f[1]);
   }
   if (!hit.size) return { kind: "none", nested };
-  const items = [...hit.keys()].sort().map((n) => `skill:${n}`);
+  const items = [...hit.keys()].sort();
   if (settle) {
     for (const rel of hit.values()) {
       if (!(await settled(join(repo, ...rel.split("/")), now, EDIT_SETTLE_MS))) {

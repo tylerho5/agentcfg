@@ -2,7 +2,7 @@ import { normalizeRemote } from "../identity.js";
 import { describeReach, literalScopes, reaches } from "./reach.js";
 import { BUILTIN_AGENT_IDS, USER_SCOPE, parseItemId, type ItemKind, type Policy, type SourceMode } from "./types.js";
 
-export type EntryTable = "skills" | "mcp" | "sources" | "plugins";
+export type EntryTable = "skills" | "mcp" | "hook" | "sources" | "plugins";
 
 export interface EntryRef {
   table: EntryTable;
@@ -23,6 +23,7 @@ export interface Explanation {
 export interface Effective {
   skills: string[];
   mcp: string[];
+  hooks: string[];
   sources: string[];
   plugins: { on: string[]; off: string[] };
 }
@@ -39,7 +40,7 @@ export interface Matrix {
 
 const MATRIX_BUILTIN_AGENTS = BUILTIN_AGENT_IDS.filter((a) => a !== "generic");
 
-const TABLE: Record<ItemKind, EntryTable> = { skill: "skills", mcp: "mcp", source: "sources", plugin: "plugins" };
+const TABLE: Record<ItemKind, EntryTable> = { skill: "skills", mcp: "mcp", hook: "hook", source: "sources", plugin: "plugins" };
 
 export function entryRef(item: string): EntryRef | null {
   const parsed = parseItemId(item);
@@ -54,7 +55,9 @@ const itemOf = (e: EntryRef) => `${Object.entries(TABLE).find(([, t]) => t === e
 // "skills.x reaches every agent except claude everywhere".
 export function entryText(p: Policy, e: EntryRef): string {
   const reach = p.reach[itemOf(e)];
-  return `${entryName(e)} reaches ${reach ? describeReach(reach) : "nothing"}`;
+  // A hook has no repo scope, so "everywhere" for it means user scope.
+  const where = reach && (e.table === "hook" ? describeReach(reach).replace(/everywhere/g, "at user scope") : describeReach(reach));
+  return `${entryName(e)} reaches ${where ?? "nothing"}`;
 }
 
 // A source's skills, plus the source itself.
@@ -83,6 +86,8 @@ export function explain(p: Policy, item: string, agent: string, repo: string | n
   const ref = entryRef(item);
   const own = p.reach[item];
   if (parsed?.kind === "skill" && p.skills[parsed.name]?.lifecycle === "retired") return { visible: false, entry: ref, retired: true };
+  // A hook is delivered to the agent's user-level hooks file, so no repo scope sees it.
+  if (parsed?.kind === "hook" && repo !== null) return { visible: false, entry: own ? ref : null };
   if (own && reaches(p.groups, own, agent, repo)) return { visible: true, entry: ref };
   if (parsed?.kind === "skill") {
     const via = sourcesOf(p, parsed.name);
@@ -119,7 +124,7 @@ function candidates(p: Policy): string[] {
 }
 
 export function effective(p: Policy, agent: string, repo: string | null): Effective {
-  const out: Effective = { skills: [], mcp: [], sources: [], plugins: { on: [], off: [] } };
+  const out: Effective = { skills: [], mcp: [], hooks: [], sources: [], plugins: { on: [], off: [] } };
   const nativeSkill = (name: string) => sourcesOf(p, name).some((a) => sourceMode(p, a, agent) === "native");
   for (const item of candidates(p)) {
     const parsed = parseItemId(item)!;
@@ -131,7 +136,7 @@ export function effective(p: Policy, agent: string, repo: string | null): Effect
     } else {
       if (!e.visible) continue;
       if (parsed.kind === "skill" && nativeSkill(parsed.name)) continue;
-      (parsed.kind === "skill" ? out.skills : out.mcp).push(parsed.name);
+      out[parsed.kind === "skill" ? "skills" : parsed.kind === "hook" ? "hooks" : "mcp"].push(parsed.name);
     }
   }
   return out;

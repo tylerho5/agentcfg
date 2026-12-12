@@ -102,7 +102,7 @@ const REMOVALS: Record<string, (def: AgentDef) => Removal> = {
   "pi-extension": () => ({ kind: "file" }),
 };
 
-const editErrors = (e: unknown) =>
+export const editErrors = (e: unknown) =>
   e instanceof SyntaxError || e instanceof TrackedPathError || e instanceof TrackedCheckError || e instanceof EditConflictError || !!(e as NodeJS.ErrnoException).code;
 
 // Every agent in the registry, active or not: a hook an earlier build wrote outlives a policy that later dropped its agent.

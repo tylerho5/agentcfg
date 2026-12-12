@@ -170,6 +170,16 @@ export function listLibrary(repoDir: string): Map<string, string> {
   return out;
 }
 
+// The hook folders in the library, hooks/<name>/: scripts a [hook.<name>] entry runs, which are not skills.
+export function listHooks(repoDir: string): Map<string, string> {
+  const root = join(repoDir, "hooks");
+  try {
+    return new Map(readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".")).map((e) => e.name).sort().map((n) => [n, join(root, n)]));
+  } catch {
+    return new Map();
+  }
+}
+
 const SKIP = (name: string) => name.startsWith(".") || name === "node_modules";
 
 export async function checkoutAt(dir: string): Promise<Checkout> {

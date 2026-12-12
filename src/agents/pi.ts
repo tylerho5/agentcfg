@@ -30,6 +30,7 @@ export const pi = (env: Env): AgentDef => {
     loadsSkillsBeforeSessionHook: true,
     requiresProjectTrust: true,
     trust: { kind: "pi-trust" },
+    managedHooks: { dialect: "pi", path: `${dir}/extensions` },
     hook: { kind: "pi-extension", file: `${dir}/extensions/${NAME}.js` },
     nativeInstall: { kind: "pi-package", settings: `${dir}/settings.json` },
     instructions: {

@@ -7,7 +7,7 @@ import { REACH_KEYS, REPO_COPY, parseItemId, type McpDef, type Policy, type Reac
 const EXTERNAL_COMMENT = /^#\s*4\s*·\s*External/;
 
 const FAMILY_RANK: Record<string, number> = {
-  groups: 0.5, skills: 1, mcp: 1.1, sources: 1.25, plugins: 1.27, agents: 1.3, exports: 3.5, external: 4,
+  groups: 0.5, skills: 1, mcp: 1.1, hook: 1.15, sources: 1.25, plugins: 1.27, agents: 1.3, exports: 3.5, external: 4,
 };
 
 // Tables whose keys are entries, one per line, which fmt sorts.
@@ -231,17 +231,18 @@ class Doc {
   }
 }
 
-const TABLE_OF = { skill: "skills", plugin: "plugins", mcp: "mcp", source: "sources" } as const;
+const TABLE_OF = { skill: "skills", plugin: "plugins", mcp: "mcp", hook: "hook", source: "sources" } as const;
 
 // Writes an item's reach onto its entry and leaves every other key as it is. null removes the entry, which leaves the
-// item unmanaged. A new skill or plugin entry is created; an MCP server or source must already be defined.
+// item unmanaged. A new skill or plugin entry is created; an MCP server, hook or source must already be defined.
 export function setReach(text: string, item: string, reach: Reach | null): string {
   const parsed = parseItemId(item);
-  if (!parsed) throw new Error(`bad item id "${item}"; use skill:, mcp:, source: or plugin:`);
+  if (!parsed) throw new Error(`bad item id "${item}"; use skill:, mcp:, hook:, source: or plugin:`);
   const family = TABLE_OF[parsed.kind];
   const fields = reach ? reachFields(reach) : null;
   const doc = new Doc(text);
-  if (parsed.kind === "mcp" && !reach) return removeMcp(text, parsed.name);
+  if (parsed.kind === "mcp" && !reach) return removeTable(text, "mcp", parsed.name);
+  if (parsed.kind === "hook" && !reach) return removeTable(text, "hook", parsed.name);
   if (parsed.kind === "source" && !reach) return writeSource(text, parsed.name, null);
   const block = doc.tableBlock(family, parsed.name);
   if (block && !fields) {
@@ -266,7 +267,7 @@ export function setReach(text: string, item: string, reach: Reach | null): strin
     return doc.text;
   }
   if (!entry && parsed.kind === "mcp") throw new Error(`${item} is not defined; run ${NAME} mcp set ${parsed.name} to define it`);
-  if (!entry && parsed.kind === "source") throw new Error(`${item} is not defined; add [${family}.${bareKey(parsed.name)}] first`);
+  if (!entry && (parsed.kind === "hook" || parsed.kind === "source")) throw new Error(`${item} is not defined; add [${family}.${bareKey(parsed.name)}] first`);
   const current = entry ? doc.inlineValue(entry) ?? {} : {};
   const rest = Object.fromEntries(Object.entries(current).filter(([k]) => !(REACH_KEYS as readonly string[]).includes(k)));
   doc.upsertEntry(family, parsed.name, renderInline({ ...rest, ...fields }));
@@ -381,11 +382,14 @@ export function setMcpFields(text: string, name: string, fields: Record<string, 
   return doc.text;
 }
 
-export function removeMcp(text: string, name: string): string {
+export const removeMcp = (text: string, name: string): string => removeTable(text, "mcp", name);
+
+// Removes a definition table such as [mcp.<name>] or [hook.<name>], its sub-tables, and the inline form under the family table.
+function removeTable(text: string, family: "mcp" | "hook", name: string): string {
   const doc = new Doc(text);
-  const hits = doc.blocks().filter((b) => !b.array && b.family === "mcp" && (b.sub === name || b.sub?.startsWith(`${name}.`)));
+  const hits = doc.blocks().filter((b) => !b.array && b.family === family && (b.sub === name || b.sub?.startsWith(`${name}.`)));
   for (const b of hits.reverse()) doc.removeLines(b.header, b.contentEnd);
-  const table = doc.tableBlock("mcp");
+  const table = doc.tableBlock(family);
   const inline = table && scanEntries(doc.lines, table).find((e) => e.key === name);
   if (inline) doc.removeLines(inline.start, inline.end);
   return doc.text;
@@ -526,7 +530,7 @@ export function fmtPolicy(text: string): string {
   const table = (k: string) => (doc[k] && typeof doc[k] === "object" ? (doc[k] as Record<string, unknown>) : {});
   const groups = Object.fromEntries(Object.entries(table("groups")).filter(([, v]) => Array.isArray(v))) as Record<string, string[]>;
   let out = text;
-  for (const [family, kind] of [["skills", "skill"], ["mcp", "mcp"], ["sources", "source"], ["plugins", "plugin"]] as const) {
+  for (const [family, kind] of [["skills", "skill"], ["mcp", "mcp"], ["hook", "hook"], ["sources", "source"], ["plugins", "plugin"]] as const) {
     for (const [key, v] of Object.entries(table(family))) {
       if (!v || typeof v !== "object" || Array.isArray(v)) continue;
       const entry = v as Record<string, unknown>;

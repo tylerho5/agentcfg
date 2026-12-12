@@ -17,6 +17,7 @@ import { effective, entryName, entryRef, expandItems, explain, sourceMode } from
 import { NATIVE_AGENTS, parseItemId, type Policy } from "./policy/types.js";
 import { inside, planLinks, type Action } from "./render/links.js";
 import { planExports, type ExportState } from "./render/exports.js";
+import { renderManagedHooks } from "./hooks/managed/render.js";
 import { planMcp, previewMcp } from "./render/mcp.js";
 import { onKey, planOverrides, readOwned, type OverrideAction } from "./render/overrides.js";
 import { pluginStates } from "./render/plugin-state.js";
@@ -275,6 +276,17 @@ async function inspect(ctx: Ctx, out: Result): Promise<Result> {
       if (!wanted.has(name)) continue;
       out.effect.push({ item: `mcp:${name}`, agent: at.agent, scope: at.scope, layer: "config", before: "enabled", after: "enabled", state: "unchanged" });
     }
+  }
+
+  const hooks = await renderManagedHooks({ policy, registry, agents, state: structuredClone(state), launch: ctx.launch, library: repo, platform: ctx.deps.platform, dryRun: true });
+  out.needsYou.push(...hooks.needsYou);
+  drift.push(...hooks.drift);
+  for (const o of hooks.outcomes) {
+    if (o.kind === "failed") continue;
+    const item = `hook:${o.name}`;
+    const seen = o.kind === "added" ? "absent" : "on";
+    if (o.kind === "unchanged") out.effect.push({ item, agent: o.agent, scope: "user", layer: "config", before: seen, after: seen, state: "unchanged" });
+    else pending(item, o.agent, "user", seen, `${item} needs its entry ${o.kind === "added" ? "written" : o.kind === "removed" ? "removed" : "updated"} in ${o.file}`);
   }
 
   const nativePlan = planNative(policy, state, ctx.env);

@@ -31,12 +31,12 @@ superpowers = { agents = ["claude"] }
 
 ## Managed vs unmanaged items
 
-Every item `enplace` manages has one entry in `[skills]`, `[mcp.<name>]`, `[sources.<alias>]`, or `[plugins]`.
+Every item `enplace` manages has one entry in `[skills]`, `[mcp.<name>]`, `[hook.<name>]`, `[sources.<alias>]`, or `[plugins]`.
 
 - An item with an entry is **managed**. It is on where its entry reaches and off everywhere else.
 - An item with no entry is **unmanaged**. `enplace` leaves it as the agent has it.
 
-CLI commands address items with a type prefix: `skill:<name>`, `mcp:<name>`, `plugin:<name>`, or `source:<alias>`.
+CLI commands address items with a type prefix: `skill:<name>`, `mcp:<name>`, `hook:<name>`, `plugin:<name>`, or `source:<alias>`.
 
 ## Reach model
 
