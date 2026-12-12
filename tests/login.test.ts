@@ -55,8 +55,9 @@ it("does not sign in an agent the server is not given to", async () => {
 it("plans the sign-ins without running any under --dry-run", async () => {
   fx = setupCli(POLICY.replace('agents = { except = ["pi"] }\n', ""));
   const { io, calls } = fake();
-  const r = await loginCommand(inv(true), "asana", {}, io);
+  const r = await loginCommand(inv(true), "asana", { agent: ["codex", "pi"], noBrowser: true }, io);
   expect(calls).toEqual([]);
   expect(r.status).toBe("planned");
-  expect(r.effect.map((e) => [e.agent, e.state])).toEqual([["claude", "planned"], ["codex", "planned"], ["pi", "planned"]]);
+  expect(r.effect.map((e) => [e.agent, e.state])).toEqual([["codex", "planned"], ["pi", "planned"]]);
+  expect(r.next).toEqual(["Run enplace login asana --agent codex --agent pi --no-browser without --dry-run to sign in"]);
 });

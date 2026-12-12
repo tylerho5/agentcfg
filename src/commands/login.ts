@@ -108,7 +108,8 @@ export async function loginCommand(
   }
   if (!effect.length) return result("no_change", { changedText: "Nothing. No agent was signed in.", unchanged });
   if (inv.flags.dryRun) {
-    return result("planned", { plannedExit: 0, effect, unchanged, next: [`Run ${NAME} login ${name} without --dry-run to sign in`] });
+    const flags = [...(f.agent ?? []).map((a) => ` --agent ${a}`), ...(f.noBrowser ? [" --no-browser"] : [])].join("");
+    return result("planned", { plannedExit: 0, effect, unchanged, next: [`Run ${NAME} login ${name}${flags} without --dry-run to sign in`] });
   }
   if (failed.length) {
     return result("refused", {
