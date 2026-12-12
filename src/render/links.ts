@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { lstat, mkdir, readFile, readlink, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+import { safeMessage } from "../agents/mcpserver.js";
 import { activeAgents, loadRegistry, projectTrusted, type AgentDef, type Env, type ManualOnlyMarker } from "../agents/registry.js";
 import { checkoutAt, discoverCheckouts, expandHome, listLibrary, type Checkout, type Device } from "../device.js";
 import { mergeExclude } from "../gitexclude.js";
@@ -387,7 +388,18 @@ export async function planLinks(
       const roots = base === null ? def.skillRoots.user : def.skillRoots.project;
       return roots.map((r) => ({ kind: r.kind, rel: r.path, path: realish(base === null ? expandHome(r.path) : join(base, r.path)) }))
         .filter((r) => {
-          if (base === null || !statSync(r.path, { throwIfNoEntry: false })?.isFile()) return true;
+          if (base === null) return true;
+          let isFile: boolean | undefined;
+          try {
+            isFile = statSync(r.path, { throwIfNoEntry: false })?.isFile();
+          } catch (e) {
+            needs(`unreadable-root\0${r.path}`, {
+              reason_code: "skill_root_unreadable", scope: scopeId,
+              action: `${NAME} could not read ${r.path} (${safeMessage(e)}), so it linked nothing there. If ${r.rel} is a link, recreate it from a normal shell (Windows refuses links made by a sandboxed process), then sync again.`,
+            });
+            return false;
+          }
+          if (!isFile) return true;
           needs(`file-root\0${r.path}`, {
             reason_code: "skill_root_not_folder", scope: scopeId,
             action: `${r.path} is a file where a skill folder belongs, so ${NAME} linked nothing there. If git tracks it as a symlink, it was checked out with core.symlinks off: run git config --global core.symlinks true, then git -C ${base} checkout -- ${r.rel}.`,
