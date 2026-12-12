@@ -58,7 +58,7 @@ Access tokens stay in each agent's own store. `enplace` renders each agent's OAu
 |---|---|
 | Claude Code | `"oauth": { "clientId", "callbackPort", "scopes": "a b" }`. The client secret passes through `claude mcp add-json --client-secret` and never appears in `~/.claude.json`. `oauth = {}` writes no `oauth` key. |
 | Pi | `"auth": "oauth"` and `"oauth": { "clientId", "clientSecret", "redirectUri": "http://localhost:<port>/callback", "scope": "a b" }`. |
-| Antigravity | `"oauth": { "clientId", "clientSecret" }`. Antigravity has no setting for callback port or scopes. |
+| Antigravity | `"oauth": { "clientId", "clientSecret" }`. Antigravity has no setting for callback port or scopes. It picks its own loopback callback port, so a provider that accepts only a registered redirect URI, such as Slack or Asana, refuses its sign-in. |
 | Codex | `scopes = [...]` and `oauth = { client_id, client_secret, callback_port, callback_url = "http://localhost:<port>/callback" }` on the server table. |
 
 Antigravity, Codex, and Pi read client secrets only from their own config files (and Codex re-reads the secret on every token refresh), so `enplace` writes the value into those files and sets mode `0600` on macOS and Linux.
@@ -140,3 +140,5 @@ On an interactive terminal, `enplace secret set <name>` prompts with echo disabl
 - A literal secret discovered during capture is moved into the credential store automatically. Captured client secrets are named `<SERVER>_CLIENT_SECRET` unless the policy already specifies a name.
 - Overwriting a different stored value prints a plan and requires `--yes`. Output never prints secret values.
 - Run `enplace sync` after storing a secret so every agent that uses it receives the updated config.
+- Over SSH the macOS keychain stays locked, so a stored secret cannot be read there. `status` and `sync` then report `credential_unreadable` instead of `credential_missing` and leave each agent's existing entry as it is. `secret set` refuses to store a name the locked keychain holds, because the fallback file it would write is never read where the keychain is unlocked. Sync from a desktop session, or run `security unlock-keychain` first.
+- On macOS and Windows, a name held both in the OS store and in `secrets.toml` is reported as `secret_in_two_stores`. The check asks the OS store only whether the name exists and never reads its value; Linux's Secret Service has no such lookup, so Linux is not checked. When `secret set` stores a name in the OS store, it removes that name from `secrets.toml`. A session that cannot reach the OS store, such as one over SSH, reads the file copy, so agents can get a different value depending on where sync runs. Delete the name from `secrets.toml`.

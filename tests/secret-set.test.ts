@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { run } from "../src/cli.js";
+import { SecretLocked } from "../src/secrets.js";
 import { BASE_POLICY, setupCli, type Fixture } from "./helpers/cli-fixture.js";
 
 const POLICY = `[mcp.weather]
@@ -15,11 +16,11 @@ const VALUE = "s3cret-value";
 let fx: Fixture;
 afterEach(() => fx?.restore());
 
-function store(initial: Record<string, string> = {}, fail?: Error, unreadable = false) {
+function store(initial: Record<string, string> = {}, fail?: Error, unreadable: boolean | Error = false) {
   const vault = new Map(Object.entries(initial));
   const deps = {
     getSecret: async (n: string) => {
-      if (unreadable) throw new Error("locked");
+      if (unreadable) throw unreadable === true ? new Error("locked") : unreadable;
       return vault.get(n) ?? null;
     },
     setSecret: async (n: string, v: string) => {
@@ -30,7 +31,7 @@ function store(initial: Record<string, string> = {}, fail?: Error, unreadable = 
   return { vault, deps };
 }
 
-async function secretSet(args: string[], stdin: string | undefined, initial: Record<string, string> = {}, fail?: Error, unreadable = false) {
+async function secretSet(args: string[], stdin: string | undefined, initial: Record<string, string> = {}, fail?: Error, unreadable: boolean | Error = false) {
   fx = setupCli(POLICY);
   const s = store(initial, fail, unreadable);
   const out = await run(["secret", "set", ...args, "--json"], { ...fx.deps, ...s.deps, stdin });
@@ -84,6 +85,12 @@ describe("secret set", () => {
   it("treats a store it cannot read as holding a value, so storing needs --yes", async () => {
     const out = await secretSet(["WEATHER_TOKEN"], VALUE, {}, undefined, true);
     expect([out.json.status, out.json.unchanged[0].reason_code, out.vault.size]).toEqual(["planned", "secret_unreadable", 0]);
+  });
+
+  it("refuses to store, even with --yes, when a locked keychain holds the name", async () => {
+    const out = await secretSet(["WEATHER_TOKEN", "--yes"], VALUE, {}, undefined, new SecretLocked("WEATHER_TOKEN", "the macOS keychain"));
+    expect([out.json.status, out.json.needs_you[0].reason_code, out.vault.size]).toEqual(["refused", "credential_unreadable", 0]);
+    expect(out.json.next[0]).toContain("security unlock-keychain");
   });
 
   it("reports no change when the stored value already matches", async () => {

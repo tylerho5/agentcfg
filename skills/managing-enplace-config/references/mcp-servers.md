@@ -26,6 +26,8 @@ Edit a server's `native.<agent>` tables and `skills` by hand in its `[mcp.<name>
 | Goal | Command or action |
 |---|---|
 | Store a missing secret (`credential_missing`) | Ask the user to run `enplace secret set <NAME>` on that device, then `enplace sync`. Never put secret values in a command you run. |
+| A stored secret this session cannot read (`credential_unreadable`) | The macOS keychain is locked, as it is over SSH. Do not ask for `secret set`. Ask the user to run `enplace sync` from a desktop session, or to run `security unlock-keychain` first. |
+| A secret in both the OS store and `secrets.toml` (`secret_in_two_stores`) | Ask the user to delete that name from `~/.config/enplace/secrets.toml`. Never read or print the file. |
 | Fix an OAuth sign-in error | Give the user `enplace login <server> [--agent <id>] [--no-browser]`. |
 | Bring back a server removed inside an agent on this device | `enplace restore mcp:<name> [--agent <id>]` |
 | Let an agent manage a server itself | `enplace ignore mcp:<name> --agent <id>` **(plan when releasing an entry or removing policy)** |

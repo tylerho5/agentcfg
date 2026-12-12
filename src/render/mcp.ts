@@ -20,7 +20,7 @@ import { blobText } from "../gitindex.js";
 import { OverlayBusyError, overlayGate, overlayWriter, parkedReason } from "../overlay.js";
 import { effective, explain, repoChoice } from "../policy/resolve.js";
 import type { McpDef, Policy } from "../policy/types.js";
-import { getSecret } from "../secrets.js";
+import { getSecret, secretsInBothStores, SecretLocked, UNLOCK_ADVICE, type DoubleStored } from "../secrets.js";
 import { saveState, type State } from "../state.js";
 import {
   claudeConfigFile, hiddenAt, hiddenLocations, MCP_FORMATS, mcpLocation, ownedAt, ownedLocations, pendingAddAt, removedAt,
@@ -134,6 +134,7 @@ export interface McpResult {
 export interface McpPlanOptions {
   env?: Env;
   getSecret?: (name: string) => Promise<string | null>;
+  inBothStores?: (names: string[]) => Promise<DoubleStored[]>;
   hold?: boolean;
 }
 
@@ -291,23 +292,37 @@ export async function planMcp(
     if (!said.has(key)) plan.needsYou.push(n), said.add(key);
   };
 
-  const secretCache = new Map<string, string | null>();
+  const secretCache = new Map<string, string | SecretLocked | null>();
+  const read = (n: string) => (opts.getSecret ?? getSecret)(n).catch((e) => {
+    if (e instanceof SecretLocked) return e;
+    throw e;
+  });
   const missingCred = new Set<string>();
   const missingClientSecret = new Set<string>();
+  const lockedCred = new Set<string>();
+  const absentCred = new Set<string>();
+  const heldCode = (n: string) => lockedCred.has(n) && !absentCred.has(n) ? "credential_unreadable" : "credential_missing";
   const secretsFor = async (server: string, def: McpDef) => {
     const out: Record<string, string> = {};
     for (const n of [...(def.env ?? []), ...(def.oauth?.client_secret ? [def.oauth.client_secret] : [])]) {
-      if (!secretCache.has(n)) secretCache.set(n, await (opts.getSecret ?? getSecret)(n));
+      if (!secretCache.has(n)) secretCache.set(n, await read(n));
       const v = secretCache.get(n);
-      if (v != null) out[n] = v;
-      else {
-        missingCred.add(server);
-        if (n === def.oauth?.client_secret) missingClientSecret.add(server);
-        need(`secret\0${server}\0${n}`, {
+      if (typeof v === "string") {
+        out[n] = v;
+        continue;
+      }
+      missingCred.add(server);
+      (v instanceof SecretLocked ? lockedCred : absentCred).add(server);
+      if (n === def.oauth?.client_secret) missingClientSecret.add(server);
+      need(`secret\0${server}\0${n}`, v instanceof SecretLocked
+        ? {
+          reason_code: "credential_unreadable",
+          action: `mcp:${server} is configured. Its local credential ${n} is in ${v.store}, which this session cannot unlock (as over SSH), so agents that have an entry keep it. ${UNLOCK_ADVICE}`,
+        }
+        : {
           reason_code: "credential_missing",
           action: `mcp:${server} is configured. Its local credential ${n} is missing; run ${NAME} secret set ${n} on this device, then sync again.`,
         });
-      }
     }
     return out;
   };
@@ -609,8 +624,8 @@ export async function planMcp(
         a.hold = [...new Set([...(a.hold ?? []), ...kept])];
         for (const n of kept) {
           plan.unchanged.push({
-            items: [`mcp:${n}`], reason_code: "credential_missing",
-            reason: `${where(a)} keeps the ${n} entry it has; its local credential is missing, so the rest of the definition was not rewritten`,
+            items: [`mcp:${n}`], reason_code: heldCode(n),
+            reason: `${where(a)} keeps the ${n} entry it has; its local credential could not be read, so the rest of the definition was not rewritten`,
           });
         }
       }
@@ -620,8 +635,8 @@ export async function planMcp(
         for (const n of Object.keys(a.desired).filter((x) => missingClientSecret.has(x))) {
           delete a.desired[n];
           plan.unchanged.push({
-            items: [`mcp:${n}`], reason_code: "credential_missing",
-            reason: `${where(a)} leaves out ${n} until its client secret is stored; Claude takes the secret only when it adds the server`,
+            items: [`mcp:${n}`], reason_code: heldCode(n),
+            reason: `${where(a)} leaves out ${n} until its client secret ${heldCode(n) === "credential_unreadable" ? "can be read" : "is stored"}; Claude takes the secret only when it adds the server`,
           });
         }
       }
@@ -759,6 +774,12 @@ export async function planMcp(
 
   for (const { co, paths } of excludes.values()) {
     plan.actions.push({ kind: "exclude", file: await gitPath(co.path, "info/exclude"), worktrees: co.worktrees, paths });
+  }
+  for (const d of await (opts.inBothStores ?? secretsInBothStores)([...secretCache.keys()])) {
+    need(`two-stores\0${d.name}`, {
+      reason_code: "secret_in_two_stores",
+      action: `${d.name} is in both ${d.store} and ${d.file}. A session that cannot reach ${d.store}, such as one over SSH, uses the file copy, so agents can get a different value depending on where sync runs. Delete ${d.name} from ${d.file}; if the file copy is the value you want, first run ${NAME} secret set ${d.name} from a desktop session.`,
+    });
   }
   return plan;
 }

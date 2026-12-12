@@ -1,8 +1,8 @@
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { RunOptions, Runner } from "../src/exec.js";
-import { getSecret, securityQuote, setSecret } from "../src/secrets.js";
+import { getSecret, SecretLocked, secretsInBothStores, securityQuote, setSecret } from "../src/secrets.js";
 import { tempDir } from "./helpers/git.js";
 
 interface Call {
@@ -46,6 +46,44 @@ describe("secrets", () => {
   it.each(["darwin", "linux", "win32"] as const)("%s: not found is null", async (platform) => {
     const { run } = fake(() => ({ status: 44 }));
     expect(await getSecret("TOKEN", { platform, run, file: join(tempDir(), "s.toml") })).toBeNull();
+  });
+
+  it("macOS: a keychain this session cannot unlock is reported, unless the fallback file holds the name", async () => {
+    const file = join(tempDir(), "secrets.toml");
+    const { run } = fake(() => ({ status: 36 }));
+    await expect(getSecret("TOKEN", { platform: "darwin", run, file })).rejects.toBeInstanceOf(SecretLocked);
+    writeFileSync(file, `TOKEN = "${VALUE}"\n`);
+    expect(await getSecret("TOKEN", { platform: "darwin", run, file })).toBe(VALUE);
+  });
+
+  it("lists names the fallback file holds that the keychain also holds, asking only whether each exists", async () => {
+    const file = join(tempDir(), "secrets.toml");
+    writeFileSync(file, `BOTH = "a"\nFILE_ONLY = "b"\n`);
+    const { run, calls } = fake((c) => ({ status: c.args[4] === "BOTH" ? 0 : 44 }));
+    const both = await secretsInBothStores(["BOTH", "FILE_ONLY", "STORE_ONLY"], { platform: "darwin", run, file });
+    expect(both).toEqual([{ name: "BOTH", store: "the macOS keychain", file }]);
+    expect(calls.map((c) => c.args)).toEqual([
+      ["find-generic-password", "-s", "enplace", "-a", "BOTH"],
+      ["find-generic-password", "-s", "enplace", "-a", "FILE_ONLY"],
+    ]);
+  });
+
+  it("an unreadable fallback file is not a reason to fail the two-stores check", async () => {
+    const file = join(tempDir(), "secrets.toml");
+    writeFileSync(file, "not = [toml");
+    const { run, calls } = fake(() => ({ status: 0 }));
+    expect(await secretsInBothStores(["TOKEN"], { platform: "darwin", run, file })).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it("storing in the platform store drops that name's copy from the fallback file and keeps the others", async () => {
+    const file = join(tempDir(), "secrets.toml");
+    writeFileSync(file, `TOKEN = "old"\nOTHER = "x"\n`);
+    const { run } = fake(() => ({ status: 0 }));
+    expect(await setSecret("TOKEN", VALUE, { platform: "darwin", run, file })).toEqual({ store: "platform" });
+    expect(readFileSync(file, "utf8")).not.toContain("TOKEN");
+    expect(readFileSync(file, "utf8")).toContain("OTHER");
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
   it.each(["linux", "win32"] as const)("%s stores the value through stdin, never argv", async (platform) => {

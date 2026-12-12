@@ -92,6 +92,10 @@ export async function loginCommand(
       unchanged.push(note("removed_locally", `${item} was removed from ${agentLabel(agent)} on this device; run ${NAME} restore ${item} --agent ${agent} first`, [item]));
       continue;
     }
+    if (inv.flags.dryRun) {
+      effect.push({ item, agent, scope: "user", layer: "login", before: "requested", after: "signed in", state: "planned" });
+      continue;
+    }
     process.stderr.write(`Signing in to ${item} for ${agentLabel(agent)}\n`);
     let ok: boolean;
     try {
@@ -103,6 +107,10 @@ export async function loginCommand(
     if (!ok) failed.push(agentLabel(agent));
   }
   if (!effect.length) return result("no_change", { changedText: "Nothing. No agent was signed in.", unchanged });
+  if (inv.flags.dryRun) {
+    const flags = [...(f.agent ?? []).map((a) => ` --agent ${a}`), ...(f.noBrowser ? [" --no-browser"] : [])].join("");
+    return result("planned", { plannedExit: 0, effect, unchanged, next: [`Run ${NAME} login ${name}${flags} without --dry-run to sign in`] });
+  }
   if (failed.length) {
     return result("refused", {
       effect, unchanged,
