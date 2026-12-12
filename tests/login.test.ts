@@ -21,7 +21,7 @@ function fake(fail: string[] = []) {
   return { io, calls };
 }
 
-const inv = () => ({ argv: [], flags: { json: false, dryRun: false, yes: false }, deps: fx.deps }) as never;
+const inv = (dryRun = false) => ({ argv: [], flags: { json: false, dryRun, yes: false }, deps: fx.deps }) as never;
 
 it("signs in each agent the server is given to, with each agent's own command", async () => {
   fx = setupCli(POLICY);
@@ -50,4 +50,13 @@ it("does not sign in an agent the server is not given to", async () => {
   const r = await loginCommand(inv(), "asana", { agent: ["pi"] }, io);
   expect(calls).toEqual([]);
   expect(r.unchanged.map((u) => u.reason_code)).toEqual(["login_not_given"]);
+});
+
+it("plans the sign-ins without running any under --dry-run", async () => {
+  fx = setupCli(POLICY.replace('agents = { except = ["pi"] }\n', ""));
+  const { io, calls } = fake();
+  const r = await loginCommand(inv(true), "asana", {}, io);
+  expect(calls).toEqual([]);
+  expect(r.status).toBe("planned");
+  expect(r.effect.map((e) => [e.agent, e.state])).toEqual([["claude", "planned"], ["codex", "planned"], ["pi", "planned"]]);
 });
