@@ -28,7 +28,7 @@ describe("unknown keys", () => {
 
   it("accepts the legacy [external] table and a [hook] table, and leaves [[rule]] to its own error", () => {
     expect(parse(`[external."plugin:x"]\nagents = ["pi"]\n`).errors).toEqual([]);
-    expect(parse(`[hook.demo]\ncommand = "node"\n`).errors).toEqual([]);
+    expect(parse(`[hook.demo]\nevent = "after_tool"\ncommand = "node"\n`).errors).toEqual([]);
     const { errors } = parse(`[[rule]]\nitem = "x"\n`);
     expect(errors.map((e) => e.message)).toEqual([expect.stringContaining("not part of the policy")]);
   });
