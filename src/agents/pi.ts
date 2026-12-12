@@ -89,15 +89,15 @@ const canon = (p: string) => {
   }
 };
 
-const samePath = (a: string, b: string) =>
-  process.platform === "win32" ? canon(a).toLowerCase() === canon(b).toLowerCase() : canon(a) === canon(b);
+const key = (p: string) => (process.platform === "win32" ? canon(p).toLowerCase() : canon(p));
 
 export function hasTrustRequiringResources(dir: string): boolean {
   const configDir = join(dir, ".pi");
   if (TRUST_ENTRIES.some((e) => existsSync(join(configDir, e)))) return true;
+  const userSkills = key(join(homedir(), ".agents", "skills"));
   for (let current = canon(dir); ; current = dirname(current)) {
     const agents = join(current, ".agents", "skills");
-    if (!samePath(agents, join(homedir(), ".agents", "skills")) && existsSync(agents)) return true;
+    if (key(agents) !== userSkills && existsSync(agents)) return true;
     const parent = dirname(current);
     if (parent === current) return false;
   }
@@ -117,10 +117,12 @@ export function piTrust(dir: string, env: Env = process.env): boolean {
   const agentDir = expandHome(envDir(env, "PI_CODING_AGENT_DIR", "~/.pi/agent"));
   const store = readJson(join(agentDir, "trust.json"));
   if (typeof store === "object" && store !== null) {
+    const saved = Object.entries(store as Record<string, unknown>)
+      .filter((e): e is [string, boolean] => e[1] === true || e[1] === false)
+      .map(([k, v]) => [key(k), v] as const);
     for (let current = canon(dir); ; current = dirname(current)) {
-      for (const [key, value] of Object.entries(store as Record<string, unknown>)) {
-        if ((value === true || value === false) && samePath(key, current)) return value;
-      }
+      const here = key(current);
+      for (const [k, value] of saved) if (k === here) return value;
       const parent = dirname(current);
       if (parent === current) break;
     }

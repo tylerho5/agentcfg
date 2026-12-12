@@ -86,12 +86,12 @@ export async function pluginsAt(args: PluginStateArgs): Promise<PluginState> {
     }
     const want = plan ? decided(plan.policy, entries, lever, a, co.identity) : new Map<string, boolean>();
     const userConfig = lever.kind === "codex-plugins" ? readText(expandHome(lever.user)) ?? "" : "";
+    const projects = entries.filter((p) => p.scope === "project").map((p) => ({ id: p.id, dirs: new Set(p.projects.map(real)) }));
     for (const wt of co.worktrees) {
       const value = new Map<string, { on: boolean; file: string | null }>();
       for (const [id, v] of user) value.set(id, { on: v, file: null });
-      for (const p of entries) {
-        if (p.scope === "project" && p.projects.some((d) => real(d) === real(wt))) value.set(p.id, { on: true, file: null });
-      }
+      const here = real(wt);
+      for (const p of projects) if (p.dirs.has(here)) value.set(p.id, { on: true, file: null });
       const trusted = lever.kind === "codex-plugins" ? codexTrusted(userConfig, wt) : projectTrusted(def, wt, env);
       const own = join(wt, lever.checkout);
       const files = [...(lever.kind === "json-map" && lever.shared ? [join(wt, lever.shared)] : []), own];

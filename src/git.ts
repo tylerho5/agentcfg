@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 
 export class GitError extends Error {
   constructor(message: string, readonly cause_?: unknown) {
@@ -49,8 +51,19 @@ function run(cwd: string, args: string[], bin: string, timeout: number, env: Nod
   });
 }
 
+// Windows searches every PATH folder for a bare "git" on each spawn, blocking the event loop; look it up once.
+let found: { path: string | undefined; bin: string } | undefined;
+export function gitBin(platform: NodeJS.Platform = process.platform, path = process.env.PATH): string {
+  if (platform !== "win32") return "git";
+  if (found && found.path === path) return found.bin;
+  const dirs = (path ?? "").split(";").filter((d) => isAbsolute(d));
+  const bin = dirs.flatMap((d) => [".com", ".exe"].map((x) => join(d, `git${x}`))).find((f) => existsSync(f)) ?? "git";
+  found = { path, bin };
+  return bin;
+}
+
 export async function runGit(cwd: string, args: string[], opts: GitOptions = {}): Promise<GitResult> {
-  const bin = opts.bin ?? "git";
+  const bin = !opts.bin || opts.bin === "git" ? gitBin() : opts.bin;
   let batchSsh = true;
   if (NETWORK.has(args[0] ?? "") && !process.env.GIT_SSH_COMMAND) {
     const cfg = await run(cwd, ["config", "--get", "core.sshCommand"], bin, 5_000, gitEnv(process.env, false)).catch(() => null);
