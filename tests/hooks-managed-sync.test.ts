@@ -18,7 +18,7 @@ args    = ["{library}/hooks/github-outage/hook.mjs"]
 agents  = ${agents}
 `;
 const SCRIPT = "process.stdin.resume();\n";
-const launch = { node: "/usr/bin/node", cli: "/opt/agentcfg/dist/cli.js" };
+const launch = { node: "/usr/bin/node", cli: "/opt/enplace/dist/cli.js" };
 const deps = (): SyncDeps => ({ ...fx.deps, launch });
 const full = () => sync({ scope: "all", quiet: true }, deps());
 const hookItems = (r: { changed: { item: string; summary: string }[] }) => r.changed.filter((c) => c.item === "hook:github-outage");
@@ -33,7 +33,7 @@ describe("managed hooks in a full sync", () => {
     expect(first.needsYou.filter((n) => n.reason_code.startsWith("agent_hook") || n.reason_code.startsWith("codex_hook"))).toEqual([]);
     expect(hookItems(first).map((c) => c.summary)).toEqual([`Added the hook:github-outage hook to ${claude}`, `Added the hook:github-outage hook to ${codex}`]);
     const command = (JSON.parse(readFileSync(claude, "utf8")) as any).hooks.PostToolUse[0].hooks[0].command as string;
-    expect(command).toContain(`"/opt/agentcfg/dist/hook-run.js" claude github-outage`);
+    expect(command).toContain(`"/opt/enplace/dist/hook-run.js" claude github-outage`);
     expect(command).toContain(`"/usr/bin/node" "${join(fx.clone, "hooks/github-outage/hook.mjs").replace(/\\/g, "/")}"`);
     expect(existsSync(join(fx.home, ".codex/config.toml"))).toBe(true);
 
@@ -43,7 +43,7 @@ describe("managed hooks in a full sync", () => {
     expect(seen.needsYou.filter((n) => /hook/.test(n.reason_code))).toEqual([]);
 
     // codex leaves the hook's reach: its entry and its trust record come out, claude's stays
-    writeFileSync(join(fx.clone, "agentcfg.toml"), `${BASE_POLICY}${HOOK('["claude"]')}`);
+    writeFileSync(join(fx.clone, "enplace.toml"), `${BASE_POLICY}${HOOK('["claude"]')}`);
     const trimmed = await full();
     expect(hookItems(trimmed).map((c) => c.summary)).toEqual([`Removed the hook:github-outage hook from ${codex}`]);
     expect(JSON.parse(readFileSync(codex, "utf8"))).toEqual({});

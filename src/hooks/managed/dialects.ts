@@ -17,7 +17,7 @@ export interface Canonical {
 }
 
 export const OUTPUT_LIMIT = 8 * 1024;
-export const HOOK_PREFIX = "agentcfg-hook-";
+export const HOOK_PREFIX = "enplace-hook-";
 
 // Where an agent keeps its hooks and how an entry is written there.
 export type Layout = "hooks-object" | "named-members" | "extension";

@@ -6,7 +6,7 @@ import { replaceCodexPart } from "../../agents/codex.js";
 
 // Codex runs a hook only after the user trusts it, and keeps that decision in config.toml as
 // [hooks.state."<hooks file>:<event>:<group>:<handler>"] trusted_hash = "sha256:<hash of the hook's normalized form>".
-// agentcfg writes the same record for the entries it owns, in its own part of the managed region.
+// enplace writes the same record for the entries it owns, in its own part of the managed region.
 export const TRUST_PART = "hook-trust";
 const DEFAULT_TIMEOUT = 600;
 

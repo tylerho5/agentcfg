@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { DIALECTS } from "../src/hooks/managed/dialects.js";
 import { parseRunnerArgs, runHook } from "../src/hooks/managed/run.js";
 
-const dir = mkdtempSync(join(tmpdir(), "agentcfg-hook-run-"));
+const dir = mkdtempSync(join(tmpdir(), "enplace-hook-run-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 const script = (name: string, body: string) => {

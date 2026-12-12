@@ -16,11 +16,11 @@ import { restoreEnv, saveEnv } from "./helpers/install.js";
 let saved: Record<string, string | undefined>;
 let home: string;
 let state: State;
-const launch = { node: "/usr/bin/node", cli: "/opt/agentcfg/dist/cli.js" };
+const launch = { node: "/usr/bin/node", cli: "/opt/enplace/dist/cli.js" };
 
 beforeEach(() => {
   saved = saveEnv();
-  home = mkdtempSync(join(tmpdir(), "agentcfg-hooks-"));
+  home = mkdtempSync(join(tmpdir(), "enplace-hooks-"));
   delete process.env.CLAUDE_CONFIG_DIR;
   Object.assign(process.env, { HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex"), PI_CODING_AGENT_DIR: join(home, ".pi/agent") });
   state = { file: join(home, "owned.json"), links: {}, keys: {}, hashes: {} };
@@ -83,7 +83,7 @@ const CASES: Case[] = [
   {
     agent: "antigravity", file: ".gemini/config/hooks.json",
     seed: `${JSON.stringify({ "safety-gate": { PreToolUse: [foreign] } }, null, 2)}\n`,
-    ours: (d) => (d["agentcfg-hook-github-outage"] ? d["agentcfg-hook-github-outage"].PostToolUse : []),
+    ours: (d) => (d["enplace-hook-github-outage"] ? d["enplace-hook-github-outage"].PostToolUse : []),
     theirs: (d) => d["safety-gate"],
   },
 ];
@@ -100,7 +100,7 @@ describe("rendering a managed hook into an agent's file", () => {
     expect(c.ours(doc)).toHaveLength(c.agent === "claude" ? 2 : 1);
     expect(c.theirs(doc)).toEqual(kept);
     const command = (c.ours(doc)[0] as any).hooks[0].command as string;
-    expect(command).toBe(`"/usr/bin/node" "/opt/agentcfg/dist/hook-run.js" ${c.agent} github-outage --timeout 10 --tools shell,mcp -- "/usr/bin/node" "/lib/skills/hooks/github-outage/hook.mjs"`);
+    expect(command).toBe(`"/usr/bin/node" "/opt/enplace/dist/hook-run.js" ${c.agent} github-outage --timeout 10 --tools shell,mcp -- "/usr/bin/node" "/lib/skills/hooks/github-outage/hook.mjs"`);
     expect(Object.keys(state.keys).filter((k) => k.startsWith(`hook:${c.agent}:github-outage:`))).toHaveLength(1);
 
     const text = readFileSync(file, "utf8");
@@ -164,13 +164,13 @@ describe("rendering a managed hook into an agent's file", () => {
 
 describe("Pi's generated extension", () => {
   const dir = () => join(home, ".pi/agent/extensions");
-  const file = () => join(dir(), "agentcfg-hook-github-outage.js");
+  const file = () => join(dir(), "enplace-hook-github-outage.js");
 
   it("is written beside the user's own extensions, rewritten only while unedited, and removed with the hook", async () => {
     const mine = write(".pi/agent/extensions/mine.js", "export default function () {}\n");
     const r = await renderManagedHooks(ctx(HOOK()));
     expect(r.needsYou).toEqual([]);
-    expect(readFileSync(file(), "utf8").startsWith('// Written by agentcfg for hook "github-outage"')).toBe(true);
+    expect(readFileSync(file(), "utf8").startsWith('// Written by enplace for hook "github-outage"')).toBe(true);
     expect(readFileSync(mine, "utf8")).toBe("export default function () {}\n");
     const text = readFileSync(file(), "utf8");
     expect((await renderManagedHooks(ctx(HOOK()))).changed).toEqual([]);
@@ -196,7 +196,7 @@ tools = ["shell"]
 command = "node"
 args = ["{library}/hook.js"]
 agents = ["pi"]
-`, { launch: { node: process.execPath, cli: "/opt/agentcfg/dist/cli.js" }, library: home });
+`, { launch: { node: process.execPath, cli: "/opt/enplace/dist/cli.js" }, library: home });
     await renderManagedHooks(policy);
     const mod = join(home, "ext.mjs");
     writeFileSync(mod, readFileSync(file(), "utf8"));
@@ -245,7 +245,7 @@ describe("Codex trust", () => {
     write(".codex/hooks.json", "{}\n");
     await renderManagedHooks(ctx(HOOK('["codex"]')));
     const key = Object.keys((parseToml(readFileSync(config(), "utf8")) as any).hooks.state)[0]!;
-    // the user ran /hooks on an earlier version: Codex wrote its own record outside agentcfg's part
+    // the user ran /hooks on an earlier version: Codex wrote its own record outside enplace's part
     const theirs = `[hooks.state.${JSON.stringify(key)}]\ntrusted_hash = "sha256:old"\n`;
     writeFileSync(config(), theirs);
     const r = await renderManagedHooks(ctx(HOOK('["codex"]')));

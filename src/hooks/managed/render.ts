@@ -118,11 +118,11 @@ interface Job {
   file: string;
   // null: the hook is not wanted here, so its entry comes out
   wants: Map<string, Entry | null>;
-  // the hash of each group agentcfg recorded writing, to the hook it belongs to
+  // the hash of each group enplace recorded writing, to the hook it belongs to
   byHash: Map<string, string>;
   // the extension text for each wanted hook (extension layout)
   texts: Map<string, string>;
-  // the hook names agentcfg recorded writing
+  // the hook names enplace recorded writing
   known: string[];
 }
 
@@ -235,7 +235,7 @@ function editHooksObject(text: string | null, job: Job): Edit {
   return { text: out === original ? undefined : out, changes, written, doc: out };
 }
 
-// Antigravity's hooks.json: a top-level member per named set of hooks, and agentcfg owns the ones it names.
+// Antigravity's hooks.json: a top-level member per named set of hooks, and enplace owns the ones it names.
 function editNamedMembers(text: string | null, job: Job): Edit {
   const { doc, original } = parseObject(text);
   const names = new Set([...job.wants.keys(), ...Object.keys(doc).filter((k) => k.startsWith(HOOK_PREFIX)).map((k) => k.slice(HOOK_PREFIX.length))]);
@@ -293,7 +293,7 @@ function record(res: HooksResult, ctx: HooksCtx, job: Job, names: Iterable<strin
   }
 }
 
-// config.toml records which hooks the user trusts; the entries agentcfg owns get their record here.
+// config.toml records which hooks the user trusts; the entries enplace owns get their record here.
 async function trustJob(job: Job, ctx: HooksCtx, res: HooksResult, doc: string) {
   const config = expandHome(job.lever.trust!.config);
   let stale: string[] = [];
@@ -342,7 +342,7 @@ const jsonJob = (edit: (text: string | null, job: Job) => Edit) => async (job: J
   if (job.lever.trust) await trustJob(job, ctx, res, done.doc);
 };
 
-// Pi loads each hook as an extension file agentcfg generates. It deletes or replaces one only while it is the text it wrote.
+// Pi loads each hook as an extension file enplace generates. It deletes or replaces one only while it is the text it wrote.
 async function extensionJob(job: Job, ctx: HooksCtx, res: HooksResult) {
   const dir = job.file;
   const prefix = new RegExp(`^${escapeRe(HOOK_PREFIX)}([A-Za-z0-9_-]+)\\.js$`);
@@ -400,7 +400,7 @@ const JOBS: Record<Dialect["layout"], (job: Job, ctx: HooksCtx, res: HooksResult
   extension: extensionJob,
 };
 
-// The hook names and groups agentcfg recorded for one agent's file.
+// The hook names and groups enplace recorded for one agent's file.
 function recorded(state: State, agent: string, file: string): { names: string[]; byHash: Map<string, string> } {
   const start = `hook:${agent}:`;
   const end = `:${file}`;
@@ -421,7 +421,7 @@ function recorded(state: State, agent: string, file: string): { names: string[];
 }
 
 // Brings each agent's managed hooks in line with the policy: writes the entries for hooks in reach, and takes out the
-// entries agentcfg wrote for hooks that left it, whatever agent they were for.
+// entries enplace wrote for hooks that left it, whatever agent they were for.
 export async function renderManagedHooks(ctx: HooksCtx): Promise<HooksResult> {
   const res: HooksResult = { changed: [], unchanged: [], needsYou: [], outcomes: [], drift: [] };
   const platform = ctx.platform ?? process.platform;
