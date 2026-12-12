@@ -227,8 +227,9 @@ export async function planOverrides(
   const ownedFolders = (a: string, root: string): string[] => {
     const roots = registry[a]!.skillRoots.user.map((r) => realish(expandHome(r.path)));
     const atUser = new Set(Object.keys(state.links).filter((p) => roots.includes(dirname(p))).map((p) => basename(p)));
+    const real = realish(root);
     return Object.keys(state.links)
-      .filter((p) => dirname(p) === realish(root) || dirname(p) === root)
+      .filter((p) => dirname(p) === real || dirname(p) === root)
       .map((p) => basename(p))
       .filter((n) => atUser.has(n) && existsSync(join(root, n)));
   };
