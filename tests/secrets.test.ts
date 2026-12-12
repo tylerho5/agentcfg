@@ -68,6 +68,24 @@ describe("secrets", () => {
     ]);
   });
 
+  it("an unreadable fallback file is not a reason to fail the two-stores check", async () => {
+    const file = join(tempDir(), "secrets.toml");
+    writeFileSync(file, "not = [toml");
+    const { run, calls } = fake(() => ({ status: 0 }));
+    expect(await secretsInBothStores(["TOKEN"], { platform: "darwin", run, file })).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it("storing in the platform store drops that name's copy from the fallback file and keeps the others", async () => {
+    const file = join(tempDir(), "secrets.toml");
+    writeFileSync(file, `TOKEN = "old"\nOTHER = "x"\n`);
+    const { run } = fake(() => ({ status: 0 }));
+    expect(await setSecret("TOKEN", VALUE, { platform: "darwin", run, file })).toEqual({ store: "platform" });
+    expect(readFileSync(file, "utf8")).not.toContain("TOKEN");
+    expect(readFileSync(file, "utf8")).toContain("OTHER");
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+
   it.each(["linux", "win32"] as const)("%s stores the value through stdin, never argv", async (platform) => {
     const { run, calls } = fake(() => ({ status: 0 }));
     await setSecret("TOKEN", VALUE, { platform, run, file: join(tempDir(), "s.toml") });

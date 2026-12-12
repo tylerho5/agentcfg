@@ -519,7 +519,7 @@ repo_copy = { ${CODEX}, ${ACME} }` }));
     doubled = ["DATADOG_TOKEN"];
     const { needsYou } = await run(defs({ datadog: ALL }));
     expect(needsYou.filter((n) => n.reason_code === "secret_in_two_stores").map((n) => n.action)).toEqual([
-      "DATADOG_TOKEN is in both the macOS keychain and /cfg/secrets.toml. A session that cannot reach the macOS keychain, such as one over SSH, uses the file copy, so agents can get a different value depending on where sync runs. Delete DATADOG_TOKEN from /cfg/secrets.toml.",
+      "DATADOG_TOKEN is in both the macOS keychain and /cfg/secrets.toml. A session that cannot reach the macOS keychain, such as one over SSH, uses the file copy, so agents can get a different value depending on where sync runs. Delete DATADOG_TOKEN from /cfg/secrets.toml; if the file copy is the value you want, first run enplace secret set DATADOG_TOKEN from a desktop session.",
     ]);
   });
 

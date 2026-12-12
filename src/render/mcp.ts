@@ -778,7 +778,7 @@ export async function planMcp(
   for (const d of await (opts.inBothStores ?? secretsInBothStores)([...secretCache.keys()])) {
     need(`two-stores\0${d.name}`, {
       reason_code: "secret_in_two_stores",
-      action: `${d.name} is in both ${d.store} and ${d.file}. A session that cannot reach ${d.store}, such as one over SSH, uses the file copy, so agents can get a different value depending on where sync runs. Delete ${d.name} from ${d.file}.`,
+      action: `${d.name} is in both ${d.store} and ${d.file}. A session that cannot reach ${d.store}, such as one over SSH, uses the file copy, so agents can get a different value depending on where sync runs. Delete ${d.name} from ${d.file}; if the file copy is the value you want, first run ${NAME} secret set ${d.name} from a desktop session.`,
     });
   }
   return plan;

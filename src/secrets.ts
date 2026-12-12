@@ -126,7 +126,8 @@ export async function secretsInBothStores(names: string[], opts: SecretOptions =
   const tool = TOOLS[opts.platform ?? process.platform];
   if (!tool?.has) return [];
   const file = fallbackFile(opts);
-  const inFile = new Set(Object.keys(await readFallback(file)));
+  // A file that cannot be read is reported where a value is needed from it, not here.
+  const inFile = await readFallback(file).then((t) => new Set(Object.keys(t)), () => new Set<string>());
   const out: DoubleStored[] = [];
   for (const name of names.filter((n) => inFile.has(n))) {
     try {
@@ -150,7 +151,11 @@ export async function setSecret(name: string, value: string, opts: SecretOptions
     try {
       const [cmd, args, o] = tool.set(name, value);
       const r = await (opts.run ?? runCommand)(cmd, args, o);
-      if (r.status === 0) return { store: "platform" };
+      if (r.status === 0) {
+        // A copy left in the file would shadow this value wherever the platform store cannot be reached.
+        await dropFromFallback(name, fallbackFile(opts)).catch(() => undefined);
+        return { store: "platform" };
+      }
       if (!UNAVAILABLE.test(r.stderr)) throw new Error(`${cmd} could not store ${name} (exit ${r.status})`);
     } catch (e) {
       if (!commandMissing(e)) throw e;
@@ -158,11 +163,22 @@ export async function setSecret(name: string, value: string, opts: SecretOptions
   }
   const file = fallbackFile(opts);
   await assertWritableStore(file);
-  const all = { ...(await readFallback(file)), [name]: value };
+  await writeFallback(file, { ...(await readFallback(file)), [name]: value });
+  return { store: "file", file };
+}
+
+async function writeFallback(file: string, all: Record<string, string>): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   await writeFile(tmp, `${stringifyToml(all)}\n`, { mode: 0o600 });
   await chmod(tmp, 0o600);
   await rename(tmp, file);
-  return { store: "file", file };
+}
+
+async function dropFromFallback(name: string, file: string): Promise<void> {
+  const all = await readFallback(file);
+  if (!(name in all)) return;
+  delete all[name];
+  await assertWritableStore(file);
+  await writeFallback(file, all);
 }
