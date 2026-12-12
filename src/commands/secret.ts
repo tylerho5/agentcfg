@@ -6,7 +6,7 @@ import { NAME, POLICY_FILE } from "../name.js";
 import type { Result } from "../output.js";
 import { nativeCredential } from "../policy/parse.js";
 import type { Policy } from "../policy/types.js";
-import { getSecret, setSecret, type Stored } from "../secrets.js";
+import { getSecret, SecretLocked, setSecret, type Stored } from "../secrets.js";
 import type { SyncDeps } from "../sync.js";
 import { closest, listText, loadWorkspace, note, refused, result, unknown, usage, type Invocation } from "./common.js";
 
@@ -98,7 +98,14 @@ export async function secretSet(inv: Invocation, name: string, opts: SecretSetOp
 
   const get = inv.deps.getSecret ?? ((n: string) => getSecret(n));
   // undefined: the store could not be read, so a value may exist and replacing it still needs --yes.
-  const before = await get(name).catch(() => undefined);
+  const before = await get(name).catch((e: unknown) => (e instanceof SecretLocked ? e : undefined));
+  // A value stored now would land in the fallback file, which a session that can read the keychain never consults.
+  if (before instanceof SecretLocked) {
+    return refused("credential_unreadable", {
+      effectNote: "None.", unchanged: `Nothing was stored. ${before.store} holds ${name}, but this session cannot unlock it (as over SSH)`,
+      needs: "Unlock the keychain", next: `Run ${NAME} secret set ${name} from a desktop session, or run security unlock-keychain first`,
+    });
+  }
   if (before === value) {
     return result("no_change", { unchanged: [note("secret_same", `${name} already holds this value on this device`, servers)], next: [`Run ${NAME} sync if ${used} is still missing it`] });
   }

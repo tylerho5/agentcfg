@@ -316,7 +316,7 @@ export async function planMcp(
       need(`secret\0${server}\0${n}`, v instanceof SecretLocked
         ? {
           reason_code: "credential_unreadable",
-          action: `mcp:${server} is configured. Its local credential ${n} is in ${v.store}, which this session cannot unlock (as over SSH), so each agent keeps the entry it has. ${UNLOCK_ADVICE}`,
+          action: `mcp:${server} is configured. Its local credential ${n} is in ${v.store}, which this session cannot unlock (as over SSH), so agents that have an entry keep it. ${UNLOCK_ADVICE}`,
         }
         : {
           reason_code: "credential_missing",
