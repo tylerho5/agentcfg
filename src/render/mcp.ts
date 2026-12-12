@@ -298,6 +298,9 @@ export async function planMcp(
   });
   const missingCred = new Set<string>();
   const missingClientSecret = new Set<string>();
+  const lockedCred = new Set<string>();
+  const absentCred = new Set<string>();
+  const heldCode = (n: string) => lockedCred.has(n) && !absentCred.has(n) ? "credential_unreadable" : "credential_missing";
   const secretsFor = async (server: string, def: McpDef) => {
     const out: Record<string, string> = {};
     for (const n of [...(def.env ?? []), ...(def.oauth?.client_secret ? [def.oauth.client_secret] : [])]) {
@@ -308,6 +311,7 @@ export async function planMcp(
         continue;
       }
       missingCred.add(server);
+      (v instanceof SecretLocked ? lockedCred : absentCred).add(server);
       if (n === def.oauth?.client_secret) missingClientSecret.add(server);
       need(`secret\0${server}\0${n}`, v instanceof SecretLocked
         ? {
@@ -619,7 +623,7 @@ export async function planMcp(
         a.hold = [...new Set([...(a.hold ?? []), ...kept])];
         for (const n of kept) {
           plan.unchanged.push({
-            items: [`mcp:${n}`], reason_code: "credential_missing",
+            items: [`mcp:${n}`], reason_code: heldCode(n),
             reason: `${where(a)} keeps the ${n} entry it has; its local credential could not be read, so the rest of the definition was not rewritten`,
           });
         }
@@ -630,7 +634,7 @@ export async function planMcp(
         for (const n of Object.keys(a.desired).filter((x) => missingClientSecret.has(x))) {
           delete a.desired[n];
           plan.unchanged.push({
-            items: [`mcp:${n}`], reason_code: "credential_missing",
+            items: [`mcp:${n}`], reason_code: heldCode(n),
             reason: `${where(a)} leaves out ${n} until its client secret is stored; Claude takes the secret only when it adds the server`,
           });
         }

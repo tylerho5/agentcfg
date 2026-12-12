@@ -506,8 +506,9 @@ repo_copy = { ${CODEX}, ${ACME} }` }));
     expect(before).toContain("tok-1234-secret");
 
     locked = ["DATADOG_TOKEN"];
-    const { needsYou } = await run(defs(sole).replace('args    = ["{home}/code/datadog-mcp/index.js"]', 'args    = ["two"]'));
+    const { needsYou, plan } = await run(defs(sole).replace('args    = ["{home}/code/datadog-mcp/index.js"]', 'args    = ["two"]'));
     expect(needsYou.map((n) => n.reason_code)).toEqual(["credential_unreadable"]);
+    expect(plan.unchanged.filter((u) => u.items.includes("mcp:datadog")).map((u) => u.reason_code)).toEqual(["credential_unreadable"]);
     expect(needsYou[0]!.action).not.toContain("secret set");
     expect(read(piUser())).toBe(before);
   });
