@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { run } from "../src/cli.js";
@@ -295,6 +295,19 @@ describe("--repo by path or URL", () => {
     expect(readFileSync(join(dir, ".claude/skills"), "utf8")).toBe("../.agents/skills");
     expect(out.needs_you).toContainEqual(expect.objectContaining({ reason_code: "skill_root_not_folder" }));
     expect(out.needs_you.map((n) => n.reason_code)).not.toContain("link_failed");
+  });
+
+  it("reports a skill folder it cannot read and still syncs the rest of the checkout", async () => {
+    fx.restore();
+    start(appSkill);
+    const dir = checkout("acme");
+    mkdirSync(join(dir, ".claude"), { recursive: true });
+    symlinkSync("skills", join(dir, ".claude/skills"));
+    const out = json((await run(["sync", "--here", "--json"], { ...fx.deps, cwd: dir })).stdout);
+    expect(out.needs_you).toContainEqual(expect.objectContaining({ reason_code: "skill_root_unreadable" }));
+    expect(out.needs_you.map((n) => n.reason_code)).not.toContain("command_failed");
+    const status = json((await run(["status", "--json"], { ...fx.deps, cwd: dir })).stdout);
+    expect(status.needs_you.map((n) => n.reason_code)).not.toContain("status_failed");
   });
 
   it("a dry run plans the recorded checkouts a sync renders, and not a home directory", async () => {
