@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { chmod, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
-import { gitEnv, runGit } from "./git.js";
+import { gitBin, gitEnv, runGit } from "./git.js";
 import { indexKey, indexView, peekIndexView, tracks, type IndexAt } from "./gitindex.js";
 import { NAME } from "./name.js";
 import type { NeedsYou } from "./output.js";
@@ -114,7 +114,7 @@ function statusOfSync(path: string, bin: string): TrackedStatus {
   if (rel === null) return "untracked";
   const seen = bin === "git" ? fromView(peekIndexView(anchor), rel) : null;
   if (seen) return seen;
-  const r = spawnSync(bin, ["ls-files", "--error-unmatch", "--", rel], { cwd: anchor, encoding: "utf8", env: gitEnv(), windowsHide: true, timeout: 10_000 });
+  const r = spawnSync(bin === "git" ? gitBin() : bin, ["ls-files", "--error-unmatch", "--", rel], { cwd: anchor, encoding: "utf8", env: gitEnv(), windowsHide: true, timeout: 10_000 });
   return classify(r.status, r.stderr ?? "", r.error);
 }
 

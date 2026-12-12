@@ -1,7 +1,7 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { GitError, gitEnv, runGit } from "../src/git.js";
+import { GitError, gitBin, gitEnv, runGit } from "../src/git.js";
 import { repoIdentity, normalizeRemote } from "../src/identity.js";
 import { listWorktrees } from "../src/worktrees.js";
 import { git, initRepo, tempDir } from "./helpers/git.js";
@@ -9,6 +9,18 @@ import { git, initRepo, tempDir } from "./helpers/git.js";
 describe("git environment", () => {
   it("forces English messages so stderr matching works under any locale", () => {
     expect(gitEnv({ LANG: "de_DE.UTF-8", LC_ALL: "de_DE.UTF-8", LANGUAGE: "de" })).toMatchObject({ LC_ALL: "C", LANGUAGE: "C" });
+  });
+});
+
+describe("git binary", () => {
+  it("on Windows, spawns the first git on PATH by its full path, and looks again when PATH changes", () => {
+    const [empty, first, second] = ["empty", "first", "second"].map((d) => join(tempDir(), d));
+    for (const d of [empty!, first!, second!]) mkdirSync(d, { recursive: true });
+    for (const d of [first!, second!]) writeFileSync(join(d, "git.exe"), "");
+    expect(gitBin("win32", `relative;${empty};${first};${second}`)).toBe(join(first!, "git.exe"));
+    expect(gitBin("win32", `${empty};${second}`)).toBe(join(second!, "git.exe"));
+    expect(gitBin("win32", empty)).toBe("git");
+    expect(gitBin("darwin", `${first}`)).toBe("git");
   });
 });
 
